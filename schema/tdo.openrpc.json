@@ -4256,7 +4256,8 @@
           "scheduled",
           "done",
           "next_3_days",
-          "list"
+          "list",
+          "dashboard"
         ],
         "type": "string",
         "x-open": true
@@ -4448,7 +4449,7 @@
             "type": "string"
           },
           "open_count": {
-            "description": "The view's open tasks, as the sidebar counts them.",
+            "description": "The view's open tasks, as the sidebar counts them; for `dashboard`, the open tasks in\nits overdue and day sections.",
             "format": "uint",
             "minimum": 0,
             "type": "integer"
@@ -5113,7 +5114,7 @@
   },
   "info": {
     "title": "tdo",
-    "version": "4"
+    "version": "5"
   },
   "methods": [
     {
@@ -6068,5 +6069,5 @@
       }
     }
   },
-  "x-protocol": 4
+  "x-protocol": 5
 }

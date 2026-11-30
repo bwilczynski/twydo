@@ -118,6 +118,22 @@ fn events_reach_subscribed_socket() {
 }
 
 #[test]
+fn display_gets_the_dashboard_through_socket() {
+    let env = Env::new(&[("t1", "First")]);
+    let key = env.pair("Wall", Role::Display);
+    let mut s = env.connect(&key);
+    let v = s.ok("views.get", json!({"view": "dashboard"}));
+    assert_eq!(v["title"], "Dashboard");
+    let keys: Vec<&str> = v["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["group"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["today", "tomorrow", "day_after_tomorrow"]);
+}
+
+#[test]
 fn disallowed_method_never_reaches_daemon() {
     let env = Env::new(&[("t1", "First")]);
     let key = env.pair("Wall", Role::Display);

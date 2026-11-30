@@ -3,7 +3,7 @@
 `tdo daemon` serves the TUI and the CLI over a Unix socket. You can write your own client
 against the same protocol. This page is the short version; the design has the detail
 ([§6](superpowers/specs/2026-11-09-daemon-design.md#6-the-protocol)), and the schema files below
-are the reference. The protocol is generation 4 and not yet promised stable for outside
+are the reference. The protocol is generation 5 and not yet promised stable for outside
 clients.
 
 ## The socket
@@ -72,13 +72,24 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   `tdo sync --force-delete` command), conflicts or automatic sync off. It informs only.
   `reminders` (`{error}`) is present while the notifier cannot deliver; `error` is the daemon's
   `notifier_error` text, and a phone shows it as a warning.
-  `view` is `inbox`, `today`, `all`, `scheduled`, `done`, `next_3_days` or `list`; the set is
-  open, so a client treats an unknown value it receives as unknown. `list` names one list by
-  its collection id in `list`, which is required for `list` and refused (error kind `invalid`)
-  for every other view. A list id that does not exist, an unknown `view` and a missing `list`
+  `view` is `inbox`, `today`, `all`, `scheduled`, `done`, `next_3_days`, `list` or
+  `dashboard`; the set is open, so a client treats an unknown value it receives as unknown.
+  `list` names one list by its collection id in `list`, which is required for `list` and
+  refused (error kind `invalid`) for every other view. A list id that does not exist, an unknown `view` and a missing `list`
   are refused the same way. `inbox` and `today` return exactly what they always did. The `title`
   of any other view is its sidebar name, and `capture` is the list that view's new tasks go to
   (the named list for `list`, the default list for the others; `today` also sets its due date).
+- `dashboard` is for a display device: one result composed from the core views, with its own
+  title, `Dashboard` (it is not a sidebar view), with the default list as `capture`. Its sections come in this order: `overdue`
+  (Today's overdue group), `today`, `completed` (Done's group for today, with `date` set to
+  today), `tomorrow`, `day_after_tomorrow` (Next 3 Days' groups), then All's `next7_days`,
+  `next2_weeks`, `next30_days` and `future`. Only top-level rows (`depth` 0) appear, and a
+  task appears once: completed today wins over overdue, overdue over a day, a day over
+  upcoming. The upcoming sections hold open tasks due after the day after tomorrow, in All's
+  order (not re-sorted by date), at most 10 in all. `today`, `tomorrow` and
+  `day_after_tomorrow` are always present, even empty; the other sections only when they have
+  rows. `open_count` is the open rows in `overdue` and the three day sections; upcoming rows
+  are not counted. `dashboard` takes no `list` and is not a `views.list` entry.
 - `views.list` takes no parameters and returns the sidebar for a view picker: `epoch`,
   `revision`, `now`, `today` and `entries`, in display order. An entry is a heading
   (`{heading}`, such as a configured group or "Lists") or a view `{view, name, color,

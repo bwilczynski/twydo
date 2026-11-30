@@ -84,6 +84,18 @@ fn display_is_read_only() {
 }
 
 #[test]
+fn display_may_get_the_dashboard() {
+    let (m, p) = run(
+        Role::Display,
+        "views.get",
+        Some(json!({"view": "dashboard"})),
+    )
+    .unwrap();
+    assert_eq!(m, "views.get");
+    assert_eq!(p, json!({"view": "dashboard"}));
+}
+
+#[test]
 fn views_list_allowed_for_both_roles() {
     for role in [Role::Phone, Role::Display] {
         let (m, p) = run(role, "views.list", Some(json!({"x": 1}))).unwrap();
