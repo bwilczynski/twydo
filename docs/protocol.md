@@ -61,7 +61,8 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
 - `views.get` takes `{view, list?}` and returns a finished view for thin clients
   (a phone, a display) that hold no view logic: dated sections with labels (a `completed`
   section also carries its `date`, since a view can have several), rows with relative due text,
-  overdue and pending flags, and the `capture` target for a new task. Dates and
+  overdue and pending flags, and the `capture` target for a new task. Rows also carry `due_date`, the due day in the
+  configured timezone (absent without a due date), for clients that format dates themselves. Dates and
   groups follow the daemon's clock in the configured timezone (`now`, `today`). A client that
   writes from a view sends `based_on` built from the result's `epoch` and `revision`. The result
   also carries `sync` (absent without `[sync]`): `attention`, a `headline`, an optional `detail`

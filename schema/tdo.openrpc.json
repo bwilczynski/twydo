@@ -4284,6 +4284,14 @@
               "null"
             ]
           },
+          "due_date": {
+            "description": "The due day in the configured timezone, no time.",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "due_today": {
             "type": "boolean"
           },
