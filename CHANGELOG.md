@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.4](https://github.com/bwilczynski/twydo/compare/v0.7.3...v0.7.4) - 2026-11-30
+
+### Added
+
+- *(daemon)* add a dashboard view for display devices
+- *(daemon)* add due_date to view rows
+
 ## [0.7.3](https://github.com/bwilczynski/twydo/compare/v0.7.2...v0.7.3) - 2026-11-23
 
 ### Added
