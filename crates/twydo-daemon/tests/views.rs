@@ -311,9 +311,28 @@ fn zoned_due_is_dated_in_the_daemon_timezone() {
     let nz = row(&v, "nz");
     assert!(nz.due_today);
     assert_eq!(nz.due.as_deref(), Some("Today 11:30"));
+    assert_eq!(nz.due_date, NaiveDate::from_ymd_opt(2026, 11, 17));
     let ny = row(&v, "ny");
     assert!(!ny.due_today);
     assert_eq!(ny.due.as_deref(), Some("Tomorrow 03:00"));
+    assert_eq!(ny.due_date, NaiveDate::from_ymd_opt(2026, 11, 18));
+}
+
+#[test]
+fn row_due_date_is_the_day_in_daemon_timezone() {
+    let fx = fx();
+    let td = start(&fx, |_| {});
+    let today = get(&td, "today");
+    assert_eq!(
+        row(&today, "late").due_date,
+        NaiveDate::from_ymd_opt(2026, 11, 16)
+    );
+    assert_eq!(
+        row(&today, "now").due_date,
+        NaiveDate::from_ymd_opt(2026, 11, 17)
+    );
+    let all = get(&td, "all");
+    assert_eq!(row(&all, "loose").due_date, None);
 }
 
 #[test]

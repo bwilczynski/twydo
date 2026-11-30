@@ -212,6 +212,9 @@ pub struct ViewRow {
     pub parent: Option<RowParent>,
     /// The due value relative to daemon time (`Yesterday`, `Today 17:00`).
     pub due: Option<String>,
+    /// The due day in the configured timezone, no time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_date: Option<NaiveDate>,
     /// The start value, only while it is after today.
     pub start: Option<String>,
     pub overdue: bool,

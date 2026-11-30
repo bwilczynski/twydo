@@ -306,6 +306,7 @@ fn row(
             .due
             .as_ref()
             .map(|d| twydo_core::format::relative_date(d, now)),
+        due_date: t.due.as_ref().map(|d| day_in(d, now)),
         start: t
             .start
             .as_ref()
