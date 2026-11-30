@@ -62,6 +62,9 @@ impl Env {
             matrix.push_str(&format!("[[contract]]\nid = {id:?}\niphone_baseline = \"pass\"\ntwydo_to_iphone = \"unverified\"\niphone_to_twydo = \"unverified\"\n"));
         }
         matrix.push_str("[[contract]]\nid = \"set-repeat.monthly\"\niphone_baseline = \"pass\"\ntwydo_to_iphone = \"pass\"\niphone_to_twydo = \"pass\"\n");
+        // `add_with_repeat` creates an undated monthly task, due today on the real clock; on the
+        // 29th to 31st that is a month-overflow repeat.
+        matrix.push_str("[[contract]]\nid = \"set-repeat.month-overflow\"\niphone_baseline = \"pass\"\ntwydo_to_iphone = \"pass\"\niphone_to_twydo = \"pass\"\n");
         matrix.push_str("[[contract]]\nid = \"complete.monthly\"\niphone_baseline = \"pass\"\ntwydo_to_iphone = \"pass\"\niphone_to_twydo = \"pass\"\n");
         fs::write(root.join("matrix.toml"), matrix).unwrap();
         Env {
