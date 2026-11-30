@@ -20,6 +20,9 @@ pub enum ViewName {
     #[serde(rename = "next_3_days")]
     Next3Days,
     List,
+    // The display device's composed view: due days, completed today, then upcoming tasks.
+    // Not a sidebar entry. A doc comment here would split the schema enum.
+    Dashboard,
     /// A value this client does not know: a newer daemon sent it.
     #[serde(other)]
     #[schemars(skip)]
@@ -75,7 +78,8 @@ pub struct ViewsGetResult {
     pub today: NaiveDate,
     /// `Today`, or the Inbox list's display name.
     pub title: String,
-    /// The view's open tasks, as the sidebar counts them.
+    /// The view's open tasks, as the sidebar counts them; for `dashboard`, the open tasks in
+    /// its overdue and day sections.
     pub open_count: usize,
     /// Where a task captured in this view goes; none when there is no list at all.
     pub capture: Option<CaptureTarget>,

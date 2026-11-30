@@ -745,6 +745,6 @@ mod tests {
 
     #[test]
     fn info_version_is_the_protocol_generation() {
-        assert_eq!(document()["info"]["version"], json!("4"));
+        assert_eq!(document()["info"]["version"], json!("5"));
     }
 }

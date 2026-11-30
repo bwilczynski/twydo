@@ -699,7 +699,7 @@ fn settings_without_sync() {
     let s = settings(&td);
     let info: DaemonInfo = td.client().call("daemon.info", json!({})).unwrap();
     assert_eq!(s.version, info.version);
-    assert_eq!(s.protocol, 4);
+    assert_eq!(s.protocol, 5);
     assert_eq!(s.server, None);
     assert_eq!(s.sync, None);
     assert_eq!(s.reminders, None);
@@ -771,4 +771,249 @@ fn settings_never_carry_sync_credentials() {
         assert!(!text.contains(secret), "{secret} in {text}");
     }
     assert!(text.contains("dav.example.net"), "{text}");
+}
+
+/// One task of each dashboard kind, at 2026-11-17 in UTC.
+fn dash_fx() -> Fixture {
+    let fx = Fixture::new(&[]);
+    let due = |uid: &str, day: &str| {
+        fx.write(
+            &format!("inbox/{uid}.ics"),
+            &ics(uid, "Synthetic", &format!("DUE;VALUE=DATE:{day}\r\n")),
+        );
+    };
+    due("late", "20261116");
+    due("now", "20261117");
+    due("next", "20261118");
+    due("after", "20261119");
+    due("week", "20261121");
+    due("month", "20261205");
+    fx.write(
+        "work/fin.ics",
+        &ics(
+            "fin",
+            "Synthetic done",
+            "DUE;VALUE=DATE:20261117\r\nSTATUS:COMPLETED\r\nCOMPLETED:20261117T080000Z\r\n",
+        ),
+    );
+    fx.write("work/loose.ics", &ics("loose", "No date", ""));
+    fx
+}
+
+fn dashboard(td: &TestDaemon) -> ViewsGetResult {
+    get(td, "dashboard")
+}
+
+fn upcoming_keys() -> [SectionKey; 4] {
+    [
+        SectionKey::Next7Days,
+        SectionKey::Next2Weeks,
+        SectionKey::Next30Days,
+        SectionKey::Future,
+    ]
+}
+
+fn upcoming_uids(v: &ViewsGetResult) -> Vec<String> {
+    v.sections
+        .iter()
+        .filter(|s| upcoming_keys().contains(&s.group))
+        .flat_map(|s| s.rows.iter().map(|r| r.uid.clone()))
+        .collect()
+}
+
+/// All's rows filtered as the dashboard's upcoming rows are, in All's order.
+fn all_upcoming(td: &TestDaemon) -> Vec<String> {
+    let limit = NaiveDate::from_ymd_opt(2026, 11, 19).unwrap();
+    get(td, "all")
+        .sections
+        .iter()
+        .filter(|s| upcoming_keys().contains(&s.group))
+        .flat_map(|s| &s.rows)
+        .filter(|r| !r.completed && r.depth == 0 && r.due_date.is_some_and(|d| d > limit))
+        .map(|r| r.uid.clone())
+        .take(10)
+        .collect()
+}
+
+#[test]
+fn dashboard_sections_in_order() {
+    let td = start(&dash_fx(), |_| {});
+    let v = dashboard(&td);
+    let keys: Vec<_> = v.sections.iter().map(|s| s.group).collect();
+    assert_eq!(
+        keys,
+        vec![
+            SectionKey::Overdue,
+            SectionKey::Today,
+            SectionKey::Completed,
+            SectionKey::Tomorrow,
+            SectionKey::DayAfterTomorrow,
+            SectionKey::Next7Days,
+            SectionKey::Next30Days,
+        ]
+    );
+    let per: Vec<Vec<String>> = v
+        .sections
+        .iter()
+        .map(|s| s.rows.iter().map(|r| r.uid.clone()).collect())
+        .collect();
+    assert_eq!(
+        per,
+        vec![
+            vec!["late"],
+            vec!["now"],
+            vec!["fin"],
+            vec!["next"],
+            vec!["after"],
+            vec!["week"],
+            vec!["month"],
+        ]
+    );
+    let today = NaiveDate::from_ymd_opt(2026, 11, 17).unwrap();
+    assert_eq!(v.sections[2].date, Some(today));
+    assert!(v.sections[2].rows[0].completed);
+    assert_eq!(v.title, "Dashboard");
+    let c = v.capture.expect("capture");
+    assert_eq!((c.collection.as_str(), c.due), ("inbox", None));
+    // Not a sidebar entry.
+    let listed = td
+        .client()
+        .call::<_, ViewsListResult>("views.list", json!({}))
+        .unwrap();
+    assert!(
+        items(&listed)
+            .iter()
+            .all(|i| i.view.view != ViewName::Dashboard)
+    );
+}
+
+#[test]
+fn dashboard_upcoming_follows_all_order() {
+    let fx = Fixture::new(&[]);
+    fx.write(
+        "inbox/a.ics",
+        &ics("a", "Synthetic", "DUE;VALUE=DATE:20261121\r\n"),
+    );
+    fx.write(
+        "inbox/b.ics",
+        &ics("b", "Synthetic", "DUE;VALUE=DATE:20261205\r\n"),
+    );
+    fx.write(
+        "inbox/s.ics",
+        &ics(
+            "s",
+            "Synthetic",
+            "DTSTART;VALUE=DATE:20261119\r\nDUE;VALUE=DATE:20261122\r\n",
+        ),
+    );
+    let td = start(&fx, |_| {});
+    let v = dashboard(&td);
+    let got = upcoming_uids(&v);
+    assert_eq!(got, all_upcoming(&td));
+    assert_eq!(got.len(), 3);
+    let future = v
+        .sections
+        .iter()
+        .find(|s| s.group == SectionKey::Future)
+        .expect("future section");
+    assert_eq!(future.rows[0].uid, "s");
+    let pos = |u: &str| got.iter().position(|x| x == u).unwrap();
+    assert!(pos("a") < pos("s"));
+}
+
+#[test]
+fn dashboard_upcoming_capped_at_ten() {
+    let fx = Fixture::new(&[]);
+    let first = NaiveDate::from_ymd_opt(2026, 11, 21).unwrap();
+    for i in 0..12 {
+        let day = first + chrono::Days::new(i);
+        let uid = format!("u{i:02}");
+        fx.write(
+            &format!("inbox/{uid}.ics"),
+            &ics(
+                &uid,
+                "Synthetic",
+                &format!("DUE;VALUE=DATE:{}\r\n", day.format("%Y%m%d")),
+            ),
+        );
+    }
+    let td = start(&fx, |_| {});
+    let got = upcoming_uids(&dashboard(&td));
+    assert_eq!(got.len(), 10);
+    assert_eq!(got, all_upcoming(&td));
+}
+
+#[test]
+fn dashboard_skips_children() {
+    let fx = Fixture::new(&[]);
+    fx.write(
+        "inbox/p.ics",
+        &ics("p", "Synthetic parent", "DUE;VALUE=DATE:20261125\r\n"),
+    );
+    fx.write(
+        "inbox/c.ics",
+        &ics("c", "Synthetic child", "RELATED-TO;RELTYPE=PARENT:p\r\n"),
+    );
+    fx.write(
+        "inbox/chk.ics",
+        &ics(
+            "chk",
+            "Synthetic checklist",
+            "DUE;VALUE=DATE:20261118\r\nX-2DOAPP-METADATA:@tasktype:checklist\r\n",
+        ),
+    );
+    fx.write(
+        "inbox/item.ics",
+        &ics(
+            "item",
+            "Synthetic item",
+            "RELATED-TO;RELTYPE=PARENT:chk\r\n",
+        ),
+    );
+    let td = start(&fx, |_| {});
+    // The checklist's item is a nested row of Next 3 Days.
+    assert_eq!(row(&get(&td, "next_3_days"), "item").depth, 1);
+    let v = dashboard(&td);
+    assert!(
+        v.sections
+            .iter()
+            .flat_map(|s| &s.rows)
+            .all(|r| r.depth == 0)
+    );
+    let got = uids(&v);
+    assert!(got.contains(&"p".to_string()) && got.contains(&"chk".to_string()));
+    assert!(!got.contains(&"c".to_string()) && !got.contains(&"item".to_string()));
+}
+
+#[test]
+fn dashboard_open_count_excludes_upcoming() {
+    let td = start(&dash_fx(), |_| {});
+    let v = dashboard(&td);
+    assert_eq!(v.open_count, 4);
+    let day_rows = v
+        .sections
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.group,
+                SectionKey::Overdue
+                    | SectionKey::Today
+                    | SectionKey::Tomorrow
+                    | SectionKey::DayAfterTomorrow
+            )
+        })
+        .flat_map(|s| &s.rows)
+        .filter(|r| !r.completed)
+        .count();
+    assert_eq!(v.open_count, day_rows);
+}
+
+#[test]
+fn dashboard_refuses_list_param() {
+    let td = start(&dash_fx(), |_| {});
+    let e = td
+        .client()
+        .call::<_, ViewsGetResult>("views.get", json!({"view": "dashboard", "list": "inbox"}))
+        .unwrap_err();
+    assert_eq!(kind(&e), ErrorKind::Invalid);
 }

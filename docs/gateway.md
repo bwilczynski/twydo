@@ -166,6 +166,14 @@ The daemon's gate and write policy decide each write as for `tdo`.
 | `phone` | `views.get`, `views.list`, `settings.get`, `tasks.get`, `tasks.form`, `events.subscribe`, `events.unsubscribe`, `op.submit`, `op.undo` | `create`, `save`, `complete`, `reopen`, `delete` |
 | `display` | `views.get`, `views.list`, `tasks.get`, `events.subscribe`, `events.unsubscribe` | none |
 
+The display device reads `views.get` with `{"view": "dashboard"}` (see
+[the protocol](protocol.md)). A matched old stack (old gateway and old daemon) refuses that
+view as invalid params. A mixed stack whose hello fails closes the WebSocket before dispatch,
+and a newer gateway may also restart an older daemon automatically; upgrade the gateway and
+the daemon together. An upgraded gateway keeps
+serving the existing views to phones unchanged. Unix-socket clients (the TUI and the CLI)
+must match the daemon's protocol generation exactly, as always; they ship in the same binary.
+
 Done is not paged: `views.get` returns every completed task in one result. Measured on the
 test fixture, a completed row is about 270 bytes of JSON, plus a few hundred bytes for the
 rest of the result, so a few thousand completed tasks come to roughly a megabyte per fetch.
