@@ -668,11 +668,11 @@ notes = "Repeat round 2026-11-23: after-done task with a date-only start, comple
 
 [[contract]]
 id = "set-repeat.yearly-from-completion"
-iphone_baseline = "unverified"
-twydo_to_iphone = "unverified"
-iphone_to_twydo = "unverified"
-evidence = []
-notes = "Unlock round: unverified until its phone round."
+iphone_baseline = "pass"
+twydo_to_iphone = "pass"
+iphone_to_twydo = "pass"
+evidence = ["set-repeat/yearly-from-completion"]
+notes = "Unlock round 2026-12-02: a yearly after-done repeat set by Twydo shows as written on the phone, and completion twins match."
 
 [[contract]]
 id = "set-start.recurring-checklist"

@@ -1,0 +1,53 @@
+claim = "A task that repeats yearly after completion, set by Twydo, shows and keeps its rule on the phone, and completes identically on the phone and in Twydo (compared field by field apart from identity, stamps and 2Do's attachment-sync markers)."
+origin = "device"
+observed = "Twydo set twins Y1a and Y1b (yearly tasks due 2026-12-10, repeat edited to yearly after completion) on 2026-12-02; the phone showed both as expected and rewrote neither (phone-viewed equals twydo-seeded byte for byte). The phone completed Y1a on 2026-12-02: due 2026-12-10 -> 2027-12-02 (one year from the completion day, rule FREQ=YEARLY, from completion) and one completed history copy. Twydo completed Y1b the same day: live resource and history copy equal the phone's field by field apart from identities, stamps and 2Do's attachment-sync markers (X-2DOAPP-SYNC-IMAGE:1, X-2DOAPP-SYNC-AUDIO:1, X-2DOAPP-AUDIO-DURATION:0.000000, which 2Do adds with these fixed values to every resource it uploads and Twydo never writes on its own; they were not compared). The phone showed Y1b like Y1a (user)."
+supports = ["set-repeat.yearly-from-completion"]
+tests = ["crates/twydo-core/tests/unlock_round.rs::twin_yearly_after_done_matches_the_phone", "crates/twydo-core/tests/gate.rs::yearly_after_done_follows_the_observed_transitions"]
+
+[provenance]
+source_revision = "unknown"
+source_path = "private staging of the 2026-12-02 unlock round (production account, synthetic Twydo test list)"
+
+[environment]
+client_version = "2Do 3.8 (PRODID); iPhone OS version unknown"
+server_version = "unknown"
+
+[states."twydo-seeded"]
+path = "twydo-seeded"
+collections = ["list1"]
+members = ["list1/08065c5a46f24fdbb46aefe79a2dd98d.ics", "list1/1bdd6fca71e24488bf5a6721877d813f.ics"]
+action = "seed.sh: Y1 K1-K3 PU PC CY CC RM RY RW RF twins a/b"
+device = "twydo"
+captured_at = "2026-12-02T17:27:29.176492+00:00"
+
+[states."phone-viewed"]
+path = "phone-viewed"
+collections = ["list1"]
+members = ["list1/08065c5a46f24fdbb46aefe79a2dd98d.ics", "list1/1bdd6fca71e24488bf5a6721877d813f.ics"]
+action = "phone opened Y1a/b K1a/b K3a/b; all shown as expected"
+device = "iphone"
+captured_at = "2026-12-02T17:30:26.441919+00:00"
+
+[states."phone-completed"]
+path = "phone-completed"
+collections = ["list1"]
+members = ["list1/08065c5a46f24fdbb46aefe79a2dd98d.ics", "list1/1bdd6fca71e24488bf5a6721877d813f.ics", "list1/c2acda89d8364fc78c1956d32ed8f32b.ics"]
+action = "phone completed Y1a K1a K3a PUa PCa CYa and CCa (2nd) on 2026-12-02"
+device = "iphone"
+captured_at = "2026-12-02T17:35:30.886741+00:00"
+
+[states."twydo-stage1"]
+path = "twydo-stage1"
+collections = ["list1"]
+members = ["list1/08065c5a46f24fdbb46aefe79a2dd98d.ics", "list1/1bdd6fca71e24488bf5a6721877d813f.ics", "list1/bae7395a287e4139a3c02cb802ed664b.ics", "list1/c2acda89d8364fc78c1956d32ed8f32b.ics"]
+action = "twins.sh stage1"
+device = "twydo"
+captured_at = "2026-12-02T17:40:29.580891+00:00"
+
+[states."phone-checked"]
+path = "phone-checked"
+collections = ["list1"]
+members = ["list1/08065c5a46f24fdbb46aefe79a2dd98d.ics", "list1/1bdd6fca71e24488bf5a6721877d813f.ics", "list1/bae7395a287e4139a3c02cb802ed664b.ics", "list1/c2acda89d8364fc78c1956d32ed8f32b.ics"]
+action = "phone opened every b twin; all eleven pairs match their a twins"
+device = "iphone"
+captured_at = "2026-12-02T17:52:27.873617+00:00"
