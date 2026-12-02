@@ -1,6 +1,6 @@
 # Unlock round design (issues #181, #188, #176 round 1)
 
-Status: proposed.
+Status: implemented; round passed 2026-12-02.
 
 ## Intent
 
