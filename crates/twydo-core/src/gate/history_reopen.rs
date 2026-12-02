@@ -59,15 +59,14 @@ fn validate(
     for i in std::iter::once(idx).chain(snap.children(idx).iter().copied()) {
         let task = &snap.tasks[i];
         lookup(snap, &task.uid)?;
-        let cal = snap
+        if snap
             .source(&task.path)
             .and_then(|b| crate::ical::parse(b).ok())
-            .ok_or_else(|| Blocked("history source is unreadable".into()))?;
-        if cal.root.children_named("VTODO").any(|todo| {
-            ["STATUS", "COMPLETED", "PERCENT-COMPLETE"]
-                .iter()
-                .any(|name| todo.props_named(name).count() > 1)
-        }) {
+            .is_none()
+        {
+            return blocked("history source is unreadable");
+        }
+        if !unambiguous_lifecycle(snap, i) {
             return blocked("history reopening needs unambiguous lifecycle properties");
         }
 

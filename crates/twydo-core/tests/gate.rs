@@ -4362,6 +4362,26 @@ mod unlock_round {
         for (what, f, text) in &bad {
             assert!(create(f, text).is_err(), "create {what}");
         }
+        // Selectors are refused on create as on edit; another interval is admitted as on edit.
+        let selector = |f: &dyn Fn(&mut twydo_core::model::repeat::RRule)| {
+            let mut n = NewTask {
+                due: Some(Due::Date(date(2026, 12, 10))),
+                repeat: Some(repeat("yearly after done")),
+                ..NewTask::plain("inbox", "Synthetic yearly after done")
+            };
+            f(&mut n.repeat.as_mut().unwrap().rule);
+            check(&s, &m, WriteMode::Verified, &Op::Create(n), today())
+        };
+        assert!(selector(&|r| r.by_month = vec![3]).is_err(), "BYMONTH");
+        assert!(
+            selector(&|r| r.by_day = vec![(None, chrono::Weekday::Mon)]).is_err(),
+            "BYDAY"
+        );
+        assert!(
+            selector(&|r| r.by_month_day = vec![5]).is_err(),
+            "BYMONTHDAY"
+        );
+        assert_eq!(create(&|_| {}, "2y after done"), Ok(()), "2y after done");
         assert!(
             check(
                 &s,
@@ -5094,7 +5114,7 @@ mod ending_round {
             (
                 "monthly checklist",
                 ended(TaskKind::Checklist, "FREQ=MONTHLY;COUNT=1", false),
-                C::ReopenRecurringChecklist,
+                C::ReopenEndedChecklist,
             ),
             (
                 "monthly task after done",
@@ -5191,6 +5211,179 @@ mod ending_round {
     }
 
     #[test]
+    fn reopening_one_item_of_an_open_recurring_checklist_stays_refused() {
+        use twydo_core::model::Status;
+        let mut m = Matrix::embedded().clone();
+        common::set_contract(
+            &mut m,
+            twydo_core::compat::ContractId::ReopenEndedChecklist,
+            twydo_core::compat::Verdict::Pass,
+        );
+        let mut s = checklist("FREQ=MONTHLY", false, false);
+        let p = idx(&s, FC);
+        let item = s.children(p)[0];
+        s.tasks[item].status = Status::Completed;
+        let uid = s.tasks[item].uid.clone();
+        for mode in [WriteMode::Verified, WriteMode::Test] {
+            assert!(
+                check(&s, &m, mode, &reopen(&uid), today()).is_err(),
+                "item of an open checklist {mode:?}"
+            );
+        }
+        // The ended COUNT=1 checklist passes on the same matrix.
+        let ended = ended(TaskKind::Checklist, "FREQ=MONTHLY;COUNT=1", false);
+        let uid = ended_uid(&ended);
+        assert_eq!(
+            check(&ended, &m, WriteMode::Verified, &reopen(&uid), today()),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn ended_checklist_reopen_refuses_items_with_their_own_schedule() {
+        use twydo_core::model::{Alarm, Status, Trigger};
+        let candidate = unlock_candidate();
+        let ended_with = |f: &dyn Fn(&mut Snapshot, usize)| {
+            let mut s = checklist("FREQ=MONTHLY;COUNT=1", false, false);
+            let p = idx(&s, FC);
+            s.tasks[p].status = Status::Completed;
+            let item = s.children(p)[0];
+            s.tasks[item].status = Status::Open;
+            f(&mut s, item);
+            check(&s, &candidate, WriteMode::Verified, &reopen(FC), today())
+        };
+        assert_eq!(ended_with(&|_, _| {}), Ok(()), "plain items");
+        assert!(
+            ended_with(&|s, c| s.tasks[c].alarms.push(Alarm {
+                trigger: Trigger::Relative {
+                    offset: chrono::Duration::minutes(-5),
+                    related_end: true,
+                },
+                index: 0,
+            }))
+            .is_err(),
+            "item alarm"
+        );
+        assert!(
+            ended_with(&|s, c| s.tasks[c].start = Some(IcalDateTime::Date(date(2026, 12, 7))))
+                .is_err(),
+            "open item start"
+        );
+        assert!(
+            ended_with(&|s, c| s.tasks[c].due = Some(IcalDateTime::Date(date(2026, 12, 11))))
+                .is_err(),
+            "item own due"
+        );
+        assert_eq!(
+            ended_with(&|s, c| s.tasks[c].status = Status::Completed),
+            Ok(()),
+            "completed undated item"
+        );
+        // The round's ended checklists had undated items only: an item dated like the
+        // checklist, or a completed item with dates of its own, would reopen as an open item
+        // with a schedule the captures never showed.
+        assert!(
+            ended_with(&|s, c| s.tasks[c].due = Some(IcalDateTime::Date(date(2026, 12, 10))))
+                .is_err(),
+            "open item dated like the checklist"
+        );
+        for (what, f) in [
+            (
+                "completed item with its own start and due",
+                &(|s: &mut Snapshot, c: usize| {
+                    s.tasks[c].status = Status::Completed;
+                    s.tasks[c].start = Some(IcalDateTime::Date(date(2026, 12, 7)));
+                    s.tasks[c].due = Some(IcalDateTime::Date(date(2026, 12, 8)));
+                }) as &dyn Fn(&mut Snapshot, usize),
+            ),
+            ("completed item with its own due", &|s, c| {
+                s.tasks[c].status = Status::Completed;
+                s.tasks[c].due = Some(IcalDateTime::Date(date(2026, 12, 8)));
+            }),
+        ] {
+            assert!(ended_with(f).is_err(), "{what}");
+        }
+        assert!(
+            ended_with(&|s, c| s.tasks[c].status = Status::Cancelled).is_err(),
+            "cancelled item"
+        );
+    }
+
+    /// The round's ended projects (PU, PC) had undated, uncancelled items, open or completed:
+    /// an item with a schedule of its own, or a cancelled item, is refused on reopen (and an
+    /// item with a schedule of its own on completion of the last occurrence).
+    #[test]
+    fn ended_project_reopen_refuses_items_with_their_own_schedule() {
+        use twydo_core::model::Status;
+        let candidate = unlock_candidate();
+        let with_item = |done: bool, f: &dyn Fn(&mut twydo_core::model::Task)| {
+            let (_tmp, mut s) = ending_project("FREQ=MONTHLY;COUNT=1", false);
+            let p = idx(&s, RP);
+            for c in s.children(p).to_vec() {
+                s.tasks[c].due = None;
+                s.tasks[c].start = None;
+            }
+            let c = s.children(p)[0];
+            f(&mut s.tasks[c]);
+            if done {
+                s.tasks[p].status = Status::Completed;
+                check(&s, &candidate, WriteMode::Verified, &reopen(RP), today())
+            } else {
+                complete_with(&s, &candidate, RP)
+            }
+        };
+        let dec = |d: u32| Some(IcalDateTime::Date(date(2026, 12, d)));
+        for done in [false, true] {
+            assert_eq!(with_item(done, &|_| {}), Ok(()), "undated items {done}");
+            for (what, f) in [
+                (
+                    "own due",
+                    &(|t: &mut twydo_core::model::Task| t.due = dec(11))
+                        as &dyn Fn(&mut twydo_core::model::Task),
+                ),
+                ("due like the project", &|t| t.due = dec(10)),
+                ("own start", &|t| t.start = dec(7)),
+                ("completed with its own due", &|t| {
+                    t.status = Status::Completed;
+                    t.due = dec(11);
+                }),
+            ] {
+                assert!(with_item(done, f).is_err(), "{what} {done}");
+            }
+        }
+        assert!(
+            with_item(true, &|t| t.status = Status::Cancelled).is_err(),
+            "reopen with a cancelled item"
+        );
+    }
+
+    fn set_task_type(t: &mut twydo_core::model::Task, v: i64) {
+        let mut meta = MetaJson::parse(t.meta.raw.as_deref().unwrap()).unwrap();
+        meta.set_i64("TaskType", v);
+        t.meta.raw = Some(meta.encode());
+    }
+
+    #[test]
+    fn ended_reopen_of_a_plain_task_with_children_is_refused() {
+        let candidate = unlock_candidate();
+        // A completed, ended COUNT=1 task whose items still hang under it.
+        let mut s = checklist("FREQ=MONTHLY;COUNT=1", false, false);
+        let p = idx(&s, FC);
+        let t = &mut s.tasks[p];
+        t.kind = TaskKind::Task;
+        t.status = twydo_core::model::Status::Completed;
+        set_task_type(t, 0);
+        assert!(!s.children(p).is_empty());
+        for mode in [WriteMode::Verified, WriteMode::Test] {
+            let err = check(&s, &candidate, mode, &reopen(FC), today()).unwrap_err();
+            assert!(
+                err.to_string().contains("subtasks of a plain task"),
+                "{mode:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
     fn reopening_a_repeating_calendar_task_needs_its_writing_direction_in_test_mode() {
         use twydo_core::compat::{ContractId as C, Verdict};
         let s = ended(TaskKind::Task, "FREQ=MONTHLY;COUNT=1", false);
@@ -5218,7 +5411,7 @@ const UNLOCK_ROWS: [twydo_core::compat::ContractId; 10] = {
         C::CreateRecurringChecklistYearlyCount,
         C::CompleteRecurringChecklistYearlyCount,
         C::ReopenEndedProject,
-        C::ReopenRecurringChecklist,
+        C::ReopenEndedChecklist,
         C::ReopenRepeatingCalendar,
         C::ReopenRepeatingOther,
         C::ReopenFromCompletion,

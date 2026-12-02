@@ -1084,7 +1084,8 @@ fn completing_a_recurring_project_that_ends_is_refused() {
 }
 
 /// The R family with its parent a monthly checklist completed in place on its last
-/// occurrence (`COUNT=1`): r1 and r3 completed, r2 open.
+/// occurrence (`COUNT=1`): r1 and r3 completed, r2 open, every item undated as the round's
+/// ended checklists were (r1 loses the dates of its own).
 fn ended_checklist() -> (Env, Store) {
     let (env, store) = reshaped_r(
         "RRULE:FREQ=MONTHLY",
@@ -1103,12 +1104,19 @@ fn ended_checklist() -> (Env, Store) {
         "STATUS:COMPLETED\nPERCENT-COMPLETE:100\nCOMPLETED:20261104T150000Z",
     );
     fs::write(&path, text).unwrap();
+    let r1 = env.file(R1);
+    let undated: String = fs::read_to_string(&r1)
+        .unwrap()
+        .split_inclusive('\n')
+        .filter(|l| !l.starts_with("DUE") && !l.starts_with("DTSTART"))
+        .collect();
+    fs::write(&r1, undated).unwrap();
     // Reopening an ended checklist needs its unlock-round row.
     drop(store);
     let mut m = matrix();
     common::set_contract(
         &mut m,
-        twydo_core::compat::ContractId::ReopenRecurringChecklist,
+        twydo_core::compat::ContractId::ReopenEndedChecklist,
         twydo_core::compat::Verdict::Pass,
     );
     let store = env.store(m);
@@ -1137,6 +1145,98 @@ fn reopen_ended_family_reopens_completed_items_only() {
     assert_eq!(e.kind, "reopen");
     assert_eq!(e.uids[0], R);
     assert_eq!(e.writes.len(), 3);
+}
+
+/// A completed item with dates of its own would reopen as an open item with a schedule the
+/// round never captured: the reopen is refused and nothing is written.
+#[test]
+fn reopen_ended_family_keeps_an_item_dated_on_its_own() {
+    let (env, mut store) = ended_checklist();
+    let r1 = env.file(R1);
+    let text = fs::read_to_string(&r1).unwrap().replace(
+        "STATUS:COMPLETED",
+        "STATUS:COMPLETED\nDTSTART;VALUE=DATE:20261208\nDUE;VALUE=DATE:20261208",
+    );
+    fs::write(&r1, text).unwrap();
+    let before = env.files();
+    assert!(
+        store
+            .apply(&env.snap(), &Op::Reopen { uid: R.into() }, later())
+            .is_err()
+    );
+    assert_eq!(env.files(), before);
+    assert!(env.journal().is_empty());
+}
+
+/// Reopening writes the first `STATUS` and `PERCENT-COMPLETE` and drops every `COMPLETED`: a
+/// duplicate of any of them on the ended head or on a completed item it reopens is refused,
+/// as for history reopening, and nothing is written.
+#[test]
+fn reopen_ended_family_refuses_duplicate_lifecycle_properties() {
+    for (uid, line, dup) in [
+        (R, "STATUS:COMPLETED", "STATUS:NEEDS-ACTION"),
+        (R, "STATUS:COMPLETED", "COMPLETED:20261104T150500Z"),
+        (R, "STATUS:COMPLETED", "PERCENT-COMPLETE:50"),
+        (R1, "STATUS:COMPLETED", "STATUS:COMPLETED"),
+        (R3, "STATUS:COMPLETED", "COMPLETED:20261102T154700Z"),
+        (R3, "STATUS:COMPLETED", "PERCENT-COMPLETE:100"),
+    ] {
+        let (env, mut store) = ended_checklist();
+        let path = env.file(uid);
+        let text = fs::read_to_string(&path)
+            .unwrap()
+            .replacen(line, &format!("{line}\n{dup}"), 1);
+        fs::write(&path, text).unwrap();
+        let before = env.files();
+        let err = store
+            .apply(&env.snap(), &Op::Reopen { uid: R.into() }, later())
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("unambiguous lifecycle properties"),
+            "{uid} {dup}: {err}"
+        );
+        assert_eq!(env.files(), before, "{uid} {dup}");
+        assert!(env.journal().is_empty(), "{uid} {dup}");
+    }
+}
+
+/// The reopen guard reads each item's own resource: a `DUE` the model cannot read (and so
+/// reads as absent) or a start-day delay on a completed item is not the captured undated
+/// shape. Refused, nothing written.
+#[test]
+fn reopen_ended_family_checks_the_items_raw_resource() {
+    for how in ["unreadable DUE", "start-day delay"] {
+        let (env, mut store) = ended_checklist();
+        let path = env.file(R1);
+        let text = fs::read_to_string(&path).unwrap();
+        let text = if how == "unreadable DUE" {
+            text.replacen(
+                "STATUS:COMPLETED",
+                "STATUS:COMPLETED\nDUE;VALUE=DATE:2026-12-xx",
+                1,
+            )
+        } else {
+            let mut cal = parse(text.as_bytes()).unwrap();
+            {
+                let t = cal.root.children_named_mut("VTODO").next().unwrap();
+                let p = t.prop_mut("X-2DOAPP-METADATA").unwrap();
+                let mut json = twydo_core::model::meta_edit::MetaJson::parse(&p.value).unwrap();
+                json.set_i64("StartDayDelay", 2);
+                p.set_value(&json.encode());
+            }
+            String::from_utf8(twydo_core::ical::serialize(&cal)).unwrap()
+        };
+        fs::write(&path, text).unwrap();
+        let before = env.files();
+        assert!(
+            store
+                .apply(&env.snap(), &Op::Reopen { uid: R.into() }, later())
+                .is_err(),
+            "{how}"
+        );
+        assert_eq!(env.files(), before, "{how}");
+        assert!(env.journal().is_empty(), "{how}");
+    }
 }
 
 #[test]
