@@ -286,3 +286,47 @@ Each shape is enabled by its own commit, and only if its own twins match.
   day for the after-done twins).
 - Test layout, following the existing gate and `edit_complete.rs` twin tests.
 - Matrix row names and how the new guards are factored inside `gate.rs`.
+
+## Round results
+
+The round ran on 2026-12-02 (2Do 3.8 on the iPhone, production account, synthetic "Twydo test"
+list, renamed `list1` in the fixtures). Every question passed: the phone showed every
+Twydo-written twin like its own ("b" like "a", user-confirmed for all eleven pairs), and every
+twin is equal to the phone's result field by field in `crates/twydo-core/tests/unlock_round.rs`
+(the whole family, links as roles that must stay inside it, every property including `SEQUENCE`
+and the metadata, the exact `RRULE`; every other resource kept byte for byte). Masked or left
+out: identity, stamps, and 2Do's attachment-sync markers `X-2DOAPP-SYNC-IMAGE:1`,
+`X-2DOAPP-SYNC-AUDIO:1` and `X-2DOAPP-AUDIO-DURATION:0.000000`, which 2Do adds with these fixed
+values to every resource it uploads and Twydo never writes on its own. Each shape group was
+enabled by its own commit.
+
+- QA1/QA2 (`set-repeat/yearly-from-completion`, row `set-repeat.yearly-from-completion`): the
+  phone showed and kept yearly after done, and completing Y1a moved the due 2026-12-10 to
+  2027-12-02 with one completed history copy; Y1b equals it.
+- QB1-QB3 (`set-start/recurring-checklist`, row `set-start.recurring-checklist`): the phone
+  showed the date-only starts Twydo wrote on K1 (monthly) and K3 (every 3 months after done) and
+  rewrote nothing. Its own start on K2 (2026-12-07) is a `StartDate` on the checklist alone.
+  Completion moved the start by the due's days (K1 due 2027-01-10, start 2027-01-07; K3 due
+  2027-03-02, start 2027-02-27), reset the items and wrote a family copy; both twins equal.
+- QC1 (`complete/ending-projects`, row `complete.recurring-project-ended`): PU (`UNTIL`) and PC
+  (`COUNT=1`) completed in place with no history copy and kept their items' links and statuses.
+- QC2/QC3 (`complete/checklist-yearly-count`, rows `create.recurring-checklist-yearly-count` and
+  `complete.recurring-checklist-yearly-count`): CY advanced to 2027-12-10 with a family copy.
+  CC went `COUNT=2` to `COUNT=1` (due 2027-01-10, family copy), then completed in place on its
+  last occurrence with `COUNT=1` kept.
+- QD1 (`reopen/ended-series`, rows `reopen.ended-project`, `reopen.ended-checklist`,
+  `reopen.repeating-calendar`, `reopen.repeating-other`, `reopen.from-completion`): the phone's
+  reopen of the last occurrence puts the lifecycle back and leaves the rule, `COUNT` (stays 1) and
+  `UNTIL` as they were, with no history created or removed. The phone first reopened CCa's history
+  copy by mistake, then the live CCa and re-completed the copy; only that corrected sequence
+  (`phone-reopened-cc`) is the checklist evidence. Twydo's reopen equals it for every shape.
+
+Not covered by the round, and left as they were:
+
+- `reopen.recurring-checklist` stays `unverified`: it now gates only reopening one item of an open
+  recurring checklist, which the round did not observe. The seeded families end with every item
+  completed, so the mixed-item reopen is a local preservation check, not phone evidence.
+- The repeating-reopen rows also gated reopening a cancelled repeating task, which the round did
+  not observe. That reopen stays refused on the shipped matrix by its own guard
+  (`REOPEN_REPEATING_NOT_ENDED`), in test mode too except for the calendar row, as before.
+- No writer mismatch was found; no known failure is recorded.
