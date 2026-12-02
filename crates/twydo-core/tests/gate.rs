@@ -1510,7 +1510,7 @@ fn verified_from_completion_edit_rows_do_not_enable_uncaptured_shapes() {
         "../../fixtures/set-due/from-completion/seeded-after-upload/list1/twydo-p8-rfra-fields-p.ics",
     );
     std::fs::copy(seed, list.join("fields.ics")).unwrap();
-    let m = Matrix::embedded().clone();
+    let m = pre_unlock();
     let uid = "twydo-p8-rfra-fields-p";
     for (text, allowed) in [
         ("monthly after done", true),
@@ -4092,8 +4092,8 @@ mod unlock_round {
     }
 
     #[test]
-    fn user_refusals_reproduce_on_the_shipped_matrix() {
-        let m = Matrix::embedded();
+    fn user_refusals_reproduce_before_the_unlock_round() {
+        let m = &pre_unlock();
 
         // Plain yearly, edited to "yearly after done": refused until the contract passes.
         let s = yearly_snap();
@@ -4265,8 +4265,10 @@ mod unlock_round {
             let r = ad_edit(&s, &m, changes.clone());
             assert_eq!(r.is_ok(), ok, "{what}: {r:?}");
             if ok {
+                let r = ad_edit(&s, &pre_unlock(), changes.clone());
+                assert!(r.is_err(), "{what}: refused before the unlock round");
                 let r = ad_edit(&s, Matrix::embedded(), changes);
-                assert!(r.is_err(), "{what}: refused on the shipped matrix");
+                assert!(r.is_ok(), "{what}: admitted on the shipped matrix: {r:?}");
             }
         }
     }
@@ -4382,19 +4384,32 @@ mod unlock_round {
             "BYMONTHDAY"
         );
         assert_eq!(create(&|_| {}, "2y after done"), Ok(()), "2y after done");
+        let plain_create = Op::Create(NewTask {
+            due: Some(Due::Date(date(2026, 12, 10))),
+            repeat: Some(repeat("yearly after done")),
+            ..NewTask::plain("inbox", "x")
+        });
         assert!(
+            check(
+                &s,
+                &pre_unlock(),
+                WriteMode::Verified,
+                &plain_create,
+                today()
+            )
+            .is_err(),
+            "refused before the unlock round"
+        );
+        assert_eq!(
             check(
                 &s,
                 Matrix::embedded(),
                 WriteMode::Verified,
-                &Op::Create(NewTask {
-                    due: Some(Due::Date(date(2026, 12, 10))),
-                    repeat: Some(repeat("yearly after done")),
-                    ..NewTask::plain("inbox", "x")
-                }),
+                &plain_create,
                 today()
-            )
-            .is_err()
+            ),
+            Ok(()),
+            "admitted on the shipped matrix"
         );
 
         let done = |f: &dyn Fn(&mut twydo_core::model::Task), rule: &str| {
@@ -4437,17 +4452,13 @@ mod unlock_round {
         for (what, f, rule) in &bad {
             assert!(done(f, rule).is_err(), "complete {what}");
         }
-        // Embedded refuses the plain case.
+        // The plain case: refused before the round, admitted on the shipped matrix.
         let s = ad_snap(Some("FREQ=YEARLY"), true);
-        assert!(
-            check(
-                &s,
-                Matrix::embedded(),
-                WriteMode::Verified,
-                &complete("gate-yearly"),
-                today()
-            )
-            .is_err()
+        let done = complete("gate-yearly");
+        assert!(check(&s, &pre_unlock(), WriteMode::Verified, &done, today()).is_err());
+        assert_eq!(
+            check(&s, Matrix::embedded(), WriteMode::Verified, &done, today()),
+            Ok(())
         );
     }
 }
