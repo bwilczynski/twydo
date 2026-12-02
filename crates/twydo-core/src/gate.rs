@@ -261,8 +261,30 @@ fn check_with(checker: &Checker<'_>, op: &Op) -> Result<(), Blocked> {
         && snap.tasks[i].rrule.is_some()
     {
         let Some(id) = ended_reopen_case(snap, i) else {
+            // A known limit: Twydo's own added items carry the checklist's due, and the round
+            // reopened ended families with undated items only.
+            let t = &snap.tasks[i];
+            if matches!(t.kind, TaskKind::Checklist | TaskKind::Project)
+                && !snap.children(i).is_empty()
+                && !plain_ended_items(snap, i)
+            {
+                return blocked(ENDED_FAMILY_ITEMS);
+            }
             return blocked(REOPEN_ENDED);
         };
+        // The writer reopens the head and every completed item from their first lifecycle
+        // values: a duplicate would be written half-reopened, as for history reopening.
+        if std::iter::once(i)
+            .chain(
+                snap.children(i)
+                    .iter()
+                    .copied()
+                    .filter(|&c| snap.tasks[c].status == Status::Completed),
+            )
+            .any(|t| !unambiguous_lifecycle(snap, t))
+        {
+            return blocked("reopening an ended series needs unambiguous lifecycle properties");
+        }
         if id == ContractId::ReopenRepeatingCalendar {
             // The row's baseline and readback pass; its writing direction is what the round
             // checks, in every mode.
@@ -1271,7 +1293,7 @@ fn operation_contracts(
                 let y1 = n.kind == TaskKind::Task
                     && n.parent.is_none()
                     && n.start.is_none()
-                    && r.rule.end == End::Never
+                    && plain_yearly(&r.rule)
                     && matches!(n.due, Some(Due::Date(d)) if (1..=28).contains(&d.day()));
                 if !y1 {
                     return blocked(YEARLY_AFTER_DONE_SHAPE);
@@ -1682,8 +1704,9 @@ fn plain_rule(r: &RRule, freqs: &[Freq]) -> bool {
 }
 
 /// A top-level flat project at the last occurrence of its series: monthly every month from the
-/// due (day 1-28), date-only without start, alert or delay, plain items, and either
-/// `COUNT=1` or a date-only `UNTIL` with nothing left to come.
+/// due (day 1-28), date-only without start, alert or delay, items as the round captured them
+/// (undated, without a schedule of their own: [`undated_items`]), and either `COUNT=1` or a
+/// date-only `UNTIL` with nothing left to come. Cancelled items are each caller's to refuse.
 fn ending_project_last(snap: &Snapshot, i: usize) -> bool {
     let t = &snap.tasks[i];
     let Some(rule) = t.rrule.as_deref().and_then(|r| parse_rrule(r).ok()) else {
@@ -1704,11 +1727,37 @@ fn ending_project_last(snap: &Snapshot, i: usize) -> bool {
         && due.day() <= 28
         && date_only_schedule(t)
         && last
-        && snap.children(i).iter().all(|&c| {
-            let item = &snap.tasks[c];
-            item.rrule.is_none() && item.alarms.is_empty() && snap.children(c).is_empty()
+        && undated_items(snap, i, None)
+}
+
+/// The items of an ended family at `i`, open or completed, are as the round captured them:
+/// undated and without a schedule of their own (see [`undated_items`]), and none cancelled.
+/// Reopening turns a completed item into an open one with the same dates, so a completed
+/// item is held to the same shape.
+fn plain_ended_items(snap: &Snapshot, i: usize) -> bool {
+    snap.children(i)
+        .iter()
+        .all(|&c| snap.tasks[c].status != Status::Cancelled)
+        && undated_items(snap, i, None)
+}
+
+/// Whether the resource of the task at `i` reads, and each of its `VTODO`s has at most one
+/// `STATUS`, `COMPLETED` and `PERCENT-COMPLETE`: what reopening rewrites.
+fn unambiguous_lifecycle(snap: &Snapshot, i: usize) -> bool {
+    snap.source(&snap.tasks[i].path)
+        .and_then(|b| crate::ical::parse(b).ok())
+        .is_some_and(|cal| {
+            cal.root.children_named("VTODO").all(|todo| {
+                ["STATUS", "COMPLETED", "PERCENT-COMPLETE"]
+                    .iter()
+                    .all(|name| todo.props_named(name).count() <= 1)
+            })
         })
 }
+
+const ENDED_FAMILY_ITEMS: &str = "reopening an ended checklist or project is verified only when \
+    its items have no dates, alerts or cancellation of their own (items with dates were not \
+    captured); use undo";
 
 /// The row that admits reopening the completed, ended series at `i`, or `None`: only the
 /// seeded combinations, each a plain interval-1, date-only, day 1-28 schedule at its last
@@ -1752,10 +1801,12 @@ fn ended_reopen_case(snap: &Snapshot, i: usize) -> Option<ContractId> {
     }
     let count_one = rule.end == End::Count(1);
     match (t.kind, rule.freq, t.from_completion) {
-        (TaskKind::Checklist, Freq::Monthly, false) if count_one => {
-            Some(C::ReopenRecurringChecklist)
+        (TaskKind::Checklist, Freq::Monthly, false) if count_one && plain_ended_items(snap, i) => {
+            Some(C::ReopenEndedChecklist)
         }
-        (TaskKind::Project, Freq::Monthly, false) if ending_project_last(snap, i) => {
+        (TaskKind::Project, Freq::Monthly, false)
+            if ending_project_last(snap, i) && plain_ended_items(snap, i) =>
+        {
             Some(C::ReopenEndedProject)
         }
         (TaskKind::Task, Freq::Monthly, true) if count_one => Some(C::ReopenFromCompletion),
@@ -1884,6 +1935,13 @@ fn yearly_after_done_shape(snap: &Snapshot, i: usize) -> bool {
         && date_only_schedule(t)
 }
 
+/// A yearly rule the unlock round captured: any interval, no end and no selectors.
+fn plain_yearly(r: &RRule) -> bool {
+    let mut shape = r.clone();
+    shape.interval = 1;
+    r.end == End::Never && plain_rule(&shape, &[Freq::Yearly])
+}
+
 /// The yearly after-done edits the unlock round captured: a standalone, open task with a
 /// date-only due on day 1-28 and no start, alert, delay or end, going none, yearly or another
 /// interval of yearly after done to yearly after done, or yearly after done to none. `None`
@@ -1934,11 +1992,6 @@ fn yearly_after_done_edit(
             _ => {}
         }
     }
-    let plain_yearly = |r: &RRule| {
-        let mut shape = r.clone();
-        shape.interval = 1;
-        r.end == End::Never && plain_rule(&shape, &[Freq::Yearly])
-    };
     let admitted = match (&old, &rule) {
         (None, Some(new)) => from_completion && plain_yearly(new),
         (Some(old), Some(new)) => plain_yearly(old) && plain_yearly(new) && from_completion,

@@ -713,3 +713,11 @@ twydo_to_iphone = "unverified"
 iphone_to_twydo = "unverified"
 evidence = []
 notes = "Unlock round: unverified until its phone round."
+
+[[contract]]
+id = "reopen.ended-checklist"
+iphone_baseline = "unverified"
+twydo_to_iphone = "unverified"
+iphone_to_twydo = "unverified"
+evidence = []
+notes = "Unlock round: unverified until its phone round."
