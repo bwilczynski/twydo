@@ -5370,3 +5370,89 @@ fn checklist_completion_checks_the_items_raw_resource() {
         }
     }
 }
+
+/// Twydo's own sequence on a started checklist, with the shipped matrix: create it, set a
+/// start, add an item (which inherits the checklist's due, as the phone's C29 add does), then
+/// complete it, or change or remove the start. The item's only date is the inherited due, so
+/// completion drops it (verified cleanup) and a start change leaves the items alone (K2).
+#[test]
+fn started_checklist_with_an_added_item_completes_and_changes_its_start() {
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 4).unwrap();
+    for text in ["monthly", "3m after done"] {
+        for last in ["complete", "change start", "remove start"] {
+            let mut env = Env::new(WriteMode::Verified, CL_FIXTURE);
+            env.cfg.writes.mode = WriteMode::Verified;
+            let mut store = env.store(Matrix::embedded().clone());
+            let spec = twydo_core::repeatinput::parse(text, today, &[])
+                .unwrap()
+                .unwrap();
+            let create = Op::Create(NewTask {
+                kind: TaskKind::Checklist,
+                due: Some(twydo_core::edit::Due::Date(
+                    chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap(),
+                )),
+                repeat: Some(spec),
+                ..NewTask::plain("list1", "Synthetic started checklist")
+            });
+            store.apply(&env.snap(), &create, now()).unwrap();
+            let uid = |env: &Env, summary: &str| {
+                env.snap()
+                    .tasks
+                    .iter()
+                    .find(|t| t.summary == summary)
+                    .unwrap()
+                    .uid
+                    .clone()
+            };
+            let head = uid(&env, "Synthetic started checklist");
+            let edit = |changes| Op::Edit {
+                uid: head.clone(),
+                changes,
+            };
+            store
+                .apply(&env.snap(), &edit(vec![start_on_dec_7()]), now())
+                .unwrap_or_else(|e| panic!("{text}: set start: {e}"));
+            let add = Op::Create(NewTask {
+                parent: Some(head.clone()),
+                ..NewTask::plain("list1", "Synthetic added item")
+            });
+            store
+                .apply(&env.snap(), &add, now())
+                .unwrap_or_else(|e| panic!("{text}: add item: {e}"));
+            let item = uid(&env, "Synthetic added item");
+            let snap = env.snap();
+            let added = &snap.tasks[snap.find(&item).unwrap()];
+            assert_eq!(
+                added.due,
+                snap.tasks[snap.find(&head).unwrap()].due,
+                "{text}: the added item inherits the due"
+            );
+            let item_bytes = fs::read(env.file(&item)).unwrap();
+            let op = match last {
+                "complete" => Op::Complete { uid: head.clone() },
+                "change start" => edit(vec![Change::Start(Some(twydo_core::edit::Due::Date(
+                    chrono::NaiveDate::from_ymd_opt(2026, 12, 5).unwrap(),
+                )))]),
+                _ => edit(vec![Change::Start(None)]),
+            };
+            store
+                .apply(&env.snap(), &op, later())
+                .unwrap_or_else(|e| panic!("{text}: {last}: {e}"));
+            let snap = env.snap();
+            let added = &snap.tasks[snap.find(&item).unwrap()];
+            if last == "complete" {
+                assert!(
+                    added.due.is_none(),
+                    "{text}: completion drops the inherited due"
+                );
+                assert_eq!(added.status, twydo_core::model::Status::Open);
+            } else {
+                assert_eq!(
+                    fs::read(env.file(&item)).unwrap(),
+                    item_bytes,
+                    "{text}: {last} leaves the item alone"
+                );
+            }
+        }
+    }
+}
