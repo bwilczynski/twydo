@@ -4155,8 +4155,7 @@ mod unlock_round {
         );
         let err = check(&s, m, WriteMode::Verified, &op, today()).unwrap_err();
         assert!(
-            err.to_string()
-                .contains("checklist creation and text editing"),
+            err.to_string().contains("set-start.recurring-checklist"),
             "{err}"
         );
     }
@@ -4430,6 +4429,237 @@ mod unlock_round {
     }
 }
 
+mod checklist_start_round {
+    use super::*;
+    use crate::common::{Env, recurrence::*};
+    use twydo_core::ical::value::IcalDateTime;
+    use twydo_core::model::TaskKind;
+
+    /// 2026-12-07T00:00:00Z.
+    const DEC_7: i64 = 1_796_601_600;
+
+    /// A recurring checklist due 2026-12-10 with its undated items, as if its rule were `rrule`
+    /// (anchored on completion when `fc`) and, if `start`, started on 2026-12-07.
+    fn checklist(rrule: &str, fc: bool, start: bool) -> Snapshot {
+        let mut s = Env::new(
+            WriteMode::Verified,
+            "complete/checklist-and-until/first-phone-actions/list1",
+        )
+        .snap();
+        let i = idx(&s, FC);
+        for c in s.children(i).to_vec() {
+            s.tasks[c].due = None;
+        }
+        let r = twydo_core::model::repeat::parse_rrule(rrule).unwrap();
+        let t = &mut s.tasks[i];
+        t.rrule = Some(rrule.into());
+        t.from_completion = fc;
+        let mut meta = MetaJson::parse(t.meta.raw.as_deref().unwrap()).unwrap();
+        meta.set_i64("RecurrenceValue", i64::from(r.interval));
+        meta.set_i64("RecurrenceFrom", if fc { 2 } else { 1 });
+        if start {
+            meta.set_i64("StartDate", DEC_7);
+            t.start = Some(IcalDateTime::Date(date(2026, 12, 7)));
+        }
+        t.meta.raw = Some(meta.encode());
+        s
+    }
+
+    fn start(d: u32) -> Change {
+        Change::Start(Some(Due::Date(date(2026, 12, d))))
+    }
+
+    fn run(s: &Snapshot, m: &Matrix, changes: Vec<Change>) -> Result<(), Blocked> {
+        check(s, m, WriteMode::Verified, &edit(FC, changes), today())
+    }
+
+    const MONTHLY: (&str, bool) = ("FREQ=MONTHLY", false);
+    const AFTER_DONE: (&str, bool) = ("FREQ=MONTHLY;INTERVAL=3", true);
+
+    #[test]
+    fn checklist_start_admits_only_date_only_starts_before_due() {
+        let m = unlock_candidate();
+        for (rule, fc) in [MONTHLY, AFTER_DONE] {
+            let bare = checklist(rule, fc, false);
+            let started = checklist(rule, fc, true);
+            let title = || Change::Summary("Synthetic renamed".into());
+            for (what, s, changes) in [
+                ("set the start", &bare, vec![start(7)]),
+                ("start with a title", &bare, vec![start(7), title()]),
+                ("change the start", &started, vec![start(5)]),
+                ("remove the start", &started, vec![Change::Start(None)]),
+                ("title with a start", &started, vec![title()]),
+            ] {
+                assert_eq!(run(s, &m, changes), Ok(()), "{rule}: {what}");
+            }
+            let item = Op::Create(NewTask {
+                parent: Some(FC.into()),
+                ..NewTask::plain("list1", "Synthetic item")
+            });
+            assert_eq!(
+                check(&started, &m, WriteMode::Verified, &item, today()),
+                Ok(()),
+                "{rule}: item added to a started checklist"
+            );
+            let timed = Change::Start(Some(Due::Time(
+                date(2026, 12, 7).and_hms_opt(9, 0, 0).unwrap(),
+            )));
+            for (what, changes) in [
+                ("start on the due", vec![start(10)]),
+                ("start after the due", vec![start(12)]),
+                ("timed start", vec![timed]),
+                ("start with an alert", vec![start(7), Change::Alert(None)]),
+                (
+                    "due edit under a start",
+                    vec![Change::Due(Some(Due::Date(date(2026, 12, 6))))],
+                ),
+                (
+                    "interval edit under a start",
+                    vec![Change::RepeatInterval(2)],
+                ),
+            ] {
+                let s = if what.ends_with("under a start") {
+                    &started
+                } else {
+                    &bare
+                };
+                assert!(run(s, &m, changes).is_err(), "{rule}: {what}");
+            }
+        }
+        for (what, rule, fc) in [
+            ("every 2 weeks", "FREQ=WEEKLY;INTERVAL=2", false),
+            ("until", "FREQ=MONTHLY;UNTIL=20261210", false),
+            ("count", "FREQ=MONTHLY;COUNT=2", false),
+            ("yearly", "FREQ=YEARLY", false),
+            ("every 2 months", "FREQ=MONTHLY;INTERVAL=2", false),
+            (
+                "after done with an end",
+                "FREQ=MONTHLY;INTERVAL=3;COUNT=2",
+                true,
+            ),
+        ] {
+            let s = checklist(rule, fc, false);
+            assert!(run(&s, &m, vec![start(7)]).is_err(), "{what}");
+        }
+        // A project's start keeps its own verdict: the round changes nothing for it.
+        let (_tmp, project) = rp_with(Some("FREQ=MONTHLY"), false);
+        let op = edit(RP, vec![start(7)]);
+        assert_eq!(
+            check(&project, &m, WriteMode::Verified, &op, today()),
+            check(
+                &project,
+                Matrix::embedded(),
+                WriteMode::Verified,
+                &op,
+                today()
+            ),
+            "project"
+        );
+        let mut task = snap();
+        let i = idx(&task, "gate-yearly");
+        task.tasks[i].kind = TaskKind::Task;
+        assert!(
+            check(
+                &task,
+                &m,
+                WriteMode::Verified,
+                &edit("gate-yearly", vec![start(7)]),
+                today()
+            )
+            .is_ok(),
+            "a plain task start is untouched"
+        );
+    }
+
+    /// The start is written as a positive UTC midnight in `StartDate`: 1970-01-01 would be
+    /// written as `0`, which reads back as no start, and earlier dates are negative. Both are
+    /// refused; removing the start stays admitted.
+    #[test]
+    fn checklist_start_refuses_the_epoch_and_earlier() {
+        let m = unlock_candidate();
+        let on = |y, mo, d| Change::Start(Some(Due::Date(date(y, mo, d))));
+        for (rule, fc) in [MONTHLY, AFTER_DONE] {
+            let bare = checklist(rule, fc, false);
+            for (what, change) in [
+                ("1970-01-01", on(1970, 1, 1)),
+                ("1969-12-31", on(1969, 12, 31)),
+            ] {
+                assert!(run(&bare, &m, vec![change]).is_err(), "{rule}: {what}");
+            }
+            assert_eq!(
+                run(&bare, &m, vec![on(1970, 1, 2)]),
+                Ok(()),
+                "{rule}: 1970-01-02"
+            );
+            let started = checklist(rule, fc, true);
+            assert_eq!(
+                run(&started, &m, vec![Change::Start(None)]),
+                Ok(()),
+                "{rule}: removal"
+            );
+        }
+    }
+
+    /// Items that carry the checklist's date (2Do's own encoding) make a start change drop
+    /// their dates; that cleanup was captured for a due edit only.
+    #[test]
+    fn checklist_start_with_dated_items_stays_refused() {
+        let mut s = checklist(MONTHLY.0, MONTHLY.1, false);
+        let i = idx(&s, FC);
+        let c = s.children(i)[0];
+        s.tasks[c].due = Some(IcalDateTime::Date(date(2026, 12, 10)));
+        assert!(run(&s, &unlock_candidate(), vec![start(7)]).is_err());
+    }
+
+    #[test]
+    fn checklist_start_is_refused_before_the_unlock_round() {
+        let bare = checklist(MONTHLY.0, MONTHLY.1, false);
+        let started = checklist(MONTHLY.0, MONTHLY.1, true);
+        for m in [pre_unlock(), Matrix::embedded().clone()] {
+            for (s, change) in [
+                (&bare, start(7)),
+                (&started, start(5)),
+                (&started, Change::Start(None)),
+            ] {
+                let err = run(s, &m, vec![change]).unwrap_err();
+                assert!(
+                    err.to_string().contains("set-start.recurring-checklist"),
+                    "{err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn completing_a_checklist_with_a_start_needs_its_contract() {
+        for (rule, fc) in [MONTHLY, AFTER_DONE] {
+            let s = checklist(rule, fc, true);
+            assert!(
+                check(
+                    &s,
+                    Matrix::embedded(),
+                    WriteMode::Verified,
+                    &complete(FC),
+                    today()
+                )
+                .is_err(),
+                "{rule} on the shipped matrix"
+            );
+            assert_eq!(
+                check(
+                    &s,
+                    &unlock_candidate(),
+                    WriteMode::Verified,
+                    &complete(FC),
+                    today()
+                ),
+                Ok(()),
+                "{rule} on the candidate"
+            );
+        }
+    }
+}
+
 const UNLOCK_ROWS: [twydo_core::compat::ContractId; 10] = {
     use twydo_core::compat::ContractId as C;
     [
@@ -4458,7 +4688,6 @@ fn unlock_candidate() -> Matrix {
 
 /// The shipped matrix as it was before the unlock round: the six new rows unverified and the
 /// four reopen rows at their earlier verdicts. Boundary tests keep their meaning on it.
-#[allow(dead_code)]
 fn pre_unlock() -> Matrix {
     use twydo_core::compat::Verdict::*;
     let mut m = Matrix::embedded().clone();

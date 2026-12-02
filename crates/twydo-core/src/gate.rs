@@ -471,14 +471,19 @@ fn check_with(checker: &Checker<'_>, op: &Op) -> Result<(), Blocked> {
                 );
             }
             // The repeat round's checklist variants (weekly, interval, after done, until).
-            let variant_complete = cases.family == Some("recurring-checklist")
-                && variant_checklist(
-                    snap,
-                    i,
-                    m,
-                    mode,
-                    ContractId::CompleteRecurringChecklistVariant,
-                );
+            // The unlock round's started checklists (K1-K3) complete under their own contract.
+            let started_complete = cases.family == Some("recurring-checklist")
+                && has_start(task)
+                && started_checklist(snap, i, &[], m, mode);
+            let variant_complete = started_complete
+                || (cases.family == Some("recurring-checklist")
+                    && variant_checklist(
+                        snap,
+                        i,
+                        m,
+                        mode,
+                        ContractId::CompleteRecurringChecklistVariant,
+                    ));
             if matches!(
                 cases.family,
                 Some("recurring-project" | "recurring-checklist")
@@ -1299,6 +1304,9 @@ fn operation_contracts(
                     Change::Summary(_) => C::EditTitleResource,
                     Change::Description(_) => C::EditNotesResource,
                     Change::Due(_) => C::SetDueTask,
+                    Change::Start(_) if before.family == Some("recurring-checklist") => {
+                        C::SetStartRecurringChecklist
+                    }
                     Change::Start(_) => C::SetStartTask,
                     Change::Alert(_) => C::SetAlertTask,
                     Change::RepeatInterval(_) => C::SetRepeatInterval,
@@ -1377,14 +1385,119 @@ fn captured_schedule(t: &Task) -> bool {
 /// [`captured_schedule`] without the completion anchor, which [`checklist_variant`] decides
 /// for the repeat round's checklists.
 fn date_only_schedule(t: &Task) -> bool {
-    matches!(t.due, Some(IcalDateTime::Date(_)))
+    date_only_due(t)
         && t.start.is_none()
+        && json_meta(t).is_some_and(|m| m.get_i64("StartDate").is_none())
+}
+
+/// [`date_only_schedule`] whatever the start: a date-only due, no alert, no due time and no
+/// start-day delay.
+fn date_only_due(t: &Task) -> bool {
+    matches!(t.due, Some(IcalDateTime::Date(_)))
         && t.alarms.is_empty()
         && json_meta(t).is_some_and(|m| {
-            m.get_i64("StartDate").is_none()
-                && m.get_i64("duetime").is_none()
-                && m.get_i64("StartDayDelay").unwrap_or(0) == 0
+            m.get_i64("duetime").is_none() && m.get_i64("StartDayDelay").unwrap_or(0) == 0
         })
+}
+
+/// The start a top-level recurring checklist would have after `changes`, for the unlock
+/// round's start operations: `None` when it is not one Twydo may write, else the date-only
+/// start (`Some`) or no start. The start lives in JSON `StartDate` as a positive UTC midnight;
+/// a raw `DTSTART` of its own is refused (how 2Do reads it beside the metadata is not captured).
+fn checklist_start_after(
+    snap: &Snapshot,
+    i: usize,
+    changes: &[Change],
+) -> Option<Option<NaiveDate>> {
+    let t = &snap.tasks[i];
+    let meta = json_meta(t)?;
+    let own_dtstart = snap
+        .source(&t.path)
+        .and_then(|b| crate::ical::parse(b).ok())
+        .is_none_or(|cal| {
+            cal.root.children_named("VTODO").any(|todo| {
+                todo.prop("DTSTART").is_some_and(|start| {
+                    !todo
+                        .prop("DUE")
+                        .is_some_and(|due| start.value == due.value && start.params == due.params)
+                })
+            })
+        });
+    if own_dtstart {
+        return None;
+    }
+    match changes.iter().rev().find_map(|c| match c {
+        Change::Start(s) => Some(*s),
+        _ => None,
+    }) {
+        // The same positive UTC midnight as a stored start: 1970-01-01 would be written as
+        // `StartDate: 0`, which reads back as no start, and earlier dates are negative.
+        Some(Some(Due::Date(d))) => {
+            (d.and_time(chrono::NaiveTime::MIN).and_utc().timestamp() > 0).then_some(Some(d))
+        }
+        Some(Some(Due::Time(_))) => None,
+        Some(None) => Some(None),
+        None => match meta.get_i64("StartDate") {
+            None => t.start.is_none().then_some(None),
+            Some(n) if n > 0 && n % 86_400 == 0 => {
+                chrono::DateTime::from_timestamp(n, 0).map(|d| Some(d.date_naive()))
+            }
+            Some(_) => None,
+        },
+    }
+}
+
+/// The unlock round's start shape (K1-K3): an open recurring checklist with a date-only due
+/// on day 1-28, no alert or due time, and the rule it was captured on: plain monthly every
+/// month from the due (K1, K2), or every N months from completion (K3), neither with an end.
+/// `start_after` is the start after the edit: none, or a date strictly before `due_after`.
+/// Also needs the `SetStartRecurringChecklist` row to pass.
+fn checklist_start_shape(
+    t: &Task,
+    start_after: Option<NaiveDate>,
+    due_after: NaiveDate,
+    m: &Matrix,
+    mode: WriteMode,
+) -> bool {
+    let Some(rule) = t.rrule.as_deref().and_then(|r| parse_rrule(r).ok()) else {
+        return false;
+    };
+    let mut plain = rule.clone();
+    plain.interval = 1;
+    t.kind == TaskKind::Checklist
+        && t.status == Status::Open
+        && rule.end == End::Never
+        && plain_rule(&plain, &[Freq::Monthly])
+        && (t.from_completion || rule.interval == 1)
+        && due_after.day() <= 28
+        && date_only_due(t)
+        && start_after.is_none_or(|s| s < due_after)
+        && require(m, mode, ContractId::SetStartRecurringChecklist).is_ok()
+}
+
+/// A top-level recognized recurring checklist whose start, after `changes`, has
+/// [`checklist_start_shape`].
+fn started_checklist(
+    snap: &Snapshot,
+    i: usize,
+    changes: &[Change],
+    m: &Matrix,
+    mode: WriteMode,
+) -> bool {
+    let t = &snap.tasks[i];
+    let Some(IcalDateTime::Date(due)) = t.due else {
+        return false;
+    };
+    known_task_type(t)
+        && t.blocked.is_none()
+        && snap.parent(i).is_none()
+        && checklist_start_after(snap, i, changes)
+            .is_some_and(|start| checklist_start_shape(t, start, due, m, mode))
+}
+
+/// Whether the checklist at `i` has a start of its own (any value in its metadata).
+fn has_start(t: &Task) -> bool {
+    t.start.is_some() || json_meta(t).is_some_and(|m| m.has("StartDate"))
 }
 
 /// A recurring checklist rule under the repeat round's composition rule (spec "Outcomes"):
@@ -1880,7 +1993,9 @@ fn captured_checklist_write(
 ) -> Result<(), Blocked> {
     use ContractId::CreateRecurringChecklistVariant as VARIANT;
     let checklist_ok = |p: usize| {
-        captured_monthly_checklist(snap, p) || variant_checklist(snap, p, m, mode, VARIANT)
+        captured_monthly_checklist(snap, p)
+            || variant_checklist(snap, p, m, mode, VARIANT)
+            || (has_start(&snap.tasks[p]) && started_checklist(snap, p, &[], m, mode))
     };
     let allowed = match op {
         Op::Create(n) => match n.parent.as_deref() {
@@ -1904,6 +2019,23 @@ fn captured_checklist_write(
         Op::Edit { changes, .. } if !repeat_only => {
             let i = target.expect("an edit has a target");
             let t = &snap.tasks[i];
+            // The start operations (K1-K3): a start set, changed or removed, with text, or a
+            // text edit of a checklist that has one. Nothing else may ride along.
+            if t.kind == TaskKind::Checklist
+                && (has_start(t) || changes.iter().any(|c| matches!(c, Change::Start(_))))
+            {
+                return if changes.iter().all(|c| {
+                    matches!(
+                        c,
+                        Change::Summary(_) | Change::Description(_) | Change::Start(_)
+                    )
+                }) && started_checklist(snap, i, changes, m, mode)
+                {
+                    Ok(())
+                } else {
+                    blocked(CHECKLIST_WRITE)
+                };
+            }
             let variant = || {
                 let due = match t.due {
                     Some(IcalDateTime::Date(d)) => Some(d),
@@ -1936,11 +2068,11 @@ fn captured_checklist_write(
     if allowed {
         Ok(())
     } else {
-        blocked(
-            "checklist creation and text editing are verified only for open plain monthly date-only checklists; conversion is from a top-level recurring task",
-        )
+        blocked(CHECKLIST_WRITE)
     }
 }
+
+const CHECKLIST_WRITE: &str = "checklist creation and text editing are verified only for open plain monthly date-only checklists; conversion is from a top-level recurring task";
 
 fn checklist_repeat_shape(
     t: &Task,

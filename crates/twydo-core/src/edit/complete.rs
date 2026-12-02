@@ -564,7 +564,15 @@ pub fn complete_recurring(
         let next_start = start
             .checked_add_signed(next_date - due_date)
             .ok_or_else(|| unsupported("next start date is out of range"))?;
-        live_meta.set_i64("StartDate", next_start.and_utc().timestamp());
+        // `StartDate` holds a positive UTC second: a start moved to 1970-01-01 or earlier
+        // (an after-done due can move backwards) would read back as no start.
+        let secs = next_start.and_utc().timestamp();
+        if secs <= 0 {
+            return Err(unsupported(
+                "the next start would fall on or before 1970-01-01, which 2Do cannot store",
+            ));
+        }
+        live_meta.set_i64("StartDate", secs);
     }
     // The codes as 2Do writes them: the phone rewrites an older -1 for "last" to 6 when it
     // completes (session C, `LF`); every other code is already this one.
