@@ -5217,7 +5217,7 @@ mod ending_round {
                     Ok(()),
                     "{what} {mode:?}"
                 );
-                if matches!(id, C::ReopenEndedProject) {
+                if matches!(id, C::ReopenEndedProject | C::ReopenEndedChecklist) {
                     assert_eq!(
                         check(s, Matrix::embedded(), mode, &reopen(&uid), today()),
                         Ok(()),

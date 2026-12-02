@@ -5456,3 +5456,56 @@ fn started_checklist_with_an_added_item_completes_and_changes_its_start() {
         }
     }
 }
+
+/// A known limit, with the shipped matrix: a monthly checklist that ends after one time,
+/// created by Twydo with an item added (which inherits the checklist's due), completes in
+/// place with the item keeping that due. Reopening it is refused: the round reopened ended
+/// checklists with undated items only. Nothing is written, and the error says why.
+#[test]
+fn ended_checklist_with_an_added_item_completes_but_does_not_reopen() {
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 4).unwrap();
+    let env = Env::new(WriteMode::Verified, CL_FIXTURE);
+    let mut store = env.store(Matrix::embedded().clone());
+    let spec = twydo_core::repeatinput::parse("monthly 1 time", today, &[])
+        .unwrap()
+        .unwrap();
+    let create = Op::Create(NewTask {
+        kind: TaskKind::Checklist,
+        due: Some(twydo_core::edit::Due::Date(
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap(),
+        )),
+        repeat: Some(spec),
+        ..NewTask::plain("list1", "Synthetic ending checklist")
+    });
+    store.apply(&env.snap(), &create, now()).unwrap();
+    let head = env
+        .snap()
+        .tasks
+        .iter()
+        .find(|t| t.summary == "Synthetic ending checklist")
+        .unwrap()
+        .uid
+        .clone();
+    let add = Op::Create(NewTask {
+        parent: Some(head.clone()),
+        ..NewTask::plain("list1", "Synthetic added item")
+    });
+    store.apply(&env.snap(), &add, now()).unwrap();
+    store
+        .apply(&env.snap(), &Op::Complete { uid: head.clone() }, now())
+        .unwrap();
+    let snap = env.snap();
+    let h = snap.find(&head).unwrap();
+    assert_eq!(snap.tasks[h].status, twydo_core::model::Status::Completed);
+    let before = env.files();
+    let journal = env.journal().len();
+    let err = store
+        .apply(&env.snap(), &Op::Reopen { uid: head }, later())
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("items with dates"),
+        "a clear reason: {err}"
+    );
+    assert_eq!(env.files(), before);
+    assert_eq!(env.journal().len(), journal);
+}

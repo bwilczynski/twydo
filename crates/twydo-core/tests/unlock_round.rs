@@ -510,3 +510,17 @@ fn twin_reopen_count_project_matches_the_phone() {
         &[("reopen", "phone-reopened", "FREQ=MONTHLY;COUNT=1")],
     );
 }
+
+/// The phone first reopened CCa's history copy by mistake (`phone-reopened`), then reopened
+/// the live checklist and re-completed the copy (`phone-reopened-cc`): the corrected sequence
+/// is the evidence.
+#[test]
+fn twin_reopen_count_checklist_matches_the_phone() {
+    twin(
+        REOPEN,
+        "twydo-stage2",
+        CCA,
+        CCB,
+        &[("reopen", "phone-reopened-cc", "FREQ=MONTHLY;COUNT=1")],
+    );
+}
