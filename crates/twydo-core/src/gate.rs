@@ -439,12 +439,12 @@ fn check_with(checker: &Checker<'_>, op: &Op) -> Result<(), Blocked> {
         }
         if let Op::Complete { .. } = op {
             if task.from_completion
-                && task
-                    .rrule
-                    .as_deref()
-                    .and_then(|r| parse_rrule(r).ok())
-                    .is_some_and(|r| r.freq == Freq::Yearly)
+                && let Some(rule) = task.rrule.as_deref().and_then(|r| parse_rrule(r).ok())
+                && rule.freq == Freq::Yearly
             {
+                if rule.end != End::Never || !yearly_after_done_shape(snap, i) {
+                    return blocked(YEARLY_AFTER_DONE_SHAPE);
+                }
                 require(m, mode, ContractId::SetRepeatYearlyFromCompletion)?;
             }
             // A recurring project's completion was captured for a plain rule only.
@@ -1255,10 +1255,18 @@ fn operation_contracts(
             };
             require(m, mode, id)?;
             if let Op::Create(n) = op
-                && n.repeat
-                    .as_ref()
-                    .is_some_and(|r| r.from_completion && r.rule.freq == Freq::Yearly)
+                && let Some(r) = &n.repeat
+                && r.from_completion
+                && r.rule.freq == Freq::Yearly
             {
+                let y1 = n.kind == TaskKind::Task
+                    && n.parent.is_none()
+                    && n.start.is_none()
+                    && r.rule.end == End::Never
+                    && matches!(n.due, Some(Due::Date(d)) if (1..=28).contains(&d.day()));
+                if !y1 {
+                    return blocked(YEARLY_AFTER_DONE_SHAPE);
+                }
                 require(m, mode, C::SetRepeatYearlyFromCompletion)?;
             }
             Ok(())
@@ -1560,6 +1568,21 @@ fn captured_automatic_alarm(snap: &Snapshot, t: &Task) -> bool {
         })
 }
 
+const YEARLY_AFTER_DONE_SHAPE: &str = "yearly after done is verified only for a standalone task with a date-only due on day 1-28, no start, alert or end";
+
+/// The task shape Y1 captured for yearly after done: an open, standalone task with a
+/// date-only due on day 1-28 and no start, alert or start delay.
+fn yearly_after_done_shape(snap: &Snapshot, i: usize) -> bool {
+    let t = &snap.tasks[i];
+    t.kind == TaskKind::Task
+        && declared_kind(t) == TaskKind::Task
+        && t.status == Status::Open
+        && snap.parent(i).is_none()
+        && snap.children(i).is_empty()
+        && matches!(t.due, Some(IcalDateTime::Date(d)) if (1..=28).contains(&d.day()))
+        && date_only_schedule(t)
+}
+
 /// The yearly after-done edits the unlock round captured: a standalone, open task with a
 /// date-only due on day 1-28 and no start, alert, delay or end, going none, yearly or another
 /// interval of yearly after done to yearly after done, or yearly after done to none. `None`
@@ -1576,13 +1599,7 @@ fn yearly_after_done_edit(
         || !changes
             .iter()
             .all(|c| matches!(c, Change::Repeat(_) | Change::RepeatInterval(_)))
-        || t.kind != TaskKind::Task
-        || declared_kind(t) != TaskKind::Task
-        || t.status != Status::Open
-        || snap.parent(i).is_some()
-        || !snap.children(i).is_empty()
-        || !matches!(t.due, Some(IcalDateTime::Date(d)) if (1..=28).contains(&d.day()))
-        || !date_only_schedule(t)
+        || !yearly_after_done_shape(snap, i)
     {
         return None;
     }
