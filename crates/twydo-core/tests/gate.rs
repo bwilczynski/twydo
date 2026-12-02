@@ -5222,7 +5222,10 @@ mod ending_round {
                 );
                 if matches!(
                     id,
-                    C::ReopenEndedProject | C::ReopenEndedChecklist | C::ReopenRepeatingCalendar
+                    C::ReopenEndedProject
+                        | C::ReopenEndedChecklist
+                        | C::ReopenRepeatingCalendar
+                        | C::ReopenRepeatingOther
                 ) {
                     assert_eq!(
                         check(s, Matrix::embedded(), mode, &reopen(&uid), today()),
