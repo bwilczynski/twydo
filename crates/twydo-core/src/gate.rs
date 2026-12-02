@@ -254,49 +254,22 @@ fn check_with(checker: &Checker<'_>, op: &Op) -> Result<(), Blocked> {
     };
 
     // Rule 5b before the rows: the last occurrence of an ended series, completed in place,
-    // keeps its RRULE. Only the captured top-level UNTIL shapes may be reopened, and they
-    // need a dedicated row rather than a broad daily/monthly reopen verdict.
+    // keeps its RRULE. Only the captured top-level shapes may be reopened, each behind its own
+    // row rather than a broad reopen verdict; this arm enforces the row itself.
     if let (Some(i), Op::Reopen { .. }) = (target, op)
         && snap.tasks[i].status == Status::Completed
         && snap.tasks[i].rrule.is_some()
     {
-        let task = &snap.tasks[i];
-        let class = task_rule_class(task, snap);
-        let case = match class.as_deref() {
-            Some("days+until") => "ended-until-daily",
-            Some("months-day-1-28+until") => "ended-until-monthly",
-            _ => return blocked(REOPEN_ENDED),
-        };
-        let ended = match (
-            &task.due,
-            task.rrule.as_deref().and_then(|r| parse_rrule(r).ok()),
-        ) {
-            (Some(IcalDateTime::Date(due)), Some(rule)) => {
-                matches!(rule.end, End::Until(IcalDateTime::Date(_)))
-                    && next_due(*due, &rule, None).is_ok_and(|n| n.is_none())
-            }
-            _ => false,
-        };
-        if task.kind != TaskKind::Task
-            || snap.parent(i).is_some()
-            || !snap.children(i).is_empty()
-            || !ended
-            || !captured_until(snap, i)
-        {
+        let Some(id) = ended_reopen_case(snap, i) else {
             return blocked(REOPEN_ENDED);
+        };
+        if id == ContractId::ReopenRepeatingCalendar {
+            // The row's baseline and readback pass; its writing direction is what the round
+            // checks, in every mode.
+            m.require_direction(id, "twydo_to_iphone")
+                .map_err(|e| Blocked(e.to_string()))?;
         }
-        if !preserved_schedule(class.as_deref().unwrap()) {
-            return blocked("the ended repeat's preservation is not verified yet");
-        }
-        return require(
-            m,
-            mode,
-            if case == "ended-until-daily" {
-                ContractId::ReopenEndedDaily
-            } else {
-                ContractId::ReopenEndedMonthly
-            },
-        );
+        return require(m, mode, id);
     }
 
     // In every mode: no interval Twydo could not complete or 2Do could not keep.
@@ -460,7 +433,11 @@ fn check_with(checker: &Checker<'_>, op: &Op) -> Result<(), Blocked> {
                 && !ends
                 && date_only_schedule(task)
                 && require(m, mode, ContractId::CompleteRecurringProjectFromCompletion).is_ok();
-            if after_done_project
+            // An ending project at its last occurrence (the unlock round's E1, E2).
+            let ended_project = cases.family == Some("recurring-project")
+                && ending_project_last(snap, i)
+                && require(m, mode, ContractId::CompleteRecurringProjectEnded).is_ok();
+            if (after_done_project || ended_project)
                 && snap
                     .children(i)
                     .iter()
@@ -477,19 +454,28 @@ fn check_with(checker: &Checker<'_>, op: &Op) -> Result<(), Blocked> {
                 && started_checklist(snap, i, &[], m, mode);
             let variant_complete = started_complete
                 || (cases.family == Some("recurring-checklist")
-                    && variant_checklist(
-                        snap,
-                        i,
-                        m,
-                        mode,
-                        ContractId::CompleteRecurringChecklistVariant,
-                    ));
+                    && variant_checklist(snap, i, m, mode, true));
+            // The writer drops an item's due as inherited on completion (the verified
+            // `complete/checklist-reset` cleanup): the round captured started checklists with
+            // undated items, and yearly and count-ended checklists with items undated or dated
+            // like the checklist. An item Twydo added carries the checklist's due (C29), the
+            // inherited shape; a date of its own is refused.
+            if (started_complete
+                || (cases.family == Some("recurring-checklist")
+                    && checklist_rule(task) == Some(ChecklistRule::YearlyCount)))
+                && !undated_items(snap, i, task.due.as_ref())
+            {
+                return blocked(
+                    "completing a recurring checklist with an item dated on its own is not verified yet",
+                );
+            }
             if matches!(
                 cases.family,
                 Some("recurring-project" | "recurring-checklist")
             ) && task.rrule.is_some()
                 && (ends || task.from_completion)
                 && !after_done_project
+                && !ended_project
                 && !variant_complete
             {
                 return blocked(if cases.family == Some("recurring-checklist") {
@@ -534,6 +520,7 @@ fn check_with(checker: &Checker<'_>, op: &Op) -> Result<(), Blocked> {
                 .and_then(|r| parse_rrule(r).ok())
                 .is_some_and(|r| matches!(r.end, End::Until(_)))
                 && !captured_until(snap, i)
+                && !ended_project
                 && !variant_complete
             {
                 return blocked(
@@ -1063,6 +1050,23 @@ pub(crate) fn checklist_date_changes(snap: &Snapshot, idx: usize, changes: &[Cha
             .children(idx)
             .iter()
             .any(|&c| snap.tasks[c].due.is_some())
+        && !start_only_with_inherited_items(snap, idx, changes)
+}
+
+/// A start changed or removed (not a due) on a recurring checklist that already has a start,
+/// while every dated item carries only the checklist's own due (as Twydo's item add writes
+/// it). The round showed a checklist's start never touches its items (K2), so the items are
+/// left alone instead of losing their dates; [`captured_checklist_write`] checks their shape.
+fn start_only_with_inherited_items(snap: &Snapshot, idx: usize, changes: &[Change]) -> bool {
+    let t = &snap.tasks[idx];
+    t.rrule.is_some()
+        && has_start(t)
+        && matches!(t.due, Some(IcalDateTime::Date(_)))
+        && !changes.iter().any(|c| matches!(c, Change::Due(_)))
+        && snap
+            .children(idx)
+            .iter()
+            .all(|&c| snap.tasks[c].due.is_none() || snap.tasks[c].due == t.due)
 }
 
 /// A dedicated item-delete verdict authorizes only removal of the selected
@@ -1495,36 +1499,131 @@ fn started_checklist(
             .is_some_and(|start| checklist_start_shape(t, start, due, m, mode))
 }
 
+/// Every item of the family at `i` that is not cancelled carries no schedule of its own (see
+/// [`plain_member`]), and no due, or a date-only due equal to `inherited` (the parent's, as
+/// 2Do mirrors it).
+fn undated_items(snap: &Snapshot, i: usize, inherited: Option<&IcalDateTime>) -> bool {
+    snap.children(i)
+        .iter()
+        .all(|&c| snap.tasks[c].status == Status::Cancelled || plain_member(snap, c, inherited))
+}
+
+/// The item at `c` as the round captured items: no rule, alert, start, due time, start-day
+/// delay or nested items, read from its own resource as well as the model (one component, at
+/// most one `DUE` and one `DTSTART`, the `DTSTART` only as the due's mirror, no `VALARM` at all,
+/// readable JSON metadata, and a `DUE` that reads as the model's), and no due or a date-only
+/// due equal to `inherited`.
+fn plain_member(snap: &Snapshot, c: usize, inherited: Option<&IcalDateTime>) -> bool {
+    let item = &snap.tasks[c];
+    item.rrule.is_none()
+        && item.alarms.is_empty()
+        && snap.children(c).is_empty()
+        && item.start.is_none()
+        && !item.meta.unreadable
+        && json_meta(item).is_some_and(|m| checklist_edit::date_only_meta(&m))
+        && checklist_edit::validate_source(snap, c).is_ok()
+        && raw_due_agrees(snap, c)
+        && item
+            .due
+            .as_ref()
+            .is_none_or(|d| matches!(d, IcalDateTime::Date(_)) && Some(d) == inherited)
+}
+
+/// Whether the resource of the task at `c` has a `DUE` exactly when the model has one, and
+/// it reads as the model's value: an unreadable `DUE` reads as absent in the model.
+fn raw_due_agrees(snap: &Snapshot, c: usize) -> bool {
+    snap.source(&snap.tasks[c].path)
+        .and_then(|b| crate::ical::parse(b).ok())
+        .is_some_and(|cal| {
+            cal.root
+                .children_named("VTODO")
+                .all(|todo| match todo.prop("DUE") {
+                    None => snap.tasks[c].due.is_none(),
+                    Some(p) => crate::ical::value::parse_date_time(p)
+                        .is_ok_and(|v| Some(v) == snap.tasks[c].due),
+                })
+        })
+}
+
 /// Whether the checklist at `i` has a start of its own (any value in its metadata).
 fn has_start(t: &Task) -> bool {
     t.start.is_some() || json_meta(t).is_some_and(|m| m.has("StartDate"))
 }
 
-/// A recurring checklist rule under the repeat round's composition rule (spec "Outcomes"):
-/// `Some(false)` for the plain monthly interval-1 shape verified before, `Some(true)` for a
-/// variant ({weekly, monthly} at any interval, due-anchored or after done, or plain monthly
-/// ending on a date-only until), `None` for anything else. The due day must be 1-28.
-fn checklist_variant(r: &RRule, from_completion: bool, due: Option<NaiveDate>) -> Option<bool> {
+/// How a recurring checklist's rule is verified: the plain monthly interval-1 shape, a repeat
+/// round variant, or the unlock round's yearly and count-ended shapes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChecklistRule {
+    Plain,
+    Variant,
+    YearlyCount,
+}
+
+/// A recurring checklist rule under the composition rule (spec "Outcomes"): `Plain` for the
+/// monthly interval-1 shape verified before, `Variant` for {weekly, monthly} at any interval,
+/// due-anchored or after done, or plain monthly ending on a date-only until, `YearlyCount` for
+/// yearly (interval 1, due-anchored, no end) and monthly interval 1 due-anchored ending after
+/// a positive count, and `None` for anything else. The due day must be 1-28.
+fn checklist_variant(
+    r: &RRule,
+    from_completion: bool,
+    due: Option<NaiveDate>,
+) -> Option<ChecklistRule> {
     if !due.is_some_and(|d| d.day() <= 28) {
         return None;
     }
     let mut shape = r.clone();
     shape.interval = 1;
-    if !plain_rule(&shape, &[Freq::Weekly, Freq::Monthly]) {
+    if !plain_rule(&shape, &[Freq::Weekly, Freq::Monthly, Freq::Yearly]) {
         return None;
     }
-    match &r.end {
-        End::Never => Some(from_completion || r.freq != Freq::Monthly || r.interval != 1),
-        End::Until(IcalDateTime::Date(_))
-            if r.freq == Freq::Monthly && r.interval == 1 && !from_completion =>
-        {
-            Some(true)
+    let monthly_from_due = r.freq == Freq::Monthly && r.interval == 1 && !from_completion;
+    match (&r.end, r.freq) {
+        (End::Never, Freq::Yearly) => {
+            (r.interval == 1 && !from_completion).then_some(ChecklistRule::YearlyCount)
+        }
+        (_, Freq::Yearly) => None,
+        (End::Never, _) => Some(
+            if from_completion || r.freq != Freq::Monthly || r.interval != 1 {
+                ChecklistRule::Variant
+            } else {
+                ChecklistRule::Plain
+            },
+        ),
+        (End::Until(IcalDateTime::Date(_)), Freq::Monthly) if monthly_from_due => {
+            Some(ChecklistRule::Variant)
+        }
+        // A positive count: `COUNT=0` parses, but was never captured.
+        (End::Count(n), Freq::Monthly) if monthly_from_due && *n > 0 => {
+            Some(ChecklistRule::YearlyCount)
         }
         _ => None,
     }
 }
 
-/// Whether Twydo may write the variant checklist rule `r`: the variant row passes, and an
+/// How the current rule of `t` is verified for a checklist (see [`checklist_variant`]).
+fn checklist_rule(t: &Task) -> Option<ChecklistRule> {
+    let due = match t.due {
+        Some(IcalDateTime::Date(d)) => Some(d),
+        _ => None,
+    };
+    let rule = parse_rrule(t.rrule.as_deref()?).ok()?;
+    checklist_variant(&rule, t.from_completion, due)
+}
+
+/// The create or completion row that admits a checklist rule of this kind.
+fn checklist_contract(rule: ChecklistRule, completing: bool) -> Option<ContractId> {
+    use ContractId as C;
+    match (rule, completing) {
+        (ChecklistRule::Plain, _) => None,
+        (ChecklistRule::Variant, false) => Some(C::CreateRecurringChecklistVariant),
+        (ChecklistRule::Variant, true) => Some(C::CompleteRecurringChecklistVariant),
+        (ChecklistRule::YearlyCount, false) => Some(C::CreateRecurringChecklistYearlyCount),
+        (ChecklistRule::YearlyCount, true) => Some(C::CompleteRecurringChecklistYearlyCount),
+    }
+}
+
+/// Whether Twydo may write the non-plain checklist rule `r`: its create row passes, and an
 /// interval other than 1 also needs the checklist interval row.
 fn variant_rule_writable(
     r: &RRule,
@@ -1533,13 +1632,15 @@ fn variant_rule_writable(
     m: &Matrix,
     mode: WriteMode,
 ) -> bool {
-    checklist_variant(r, from_completion, due) == Some(true)
-        && require(m, mode, ContractId::CreateRecurringChecklistVariant).is_ok()
+    checklist_variant(r, from_completion, due)
+        .and_then(|rule| checklist_contract(rule, false))
+        .is_some_and(|id| require(m, mode, id).is_ok())
         && (r.interval == 1 || require(m, mode, ContractId::SetRepeatChecklistInterval).is_ok())
 }
 
-/// An open date-only task or checklist whose current rule is a variant `contract` admits.
-fn variant_schedule(t: &Task, m: &Matrix, mode: WriteMode, contract: ContractId) -> bool {
+/// An open date-only task or checklist whose current rule is a non-plain one whose row passes:
+/// the create row, or the completion row when `completing`.
+fn variant_schedule(t: &Task, m: &Matrix, mode: WriteMode, completing: bool) -> bool {
     let due = match t.due {
         Some(IcalDateTime::Date(d)) => Some(d),
         _ => None,
@@ -1549,24 +1650,25 @@ fn variant_schedule(t: &Task, m: &Matrix, mode: WriteMode, contract: ContractId)
         && t.rrule
             .as_deref()
             .and_then(|raw| parse_rrule(raw).ok())
-            .is_some_and(|r| checklist_variant(&r, t.from_completion, due) == Some(true))
-        && require(m, mode, contract).is_ok()
+            .and_then(|r| checklist_variant(&r, t.from_completion, due))
+            .and_then(|rule| checklist_contract(rule, completing))
+            .is_some_and(|id| require(m, mode, id).is_ok())
 }
 
-/// A top-level recognized checklist with a variant schedule (see [`variant_schedule`]).
+/// A top-level recognized checklist with a non-plain schedule (see [`variant_schedule`]).
 fn variant_checklist(
     snap: &Snapshot,
     i: usize,
     m: &Matrix,
     mode: WriteMode,
-    contract: ContractId,
+    completing: bool,
 ) -> bool {
     let t = &snap.tasks[i];
     t.kind == TaskKind::Checklist
         && known_task_type(t)
         && t.blocked.is_none()
         && snap.parent(i).is_none()
-        && variant_schedule(t, m, mode, contract)
+        && variant_schedule(t, m, mode, completing)
 }
 
 fn plain_rule(r: &RRule, freqs: &[Freq]) -> bool {
@@ -1577,6 +1679,92 @@ fn plain_rule(r: &RRule, freqs: &[Freq]) -> bool {
         && r.by_month.is_empty()
         && r.by_set_pos.is_empty()
         && r.unknown.is_empty()
+}
+
+/// A top-level flat project at the last occurrence of its series: monthly every month from the
+/// due (day 1-28), date-only without start, alert or delay, plain items, and either
+/// `COUNT=1` or a date-only `UNTIL` with nothing left to come.
+fn ending_project_last(snap: &Snapshot, i: usize) -> bool {
+    let t = &snap.tasks[i];
+    let Some(rule) = t.rrule.as_deref().and_then(|r| parse_rrule(r).ok()) else {
+        return false;
+    };
+    let Some(IcalDateTime::Date(due)) = t.due else {
+        return false;
+    };
+    let last = match &rule.end {
+        End::Count(1) => true,
+        End::Until(IcalDateTime::Date(_)) => next_due(due, &rule, None).is_ok_and(|n| n.is_none()),
+        _ => false,
+    };
+    t.kind == TaskKind::Project
+        && snap.parent(i).is_none()
+        && !t.from_completion
+        && plain_rule(&rule, &[Freq::Monthly])
+        && due.day() <= 28
+        && date_only_schedule(t)
+        && last
+        && snap.children(i).iter().all(|&c| {
+            let item = &snap.tasks[c];
+            item.rrule.is_none() && item.alarms.is_empty() && snap.children(c).is_empty()
+        })
+}
+
+/// The row that admits reopening the completed, ended series at `i`, or `None`: only the
+/// seeded combinations, each a plain interval-1, date-only, day 1-28 schedule at its last
+/// occurrence (`COUNT=1`, or a date-only `UNTIL` already passed).
+fn ended_reopen_case(snap: &Snapshot, i: usize) -> Option<ContractId> {
+    use ContractId as C;
+    let t = &snap.tasks[i];
+    if snap.parent(i).is_some()
+        || !snap
+            .children(i)
+            .iter()
+            .all(|&c| snap.tasks[c].rrule.is_none() && snap.children(c).is_empty())
+    {
+        return None;
+    }
+    // The two legacy tasks keep their rows and their preservation check.
+    if t.kind == TaskKind::Task && snap.children(i).is_empty() && captured_until(snap, i) {
+        let class = task_rule_class(t, snap)?;
+        let rule = parse_rrule(t.rrule.as_deref()?).ok()?;
+        let Some(IcalDateTime::Date(due)) = t.due else {
+            return None;
+        };
+        return (preserved_schedule(&class)
+            && next_due(due, &rule, None).is_ok_and(|n| n.is_none()))
+        .then_some(if class == "days+until" {
+            C::ReopenEndedDaily
+        } else {
+            C::ReopenEndedMonthly
+        });
+    }
+    let rule = parse_rrule(t.rrule.as_deref()?).ok()?;
+    let Some(IcalDateTime::Date(due)) = t.due else {
+        return None;
+    };
+    if !plain_rule(&rule, &[Freq::Weekly, Freq::Monthly, Freq::Yearly])
+        || !date_only_schedule(t)
+        || due.day() > 28
+        || !known_task_type(t)
+    {
+        return None;
+    }
+    let count_one = rule.end == End::Count(1);
+    match (t.kind, rule.freq, t.from_completion) {
+        (TaskKind::Checklist, Freq::Monthly, false) if count_one => {
+            Some(C::ReopenRecurringChecklist)
+        }
+        (TaskKind::Project, Freq::Monthly, false) if ending_project_last(snap, i) => {
+            Some(C::ReopenEndedProject)
+        }
+        (TaskKind::Task, Freq::Monthly, true) if count_one => Some(C::ReopenFromCompletion),
+        (TaskKind::Task, Freq::Monthly | Freq::Yearly, false) if count_one => {
+            Some(C::ReopenRepeatingCalendar)
+        }
+        (TaskKind::Task, Freq::Weekly, false) if count_one => Some(C::ReopenRepeatingOther),
+        _ => None,
+    }
 }
 
 fn captured_until(snap: &Snapshot, i: usize) -> bool {
@@ -1991,10 +2179,9 @@ fn captured_checklist_write(
     op: &Op,
     repeat_only: bool,
 ) -> Result<(), Blocked> {
-    use ContractId::CreateRecurringChecklistVariant as VARIANT;
     let checklist_ok = |p: usize| {
         captured_monthly_checklist(snap, p)
-            || variant_checklist(snap, p, m, mode, VARIANT)
+            || variant_checklist(snap, p, m, mode, false)
             || (has_start(&snap.tasks[p]) && started_checklist(snap, p, &[], m, mode))
     };
     let allowed = match op {
@@ -2024,12 +2211,22 @@ fn captured_checklist_write(
             if t.kind == TaskKind::Checklist
                 && (has_start(t) || changes.iter().any(|c| matches!(c, Change::Start(_))))
             {
+                // A start change leaves the items alone (K2): every item, read from its own
+                // resource, must be undated, or carry only the checklist's due when it already
+                // has a start. The round had no cancelled items, so none may be cancelled.
+                let inherited = has_start(t).then_some(t.due.as_ref()).flatten();
+                let items_ok = !changes.iter().any(|c| matches!(c, Change::Start(_)))
+                    || snap.children(i).iter().all(|&c| {
+                        snap.tasks[c].status != Status::Cancelled
+                            && plain_member(snap, c, inherited)
+                    });
                 return if changes.iter().all(|c| {
                     matches!(
                         c,
                         Change::Summary(_) | Change::Description(_) | Change::Start(_)
                     )
-                }) && started_checklist(snap, i, changes, m, mode)
+                }) && items_ok
+                    && started_checklist(snap, i, changes, m, mode)
                 {
                     Ok(())
                 } else {
@@ -2041,7 +2238,7 @@ fn captured_checklist_write(
                     Some(IcalDateTime::Date(d)) => Some(d),
                     _ => None,
                 };
-                variant_schedule(t, m, mode, VARIANT)
+                variant_schedule(t, m, mode, false)
                     && t.rrule
                         .as_deref()
                         .and_then(|raw| parse_rrule(raw).ok())

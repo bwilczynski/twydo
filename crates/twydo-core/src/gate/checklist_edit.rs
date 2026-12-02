@@ -31,13 +31,7 @@ pub(super) fn check(
         return None;
     }
     Some((|| {
-        let variant = variant_checklist(
-            snap,
-            idx,
-            matrix,
-            mode,
-            ContractId::CreateRecurringChecklistVariant,
-        );
+        let variant = variant_checklist(snap, idx, matrix, mode, false);
         if !(captured_monthly_checklist(snap, idx) || variant)
             || !json_meta(t)
                 .as_ref()
@@ -86,7 +80,7 @@ pub(super) fn check(
             rule.interval = n;
             (n == 2 && !variant)
                 // Back to the verified plain monthly shape from a variant interval.
-                || (variant && checklist_variant(&rule, t.from_completion, due_date) == Some(false))
+                || (variant && checklist_variant(&rule, t.from_completion, due_date) == Some(ChecklistRule::Plain))
                 || variant_rule_writable(&rule, t.from_completion, due_date, matrix, mode)
         };
         for change in changes {
@@ -193,7 +187,7 @@ fn validate_members(
 
 /// Presence with an unreadable value cannot be treated as an absent scheduling
 /// field: cleanup must never guess whether a start, time or delay is active.
-fn date_only_meta(meta: &MetaJson) -> bool {
+pub(super) fn date_only_meta(meta: &MetaJson) -> bool {
     !meta.has("StartDate")
         && !meta.has("duetime")
         && (!meta.has("StartDayDelay") || meta.get_i64("StartDayDelay") == Some(0))
@@ -201,7 +195,7 @@ fn date_only_meta(meta: &MetaJson) -> bool {
 
 /// Parsed task fields cannot prove that ignored/duplicate source fields are safe
 /// to rewrite. Check the actual component before changing scheduling fields.
-fn validate_source(snap: &Snapshot, idx: usize) -> Result<(), Blocked> {
+pub(super) fn validate_source(snap: &Snapshot, idx: usize) -> Result<(), Blocked> {
     let cal = snap
         .source(&snap.tasks[idx].path)
         .and_then(|b| crate::ical::parse(b).ok())

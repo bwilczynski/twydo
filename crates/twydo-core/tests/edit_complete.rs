@@ -2061,3 +2061,82 @@ fn json_i64(cal: &Calendar, key: &str) -> Option<i64> {
     let raw = todo(cal).prop("X-2DOAPP-METADATA")?.value.clone();
     MetaJson::parse(&raw)?.get_i64(key)
 }
+
+/// The monthly fixture as a recurring task of `task_type` (1 checklist, 2 project) due
+/// 2026-12-10, with `rrule` and its end metadata (`end_type` 2 count, 1 until).
+fn ending_series(rrule: &str, task_type: i64, end: &[(&str, i64)]) -> Calendar {
+    let mut cal = monthly_with(|s| {
+        s.replace("RRULE:FREQ=MONTHLY", &format!("RRULE:{rrule}"))
+            .replace("20261110", "20261210")
+    });
+    set_meta(&mut cal, "TaskType", task_type);
+    for (k, v) in end {
+        set_meta(&mut cal, k, *v);
+    }
+    cal
+}
+
+#[test]
+fn count_checklist_completes_then_ends_in_place() {
+    let first = ending_series(
+        "FREQ=MONTHLY;COUNT=2",
+        1,
+        &[("RecurrenceEndType", 2), ("RecurrenceEndRepetitions", 2)],
+    );
+    let (live, copy) =
+        complete_recurring(&first, now(), now().date_naive(), "synthetic-copy").unwrap();
+    let copy = copy.expect("the first completion leaves a history copy");
+    assert_eq!(todo(&live).prop("DUE").unwrap().value, "20270110");
+    assert_eq!(
+        todo(&live).prop("RRULE").unwrap().value,
+        "FREQ=MONTHLY;COUNT=1"
+    );
+    assert_eq!(todo(&live).prop("STATUS").unwrap().value, "NEEDS-ACTION");
+    assert_eq!(todo(&copy).prop("DUE").unwrap().value, "20261210");
+    assert_eq!(todo(&copy).prop("STATUS").unwrap().value, "COMPLETED");
+
+    let (ended, copy) =
+        complete_recurring(&live, now(), now().date_naive(), "synthetic-copy-2").unwrap();
+    assert!(copy.is_none(), "the last occurrence leaves no history copy");
+    assert_eq!(todo(&ended).prop("STATUS").unwrap().value, "COMPLETED");
+    assert_eq!(todo(&ended).prop("DUE").unwrap().value, "20270110");
+    assert_eq!(
+        todo(&ended).prop("RRULE").unwrap().value,
+        "FREQ=MONTHLY;COUNT=1"
+    );
+}
+
+#[test]
+fn ending_project_completes_in_place() {
+    for (name, rrule, end) in [
+        (
+            "count",
+            "FREQ=MONTHLY;COUNT=1",
+            vec![("RecurrenceEndType", 2), ("RecurrenceEndRepetitions", 1)],
+        ),
+        (
+            "until",
+            "FREQ=MONTHLY;UNTIL=20261220",
+            vec![
+                ("RecurrenceEndType", 1),
+                ("RecurrenceEndDate", 1_797_768_000),
+            ],
+        ),
+    ] {
+        let input = ending_series(rrule, 2, &end);
+        let (ended, copy) =
+            complete_recurring(&input, now(), now().date_naive(), "synthetic-copy").unwrap();
+        assert!(copy.is_none(), "{name}: no history copy");
+        assert_eq!(
+            todo(&ended).prop("STATUS").unwrap().value,
+            "COMPLETED",
+            "{name}"
+        );
+        assert_eq!(
+            todo(&ended).prop("DUE").unwrap().value,
+            "20261210",
+            "{name}"
+        );
+        assert_eq!(todo(&ended).prop("RRULE").unwrap().value, rrule, "{name}");
+    }
+}

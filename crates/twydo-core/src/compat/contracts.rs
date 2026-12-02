@@ -310,6 +310,35 @@ impl Matrix {
     pub fn get(&self, id: ContractId) -> Option<&Contract> {
         self.contract.iter().find(|c| c.id == id)
     }
+    /// The named direction (`twydo_to_iphone` or `iphone_to_twydo`) of `id` must
+    /// pass, in every write mode: a row whose other directions are already verified, and whose
+    /// round checks this one.
+    pub fn require_direction(
+        &self,
+        id: ContractId,
+        direction: &'static str,
+    ) -> Result<(), RequirementFailure> {
+        let fail = |direction, verdict| RequirementFailure {
+            contract: id,
+            direction: Some(direction),
+            verdict,
+        };
+        let Some(record) = self.get(id) else {
+            return Err(RequirementFailure {
+                contract: id,
+                direction: None,
+                verdict: Verdict::Unverified,
+            });
+        };
+        let verdict = match direction {
+            "twydo_to_iphone" => record.twydo_to_iphone,
+            _ => record.iphone_to_twydo,
+        };
+        if verdict != Verdict::Pass {
+            return Err(fail(direction, verdict));
+        }
+        Ok(())
+    }
     pub fn require(&self, id: ContractId, mode: WriteMode) -> Result<(), RequirementFailure> {
         let record = self.get(id);
         let fail = |direction, verdict| RequirementFailure {
