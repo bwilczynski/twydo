@@ -176,10 +176,15 @@ also verified (2026-11-23 repeat round). **Recurring checklist variants**: top-l
 checklists due on days 1–28 can be created, converted from a task, given a new rule and
 completed with weekly or monthly rules at any interval, due-anchored or from completion, or a
 monthly rule ending on a date (`2w`, `3m after done`, `monthly until 2027-03-10`), and yearly
-or monthly count-ended ones; weekly count-ended and other checklist rules, and due edits on these
-variants, remain refused. A plain monthly or every-N-months-after-done checklist may carry a
-date-only start, which moves with the due on completion; starts on ending, yearly or weekly
-checklists, and timed starts or alerts on checklists, are refused.
+or monthly count-ended ones (a positive count); weekly count-ended and other checklist rules, and
+due edits on these variants, remain refused. Completing a yearly or count-ended checklist needs
+its items undated or dated like the checklist. A plain monthly or every-N-months-after-done
+checklist may carry a date-only start after 1970-01-01, which moves with the due on completion
+(a move to 1970-01-01 or earlier is refused). Setting the first start needs undated items.
+Changing or removing an existing start, and completing, also accept items that carry only the
+checklist's due, as an item added in Twydo does: completion drops that due, and the start change
+leaves the items alone. No item may be cancelled for a start set, change or removal. Starts on
+ending, yearly or weekly checklists, and timed starts or alerts on checklists, are refused.
 **Projects** can set, change and remove their repeat like standalone tasks, including from
 completion. Standalone tasks and top-level projects can make the captured completion-anchored
 changes, at any interval: plain or monthly due to monthly completion, monthly completion to
@@ -236,9 +241,16 @@ How the next occurrence is found:
   Undo restores it. The captured top-level date-only interval-1 daily/plain-monthly until
   originals can also be reopened in place, as can the last occurrence of flat monthly ending
   projects, monthly `COUNT=1` checklists, and monthly, yearly, weekly and monthly-after-done
-  `COUNT=1` tasks (the `COUNT` stays). Reopening a single item of an open recurring checklist,
-  daily `COUNT`, weekly/yearly `UNTIL`, cancelled repeating tasks and other shapes still
-  say `reopening the last occurrence of an ended repeat is not supported; use undo`.
+  `COUNT=1` tasks (the `COUNT` stays), a project's or checklist's items undated and none
+  cancelled. A known limit: an item added in Twydo carries the checklist's due, so a `COUNT=1`
+  checklist with such an item completes in place but does not reopen (`reopening an ended
+  checklist or project is verified only when its items have no dates, alerts or cancellation of
+  their own (items with dates were not captured); use undo`). Daily `COUNT`, weekly/yearly
+  `UNTIL` and other shapes still say `reopening the last occurrence of an ended repeat is not
+  supported; use undo`. Reopening a single item of an open
+  recurring checklist is refused by its own row: `reopening a recurring checklist is not verified
+  yet`. Reopening a cancelled repeating task says `reopening a repeating task that is not a
+  completed, ended last occurrence is not verified yet`.
 
 - **One interval per completion.** Missed occurrences are not skipped: a monthly task due
   August 15 and completed in November moves to September 15, still overdue. Complete it once per

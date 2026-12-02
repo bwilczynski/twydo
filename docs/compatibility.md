@@ -369,31 +369,48 @@ do not repeat completion to repair an apparently stale date.
 The [unlock round](superpowers/specs/2026-12-02-unlock-round-design.md) (issues #181, #188 and
 round 1 of #176) ran on the iPhone against the synthetic test list. The phone showed every
 Twydo-written twin like its own, and each twin equals the phone's result field by field in the
-core tests. These shapes are now verified and enabled ([evidence](reference/evidence.md)):
+core tests: links are compared as roles in the family and must stay inside it, and every other
+resource keeps its bytes. Left out are identities, stamps and 2Do's attachment-sync markers
+(`X-2DOAPP-SYNC-IMAGE`, `X-2DOAPP-SYNC-AUDIO`, `X-2DOAPP-AUDIO-DURATION`), which 2Do adds with
+fixed values to every resource it uploads and Twydo neither writes nor removes. These shapes are
+now verified and enabled ([evidence](reference/evidence.md)):
 
-- ⁵ **Yearly after done** on a standalone open date-only task: create, edit from none or plain
-  yearly, interval change, removal and completion (`set-repeat.yearly-from-completion`).
-- ⁷ **Date-only starts on top-level recurring checklists**, plain monthly and every-N-months
-  after done: set, change and remove the start, title/notes edits, item add and completion. The
-  start moves with the due (`set-start.recurring-checklist`).
-- ⁸ **Completion of ending flat monthly projects** at their last occurrence (`UNTIL` or
-  `COUNT=1`): the project completes in place with no history copy and keeps its items.
-- ⁶ **Yearly and monthly `COUNT` checklists**: create, convert from a task and complete; the last
-  occurrence completes in place with `COUNT=1` kept.
 - ⁴ **Reopening the last occurrence of an ended series**, lifecycle only (`COUNT` and `UNTIL`
   are kept, no history is created or removed, completed items reopen): flat monthly projects
   (`UNTIL`/`COUNT=1`), monthly `COUNT=1` checklists, and monthly, yearly, weekly and
-  monthly-after-done `COUNT=1` tasks.
+  monthly-after-done `COUNT=1` tasks. A family's items must be undated and none cancelled, as
+  captured. Known limit: an item added in Twydo carries the checklist's due, so a `COUNT=1`
+  checklist with such an item completes in place but its reopen is refused (`reopening an ended
+  checklist or project is verified only when its items have no dates…`); use undo.
+- ⁵ **Yearly after done** on a standalone open date-only task: create, edit from none or plain
+  yearly, interval change, removal and completion (`set-repeat.yearly-from-completion`).
+- ⁶ **Yearly and monthly `COUNT` checklists**: create, convert from a task and complete; the last
+  occurrence completes in place with `COUNT=1` kept. Completion needs items undated or dated
+  like the checklist, read from each item's own resource (one readable `DUE`, its `DTSTART`
+  mirror only, no alert, no start-day delay), as captured.
+- ⁷ **Date-only starts on top-level recurring checklists**, plain monthly and every-N-months
+  after done: set, change and remove the start, title/notes edits, item add and completion. The
+  start moves with the due (`set-start.recurring-checklist`); a completion that would move it
+  to 1970-01-01 or earlier is refused. Items must be undated, or carry only the checklist's due
+  (as an item added in Twydo does) for completion, which drops that due, and for changing or
+  removing an existing start, which leaves the items alone. Setting the first start needs
+  undated items, and no item may be cancelled for a start set, change or removal.
+- ⁸ **Completion of ending flat monthly projects** at their last occurrence (`UNTIL` or
+  `COUNT=1`): the project completes in place with no history copy and keeps its items, which
+  must be undated, as captured.
 
 Behaviour changes you may notice: yearly after-done create/complete outside the observed
 standalone shape (with a start, alert, end, timed due, due day over 28, or on a project or
 checklist) is now refused, although it was admitted before. Reopening a cancelled repeating task
-stays refused by its own shape guard, also with a custom matrix.
+is refused by its own shape guard in verified mode, and in test mode except for monthly/yearly
+(calendar) tasks, regardless of the matrix's verdicts.
 
 Still refused: reopening a single item of an open recurring checklist; weekly `COUNT`
-checklists; after-done endings on families; starts on ending, yearly or weekly checklists; timed
-starts and alerts on checklists; reopening daily `COUNT` and weekly/yearly `UNTIL` series; and the
-family-structure cases of #176 round 2.
+checklists and `COUNT=0`; after-done endings on families; starts on ending, yearly or weekly
+checklists, and a checklist start on or before 1970-01-01; timed starts and alerts on checklists;
+reopening daily `COUNT` and weekly/yearly `UNTIL` series; completing or reopening these families
+with items dated on their own (or cancelled, for a reopen); and the family-structure cases of
+#176 round 2.
 
 A pure repeat set/removal/reshape needs the repeat rows of both its source and destination
 cases. Interval-only edits still need ordinary edit evidence; mixed saves need both. Newly

@@ -57,8 +57,8 @@ the user's phone against real data. Start times (issue #98,
 [plan](docs/superpowers/plans/2026-11-23-repeat-unblock.md)) ran and passed on 2026-11-23: project
 repeat changes, from-completion projects and checklist variants are verified. The unlock round (#181, #188, #176 round 1;
 [design](docs/superpowers/specs/2026-12-02-unlock-round-design.md),
-[plan](docs/superpowers/plans/2026-12-02-unlock-round.md)) ran and passed on 2026-12-02. Next: write-queue plan 3
-(rebasing inside the daemon, re-planning with `store::plan`).
+[plan](docs/superpowers/plans/2026-12-02-unlock-round.md)) ran and passed on 2026-12-02.
+Next: write-queue plan 3 (rebasing inside the daemon, re-planning with `store::plan`).
 Later features include indent/outdent, yank/paste, list management, Project View and natural
 language input. Read the current plan and as-is documentation before choosing new work.
 
