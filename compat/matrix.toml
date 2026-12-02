@@ -708,11 +708,11 @@ notes = "Unlock round 2026-12-02: yearly and COUNT-ended monthly checklists comp
 
 [[contract]]
 id = "reopen.ended-project"
-iphone_baseline = "unverified"
-twydo_to_iphone = "unverified"
-iphone_to_twydo = "unverified"
-evidence = []
-notes = "Unlock round: unverified until its phone round."
+iphone_baseline = "pass"
+twydo_to_iphone = "pass"
+iphone_to_twydo = "pass"
+evidence = ["reopen/ended-series"]
+notes = "Unlock round 2026-12-02: reopening the last occurrence of a monthly project ending by UNTIL or COUNT=1 is written identically by the phone and Twydo."
 
 [[contract]]
 id = "reopen.ended-checklist"

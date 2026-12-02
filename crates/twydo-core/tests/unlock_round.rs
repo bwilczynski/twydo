@@ -49,6 +49,7 @@ const CYA: &str = "dcf351b055d948fcb65cd44d825b79a5";
 const CYB: &str = "d77714d539e3423cb1e7ca7cac18dfa4";
 const CCA: &str = "f643813a630d4c599879e1bbe3b51c38";
 const CCB: &str = "066907fdbdb14d8d968fe50ea397f315";
+const REOPEN: &str = "reopen/ended-series";
 
 /// Twydo's operations ran at 17:40 UTC, the phone's between 17:33 and 17:40: one local day
 /// (2026-12-02), which is all the writer takes from the clock besides stamps.
@@ -482,5 +483,30 @@ fn twin_count_checklist_matches_the_phone_twice() {
             ("complete", "phone-completed-once", "FREQ=MONTHLY;COUNT=1"),
             ("complete", "phone-completed", "FREQ=MONTHLY;COUNT=1"),
         ],
+    );
+}
+
+/// Reopening the last occurrence: the lifecycle goes back, `COUNT` and `UNTIL` stay, the items
+/// and every other resource stay as they were. (The mixed-item reopen of the seeded families
+/// is a local preservation check, not phone evidence.)
+#[test]
+fn twin_reopen_until_project_matches_the_phone() {
+    twin(
+        REOPEN,
+        "twydo-stage2",
+        PUA,
+        PUB,
+        &[("reopen", "phone-reopened", "FREQ=MONTHLY;UNTIL=20261210")],
+    );
+}
+
+#[test]
+fn twin_reopen_count_project_matches_the_phone() {
+    twin(
+        REOPEN,
+        "twydo-stage2",
+        PCA,
+        PCB,
+        &[("reopen", "phone-reopened", "FREQ=MONTHLY;COUNT=1")],
     );
 }

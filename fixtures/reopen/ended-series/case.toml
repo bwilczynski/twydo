@@ -1,0 +1,61 @@
+claim = "Reopening the last occurrence of an ended series (project with UNTIL or COUNT, count-ended checklist, and monthly, yearly, weekly or after-done COUNT tasks) is written identically by the phone and Twydo: the lifecycle goes back, the rule and COUNT stay."
+origin = "device"
+observed = "Seeds on 2026-12-02: PUa/PUb (project, UNTIL=20261210) and PCa/PCb (project, COUNT=1), CCa/CCb (checklist, COUNT=2, completed twice as in complete/checklist-yearly-count), RMa/RMb (monthly), RYa/RYb (yearly), RWa/RWb (weekly) and RFa/RFb (monthly after completion), the R tasks with COUNT=1 and completed by Twydo; all dues date-only. The phone reopened PUa, PCa, RMa, RYa, RWa and RFa (phone-reopened): live resource back to needs-action with RRULE and COUNT unchanged (COUNT=1 stays, UNTIL stays), no history created or removed. In that same step it reopened CCa's history copy instead of the live CCa by mistake; it then reopened the live CCa (due 2027-01-10, COUNT=1 kept) and re-completed the history copy (phone-reopened-cc), so only phone-reopened-cc is used for the checklist. Twydo reopened the b twins the same day (twydo-stage3) and its families equal the phone's field by field, links as roles, apart from identities and stamps. The phone showed every b like its a (user). The seeded families end with every item completed, so reopening a family with mixed items is a local preservation check, not phone evidence."
+supports = ["reopen.ended-project", "reopen.ended-checklist", "reopen.repeating-calendar", "reopen.repeating-other", "reopen.from-completion"]
+tests = ["crates/twydo-core/tests/unlock_round.rs::twin_reopen_until_project_matches_the_phone", "crates/twydo-core/tests/unlock_round.rs::twin_reopen_count_project_matches_the_phone", "crates/twydo-core/tests/gate.rs::ended_series_reopen_maps_to_its_row"]
+
+[provenance]
+source_revision = "unknown"
+source_path = "private staging of the 2026-12-02 unlock round (production account, synthetic Twydo test list)"
+
+[environment]
+client_version = "2Do 3.8 (PRODID); iPhone OS version unknown"
+server_version = "unknown"
+
+[states."phone-completed"]
+path = "phone-completed"
+collections = ["list1"]
+members = ["list1/02e77694ac8446eea8c9c3b4cb2528b9.ics", "list1/066907fdbdb14d8d968fe50ea397f315.ics", "list1/0cee3c53d4f44718aeb05e94534bfdda.ics", "list1/0fd3cc0f630149fd960234157658869c.ics", "list1/175376d89c5f4dbcab7a81066c3d84c4.ics", "list1/216ce81fa0e84403a359c099b5fb331d.ics", "list1/302c800862fa493a94520b5a1329e035.ics", "list1/3ec0855a3d2c4d64947e9caee6ce9c1b.ics", "list1/5da58042a6a64aed9980582f44e2633f.ics", "list1/6c59842c6d7447cc8e477afeb8e8fbd6.ics", "list1/767ede9adefe4a4f8ba77d25f27c7035.ics", "list1/8bd74a0b8b814e3a9aadcefac75c7e2d.ics", "list1/9567dac7517043f591e4faa975832361.ics", "list1/97de2267927944c4b3bea1223699dcb4.ics", "list1/acee0683a4f64278aff7c1b25e0b5928.ics", "list1/ae57a07299314976b5f9d767dc19bfc4.ics", "list1/af30e539bdd14a6794d26aefd79cb2a5.ics", "list1/b0e87418dcdb49c8a5fda358c3e54c0a.ics", "list1/b54509fb55fb4ae584c4c4e3a39c0d99.ics", "list1/b59af37363194d3d84948a54f3f1ae00.ics", "list1/caa63cd40ccf4ff4a399e40f1f6f4eba.ics", "list1/cadb8c0995fa48f1b0e1a0f1430feb97.ics", "list1/da89922435f744cc952a0a65b4a93026.ics", "list1/db5c2f76ec2545d9bd98e410a4d05329.ics", "list1/df0fa1b9ec4c45f3a9468e294eca72bd.ics", "list1/e44a1eff65ab4d5fa7819ed524c83d58.ics", "list1/e8d7bbade5d7476cbaf9f123f6f2b02b.ics", "list1/f58cd45630f745fbaa7eaa69badeca59.ics", "list1/f643813a630d4c599879e1bbe3b51c38.ics"]
+action = "the phone's state before the reopens (every a completed; the R tasks were completed by Twydo)"
+device = "iphone"
+captured_at = "2026-12-02T17:35:30.886741+00:00"
+
+[states."phone-reopened"]
+path = "phone-reopened"
+collections = ["list1"]
+members = ["list1/02e77694ac8446eea8c9c3b4cb2528b9.ics", "list1/066907fdbdb14d8d968fe50ea397f315.ics", "list1/0cee3c53d4f44718aeb05e94534bfdda.ics", "list1/0fd3cc0f630149fd960234157658869c.ics", "list1/175376d89c5f4dbcab7a81066c3d84c4.ics", "list1/216ce81fa0e84403a359c099b5fb331d.ics", "list1/302c800862fa493a94520b5a1329e035.ics", "list1/3ec0855a3d2c4d64947e9caee6ce9c1b.ics", "list1/5da58042a6a64aed9980582f44e2633f.ics", "list1/6c59842c6d7447cc8e477afeb8e8fbd6.ics", "list1/767ede9adefe4a4f8ba77d25f27c7035.ics", "list1/8bd74a0b8b814e3a9aadcefac75c7e2d.ics", "list1/9567dac7517043f591e4faa975832361.ics", "list1/97de2267927944c4b3bea1223699dcb4.ics", "list1/acee0683a4f64278aff7c1b25e0b5928.ics", "list1/ae57a07299314976b5f9d767dc19bfc4.ics", "list1/af30e539bdd14a6794d26aefd79cb2a5.ics", "list1/b0e87418dcdb49c8a5fda358c3e54c0a.ics", "list1/b54509fb55fb4ae584c4c4e3a39c0d99.ics", "list1/b59af37363194d3d84948a54f3f1ae00.ics", "list1/caa63cd40ccf4ff4a399e40f1f6f4eba.ics", "list1/cadb8c0995fa48f1b0e1a0f1430feb97.ics", "list1/da89922435f744cc952a0a65b4a93026.ics", "list1/db5c2f76ec2545d9bd98e410a4d05329.ics", "list1/df0fa1b9ec4c45f3a9468e294eca72bd.ics", "list1/e44a1eff65ab4d5fa7819ed524c83d58.ics", "list1/e8d7bbade5d7476cbaf9f123f6f2b02b.ics", "list1/f58cd45630f745fbaa7eaa69badeca59.ics", "list1/f643813a630d4c599879e1bbe3b51c38.ics"]
+action = "phone reopened PUa PCa CCa RMa RYa RWa RFa"
+device = "iphone"
+captured_at = "2026-12-02T17:37:30.806663+00:00"
+
+[states."phone-reopened-cc"]
+path = "phone-reopened-cc"
+collections = ["list1"]
+members = ["list1/02e77694ac8446eea8c9c3b4cb2528b9.ics", "list1/066907fdbdb14d8d968fe50ea397f315.ics", "list1/0cee3c53d4f44718aeb05e94534bfdda.ics", "list1/0fd3cc0f630149fd960234157658869c.ics", "list1/175376d89c5f4dbcab7a81066c3d84c4.ics", "list1/216ce81fa0e84403a359c099b5fb331d.ics", "list1/302c800862fa493a94520b5a1329e035.ics", "list1/3ec0855a3d2c4d64947e9caee6ce9c1b.ics", "list1/5da58042a6a64aed9980582f44e2633f.ics", "list1/6c59842c6d7447cc8e477afeb8e8fbd6.ics", "list1/767ede9adefe4a4f8ba77d25f27c7035.ics", "list1/8bd74a0b8b814e3a9aadcefac75c7e2d.ics", "list1/9567dac7517043f591e4faa975832361.ics", "list1/97de2267927944c4b3bea1223699dcb4.ics", "list1/acee0683a4f64278aff7c1b25e0b5928.ics", "list1/ae57a07299314976b5f9d767dc19bfc4.ics", "list1/af30e539bdd14a6794d26aefd79cb2a5.ics", "list1/b0e87418dcdb49c8a5fda358c3e54c0a.ics", "list1/b54509fb55fb4ae584c4c4e3a39c0d99.ics", "list1/b59af37363194d3d84948a54f3f1ae00.ics", "list1/caa63cd40ccf4ff4a399e40f1f6f4eba.ics", "list1/cadb8c0995fa48f1b0e1a0f1430feb97.ics", "list1/da89922435f744cc952a0a65b4a93026.ics", "list1/db5c2f76ec2545d9bd98e410a4d05329.ics", "list1/df0fa1b9ec4c45f3a9468e294eca72bd.ics", "list1/e44a1eff65ab4d5fa7819ed524c83d58.ics", "list1/e8d7bbade5d7476cbaf9f123f6f2b02b.ics", "list1/f58cd45630f745fbaa7eaa69badeca59.ics", "list1/f643813a630d4c599879e1bbe3b51c38.ics"]
+action = "phone reopened live CCa (ended, due 2027-01-10) and re-completed the CCa history copy it had reopened by mistake"
+device = "iphone"
+captured_at = "2026-12-02T17:39:59.103005+00:00"
+
+[states."twydo-stage2"]
+path = "twydo-stage2"
+collections = ["list1"]
+members = ["list1/02e77694ac8446eea8c9c3b4cb2528b9.ics", "list1/066907fdbdb14d8d968fe50ea397f315.ics", "list1/0cee3c53d4f44718aeb05e94534bfdda.ics", "list1/0fd3cc0f630149fd960234157658869c.ics", "list1/175376d89c5f4dbcab7a81066c3d84c4.ics", "list1/216ce81fa0e84403a359c099b5fb331d.ics", "list1/302c800862fa493a94520b5a1329e035.ics", "list1/307dff74101344389cb712bb506f2e4a.ics", "list1/3ec0855a3d2c4d64947e9caee6ce9c1b.ics", "list1/5da58042a6a64aed9980582f44e2633f.ics", "list1/6c59842c6d7447cc8e477afeb8e8fbd6.ics", "list1/6c80ddb156f04ae6bb2cd81c73c0bd81.ics", "list1/767ede9adefe4a4f8ba77d25f27c7035.ics", "list1/8bd74a0b8b814e3a9aadcefac75c7e2d.ics", "list1/9567dac7517043f591e4faa975832361.ics", "list1/97de2267927944c4b3bea1223699dcb4.ics", "list1/acee0683a4f64278aff7c1b25e0b5928.ics", "list1/ae57a07299314976b5f9d767dc19bfc4.ics", "list1/af30e539bdd14a6794d26aefd79cb2a5.ics", "list1/b0e87418dcdb49c8a5fda358c3e54c0a.ics", "list1/b54509fb55fb4ae584c4c4e3a39c0d99.ics", "list1/b59af37363194d3d84948a54f3f1ae00.ics", "list1/c4611166638b4256a70b43e7a50761bd.ics", "list1/caa63cd40ccf4ff4a399e40f1f6f4eba.ics", "list1/cadb8c0995fa48f1b0e1a0f1430feb97.ics", "list1/da89922435f744cc952a0a65b4a93026.ics", "list1/db5c2f76ec2545d9bd98e410a4d05329.ics", "list1/df0fa1b9ec4c45f3a9468e294eca72bd.ics", "list1/e44a1eff65ab4d5fa7819ed524c83d58.ics", "list1/e8d7bbade5d7476cbaf9f123f6f2b02b.ics", "list1/f58cd45630f745fbaa7eaa69badeca59.ics", "list1/f643813a630d4c599879e1bbe3b51c38.ics"]
+action = "Twydo's b twins before the reopens, completed as the a twins were"
+device = "twydo"
+captured_at = "2026-12-02T17:40:35.201732+00:00"
+
+[states."twydo-stage3"]
+path = "twydo-stage3"
+collections = ["list1"]
+members = ["list1/02e77694ac8446eea8c9c3b4cb2528b9.ics", "list1/066907fdbdb14d8d968fe50ea397f315.ics", "list1/0cee3c53d4f44718aeb05e94534bfdda.ics", "list1/0fd3cc0f630149fd960234157658869c.ics", "list1/175376d89c5f4dbcab7a81066c3d84c4.ics", "list1/216ce81fa0e84403a359c099b5fb331d.ics", "list1/302c800862fa493a94520b5a1329e035.ics", "list1/307dff74101344389cb712bb506f2e4a.ics", "list1/3ec0855a3d2c4d64947e9caee6ce9c1b.ics", "list1/5da58042a6a64aed9980582f44e2633f.ics", "list1/6c59842c6d7447cc8e477afeb8e8fbd6.ics", "list1/6c80ddb156f04ae6bb2cd81c73c0bd81.ics", "list1/767ede9adefe4a4f8ba77d25f27c7035.ics", "list1/8bd74a0b8b814e3a9aadcefac75c7e2d.ics", "list1/9567dac7517043f591e4faa975832361.ics", "list1/97de2267927944c4b3bea1223699dcb4.ics", "list1/acee0683a4f64278aff7c1b25e0b5928.ics", "list1/ae57a07299314976b5f9d767dc19bfc4.ics", "list1/af30e539bdd14a6794d26aefd79cb2a5.ics", "list1/b0e87418dcdb49c8a5fda358c3e54c0a.ics", "list1/b54509fb55fb4ae584c4c4e3a39c0d99.ics", "list1/b59af37363194d3d84948a54f3f1ae00.ics", "list1/c4611166638b4256a70b43e7a50761bd.ics", "list1/caa63cd40ccf4ff4a399e40f1f6f4eba.ics", "list1/cadb8c0995fa48f1b0e1a0f1430feb97.ics", "list1/da89922435f744cc952a0a65b4a93026.ics", "list1/db5c2f76ec2545d9bd98e410a4d05329.ics", "list1/df0fa1b9ec4c45f3a9468e294eca72bd.ics", "list1/e44a1eff65ab4d5fa7819ed524c83d58.ics", "list1/e8d7bbade5d7476cbaf9f123f6f2b02b.ics", "list1/f58cd45630f745fbaa7eaa69badeca59.ics", "list1/f643813a630d4c599879e1bbe3b51c38.ics"]
+action = "twins.sh stage3"
+device = "twydo"
+captured_at = "2026-12-02T17:40:45.672432+00:00"
+
+[states."phone-checked"]
+path = "phone-checked"
+collections = ["list1"]
+members = ["list1/02e77694ac8446eea8c9c3b4cb2528b9.ics", "list1/066907fdbdb14d8d968fe50ea397f315.ics", "list1/0cee3c53d4f44718aeb05e94534bfdda.ics", "list1/0fd3cc0f630149fd960234157658869c.ics", "list1/175376d89c5f4dbcab7a81066c3d84c4.ics", "list1/216ce81fa0e84403a359c099b5fb331d.ics", "list1/302c800862fa493a94520b5a1329e035.ics", "list1/307dff74101344389cb712bb506f2e4a.ics", "list1/3ec0855a3d2c4d64947e9caee6ce9c1b.ics", "list1/5da58042a6a64aed9980582f44e2633f.ics", "list1/6c59842c6d7447cc8e477afeb8e8fbd6.ics", "list1/6c80ddb156f04ae6bb2cd81c73c0bd81.ics", "list1/767ede9adefe4a4f8ba77d25f27c7035.ics", "list1/8bd74a0b8b814e3a9aadcefac75c7e2d.ics", "list1/9567dac7517043f591e4faa975832361.ics", "list1/97de2267927944c4b3bea1223699dcb4.ics", "list1/acee0683a4f64278aff7c1b25e0b5928.ics", "list1/ae57a07299314976b5f9d767dc19bfc4.ics", "list1/af30e539bdd14a6794d26aefd79cb2a5.ics", "list1/b0e87418dcdb49c8a5fda358c3e54c0a.ics", "list1/b54509fb55fb4ae584c4c4e3a39c0d99.ics", "list1/b59af37363194d3d84948a54f3f1ae00.ics", "list1/c4611166638b4256a70b43e7a50761bd.ics", "list1/caa63cd40ccf4ff4a399e40f1f6f4eba.ics", "list1/cadb8c0995fa48f1b0e1a0f1430feb97.ics", "list1/da89922435f744cc952a0a65b4a93026.ics", "list1/db5c2f76ec2545d9bd98e410a4d05329.ics", "list1/df0fa1b9ec4c45f3a9468e294eca72bd.ics", "list1/e44a1eff65ab4d5fa7819ed524c83d58.ics", "list1/e8d7bbade5d7476cbaf9f123f6f2b02b.ics", "list1/f58cd45630f745fbaa7eaa69badeca59.ics", "list1/f643813a630d4c599879e1bbe3b51c38.ics"]
+action = "phone opened every b twin; all eleven pairs match their a twins"
+device = "iphone"
+captured_at = "2026-12-02T17:52:27.873617+00:00"
