@@ -175,16 +175,21 @@ generalization of the existing checklist-date evidence; see the
 also verified (2026-11-23 repeat round). **Recurring checklist variants**: top-level date-only
 checklists due on days 1–28 can be created, converted from a task, given a new rule and
 completed with weekly or monthly rules at any interval, due-anchored or from completion, or a
-monthly rule ending on a date (`2w`, `3m after done`, `monthly until 2027-03-10`); yearly,
-count-ended and other checklist rules, and due edits on these variants, remain refused.
+monthly rule ending on a date (`2w`, `3m after done`, `monthly until 2027-03-10`), and yearly
+or monthly count-ended ones; weekly count-ended and other checklist rules, and due edits on these
+variants, remain refused. A plain monthly or every-N-months-after-done checklist may carry a
+date-only start, which moves with the due on completion; starts on ending, yearly or weekly
+checklists, and timed starts or alerts on checklists, are refused.
 **Projects** can set, change and remove their repeat like standalone tasks, including from
 completion. Standalone tasks and top-level projects can make the captured completion-anchored
 changes, at any interval: plain or monthly due to monthly completion, monthly completion to
 weekly completion or no repeat, weekly completion to weekly due or no repeat, and an interval
 change of a completion rule. These require a day 1–28 date-only due, no end, alert or delay; a
 task (not a project) may keep a date-only start. These are pure repeat changes; mixing ordinary
-edits or a due change into the same repeat save stays refused. Monthly completion back to
-monthly due, daily/yearly and weekday-selector from-completion transitions remain unverified. A plain task
+edits or a due change into the same repeat save stays refused. Yearly after done (`yearly after done`) works on a standalone open date-only task (set from none
+or plain yearly, change the interval, remove, complete); with a start, alert, end, timed due, a
+due day over 28, or on a project or checklist it is refused. Monthly completion back to
+monthly due, daily and weekday-selector from-completion transitions remain unverified. A plain task
 still linked to another series (including reopened history) cannot acquire completion
 recurrence; its identity transition is unverified.
 
@@ -200,7 +205,8 @@ monthly on any day, the Nth or last weekday, yearly including 29 February, from 
 with an end by count. Each was checked against the iPhone: the phone completed one copy of a
 task, Twydo an identical copy, and the two results were the same, byte for byte. An **end date** (`until`) is supported for top-level plain daily/monthly day 1–28 tasks with
 interval 1, date-only due/end, a due-date anchor, and no children/start/alerts/delay. Other until
-shapes remain refused. The [compatibility page](compatibility.md#what-is-verified-today) lists
+shapes remain refused. Ending flat monthly projects (`UNTIL` or `COUNT=1`) complete in place at
+their last occurrence. The [compatibility page](compatibility.md#what-is-verified-today) lists
 the exact newly verified operations and remaining family restrictions.
 `tdo check` lists the repeat kinds in your data and whether each is verified.
 
@@ -228,7 +234,10 @@ How the next occurrence is found:
   The last count occurrence, or a supported until occurrence whose next date would be after
   the inclusive end, completes in place: no new history copy, and rule/due/end stay in Done.
   Undo restores it. The captured top-level date-only interval-1 daily/plain-monthly until
-  originals can also be reopened in place; count-ended, family-ended and other shapes still
+  originals can also be reopened in place, as can the last occurrence of flat monthly ending
+  projects, monthly `COUNT=1` checklists, and monthly, yearly, weekly and monthly-after-done
+  `COUNT=1` tasks (the `COUNT` stays). Reopening a single item of an open recurring checklist,
+  daily `COUNT`, weekly/yearly `UNTIL`, cancelled repeating tasks and other shapes still
   say `reopening the last occurrence of an ended repeat is not supported; use undo`.
 
 - **One interval per completion.** Missed occurrences are not skipped: a monthly task due

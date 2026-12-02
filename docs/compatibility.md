@@ -227,15 +227,15 @@ the shape restrictions below.
 | Kind of task | Create | Ordinary edit | Complete | Reopen | Move | Delete |
 |---|---|---|---|---|---|---|
 | One-time task | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Monthly repeat (any day, Nth weekday) | ✅ | ✅ | ✅ | — | ✅ | ✅ |
-| Yearly repeat (29 February included) | ✅ | ✅ | ✅ | — | ✅ | ✅ |
+| Monthly repeat (any day, Nth weekday) | ✅ | ✅ | ✅ | Count-ended last occurrence⁴ | ✅ | ✅ |
+| Yearly repeat (29 February included) | ✅ | ✅ | ✅ | Count-ended last occurrence⁴ | ✅ | ✅ |
 | Daily repeat | ✅ | ✅ | ✅ | — | ✅ | ✅ |
-| Weekly repeat | ✅ | ✅ | ✅ | — | ✅ | ✅ |
-| Repeat from completion | ✅ | Monthly/weekly² | ✅ | — | ✅ | ✅ |
+| Weekly repeat | ✅ | ✅ | ✅ | `COUNT=1` last occurrence⁴ | ✅ | ✅ |
+| Repeat from completion | ✅ | Monthly/weekly²; yearly after done⁵ | ✅ | Monthly after done `COUNT=1`⁴ | ✅ | ✅ |
 | Checklist | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Recurring checklist | Weekly/monthly³ | Text; scoped scheduling/conversion below | Weekly/monthly¹ | — | ✅ | ✅ |
+| Recurring checklist | Weekly/monthly³; yearly and monthly `COUNT`⁶ | Text; scoped scheduling/conversion below; date-only start⁷ | Weekly/monthly¹; yearly and monthly `COUNT`⁶ | Monthly `COUNT=1`⁴ | ✅ | ✅ |
 | Project | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Recurring project | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Recurring project | ✅ | ✅ | ✅; ending monthly project at its last occurrence⁸ | ✅; flat monthly `UNTIL`/`COUNT=1`⁴ | ✅ | ✅ |
 | Repeating item of a project | — | ✅ | ✅ | ✅ | — | ✅ |
 
 Title/notes-only edits use the separate `edit-title.resource` / `edit-notes.resource` capability for recognized
@@ -286,7 +286,7 @@ The newly enabled operations are:
 date-only due/end dates, no children/start/alerts/delay and a due-date anchor. Continuation,
 inclusive boundary, final in-place completion and completion after reopening were checked both
 ways. Other until combinations stay refused even though offset/base-rule evidence passes.
-Count-ended originals and other ended-series reopen shapes remain refused. Detached family history uses its separate lifecycle capability below.
+Detached family history uses its separate lifecycle capability below. The unlock round (below) adds the count-ended and project reopen shapes; the rest stay refused.
 
 A recurring checklist's completion copies the family before resetting live items and removing
 inherited dates. Item history keeps earlier individual completion times. Independent item starts
@@ -304,9 +304,9 @@ item lifecycle and unrelated content. The [repeat round](reference/evidence.md) 
 passes `set-repeat.checklist-interval`, `create.recurring-checklist-variant` and
 `complete.recurring-checklist-variant`: weekly or monthly checklists at any interval, due-anchored
 or from completion, and monthly checklists ending on a date-only until, are created, converted,
-re-ruled and completed as the phone does (³/¹ extend to these shapes). Yearly and count-ended
-checklists, due/start/time edits on the variants, and completed-parent item creation/reopening
-remain unverified. A mixed card
+re-ruled and completed as the phone does (³/¹ extend to these shapes). Due/time edits on the
+variants and completed-parent item creation/reopening remain unverified; yearly and monthly
+count-ended checklists and date-only starts passed the unlock round below. A mixed card
 save that includes a refused field writes nothing and retains its text. Pure previously captured
 monthly/weekly repeat changes remain supported separately.
 
@@ -363,6 +363,37 @@ had only its new completed history copy; the live advance arrived with a subsequ
 note save under the same UID/RUID. A history upload alone therefore did not prove complete
 remote advancement in this session. Preserve both versions and check the live resource;
 do not repeat completion to repair an apparently stale date.
+
+### Unlock round (2026-12-02)
+
+The [unlock round](superpowers/specs/2026-12-02-unlock-round-design.md) (issues #181, #188 and
+round 1 of #176) ran on the iPhone against the synthetic test list. The phone showed every
+Twydo-written twin like its own, and each twin equals the phone's result field by field in the
+core tests. These shapes are now verified and enabled ([evidence](reference/evidence.md)):
+
+- ⁵ **Yearly after done** on a standalone open date-only task: create, edit from none or plain
+  yearly, interval change, removal and completion (`set-repeat.yearly-from-completion`).
+- ⁷ **Date-only starts on top-level recurring checklists**, plain monthly and every-N-months
+  after done: set, change and remove the start, title/notes edits, item add and completion. The
+  start moves with the due (`set-start.recurring-checklist`).
+- ⁸ **Completion of ending flat monthly projects** at their last occurrence (`UNTIL` or
+  `COUNT=1`): the project completes in place with no history copy and keeps its items.
+- ⁶ **Yearly and monthly `COUNT` checklists**: create, convert from a task and complete; the last
+  occurrence completes in place with `COUNT=1` kept.
+- ⁴ **Reopening the last occurrence of an ended series**, lifecycle only (`COUNT` and `UNTIL`
+  are kept, no history is created or removed, completed items reopen): flat monthly projects
+  (`UNTIL`/`COUNT=1`), monthly `COUNT=1` checklists, and monthly, yearly, weekly and
+  monthly-after-done `COUNT=1` tasks.
+
+Behaviour changes you may notice: yearly after-done create/complete outside the observed
+standalone shape (with a start, alert, end, timed due, due day over 28, or on a project or
+checklist) is now refused, although it was admitted before. Reopening a cancelled repeating task
+stays refused by its own shape guard, also with a custom matrix.
+
+Still refused: reopening a single item of an open recurring checklist; weekly `COUNT`
+checklists; after-done endings on families; starts on ending, yearly or weekly checklists; timed
+starts and alerts on checklists; reopening daily `COUNT` and weekly/yearly `UNTIL` series; and the
+family-structure cases of #176 round 2.
 
 A pure repeat set/removal/reshape needs the repeat rows of both its source and destination
 cases. Interval-only edits still need ordinary edit evidence; mixed saves need both. Newly
