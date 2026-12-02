@@ -5217,6 +5217,13 @@ mod ending_round {
                     Ok(()),
                     "{what} {mode:?}"
                 );
+                if matches!(id, C::ReopenEndedProject) {
+                    assert_eq!(
+                        check(s, Matrix::embedded(), mode, &reopen(&uid), today()),
+                        Ok(()),
+                        "{what} {mode:?} on the shipped matrix"
+                    );
+                }
                 if matches!(id, C::ReopenEndedDaily | C::ReopenEndedMonthly) {
                     continue; // the two legacy rows are verified before the round
                 }
