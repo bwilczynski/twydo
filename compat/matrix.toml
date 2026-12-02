@@ -716,8 +716,8 @@ notes = "Unlock round 2026-12-02: reopening the last occurrence of a monthly pro
 
 [[contract]]
 id = "reopen.ended-checklist"
-iphone_baseline = "unverified"
-twydo_to_iphone = "unverified"
-iphone_to_twydo = "unverified"
-evidence = []
-notes = "Unlock round: unverified until its phone round."
+iphone_baseline = "pass"
+twydo_to_iphone = "pass"
+iphone_to_twydo = "pass"
+evidence = ["reopen/ended-series"]
+notes = "Unlock round 2026-12-02: reopening the last occurrence of a COUNT-ended monthly checklist is written identically by the phone and Twydo: the live checklist and its completed (undated) items reopen; the history copy is untouched."
