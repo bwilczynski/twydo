@@ -33,6 +33,12 @@ use twydo_core::model::meta_edit::MetaJson;
 const Y1: &str = "set-repeat/yearly-from-completion";
 const Y1A: &str = "1bdd6fca71e24488bf5a6721877d813f";
 const Y1B: &str = "08065c5a46f24fdbb46aefe79a2dd98d";
+const K: &str = "set-start/recurring-checklist";
+const K1A: &str = "138a0bc79c3d4a44b2f05f8073856141";
+const K1B: &str = "e3e3e9d8a2934f9895f72324f4c4e439";
+const K2A: &str = "b28fd215e251460497a7f70e2cf0169b";
+const K3A: &str = "be35d533045f4b23abae0c06b18b16d7";
+const K3B: &str = "79c11895d3184003b53e63028174ec7f";
 
 /// Twydo's operations ran at 17:40 UTC, the phone's between 17:33 and 17:40: one local day
 /// (2026-12-02), which is all the writer takes from the clock besides stamps.
@@ -367,4 +373,55 @@ fn twin_yearly_after_done_matches_the_phone() {
         Y1B,
         &[("complete", "phone-completed", "FREQ=YEARLY")],
     );
+}
+
+#[test]
+fn twin_k1_plain_monthly_with_start_matches_the_phone() {
+    seeded_alike_and_kept(K, K1A, K1B);
+    twin(
+        K,
+        "twydo-seeded",
+        K1A,
+        K1B,
+        &[("complete", "phone-completed", "FREQ=MONTHLY")],
+    );
+}
+
+#[test]
+fn twin_k3_after_done_with_start_matches_the_phone() {
+    seeded_alike_and_kept(K, K3A, K3B);
+    twin(
+        K,
+        "twydo-seeded",
+        K3A,
+        K3B,
+        &[("complete", "phone-completed", "FREQ=MONTHLY;INTERVAL=3")],
+    );
+}
+
+/// The phone's own start on K2 (plain monthly checklist, no start before) is a date-only
+/// 2026-12-07 on the checklist and nothing else: its items are untouched.
+#[test]
+fn checklist_start_set_on_the_phone_reads_as_date_only() {
+    let env = Env::new(WriteMode::Verified, &format!("{K}/phone-k2/list1"));
+    let s = env.snap();
+    let k2 = &s.tasks[s.find(K2A).unwrap()];
+    assert_eq!(
+        k2.start,
+        Some(twydo_core::ical::value::IcalDateTime::Date(
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 7).unwrap()
+        ))
+    );
+    assert_eq!(k2.rrule.as_deref(), Some("FREQ=MONTHLY"));
+    let before = read_state(K, "twydo-seeded");
+    let after = read_state(K, "phone-k2");
+    // The items' bytes are the seed's; only the checklist and (re-serialised) its items
+    // carry the phone's stamps, so compare their comparable lines.
+    let strip = |files: &BTreeMap<String, Vec<u8>>| -> Vec<Shape> {
+        family(files, K2A)
+            .into_iter()
+            .filter(|(role, ..)| role.starts_with("item"))
+            .collect()
+    };
+    same_family("K2 items", strip(&after), strip(&before));
 }

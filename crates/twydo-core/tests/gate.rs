@@ -1774,7 +1774,7 @@ mod recurring_checklist_writes {
     fn verified_checklist_rows_allow_only_captured_creation_and_text_conversion() {
         let e = env("phone-create-convert/list1");
         let s = e.snap();
-        let m = crate::pre_round();
+        let m = crate::pre_round_and_unlock();
         for op in [
             Op::Create(parent()),
             Op::Create(NewTask {
@@ -4729,18 +4729,18 @@ mod checklist_start_round {
     fn checklist_start_is_refused_before_the_unlock_round() {
         let bare = checklist(MONTHLY.0, MONTHLY.1, false);
         let started = checklist(MONTHLY.0, MONTHLY.1, true);
-        for m in [pre_unlock(), Matrix::embedded().clone()] {
-            for (s, change) in [
-                (&bare, start(7)),
-                (&started, start(5)),
-                (&started, Change::Start(None)),
-            ] {
-                let err = run(s, &m, vec![change]).unwrap_err();
-                assert!(
-                    err.to_string().contains("set-start.recurring-checklist"),
-                    "{err}"
-                );
-            }
+        for (s, change) in [
+            (&bare, start(7)),
+            (&started, start(5)),
+            (&started, Change::Start(None)),
+        ] {
+            let err = run(s, &pre_unlock(), vec![change.clone()]).unwrap_err();
+            assert!(
+                err.to_string().contains("set-start.recurring-checklist"),
+                "{err}"
+            );
+            // The round passed: the shipped matrix admits the same edits.
+            assert_eq!(run(s, Matrix::embedded(), vec![change]), Ok(()));
         }
     }
 
@@ -4776,12 +4776,23 @@ mod checklist_start_round {
             assert!(
                 check(
                     &s,
-                    Matrix::embedded(),
+                    &pre_unlock(),
                     WriteMode::Verified,
                     &complete(FC),
                     today()
                 )
                 .is_err(),
+                "{rule} before the unlock round"
+            );
+            assert_eq!(
+                check(
+                    &s,
+                    Matrix::embedded(),
+                    WriteMode::Verified,
+                    &complete(FC),
+                    today()
+                ),
+                Ok(()),
                 "{rule} on the shipped matrix"
             );
             assert_eq!(
@@ -5435,6 +5446,17 @@ fn unlock_candidate() -> Matrix {
     let mut m = Matrix::embedded().clone();
     for id in UNLOCK_ROWS {
         common::set_contract(&mut m, id, twydo_core::compat::Verdict::Pass);
+    }
+    m
+}
+
+/// The shipped matrix as it was before the repeat round and the unlock round.
+fn pre_round_and_unlock() -> Matrix {
+    let mut m = pre_round();
+    let before = pre_unlock();
+    for id in UNLOCK_ROWS {
+        let row = before.contract.iter().find(|r| r.id == id).unwrap().clone();
+        *m.contract.iter_mut().find(|r| r.id == id).unwrap() = row;
     }
     m
 }
