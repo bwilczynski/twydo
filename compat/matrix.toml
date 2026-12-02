@@ -692,19 +692,19 @@ notes = "Unlock round 2026-12-02: monthly projects ending by UNTIL or COUNT=1 co
 
 [[contract]]
 id = "create.recurring-checklist-yearly-count"
-iphone_baseline = "unverified"
-twydo_to_iphone = "unverified"
-iphone_to_twydo = "unverified"
-evidence = []
-notes = "Unlock round: unverified until its phone round."
+iphone_baseline = "pass"
+twydo_to_iphone = "pass"
+iphone_to_twydo = "pass"
+evidence = ["complete/checklist-yearly-count"]
+notes = "Unlock round 2026-12-02: yearly and COUNT-ended monthly checklists Twydo created or converted show like the phone's own."
 
 [[contract]]
 id = "complete.recurring-checklist-yearly-count"
-iphone_baseline = "unverified"
-twydo_to_iphone = "unverified"
-iphone_to_twydo = "unverified"
-evidence = []
-notes = "Unlock round: unverified until its phone round."
+iphone_baseline = "pass"
+twydo_to_iphone = "pass"
+iphone_to_twydo = "pass"
+evidence = ["complete/checklist-yearly-count"]
+notes = "Unlock round 2026-12-02: yearly and COUNT-ended monthly checklists complete identically on the phone and in Twydo, including the last occurrence in place."
 
 [[contract]]
 id = "reopen.ended-project"
