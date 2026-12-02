@@ -1048,12 +1048,12 @@ fn weekly_recurring_project_advances() {
     );
 }
 
-/// A recurring project that ends (here its last occurrence, `COUNT=1`) is not completed: no
-/// capture shows what 2Do does with a counted, until or from-completion recurring project, so
-/// the gate refuses in every mode and nothing is written.
+/// A recurring project that ends (here its last occurrence, `COUNT=1`) is not completed
+/// without its row (`complete.recurring-project-ended`): the gate refuses and nothing is
+/// written.
 #[test]
 fn completing_a_recurring_project_that_ends_is_refused() {
-    let (env, mut store) = reshaped_r(
+    let (env, store) = reshaped_r(
         "RRULE:FREQ=MONTHLY",
         "RRULE:FREQ=MONTHLY;COUNT=1",
         &[
@@ -1063,6 +1063,14 @@ fn completing_a_recurring_project_that_ends_is_refused() {
         ],
         &["mod:count"],
     );
+    drop(store);
+    let mut m = matrix();
+    common::set_contract(
+        &mut m,
+        twydo_core::compat::ContractId::CompleteRecurringProjectEnded,
+        twydo_core::compat::Verdict::Unverified,
+    );
+    let mut store = env.store(m);
     let before = env.files();
     let err = store
         .apply(&env.snap(), &Op::Complete { uid: R.into() }, now())
@@ -1095,11 +1103,19 @@ fn ended_checklist() -> (Env, Store) {
         "STATUS:COMPLETED\nPERCENT-COMPLETE:100\nCOMPLETED:20261104T150000Z",
     );
     fs::write(&path, text).unwrap();
+    // Reopening an ended checklist needs its unlock-round row.
+    drop(store);
+    let mut m = matrix();
+    common::set_contract(
+        &mut m,
+        twydo_core::compat::ContractId::ReopenRecurringChecklist,
+        twydo_core::compat::Verdict::Pass,
+    );
+    let store = env.store(m);
     (env, store)
 }
 
 #[test]
-#[ignore = "the gate refuses this reopen until it maps ended-series reopens to contracts"]
 fn reopen_ended_family_reopens_completed_items_only() {
     let (env, mut store) = ended_checklist();
     let before = env.files();
@@ -1124,7 +1140,6 @@ fn reopen_ended_family_reopens_completed_items_only() {
 }
 
 #[test]
-#[ignore = "the gate refuses this reopen until it maps ended-series reopens to contracts"]
 fn undo_reopen_ended_series_restores_bytes() {
     let (env, mut store) = ended_checklist();
     let before = env.files();
@@ -5060,5 +5075,198 @@ fn save_start() -> Op {
         uid: FC.into(),
         changes: vec![start_on_dec_7()],
         to: None,
+    }
+}
+
+/// `CL` reshaped to `rrule` and `meta` in verified mode, the unlock round's rows passing, with
+/// item `CL_ITEMS[1]` dated on `item_due` (`DUE` with its `DTSTART` mirror) and the other items
+/// as they are (dated like the checklist, 10 December).
+fn dated_item_checklist(rrule: &str, meta: &[(&str, i64)], item_due: &str) -> (Env, Store) {
+    let (mut env, store) = reshaped_checklist(rrule, meta);
+    drop(store);
+    env.cfg.writes.mode = WriteMode::Verified;
+    let path = env.file(CL_ITEMS[1]);
+    let text = fs::read_to_string(&path)
+        .unwrap()
+        .replace("VALUE=DATE:20261210", &format!("VALUE=DATE:{item_due}"));
+    fs::write(&path, text).unwrap();
+    let mut m = Matrix::embedded().clone();
+    for id in [
+        twydo_core::compat::ContractId::CreateRecurringChecklistYearlyCount,
+        twydo_core::compat::ContractId::CompleteRecurringChecklistYearlyCount,
+        twydo_core::compat::ContractId::SetStartRecurringChecklist,
+    ] {
+        common::set_contract(&mut m, id, twydo_core::compat::Verdict::Pass);
+    }
+    let store = env.store(m);
+    (env, store)
+}
+
+const YEARLY: (&str, &[(&str, i64)]) = ("FREQ=YEARLY", &[("RecurrenceType", 259)]);
+const COUNT_2: (&str, &[(&str, i64)]) = (
+    "FREQ=MONTHLY;COUNT=2",
+    &[
+        ("RecurrenceEndType", 2),
+        ("RecurrenceEndRepetitions", 2),
+        ("RecurrenceEndRepetitionsOrig", 2),
+    ],
+);
+
+/// The round captured yearly and count-ended checklists whose items were undated or carried
+/// the checklist's own date. An item dated on its own would lose its date on completion
+/// (the writer drops an item's dates as inherited), so the gate refuses: nothing is written.
+#[test]
+fn yearly_and_count_checklists_keep_an_item_dated_on_its_own() {
+    for (rrule, meta) in [YEARLY, COUNT_2] {
+        // The captured shape: items dated like the checklist complete.
+        let (env, mut store) = dated_item_checklist(rrule, meta, "20261210");
+        store
+            .apply(&env.snap(), &Op::Complete { uid: CL.into() }, now())
+            .unwrap_or_else(|e| panic!("{rrule}: {e}"));
+
+        let (env, mut store) = dated_item_checklist(rrule, meta, "20261211");
+        let before = env.files();
+        let err = store
+            .apply(&env.snap(), &Op::Complete { uid: CL.into() }, now())
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("dated on its own"),
+            "{rrule}: {err}"
+        );
+        assert_eq!(env.files(), before, "{rrule}: the item keeps its date");
+        assert!(env.journal().is_empty(), "{rrule}: no journal entry");
+    }
+}
+
+/// The started checklists (K1-K3) were captured with undated items; an item dated on its own
+/// (here 11 December under a checklist due 10 December) is refused.
+#[test]
+fn started_checklist_keeps_an_item_dated_on_its_own() {
+    let item_due = "20261211";
+    let (env, mut store) = undated_items_env();
+    store.apply(&env.snap(), &save_start(), now()).unwrap();
+    let path = env.file(CL_ITEMS[1]);
+    let text = fs::read_to_string(&path).unwrap().replace(
+        "STATUS:NEEDS-ACTION",
+        &format!("STATUS:NEEDS-ACTION\nDTSTART;VALUE=DATE:{item_due}\nDUE;VALUE=DATE:{item_due}"),
+    );
+    fs::write(&path, text).unwrap();
+    let before = env.files();
+    let journal = env.journal().len();
+    let err = store
+        .apply(&env.snap(), &Op::Complete { uid: FC.into() }, later())
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("dated on its own"),
+        "{item_due}: {err}"
+    );
+    assert_eq!(env.files(), before, "{item_due}: the item keeps its date");
+    assert_eq!(
+        env.journal().len(),
+        journal,
+        "{item_due}: no new journal entry"
+    );
+}
+
+/// The round's started checklists had no cancelled items. A cancelled item, here carrying the
+/// checklist's due and a start of its own, keeps a start change or removal refused: nothing is
+/// written.
+#[test]
+fn started_checklist_start_change_refuses_a_cancelled_item() {
+    for change in [
+        Change::Start(Some(twydo_core::edit::Due::Date(
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 5).unwrap(),
+        ))),
+        Change::Start(None),
+    ] {
+        let (env, mut store) = undated_items_env();
+        store.apply(&env.snap(), &save_start(), now()).unwrap();
+        let path = env.file(CL_ITEMS[1]);
+        let text = fs::read_to_string(&path).unwrap().replace(
+            "STATUS:NEEDS-ACTION",
+            "STATUS:CANCELLED\nDTSTART;VALUE=DATE:20261210\nDUE;VALUE=DATE:20261210",
+        );
+        let mut cal = parse(text.as_bytes()).unwrap();
+        {
+            let t = cal.root.children_named_mut("VTODO").next().unwrap();
+            let p = t.prop_mut("X-2DOAPP-METADATA").unwrap();
+            let mut json = twydo_core::model::meta_edit::MetaJson::parse(&p.value).unwrap();
+            // 2026-12-01T00:00:00Z: a start of the item's own.
+            json.set_i64("StartDate", 1_796_083_200);
+            p.set_value(&json.encode());
+        }
+        fs::write(&path, twydo_core::ical::serialize(&cal)).unwrap();
+        let before = env.files();
+        let journal = env.journal().len();
+        let op = Op::Edit {
+            uid: FC.into(),
+            changes: vec![change.clone()],
+        };
+        assert!(
+            store.apply(&env.snap(), &op, later()).is_err(),
+            "{change:?}"
+        );
+        assert_eq!(env.files(), before, "{change:?}");
+        assert_eq!(env.journal().len(), journal, "{change:?}");
+    }
+}
+
+/// The item-shape guard reads the item's own resource, not only the model: a second `DUE`, a
+/// `DUE` that does not parse (the model reads it as absent), an alert the model cannot read,
+/// or a start-day delay is not the captured undated or inherited shape. Completion is refused
+/// and nothing is written.
+#[test]
+fn checklist_completion_checks_the_items_raw_resource() {
+    let reshape = |text: String, how: &str| -> String {
+        match how {
+            "second DUE" => text.replacen(
+                "DUE;VALUE=DATE:20261210",
+                "DUE;VALUE=DATE:20261210\nDUE;VALUE=DATE:20261211",
+                1,
+            ),
+            "unreadable DUE" => text
+                .replace("DTSTART;VALUE=DATE:20261210\n", "")
+                .replace("DUE;VALUE=DATE:20261210", "DUE;VALUE=DATE:2026-12-xx"),
+            "unreadable VALARM" => text.replace(
+                "END:VTODO",
+                "BEGIN:VALARM\nACTION:DISPLAY\nTRIGGER:soon\nEND:VALARM\nEND:VTODO",
+            ),
+            _ => unreachable!(),
+        }
+    };
+    for (rrule, meta) in [YEARLY, COUNT_2] {
+        for how in [
+            "second DUE",
+            "unreadable DUE",
+            "unreadable VALARM",
+            "start-day delay",
+        ] {
+            let (env, mut store) = dated_item_checklist(rrule, meta, "20261210");
+            let path = env.file(CL_ITEMS[1]);
+            let text = fs::read_to_string(&path).unwrap();
+            let text = if how == "start-day delay" {
+                let mut cal = parse(text.as_bytes()).unwrap();
+                {
+                    let t = cal.root.children_named_mut("VTODO").next().unwrap();
+                    let p = t.prop_mut("X-2DOAPP-METADATA").unwrap();
+                    let mut json = twydo_core::model::meta_edit::MetaJson::parse(&p.value).unwrap();
+                    json.set_i64("StartDayDelay", 2);
+                    p.set_value(&json.encode());
+                }
+                String::from_utf8(twydo_core::ical::serialize(&cal)).unwrap()
+            } else {
+                reshape(text, how)
+            };
+            fs::write(&path, text).unwrap();
+            let before = env.files();
+            assert!(
+                store
+                    .apply(&env.snap(), &Op::Complete { uid: CL.into() }, now())
+                    .is_err(),
+                "{rrule}: {how}"
+            );
+            assert_eq!(env.files(), before, "{rrule}: {how}");
+            assert!(env.journal().is_empty(), "{rrule}: {how}");
+        }
     }
 }

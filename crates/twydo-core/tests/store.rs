@@ -228,7 +228,10 @@ fn complete_recurring_writes_copy_and_advances_live() {
 /// The monthly task `E` as the last occurrence of a counted series (`COUNT=1`), and a matrix
 /// where `mod:count` passes.
 fn last_occurrence(env: &Env, twydo: &str, edge: &str) -> Store {
-    let mut m = matrix(twydo, edge);
+    last_occurrence_with(env, matrix(twydo, edge))
+}
+
+fn last_occurrence_with(env: &Env, mut m: Matrix) -> Store {
     common::set_contract(
         &mut m,
         twydo_core::compat::ContractId::CompleteCount,
@@ -301,22 +304,28 @@ fn undo_of_the_last_occurrence_needs_edge_case_in_verified_mode() {
     assert_eq!(env.files(), before);
 }
 
-/// The last occurrence completed in place keeps its `RRULE`. No capture shows what 2Do does
-/// when it is reopened, so Twydo refuses and points at undo, in every write mode.
+/// The last occurrence completed in place keeps its `RRULE`. Reopening it is admitted only
+/// behind the calendar row, whose writing direction the unlock round checks in every mode.
 #[test]
-fn reopening_the_last_occurrence_is_refused() {
+fn reopening_the_last_occurrence_needs_the_writing_direction_of_its_row() {
+    use twydo_core::compat::{ContractId, Verdict};
     for mode in [WriteMode::Test, WriteMode::Verified] {
         let env = Env::new(mode, FIXTURE);
-        let mut store = last_occurrence(&env, "pass", "pass");
+        let mut m = matrix("pass", "pass");
+        let row = m
+            .contract
+            .iter_mut()
+            .find(|r| r.id == ContractId::ReopenRepeatingCalendar)
+            .unwrap();
+        row.twydo_to_iphone = Verdict::Unverified;
+        let mut store = last_occurrence_with(&env, m);
         store.apply(&env.snap(), &complete(E), now()).unwrap();
         let done = env.files();
         let err = store
             .apply(&env.snap(), &Op::Reopen { uid: E.into() }, later())
             .unwrap_err();
         assert!(
-            err.to_string().contains(
-                "reopening the last occurrence of an ended repeat is not supported; use undo"
-            ),
+            err.to_string().contains("reopen.repeating-calendar"),
             "{mode:?}: {err}"
         );
         assert_eq!(env.files(), done);

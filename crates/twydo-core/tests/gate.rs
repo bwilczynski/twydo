@@ -728,8 +728,11 @@ fn steps_snap(steps: &[(&str, &str)]) -> (tempfile::TempDir, Snapshot) {
 // the matrix rows (whose `reopen` verdicts would otherwise be cited), in every mode.
 #[test]
 fn reopening_an_ended_series_says_why_before_the_rows() {
-    let (_tmp, s) = steps_snap(&[("c", "complete/recurrence-profiles/phone-complete/list1")]);
+    let (_tmp, mut s) = steps_snap(&[("c", "complete/recurrence-profiles/phone-complete/list1")]);
     let uid = by_title(&s, "c", "C1a");
+    // A monthly COUNT=1 task maps to its own row (see the unlock round); daily has none.
+    let i = idx(&s, &uid);
+    s.tasks[i].rrule = Some("FREQ=DAILY;COUNT=1".into());
     let why = "reopening the last occurrence of an ended repeat is not supported; use undo";
     for mode in [WriteMode::Verified, WriteMode::Test] {
         assert_eq!(
@@ -4081,7 +4084,7 @@ mod unlock_round {
     use twydo_core::ical::value::IcalDateTime;
 
     /// A plain yearly date-only task due 2026-12-10.
-    fn yearly_snap() -> Snapshot {
+    pub(super) fn yearly_snap() -> Snapshot {
         let mut s = snap();
         let i = idx(&s, "gate-yearly");
         s.tasks[i].due = Some(IcalDateTime::Date(date(2026, 12, 10)));
@@ -4162,7 +4165,7 @@ mod unlock_round {
 
     /// A standalone open task due 2026-12-10, date-only and without a start, as if its rule
     /// were `rrule` (`None`: a one-time task), anchored on completion when `fc`.
-    fn ad_snap(rrule: Option<&str>, fc: bool) -> Snapshot {
+    pub(super) fn ad_snap(rrule: Option<&str>, fc: bool) -> Snapshot {
         let mut s = yearly_snap();
         let i = idx(&s, "gate-yearly");
         s.tasks[i].start = None;
@@ -4440,16 +4443,45 @@ mod checklist_start_round {
 
     /// A recurring checklist due 2026-12-10 with its undated items, as if its rule were `rrule`
     /// (anchored on completion when `fc`) and, if `start`, started on 2026-12-07.
-    fn checklist(rrule: &str, fc: bool, start: bool) -> Snapshot {
-        let mut s = Env::new(
+    pub(super) fn checklist(rrule: &str, fc: bool, start: bool) -> Snapshot {
+        checklist_items(rrule, fc, start, None)
+    }
+
+    /// [`checklist`] with its first item dated on `first_item` (`YYYYMMDD`, written to the
+    /// item's own resource as `DUE` with its `DTSTART` mirror) and the others undated: the
+    /// items are rewritten on disk, so the model and the resources agree.
+    pub(super) fn checklist_items(
+        rrule: &str,
+        fc: bool,
+        start: bool,
+        first_item: Option<&str>,
+    ) -> Snapshot {
+        let env = Env::new(
             WriteMode::Verified,
             "complete/checklist-and-until/first-phone-actions/list1",
-        )
-        .snap();
-        let i = idx(&s, FC);
-        for c in s.children(i).to_vec() {
-            s.tasks[c].due = None;
+        );
+        let before = env.snap();
+        let i = idx(&before, FC);
+        for (n, &c) in before.children(i).iter().enumerate() {
+            let path = env.file(&before.tasks[c].uid);
+            let mut text: String = std::fs::read_to_string(&path)
+                .unwrap()
+                .split_inclusive('\n')
+                .filter(|l| !l.starts_with("DUE") && !l.starts_with("DTSTART"))
+                .collect();
+            if n == 0
+                && let Some(d) = first_item
+            {
+                text = text.replacen(
+                    "\nSTATUS:",
+                    &format!("\nDTSTART;VALUE=DATE:{d}\nDUE;VALUE=DATE:{d}\nSTATUS:"),
+                    1,
+                );
+            }
+            std::fs::write(&path, text).unwrap();
         }
+        let mut s = env.snap();
+        let i = idx(&s, FC);
         let r = twydo_core::model::repeat::parse_rrule(rrule).unwrap();
         let t = &mut s.tasks[i];
         t.rrule = Some(rrule.into());
@@ -4465,11 +4497,11 @@ mod checklist_start_round {
         s
     }
 
-    fn start(d: u32) -> Change {
+    pub(super) fn start(d: u32) -> Change {
         Change::Start(Some(Due::Date(date(2026, 12, d))))
     }
 
-    fn run(s: &Snapshot, m: &Matrix, changes: Vec<Change>) -> Result<(), Blocked> {
+    pub(super) fn run(s: &Snapshot, m: &Matrix, changes: Vec<Change>) -> Result<(), Blocked> {
         check(s, m, WriteMode::Verified, &edit(FC, changes), today())
     }
 
@@ -4601,14 +4633,65 @@ mod checklist_start_round {
     }
 
     /// Items that carry the checklist's date (2Do's own encoding) make a start change drop
-    /// their dates; that cleanup was captured for a due edit only.
+    /// their dates; that cleanup was captured for a due edit only. Setting a first start on a
+    /// checklist with such items stays refused.
     #[test]
     fn checklist_start_with_dated_items_stays_refused() {
-        let mut s = checklist(MONTHLY.0, MONTHLY.1, false);
-        let i = idx(&s, FC);
-        let c = s.children(i)[0];
-        s.tasks[c].due = Some(IcalDateTime::Date(date(2026, 12, 10)));
+        let s = checklist_items(MONTHLY.0, MONTHLY.1, false, Some("20261210"));
         assert!(run(&s, &unlock_candidate(), vec![start(7)]).is_err());
+    }
+
+    /// The round had no cancelled items: a start set, change or removal on a checklist with
+    /// one is refused.
+    #[test]
+    fn checklist_start_refuses_a_cancelled_item() {
+        let m = unlock_candidate();
+        for (rule, fc) in [MONTHLY, AFTER_DONE] {
+            for (started, change) in [
+                (false, start(7)),
+                (true, start(5)),
+                (true, Change::Start(None)),
+            ] {
+                let mut s = checklist(rule, fc, started);
+                let p = idx(&s, FC);
+                let c = s.children(p)[0];
+                assert_eq!(
+                    run(&s, &m, vec![change.clone()]),
+                    Ok(()),
+                    "{rule}: {change:?}"
+                );
+                s.tasks[c].status = twydo_core::model::Status::Cancelled;
+                assert!(
+                    run(&s, &m, vec![change.clone()]).is_err(),
+                    "{rule}: cancelled, {change:?}"
+                );
+            }
+        }
+    }
+
+    /// Once a checklist has a start, an item carrying only the checklist's due (as Twydo's
+    /// item add writes it) does not stop the start from being changed or removed: the start
+    /// never touches the items (K2). An item with a date of its own still does.
+    #[test]
+    fn started_checklist_start_change_with_inherited_items() {
+        let m = unlock_candidate();
+        for (rule, fc) in [MONTHLY, AFTER_DONE] {
+            let inherited = checklist_items(rule, fc, true, Some("20261210"));
+            for change in [start(5), Change::Start(None)] {
+                assert_eq!(
+                    run(&inherited, &m, vec![change.clone()]),
+                    Ok(()),
+                    "{rule}: {change:?}"
+                );
+            }
+            let own = checklist_items(rule, fc, true, Some("20261211"));
+            for change in [start(5), Change::Start(None)] {
+                assert!(
+                    run(&own, &m, vec![change.clone()]).is_err(),
+                    "{rule}: own {change:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -4627,6 +4710,31 @@ mod checklist_start_round {
                     "{err}"
                 );
             }
+        }
+    }
+
+    /// The started checklists (K1-K3) were captured with undated items; an item Twydo added
+    /// carries the checklist's due, which completion drops as inherited (verified cleanup). An
+    /// item with a date of its own is refused on completion.
+    #[test]
+    fn completing_a_started_checklist_refuses_items_dated_on_their_own() {
+        let m = unlock_candidate();
+        for (rule, fc) in [MONTHLY, AFTER_DONE] {
+            let at = |s: &Snapshot| check(s, &m, WriteMode::Verified, &complete(FC), today());
+            assert_eq!(
+                at(&checklist(rule, fc, true)),
+                Ok(()),
+                "{rule}: undated items"
+            );
+            assert_eq!(
+                at(&checklist_items(rule, fc, true, Some("20261210"))),
+                Ok(()),
+                "{rule}: an item dated like the checklist"
+            );
+            assert!(
+                at(&checklist_items(rule, fc, true, Some("20261211"))).is_err(),
+                "{rule}: an item with its own date"
+            );
         }
     }
 
@@ -4657,6 +4765,447 @@ mod checklist_start_round {
                 "{rule} on the candidate"
             );
         }
+    }
+}
+
+mod ending_round {
+    use super::checklist_start_round::{checklist, checklist_items, run, start};
+    use super::unlock_round::{ad_snap, yearly_snap};
+    use super::*;
+    use crate::common::recurrence::FC;
+    use twydo_core::ical::value::IcalDateTime;
+    use twydo_core::model::TaskKind;
+
+    /// Session B's `RP` project as if its rule were `rrule`, due 2026-12-10, date-only and
+    /// without a start.
+    fn ending_project(rrule: &str, fc: bool) -> (tempfile::TempDir, Snapshot) {
+        let (tmp, mut s) = rp_with(Some(rrule), fc);
+        let i = idx(&s, RP);
+        let t = &mut s.tasks[i];
+        t.due = Some(IcalDateTime::Date(date(2026, 12, 10)));
+        t.start = None;
+        t.alarms.clear();
+        let mut meta = MetaJson::parse(t.meta.raw.as_deref().unwrap()).unwrap();
+        meta.remove("StartDate");
+        meta.remove("duetime");
+        t.meta.raw = Some(meta.encode());
+        (tmp, s)
+    }
+
+    const PROJECT_ENDS: &str =
+        "completing a recurring project that ends or repeats from completion is not verified yet";
+
+    fn complete_with(s: &Snapshot, m: &Matrix, uid: &str) -> Result<(), Blocked> {
+        check(s, m, WriteMode::Verified, &complete(uid), today())
+    }
+
+    #[test]
+    fn ending_projects_complete_behind_their_contract() {
+        let candidate = unlock_candidate();
+        for rule in ["FREQ=MONTHLY;UNTIL=20261220", "FREQ=MONTHLY;COUNT=1"] {
+            let (_tmp, s) = ending_project(rule, false);
+            assert_eq!(complete_with(&s, &candidate, RP), Ok(()), "{rule}");
+            assert_eq!(
+                complete_with(&s, &pre_unlock(), RP),
+                blocked(PROJECT_ENDS),
+                "{rule} before the round"
+            );
+        }
+        for (what, rule, fc) in [
+            (
+                "an UNTIL with a next date",
+                "FREQ=MONTHLY;UNTIL=20270320",
+                false,
+            ),
+            ("2 times", "FREQ=MONTHLY;COUNT=2", false),
+            ("after done 1 time", "FREQ=MONTHLY;COUNT=1", true),
+            (
+                "every 2 months, 1 time",
+                "FREQ=MONTHLY;INTERVAL=2;COUNT=1",
+                false,
+            ),
+        ] {
+            let (_tmp, s) = ending_project(rule, fc);
+            for m in [&candidate, &pre_unlock()] {
+                assert!(complete_with(&s, m, RP).is_err(), "{what}");
+            }
+        }
+        let (_tmp, mut base) = ending_project("FREQ=MONTHLY;COUNT=1", false);
+        let i = idx(&base, RP);
+        let mut started = base.clone();
+        started.tasks[i].start = Some(IcalDateTime::Date(date(2026, 12, 7)));
+        let mut timed = base.clone();
+        timed.tasks[i].due = Some(IcalDateTime::Floating(
+            date(2026, 12, 10).and_hms_opt(9, 0, 0).unwrap(),
+        ));
+        let child = base.children(i)[0];
+        base.tasks[child].status = twydo_core::model::Status::Cancelled;
+        for (what, s) in [
+            ("a start", &started),
+            ("a timed due", &timed),
+            ("a cancelled item", &base),
+        ] {
+            for m in [&candidate, &pre_unlock()] {
+                assert!(complete_with(s, m, RP).is_err(), "{what}");
+            }
+        }
+    }
+
+    /// The checklist as if its rule were `rrule`, due on `due` (day of December 2026).
+    fn checklist_due(rrule: &str, fc: bool, due: u32) -> Snapshot {
+        let mut s = checklist(rrule, fc, false);
+        let i = idx(&s, FC);
+        s.tasks[i].due = Some(IcalDateTime::Date(date(2026, 12, due)));
+        s
+    }
+
+    fn create_checklist(text: &str, due: u32) -> Op {
+        Op::Create(NewTask {
+            kind: TaskKind::Checklist,
+            due: Some(Due::Date(date(2026, 12, due))),
+            repeat: Some(repeat(text)),
+            ..NewTask::plain("inbox", "Synthetic checklist")
+        })
+    }
+
+    #[test]
+    fn yearly_and_count_checklists_follow_their_contracts() {
+        let candidate = unlock_candidate();
+        let at = |op: &Op, s: &Snapshot, m: &Matrix| check(s, m, WriteMode::Verified, op, today());
+        let blank = yearly_snap();
+        for text in ["yearly", "monthly 2 times"] {
+            let op = create_checklist(text, 10);
+            assert_eq!(at(&op, &blank, &candidate), Ok(()), "create {text}");
+            assert!(
+                at(&op, &blank, &pre_unlock()).is_err(),
+                "create {text} before"
+            );
+        }
+        for (what, text, due) in [
+            ("weekly 2 times", "weekly 2 times", 10),
+            ("2y", "2y", 10),
+            ("yearly after done", "yearly after done", 10),
+            ("yearly until", "yearly until 2030-01-01", 10),
+            (
+                "monthly after done 2 times",
+                "monthly after done 2 times",
+                10,
+            ),
+            ("yearly on the 29th", "yearly", 29),
+        ] {
+            for m in [&candidate, &pre_unlock()] {
+                assert!(
+                    at(&create_checklist(text, due), &blank, m).is_err(),
+                    "create {what}"
+                );
+            }
+        }
+        // Converting a yearly task, and completing each shape.
+        let mut task = yearly_snap();
+        let i = idx(&task, "gate-yearly");
+        task.tasks[i].start = None;
+        let convert = edit("gate-yearly", vec![Change::Kind(TaskKind::Checklist)]);
+        assert_eq!(at(&convert, &task, &candidate), Ok(()), "convert yearly");
+        assert!(
+            at(&convert, &task, &pre_unlock()).is_err(),
+            "convert before"
+        );
+        for (rule, fc, ok) in [
+            ("FREQ=YEARLY", false, true),
+            ("FREQ=MONTHLY;COUNT=2", false, true),
+            ("FREQ=WEEKLY;COUNT=2", false, false),
+            ("FREQ=YEARLY;INTERVAL=2", false, false),
+            ("FREQ=YEARLY", true, false),
+            ("FREQ=YEARLY;UNTIL=20300101", false, false),
+            ("FREQ=MONTHLY;INTERVAL=3;COUNT=2", true, false),
+        ] {
+            let s = checklist(rule, fc, false);
+            let done = complete_with(&s, &candidate, FC);
+            assert_eq!(done.is_ok(), ok, "complete {rule} fc={fc}: {done:?}");
+            if ok {
+                assert!(
+                    complete_with(&s, &pre_unlock(), FC).is_err(),
+                    "complete {rule} before"
+                );
+            }
+        }
+        let s = checklist_due("FREQ=YEARLY", false, 29);
+        assert!(
+            complete_with(&s, &candidate, FC).is_err(),
+            "due on the 29th"
+        );
+        // A start on one of these checklists is not admitted.
+        for rule in ["FREQ=YEARLY", "FREQ=MONTHLY;COUNT=2"] {
+            let s = checklist(rule, false, false);
+            assert!(
+                run(&s, &candidate, vec![start(7)]).is_err(),
+                "start on {rule}"
+            );
+        }
+        // Plain monthly still passes where the round changed nothing.
+        let plain = checklist("FREQ=MONTHLY", false, false);
+        for m in [&candidate, &pre_unlock()] {
+            assert_eq!(complete_with(&plain, m, FC), Ok(()), "plain monthly");
+        }
+    }
+
+    /// Yearly and count-ended checklists were captured with items undated or dated like the
+    /// checklist: an item with a date or start of its own, open or completed, is refused.
+    #[test]
+    fn checklist_completion_refuses_items_dated_on_their_own() {
+        use twydo_core::model::Status;
+        let candidate = unlock_candidate();
+        let with_item = |rule: &str, start: bool, f: &dyn Fn(&mut twydo_core::model::Task)| {
+            let mut s = checklist(rule, false, start);
+            let p = idx(&s, FC);
+            let c = s.children(p)[0];
+            f(&mut s.tasks[c]);
+            complete_with(&s, &candidate, FC)
+        };
+        let dec = |d: u32| Some(IcalDateTime::Date(date(2026, 12, d)));
+        for rule in ["FREQ=YEARLY", "FREQ=MONTHLY;COUNT=2"] {
+            assert_eq!(with_item(rule, false, &|_| {}), Ok(()), "{rule}: undated");
+            assert_eq!(
+                complete_with(
+                    &checklist_items(rule, false, false, Some("20261210")),
+                    &candidate,
+                    FC
+                ),
+                Ok(()),
+                "{rule}: dated like the checklist"
+            );
+            assert!(
+                complete_with(
+                    &checklist_items(rule, false, false, Some("20261211")),
+                    &candidate,
+                    FC
+                )
+                .is_err(),
+                "{rule}: dated on its own in its resource"
+            );
+            for (what, f) in [
+                (
+                    "own due",
+                    &(|t: &mut twydo_core::model::Task| t.due = dec(11)) as &dyn Fn(&mut _),
+                ),
+                ("own start", &|t: &mut twydo_core::model::Task| {
+                    t.start = dec(7)
+                }),
+                (
+                    "completed with its own due",
+                    &|t: &mut twydo_core::model::Task| {
+                        t.status = Status::Completed;
+                        t.due = dec(11);
+                    },
+                ),
+            ] {
+                assert!(with_item(rule, false, f).is_err(), "{rule}: {what}");
+            }
+        }
+        // A plain monthly checklist keeps its earlier verdict for items dated like it.
+        assert_eq!(
+            with_item("FREQ=MONTHLY", false, &|t| t.due = dec(10)),
+            Ok(()),
+            "plain monthly"
+        );
+    }
+
+    /// The monthly count shape was captured with `COUNT=2`: a zero count, which the parser
+    /// accepts and the writer would treat as ended, is refused whether it was imported with
+    /// matching metadata or typed as a request.
+    #[test]
+    fn monthly_count_checklists_refuse_a_zero_count() {
+        use twydo_core::model::repeat::End;
+        let candidate = unlock_candidate();
+        let at = |op: &Op, s: &Snapshot| check(s, &candidate, WriteMode::Verified, op, today());
+        // Imported: the rule and its metadata agree on zero repetitions.
+        let mut s = checklist("FREQ=MONTHLY;COUNT=0", false, false);
+        let i = idx(&s, FC);
+        let t = &mut s.tasks[i];
+        let mut meta = MetaJson::parse(t.meta.raw.as_deref().unwrap()).unwrap();
+        meta.set_i64("RecurrenceEndType", 2);
+        meta.set_i64("RecurrenceEndRepetitions", 0);
+        meta.set_i64("RecurrenceEndRepetitionsOrig", 0);
+        t.meta.raw = Some(meta.encode());
+        assert!(
+            at(&complete(FC), &s).is_err(),
+            "imported COUNT=0 completion"
+        );
+        assert_eq!(
+            at(
+                &complete(FC),
+                &checklist("FREQ=MONTHLY;COUNT=2", false, false)
+            ),
+            Ok(()),
+            "COUNT=2 completion"
+        );
+        // Typed: a request built without the text parser.
+        let mut zero = repeat("monthly 2 times");
+        zero.rule.end = End::Count(0);
+        let blank = yearly_snap();
+        let create = |spec: &twydo_core::repeatinput::RepeatSpec| {
+            Op::Create(NewTask {
+                kind: TaskKind::Checklist,
+                due: Some(Due::Date(date(2026, 12, 10))),
+                repeat: Some(spec.clone()),
+                ..NewTask::plain("inbox", "Synthetic checklist")
+            })
+        };
+        assert_eq!(at(&create(&repeat("monthly 2 times")), &blank), Ok(()));
+        assert!(at(&create(&zero), &blank).is_err(), "typed COUNT=0 create");
+        let plain = checklist("FREQ=MONTHLY", false, false);
+        let set = edit(FC, vec![Change::Repeat(Some(zero.clone()))]);
+        assert!(at(&set, &plain).is_err(), "typed COUNT=0 repeat change");
+    }
+
+    /// The UID of the completed series under test: the project or the standalone task.
+    fn ended_uid(s: &Snapshot) -> String {
+        let done = twydo_core::model::Status::Completed;
+        s.tasks
+            .iter()
+            .find(|t| t.status == done && (t.uid == RP || t.uid == "gate-yearly"))
+            .unwrap()
+            .uid
+            .clone()
+    }
+
+    /// A completed series of `kind` at its last occurrence.
+    fn ended(kind: TaskKind, rrule: &str, fc: bool) -> Snapshot {
+        let mut s = ad_snap(Some(rrule), fc);
+        let i = idx(&s, "gate-yearly");
+        let t = &mut s.tasks[i];
+        t.kind = kind;
+        t.status = twydo_core::model::Status::Completed;
+        let r = twydo_core::model::repeat::parse_rrule(rrule).unwrap();
+        let mut meta = MetaJson::parse(t.meta.raw.as_deref().unwrap()).unwrap();
+        meta.set_i64("RecurrenceValue", i64::from(r.interval));
+        meta.set_i64("RecurrenceFrom", if fc { 2 } else { 1 });
+        meta.set_i64("TaskType", if kind == TaskKind::Checklist { 1 } else { 0 });
+        t.meta.raw = Some(meta.encode());
+        s
+    }
+
+    #[test]
+    fn ended_series_reopen_maps_to_its_row() {
+        use twydo_core::compat::ContractId as C;
+        let candidate = unlock_candidate();
+        let row = |id: C| id.as_str().to_owned();
+        let cases: [(&str, Snapshot, C); 6] = [
+            (
+                "monthly checklist",
+                ended(TaskKind::Checklist, "FREQ=MONTHLY;COUNT=1", false),
+                C::ReopenRecurringChecklist,
+            ),
+            (
+                "monthly task after done",
+                ended(TaskKind::Task, "FREQ=MONTHLY;COUNT=1", true),
+                C::ReopenFromCompletion,
+            ),
+            (
+                "monthly task",
+                ended(TaskKind::Task, "FREQ=MONTHLY;COUNT=1", false),
+                C::ReopenRepeatingCalendar,
+            ),
+            (
+                "yearly task",
+                ended(TaskKind::Task, "FREQ=YEARLY;COUNT=1", false),
+                C::ReopenRepeatingCalendar,
+            ),
+            (
+                "weekly task",
+                ended(TaskKind::Task, "FREQ=WEEKLY;COUNT=1", false),
+                C::ReopenRepeatingOther,
+            ),
+            (
+                "daily until task",
+                ended(TaskKind::Task, "FREQ=DAILY;UNTIL=20261205", false),
+                C::ReopenEndedDaily,
+            ),
+        ];
+        let mut cases = Vec::from(cases);
+        let (_tmp, mut project) = ending_project("FREQ=MONTHLY;COUNT=1", false);
+        let i = idx(&project, RP);
+        project.tasks[i].status = twydo_core::model::Status::Completed;
+        cases.push(("monthly project", project, C::ReopenEndedProject));
+        let (_tmp2, mut until) = ending_project("FREQ=MONTHLY;UNTIL=20261220", false);
+        until.tasks[i].status = twydo_core::model::Status::Completed;
+        cases.push(("project at its last until", until, C::ReopenEndedProject));
+        cases.push((
+            "monthly until task",
+            ended(TaskKind::Task, "FREQ=MONTHLY;UNTIL=20261220", false),
+            C::ReopenEndedMonthly,
+        ));
+        for (what, s, id) in &cases {
+            let uid = ended_uid(s);
+            for mode in [WriteMode::Verified, WriteMode::Test] {
+                assert_eq!(
+                    check(s, &candidate, mode, &reopen(&uid), today()),
+                    Ok(()),
+                    "{what} {mode:?}"
+                );
+                if matches!(id, C::ReopenEndedDaily | C::ReopenEndedMonthly) {
+                    continue; // the two legacy rows are verified before the round
+                }
+                let err = check(s, &pre_unlock(), mode, &reopen(&uid), today()).unwrap_err();
+                assert!(
+                    err.to_string().contains(&row(*id)),
+                    "{what} {mode:?}: {err}"
+                );
+            }
+        }
+        for (what, s) in [
+            (
+                "daily COUNT=1",
+                ended(TaskKind::Task, "FREQ=DAILY;COUNT=1", false),
+            ),
+            (
+                "weekly until",
+                ended(TaskKind::Task, "FREQ=WEEKLY;UNTIL=20261205", false),
+            ),
+            (
+                "yearly until",
+                ended(TaskKind::Task, "FREQ=YEARLY;UNTIL=20261205", false),
+            ),
+            (
+                "after done until",
+                ended(TaskKind::Task, "FREQ=MONTHLY;UNTIL=20261205", true),
+            ),
+            (
+                "after done checklist",
+                ended(TaskKind::Checklist, "FREQ=MONTHLY;COUNT=1", true),
+            ),
+            (
+                "COUNT=2",
+                ended(TaskKind::Task, "FREQ=MONTHLY;COUNT=2", false),
+            ),
+        ] {
+            let uid = ended_uid(&s);
+            for mode in [WriteMode::Verified, WriteMode::Test] {
+                assert_eq!(
+                    check(&s, &candidate, mode, &reopen(&uid), today()),
+                    blocked(twydo_core::edit::REOPEN_ENDED),
+                    "{what} {mode:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reopening_a_repeating_calendar_task_needs_its_writing_direction_in_test_mode() {
+        use twydo_core::compat::{ContractId as C, Verdict};
+        let s = ended(TaskKind::Task, "FREQ=MONTHLY;COUNT=1", false);
+        let uid = ended_uid(&s);
+        let mut m = Matrix::embedded().clone();
+        let row = m
+            .contract
+            .iter_mut()
+            .find(|r| r.id == C::ReopenRepeatingCalendar)
+            .unwrap();
+        row.iphone_baseline = Verdict::Pass;
+        row.iphone_to_twydo = Verdict::Pass;
+        row.twydo_to_iphone = Verdict::Unverified;
+        let err = check(&s, &m, WriteMode::Test, &reopen(&uid), today()).unwrap_err();
+        assert!(err.to_string().contains("twydo_to_iphone"), "{err}");
     }
 }
 
