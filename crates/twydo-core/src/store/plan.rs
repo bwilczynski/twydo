@@ -14,7 +14,7 @@ use crate::compat::Matrix;
 use crate::config::WriteMode;
 use crate::edit::{
     Change, EditError, Op, apply_changes, complete_one_time, complete_recurring, file_name,
-    moved_copy, new_task, new_uid, reopen_ended_until, reopen_one_time,
+    moved_copy, new_task, new_uid, reopen_ended, reopen_one_time,
 };
 use crate::gate::{self, Blocked};
 use crate::ical::{self, Calendar};
@@ -555,7 +555,7 @@ impl Planner<'_> {
                 let plan = if snap.children(idx).is_empty() {
                     let mut cal = t.cal.clone();
                     if t.repeats {
-                        reopen_ended_until(&mut cal, now)?;
+                        reopen_ended(&mut cal, now)?;
                     } else {
                         reopen_one_time(&mut cal, now)?;
                     }
