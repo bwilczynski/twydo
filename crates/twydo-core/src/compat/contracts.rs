@@ -142,6 +142,12 @@ contracts! {
     CreateRecurringChecklistVariant => Create, "create.recurring-checklist-variant", "creating or converting a weekly, interval or ending recurring checklist";
     CompleteRecurringChecklistVariant => Complete, "complete.recurring-checklist-variant", "completing a weekly, interval, after-done or ending recurring checklist";
     SetRepeatFromCompletionStart => SetRepeat, "set-repeat.from-completion-start", "repeating from completion a task with a start date";
+    SetRepeatYearlyFromCompletion => SetRepeat, "set-repeat.yearly-from-completion", "repeating a task yearly from completion";
+    SetStartRecurringChecklist => SetStart, "set-start.recurring-checklist", "setting a start date on a recurring checklist";
+    CompleteRecurringProjectEnded => Complete, "complete.recurring-project-ended", "completing the last occurrence of a recurring project that ends";
+    CreateRecurringChecklistYearlyCount => Create, "create.recurring-checklist-yearly-count", "creating or converting a yearly or count-ended recurring checklist";
+    CompleteRecurringChecklistYearlyCount => Complete, "complete.recurring-checklist-yearly-count", "completing a yearly or count-ended recurring checklist";
+    ReopenEndedProject => Reopen, "reopen.ended-project", "reopening the last occurrence of an ended recurring project";
     CompleteUndo => Complete, "complete.undo", "undoing a completion";
     SetRepeatDays => SetRepeat, "set-repeat.days", "setting a repeat every few days";
     SetRepeatWeeks => SetRepeat, "set-repeat.weeks", "setting a weekly repeat";

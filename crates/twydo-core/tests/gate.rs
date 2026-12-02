@@ -4074,3 +4074,131 @@ mod checklist_and_start_boundaries {
         );
     }
 }
+
+mod unlock_round {
+    use super::*;
+    use crate::common::{Env, recurrence::*};
+    use twydo_core::ical::value::IcalDateTime;
+
+    /// A plain yearly date-only task due 2026-12-10.
+    fn yearly_snap() -> Snapshot {
+        let mut s = snap();
+        let i = idx(&s, "gate-yearly");
+        s.tasks[i].due = Some(IcalDateTime::Date(date(2026, 12, 10)));
+        s
+    }
+
+    #[test]
+    fn user_refusals_reproduce_on_the_shipped_matrix() {
+        let m = Matrix::embedded();
+
+        // Plain yearly, edited to "yearly after done": refused.
+        let s = yearly_snap();
+        let op = edit(
+            "gate-yearly",
+            vec![Change::Repeat(Some(repeat("yearly after done")))],
+        );
+        let err = check(&s, m, WriteMode::Verified, &op, today()).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("daily/yearly repeat changes are verified only between plain"),
+            "{err}"
+        );
+
+        // Creating a yearly after-done task, and completing one.
+        let create = Op::Create(NewTask {
+            due: Some(Due::Date(date(2026, 12, 10))),
+            repeat: Some(repeat("yearly after done")),
+            ..NewTask::plain("inbox", "Synthetic yearly after done")
+        });
+        let created = check(&s, m, WriteMode::Verified, &create, today());
+        // Pinned as observed: creation returns before the from-completion edit check.
+        assert!(created.is_ok(), "{created:?}");
+        let mut done = yearly_snap();
+        let i = idx(&done, "gate-yearly");
+        done.tasks[i].from_completion = true;
+        let completed = check(
+            &done,
+            m,
+            WriteMode::Verified,
+            &complete("gate-yearly"),
+            today(),
+        );
+        // Pinned as observed: completion checks only the independent yearly and
+        // from-completion profiles.
+        assert!(completed.is_ok(), "{completed:?}");
+
+        // A start date on a plain monthly checklist: refused.
+        let e = Env::new(
+            WriteMode::Verified,
+            &format!("{CHECKLIST_B}/phone-create-convert/list1"),
+        );
+        let s = e.snap();
+        let op = edit(
+            CHECKLIST_A_UID,
+            vec![Change::Start(Some(Due::Date(date(2026, 12, 7))))],
+        );
+        let err = check(&s, m, WriteMode::Verified, &op, today()).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("checklist creation and text editing"),
+            "{err}"
+        );
+    }
+}
+
+#[allow(dead_code)] // used by the unlock round tests that follow
+const UNLOCK_ROWS: [twydo_core::compat::ContractId; 10] = {
+    use twydo_core::compat::ContractId as C;
+    [
+        C::SetRepeatYearlyFromCompletion,
+        C::SetStartRecurringChecklist,
+        C::CompleteRecurringProjectEnded,
+        C::CreateRecurringChecklistYearlyCount,
+        C::CompleteRecurringChecklistYearlyCount,
+        C::ReopenEndedProject,
+        C::ReopenRecurringChecklist,
+        C::ReopenRepeatingCalendar,
+        C::ReopenRepeatingOther,
+        C::ReopenFromCompletion,
+    ]
+};
+
+/// The shipped matrix with the unlock round's ten rows passing: what the branch daemon writes
+/// with during the round, and what the rows become when their shapes match.
+#[allow(dead_code)]
+fn unlock_candidate() -> Matrix {
+    let mut m = Matrix::embedded().clone();
+    for id in UNLOCK_ROWS {
+        common::set_contract(&mut m, id, twydo_core::compat::Verdict::Pass);
+    }
+    m
+}
+
+/// The shipped matrix as it was before the unlock round: the six new rows unverified and the
+/// four reopen rows at their earlier verdicts. Boundary tests keep their meaning on it.
+#[allow(dead_code)]
+fn pre_unlock() -> Matrix {
+    use twydo_core::compat::Verdict::*;
+    let mut m = Matrix::embedded().clone();
+    for (id, verdicts) in UNLOCK_ROWS.into_iter().zip([
+        [Unverified; 3],
+        [Unverified; 3],
+        [Unverified; 3],
+        [Unverified; 3],
+        [Unverified; 3],
+        [Unverified; 3],
+        [Unverified; 3],
+        [Pass, Unverified, Pass],
+        [Unverified; 3],
+        [Unverified; 3],
+    ]) {
+        let row = m.contract.iter_mut().find(|r| r.id == id).unwrap();
+        [
+            row.iphone_baseline,
+            row.twydo_to_iphone,
+            row.iphone_to_twydo,
+        ] = verdicts;
+    }
+    m
+}
