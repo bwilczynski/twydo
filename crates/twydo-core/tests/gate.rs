@@ -4309,6 +4309,125 @@ mod unlock_round {
             );
         }
     }
+
+    #[test]
+    fn yearly_after_done_outside_the_captured_shape_is_refused_on_create_and_complete() {
+        let m = unlock_candidate();
+        let s = yearly_snap();
+        let create = |f: &dyn Fn(&mut NewTask), text: &str| {
+            let mut n = NewTask {
+                due: Some(Due::Date(date(2026, 12, 10))),
+                repeat: Some(repeat(text)),
+                ..NewTask::plain("inbox", "Synthetic yearly after done")
+            };
+            f(&mut n);
+            check(&s, &m, WriteMode::Verified, &Op::Create(n), today())
+        };
+        assert_eq!(create(&|_| {}, "yearly after done"), Ok(()));
+        let r = create(&|_| {}, "yearly after done");
+        assert!(r.is_ok());
+        type NewFix = Box<dyn Fn(&mut NewTask)>;
+        let bad: [(&str, NewFix, &str); 6] = [
+            (
+                "project",
+                Box::new(|n| n.kind = twydo_core::model::TaskKind::Project),
+                "yearly after done",
+            ),
+            (
+                "start",
+                Box::new(|n| n.start = Some(Due::Date(date(2026, 12, 7)))),
+                "yearly after done",
+            ),
+            (
+                "timed due",
+                Box::new(|n| {
+                    n.due = Some(Due::Time(date(2026, 12, 10).and_hms_opt(9, 0, 0).unwrap()))
+                }),
+                "yearly after done",
+            ),
+            (
+                "day 29",
+                Box::new(|n| n.due = Some(Due::Date(date(2026, 12, 29)))),
+                "yearly after done",
+            ),
+            (
+                "until",
+                Box::new(|_| {}),
+                "yearly after done until 2027-12-10",
+            ),
+            ("count", Box::new(|_| {}), "yearly after done 3 times"),
+        ];
+        for (what, f, text) in &bad {
+            assert!(create(f, text).is_err(), "create {what}");
+        }
+        assert!(
+            check(
+                &s,
+                Matrix::embedded(),
+                WriteMode::Verified,
+                &Op::Create(NewTask {
+                    due: Some(Due::Date(date(2026, 12, 10))),
+                    repeat: Some(repeat("yearly after done")),
+                    ..NewTask::plain("inbox", "x")
+                }),
+                today()
+            )
+            .is_err()
+        );
+
+        let done = |f: &dyn Fn(&mut twydo_core::model::Task), rule: &str| {
+            let mut s = ad_snap(Some(rule), true);
+            let i = idx(&s, "gate-yearly");
+            f(&mut s.tasks[i]);
+            check(
+                &s,
+                &m,
+                WriteMode::Verified,
+                &complete("gate-yearly"),
+                today(),
+            )
+        };
+        assert_eq!(done(&|_| {}, "FREQ=YEARLY"), Ok(()));
+        type TaskFix = Box<dyn Fn(&mut twydo_core::model::Task)>;
+        let bad: [(&str, TaskFix, &str); 5] = [
+            (
+                "project",
+                Box::new(|t| t.kind = twydo_core::model::TaskKind::Project),
+                "FREQ=YEARLY",
+            ),
+            (
+                "start",
+                Box::new(|t| t.start = Some(IcalDateTime::Date(date(2026, 12, 7)))),
+                "FREQ=YEARLY",
+            ),
+            (
+                "timed due",
+                Box::new(|t| {
+                    t.due = Some(IcalDateTime::Floating(
+                        date(2026, 12, 10).and_hms_opt(9, 0, 0).unwrap(),
+                    ))
+                }),
+                "FREQ=YEARLY",
+            ),
+            ("until", Box::new(|_| {}), "FREQ=YEARLY;UNTIL=20271210"),
+            ("count", Box::new(|_| {}), "FREQ=YEARLY;COUNT=3"),
+        ];
+        for (what, f, rule) in &bad {
+            assert!(done(f, rule).is_err(), "complete {what}");
+        }
+        // Embedded refuses the plain case.
+        let s = ad_snap(Some("FREQ=YEARLY"), true);
+        assert!(
+            check(
+                &s,
+                Matrix::embedded(),
+                WriteMode::Verified,
+                &complete("gate-yearly"),
+                today()
+            )
+            .is_err()
+        );
+    }
 }
 
 const UNLOCK_ROWS: [twydo_core::compat::ContractId; 10] = {
