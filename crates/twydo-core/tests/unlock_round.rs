@@ -39,6 +39,11 @@ const K1B: &str = "e3e3e9d8a2934f9895f72324f4c4e439";
 const K2A: &str = "b28fd215e251460497a7f70e2cf0169b";
 const K3A: &str = "be35d533045f4b23abae0c06b18b16d7";
 const K3B: &str = "79c11895d3184003b53e63028174ec7f";
+const ENDING: &str = "complete/ending-projects";
+const PUA: &str = "6c59842c6d7447cc8e477afeb8e8fbd6";
+const PUB: &str = "767ede9adefe4a4f8ba77d25f27c7035";
+const PCA: &str = "302c800862fa493a94520b5a1329e035";
+const PCB: &str = "ae57a07299314976b5f9d767dc19bfc4";
 
 /// Twydo's operations ran at 17:40 UTC, the phone's between 17:33 and 17:40: one local day
 /// (2026-12-02), which is all the writer takes from the clock besides stamps.
@@ -424,4 +429,26 @@ fn checklist_start_set_on_the_phone_reads_as_date_only() {
             .collect()
     };
     same_family("K2 items", strip(&after), strip(&before));
+}
+
+#[test]
+fn twin_until_project_matches_the_phone() {
+    twin(
+        ENDING,
+        "twydo-seeded",
+        PUA,
+        PUB,
+        &[("complete", "phone-completed", "FREQ=MONTHLY;UNTIL=20261210")],
+    );
+}
+
+#[test]
+fn twin_count_project_matches_the_phone() {
+    twin(
+        ENDING,
+        "twydo-seeded",
+        PCA,
+        PCB,
+        &[("complete", "phone-completed", "FREQ=MONTHLY;COUNT=1")],
+    );
 }
