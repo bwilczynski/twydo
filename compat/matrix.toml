@@ -204,10 +204,11 @@ notes = "Unlock round 2026-12-02: reopening the last occurrence of a monthly or 
 
 [[contract]]
 id = "reopen.repeating-other"
-iphone_baseline = "unverified"
-twydo_to_iphone = "unverified"
-iphone_to_twydo = "unverified"
-evidence = []
+iphone_baseline = "pass"
+twydo_to_iphone = "pass"
+iphone_to_twydo = "pass"
+evidence = ["reopen/ended-series"]
+notes = "Unlock round 2026-12-02: reopening the last occurrence of a weekly COUNT=1 task is written identically by the phone and Twydo."
 
 [[contract]]
 id = "reopen.from-completion"

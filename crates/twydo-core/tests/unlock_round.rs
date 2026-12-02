@@ -54,6 +54,8 @@ const RMA: &str = "caa63cd40ccf4ff4a399e40f1f6f4eba";
 const RMB: &str = "af30e539bdd14a6794d26aefd79cb2a5";
 const RYA: &str = "b59af37363194d3d84948a54f3f1ae00";
 const RYB: &str = "0fd3cc0f630149fd960234157658869c";
+const RWA: &str = "3ec0855a3d2c4d64947e9caee6ce9c1b";
+const RWB: &str = "da89922435f744cc952a0a65b4a93026";
 
 /// Twydo's operations ran at 17:40 UTC, the phone's between 17:33 and 17:40: one local day
 /// (2026-12-02), which is all the writer takes from the clock besides stamps.
@@ -548,5 +550,16 @@ fn twin_reopen_yearly_count_task_matches_the_phone() {
         RYA,
         RYB,
         &[("reopen", "phone-reopened", "FREQ=YEARLY;COUNT=1")],
+    );
+}
+
+#[test]
+fn twin_reopen_weekly_count_task_matches_the_phone() {
+    twin(
+        REOPEN,
+        "twydo-stage2",
+        RWA,
+        RWB,
+        &[("reopen", "phone-reopened", "FREQ=WEEKLY;COUNT=1")],
     );
 }

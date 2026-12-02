@@ -1323,12 +1323,12 @@ fn operation_contracts(
             };
             // A completed ended series is handled by its own rule above, so only a repeating
             // task in another state (cancelled) reaches these rows. The unlock round observed
-            // the ended last occurrences only: its verdicts do not cover this reopen.
-            if mode == WriteMode::Verified
-                && matches!(
-                    id,
-                    C::ReopenRepeatingCalendar | C::ReopenRepeatingOther | C::ReopenFromCompletion
-                )
+            // the ended last occurrences only: its verdicts do not cover this reopen. (Test
+            // mode keeps what its baseline-only reading admitted: the calendar row.)
+            if matches!(
+                id,
+                C::ReopenRepeatingCalendar | C::ReopenRepeatingOther | C::ReopenFromCompletion
+            ) && (mode == WriteMode::Verified || id != C::ReopenRepeatingCalendar)
             {
                 return blocked(REOPEN_REPEATING_NOT_ENDED);
             }
