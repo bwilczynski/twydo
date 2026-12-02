@@ -115,19 +115,25 @@ pub fn complete_one_time(cal: &mut Calendar, now: DateTime<Utc>) -> Result<(), E
     Ok(())
 }
 
-/// Why an uncaptured ended-series shape is not reopened. The narrowly captured UNTIL cases
-/// use [`reopen_ended_until`]; count/family/other shapes still need their own evidence.
+/// Why an ended series that is not one of the reopenable shapes is refused.
 pub const REOPEN_ENDED: &str =
     "reopening the last occurrence of an ended repeat is not supported; use undo";
 
-/// Reopen the captured final occurrence of a date-only, due-anchored daily/monthly UNTIL
-/// series (Plan 8, steps 030 -> 040). Only completion state and stamps change. COUNT ends,
-/// families and other rule/date representations still need their own evidence.
-pub fn reopen_ended_until(cal: &mut Calendar, now: DateTime<Utc>) -> Result<(), EditError> {
+/// Reopen the last occurrence of an ended series: a completed top-level task, checklist or
+/// project with one plain `RRULE` (daily, weekly, monthly on day 1-28, or yearly; interval 1,
+/// no selectors), a date-only due date, from the due date or from completion, whose series has
+/// no next occurrence (`UNTIL` passed, or `COUNT=1`), with one `STATUS`, `COMPLETED` and
+/// `PERCENT-COMPLETE` at most. Only the lifecycle and stamps change:
+/// `RRULE` (with its `COUNT`), the due date and the metadata are left as they are. Anything
+/// else is refused, whole.
+pub fn reopen_ended(cal: &mut Calendar, now: DateTime<Utc>) -> Result<(), EditError> {
     let mut work = cal.clone();
     let todo = the_todo(&mut work)?;
     let refuse = || unsupported(REOPEN_ENDED);
     if state(todo) != State::Completed
+        || ["STATUS", "COMPLETED", "PERCENT-COMPLETE"]
+            .iter()
+            .any(|name| todo.props_named(name).count() > 1)
         || todo.prop("RELATED-TO").is_some()
         || todo.props_named("RRULE").count() != 1
         || has_own_dtstart(todo)
@@ -137,14 +143,13 @@ pub fn reopen_ended_until(cal: &mut Calendar, now: DateTime<Utc>) -> Result<(), 
     }
     let raw = todo.prop("RRULE").ok_or_else(refuse)?;
     let rule = parse_rrule(&raw.value).map_err(|_| refuse())?;
-    if !matches!(rule.freq, Freq::Daily | Freq::Monthly)
-        || rule.interval != 1
+    if rule.interval != 1
         || !rule.by_day.is_empty()
         || !rule.by_month_day.is_empty()
         || !rule.by_month.is_empty()
         || !rule.by_set_pos.is_empty()
         || !rule.unknown.is_empty()
-        || !matches!(rule.end, End::Until(IcalDateTime::Date(_)))
+        || !matches!(rule.end, End::Count(_) | End::Until(IcalDateTime::Date(_)))
     {
         return Err(refuse());
     }
@@ -159,11 +164,13 @@ pub fn reopen_ended_until(cal: &mut Calendar, now: DateTime<Utc>) -> Result<(), 
         || meta.get_i64("StartDate").is_some()
         || meta.get_i64("duetime").is_some()
         || meta.get_i64("StartDayDelay").unwrap_or(0) != 0
-        || meta.task_type() != 0
+        || !matches!(meta.task_type(), 0..=2)
         || meta.get_str("parentuid").is_some_and(|p| !p.is_empty())
-        || check_repeat_meta(&meta, &rule)?
-        || next_due(due, &rule, None)?.is_some()
     {
+        return Err(refuse());
+    }
+    check_repeat_meta(&meta, &rule).map_err(|_| refuse())?;
+    if next_due(due, &rule, None)?.is_some() {
         return Err(refuse());
     }
     mark_open(todo);

@@ -1075,6 +1075,67 @@ fn completing_a_recurring_project_that_ends_is_refused() {
     assert_eq!(env.files(), before);
 }
 
+/// The R family with its parent a monthly checklist completed in place on its last
+/// occurrence (`COUNT=1`): r1 and r3 completed, r2 open.
+fn ended_checklist() -> (Env, Store) {
+    let (env, store) = reshaped_r(
+        "RRULE:FREQ=MONTHLY",
+        "RRULE:FREQ=MONTHLY;COUNT=1",
+        &[
+            ("TaskType", 1),
+            ("RecurrenceEndType", 2),
+            ("RecurrenceEndRepetitions", 1),
+            ("RecurrenceEndRepetitionsOrig", 1),
+        ],
+        &["mod:count"],
+    );
+    let path = env.file(R);
+    let text = fs::read_to_string(&path).unwrap().replace(
+        "STATUS:NEEDS-ACTION",
+        "STATUS:COMPLETED\nPERCENT-COMPLETE:100\nCOMPLETED:20261104T150000Z",
+    );
+    fs::write(&path, text).unwrap();
+    (env, store)
+}
+
+#[test]
+#[ignore = "the gate refuses this reopen until it maps ended-series reopens to contracts"]
+fn reopen_ended_family_reopens_completed_items_only() {
+    let (env, mut store) = ended_checklist();
+    let before = env.files();
+    store
+        .apply(&env.snap(), &Op::Reopen { uid: R.into() }, later())
+        .unwrap();
+    let after = env.files();
+    for uid in [R, R1, R3] {
+        assert_eq!(status(&after, uid), "NEEDS-ACTION", "{uid}");
+    }
+    assert_eq!(after[&key(R2)], before[&key(R2)], "the open item is held");
+    let parent = todo_of(&after[&key(R)]);
+    assert_eq!(
+        value(&parent, "RRULE").as_deref(),
+        Some("FREQ=MONTHLY;COUNT=1")
+    );
+    assert_eq!(value(&parent, "DUE").as_deref(), Some("20261215"));
+    let e = env.journal().pop().unwrap();
+    assert_eq!(e.kind, "reopen");
+    assert_eq!(e.uids[0], R);
+    assert_eq!(e.writes.len(), 3);
+}
+
+#[test]
+#[ignore = "the gate refuses this reopen until it maps ended-series reopens to contracts"]
+fn undo_reopen_ended_series_restores_bytes() {
+    let (env, mut store) = ended_checklist();
+    let before = env.files();
+    store
+        .apply(&env.snap(), &Op::Reopen { uid: R.into() }, later())
+        .unwrap();
+    assert_ne!(env.files(), before);
+    store.undo_last(later()).unwrap();
+    assert_eq!(env.files(), before);
+}
+
 /// Verified mode with the embedded matrix and a new empty project "Synthetic project" in
 /// list2, created through the store. Returns its UID and file.
 fn verified_with_empty_project() -> (Env, Store, String, std::path::PathBuf) {

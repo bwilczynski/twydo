@@ -350,6 +350,141 @@ fn set_meta(cal: &mut Calendar, key: &str, v: i64) {
     p.set_value(&m.encode());
 }
 
+/// A completed monthly-fixture task whose series ended by its count: `COUNT=1`, JSON end type
+/// 2 with one repetition, `rrule` and `code` (the phone's `RecurrenceType`) swapped in, the
+/// task type `task_type`, repeating `from` (1 the due date, 2 completion).
+fn ended_by_count(rrule: &str, code: i64, from: i64, task_type: i64) -> Calendar {
+    let mut cal = monthly_with(|s| {
+        s.replace("RRULE:FREQ=MONTHLY", &format!("RRULE:{rrule};COUNT=1"))
+            .replace(
+                "STATUS:NEEDS-ACTION",
+                "STATUS:COMPLETED\nPERCENT-COMPLETE:100\nCOMPLETED:20261105T100000Z",
+            )
+    });
+    for (k, v) in [
+        ("RecurrenceType", code),
+        ("RecurrenceFrom", from),
+        ("RecurrenceEndType", 2),
+        ("RecurrenceEndRepetitions", 1),
+        ("RecurrenceEndRepetitionsOrig", 1),
+        ("TaskType", task_type),
+    ] {
+        set_meta(&mut cal, k, v);
+    }
+    cal
+}
+
+/// Reopening the last occurrence changes only the lifecycle and the stamps: the count, the
+/// rule, the due date and the metadata stay as they were.
+#[test]
+fn reopen_ended_count_task_changes_only_lifecycle() {
+    let reopened = |cal: &Calendar| {
+        let mut got = cal.clone();
+        twydo_core::edit::reopen_ended(&mut got, now()).unwrap();
+        got
+    };
+    for (name, cal) in [
+        ("monthly", ended_by_count("FREQ=MONTHLY", 258, 1, 0)),
+        ("yearly", ended_by_count("FREQ=YEARLY", 259, 1, 0)),
+        ("weekly", ended_by_count("FREQ=WEEKLY", 257, 1, 0)),
+        ("daily", ended_by_count("FREQ=DAILY", 256, 1, 0)),
+        (
+            "monthly after done",
+            ended_by_count("FREQ=MONTHLY", 258, 2, 0),
+        ),
+        (
+            "monthly checklist",
+            ended_by_count("FREQ=MONTHLY", 258, 1, 1),
+        ),
+        ("monthly project", ended_by_count("FREQ=MONTHLY", 258, 1, 2)),
+    ] {
+        let got = reopened(&cal);
+        let t = todo(&got);
+        assert_eq!(t.prop("STATUS").unwrap().value, "NEEDS-ACTION", "{name}");
+        assert!(t.prop("COMPLETED").is_none(), "{name}");
+        let keep = |l: &Line| {
+            !is_stamp(&l.1) && !matches!(l.1.as_str(), "STATUS" | "PERCENT-COMPLETE" | "COMPLETED")
+        };
+        let before: Vec<_> = lines(&cal).into_iter().filter(keep).collect();
+        let after: Vec<_> = lines(&got).into_iter().filter(keep).collect();
+        assert_eq!(after, before, "{name}: every other line is unchanged");
+        assert_eq!(t.prop("DTSTAMP").unwrap().value, stamp(now()), "{name}");
+    }
+}
+
+/// The writer rewrites the first `STATUS` and `PERCENT-COMPLETE` and drops every
+/// `COMPLETED`: with a duplicate of any of them the lifecycle is ambiguous, so the whole
+/// reopen is refused and the calendar is left as it was.
+#[test]
+fn reopen_ended_refuses_duplicate_lifecycle_properties() {
+    for dup in [
+        "STATUS:NEEDS-ACTION",
+        "PERCENT-COMPLETE:50",
+        "COMPLETED:20261105T110000Z",
+    ] {
+        let cal = monthly_with(|s| {
+            s.replace("RRULE:FREQ=MONTHLY", "RRULE:FREQ=MONTHLY;COUNT=1")
+                .replace(
+                    "STATUS:NEEDS-ACTION",
+                    &format!(
+                        "STATUS:COMPLETED\nPERCENT-COMPLETE:100\nCOMPLETED:20261105T100000Z\n{dup}"
+                    ),
+                )
+        });
+        let mut cal = cal;
+        for (k, v) in [
+            ("RecurrenceType", 258),
+            ("RecurrenceFrom", 1),
+            ("RecurrenceEndType", 2),
+            ("RecurrenceEndRepetitions", 1),
+            ("RecurrenceEndRepetitionsOrig", 1),
+        ] {
+            set_meta(&mut cal, k, v);
+        }
+        let before = cal.clone();
+        assert!(
+            twydo_core::edit::reopen_ended(&mut cal, now()).is_err(),
+            "{dup}"
+        );
+        assert_eq!(lines(&cal), lines(&before), "{dup}: unchanged");
+    }
+}
+
+#[test]
+fn reopen_ended_refuses_a_live_series() {
+    let live_count = ended_by_count("FREQ=MONTHLY", 258, 1, 0);
+    let mut live_count = live_count;
+    {
+        let t = live_count.root.children_named_mut("VTODO").next().unwrap();
+        t.prop_mut("RRULE")
+            .unwrap()
+            .set_value("FREQ=MONTHLY;COUNT=2");
+    }
+    set_meta(&mut live_count, "RecurrenceEndRepetitions", 2);
+    let mut until_after_due = ended_by_count("FREQ=MONTHLY", 258, 1, 0);
+    {
+        let t = until_after_due
+            .root
+            .children_named_mut("VTODO")
+            .next()
+            .unwrap();
+        t.prop_mut("RRULE")
+            .unwrap()
+            .set_value("FREQ=MONTHLY;UNTIL=20270301");
+    }
+    set_meta(&mut until_after_due, "RecurrenceEndType", 1);
+    set_meta(&mut until_after_due, "RecurrenceEndDate", 1_803_902_400);
+    for (name, cal) in [
+        ("COUNT=2", live_count),
+        ("UNTIL after the due", until_after_due),
+    ] {
+        let mut got = cal.clone();
+        let err = twydo_core::edit::reopen_ended(&mut got, now()).unwrap_err();
+        assert_eq!(unsupported(&err), twydo_core::edit::REOPEN_ENDED, "{name}");
+        assert_eq!(got, cal, "{name}: no partial edit");
+    }
+}
+
 #[test]
 fn complete_recurring_refuses_unverified_cases() {
     let cases: Vec<(&str, Calendar)> = vec![
@@ -1432,7 +1567,7 @@ mod recurrence_phone_captures {
                 if from == REOPEN {
                     let want = cal(REOPEN, uid);
                     let now = dtstamp(&want);
-                    edit::reopen_ended_until(&mut input, now).unwrap();
+                    edit::reopen_ended(&mut input, now).unwrap();
                     same("ended until reopen", &input, &want, &BTreeMap::new());
                     stamped(&input, now);
                 }
@@ -1503,7 +1638,6 @@ mod recurrence_phone_captures {
             "timed",
             "parent",
             "metadata-parent",
-            "from-completion",
             "wrong-end",
             "duplicate-rule",
         ] {
@@ -1540,7 +1674,6 @@ mod recurrence_phone_captures {
                     match case {
                         "metadata-start" => m.set_i64("StartDate", 1_795_132_800),
                         "metadata-parent" => m.set_str("parentuid", "some-parent"),
-                        "from-completion" => m.set_i64("RecurrenceFrom", 2),
                         "wrong-end" => m.set_i64("RecurrenceEndDate", 1_795_262_400),
                         _ => unreachable!(),
                     }
@@ -1549,7 +1682,7 @@ mod recurrence_phone_captures {
             }
             let before = input.clone();
             let now = dtstamp(&input);
-            assert!(edit::reopen_ended_until(&mut input, now).is_err(), "{case}");
+            assert!(edit::reopen_ended(&mut input, now).is_err(), "{case}");
             assert_eq!(input, before, "{case}: no partial edit");
         }
     }

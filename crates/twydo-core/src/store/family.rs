@@ -25,7 +25,8 @@ use super::{WriteError, Writer};
 use super::journal::{FamilyGuard as Family, check_family};
 use crate::edit::{
     Change, apply_changes, complete_member, complete_one_time, complete_recurring,
-    drop_member_dates, member_copy, moved_copy, new_uid, reopen_member, reopen_one_time,
+    drop_member_dates, member_copy, moved_copy, new_uid, reopen_ended, reopen_member,
+    reopen_one_time,
 };
 use crate::ical;
 use crate::model::{Status, TaskKind};
@@ -175,7 +176,11 @@ impl Planner<'_> {
         now: DateTime<Utc>,
     ) -> Result<Plan, WriteError> {
         let mut cal = p.cal.clone();
-        reopen_one_time(&mut cal, now)?;
+        if p.repeats {
+            reopen_ended(&mut cal, now)?;
+        } else {
+            reopen_one_time(&mut cal, now)?;
+        }
         let mut uids = vec![snap.tasks[idx].uid.clone()];
         let mut writes = vec![p.update(&cal)?];
         let mut holds = Vec::new();
