@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.5](https://github.com/bwilczynski/twydo/compare/v0.7.4...v0.7.5) - 2026-12-02
+
+### Added
+
+- *(gate)* admit ending families, yearly and count checklists and ended reopen behind contracts
+- *(gate)* admit date-only starts on recurring checklists behind their contract
+- *(gate)* admit yearly after-done repeats behind their contract
+- *(core)* reopen the last occurrence of any ended series
+- *(compat)* add unverified contracts for the unlock round
+
+### Fixed
+
+- *(gate)* give ended checklist reopen its own row and check its items
+- *(gate)* refuse yearly after-done outside the captured shape
+
 ## [0.7.4](https://github.com/bwilczynski/twydo/compare/v0.7.3...v0.7.4) - 2026-11-30
 
 ### Added
