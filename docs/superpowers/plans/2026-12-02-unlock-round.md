@@ -100,6 +100,9 @@ the daemon, 2Do on the iPhone.
 - Produces in `tests/gate.rs`: `fn unlock_candidate() -> Matrix`, the embedded matrix with the
   six new rows and the four existing reopen rows at `pass` in all directions. Later tasks reuse
   it, and Task 7 writes the same rows to the private candidate matrix.
+- Produces in `tests/gate.rs`: `fn pre_unlock() -> Matrix`, the embedded matrix with those ten
+  rows at their pre-round verdicts. This follows `pre_round()`: boundary tests use it, so they
+  keep their meaning after Task 10 flips the rows.
 
 - [ ] **Step 1: Reproduce.** First reproduce both refusals through an isolated daemon
   (`XDG_CONFIG_HOME`/`TWYDO_SOCKET` under `~/.cache/twydo-unlock-dry/`, shipped matrix):
