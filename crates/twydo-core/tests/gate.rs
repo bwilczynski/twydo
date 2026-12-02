@@ -4092,28 +4092,26 @@ mod unlock_round {
     fn user_refusals_reproduce_on_the_shipped_matrix() {
         let m = Matrix::embedded();
 
-        // Plain yearly, edited to "yearly after done": refused.
+        // Plain yearly, edited to "yearly after done": refused until the contract passes.
         let s = yearly_snap();
         let op = edit(
             "gate-yearly",
             vec![Change::Repeat(Some(repeat("yearly after done")))],
         );
         let err = check(&s, m, WriteMode::Verified, &op, today()).unwrap_err();
-        assert!(
-            err.to_string()
-                .contains("daily/yearly repeat changes are verified only between plain"),
-            "{err}"
-        );
+        assert!(err.to_string().contains("yearly-from-completion"), "{err}");
 
-        // Creating a yearly after-done task, and completing one.
+        // Creating a yearly after-done task, and completing one: both need the contract.
         let create = Op::Create(NewTask {
             due: Some(Due::Date(date(2026, 12, 10))),
             repeat: Some(repeat("yearly after done")),
             ..NewTask::plain("inbox", "Synthetic yearly after done")
         });
-        let created = check(&s, m, WriteMode::Verified, &create, today());
-        // Pinned as observed: creation returns before the from-completion edit check.
-        assert!(created.is_ok(), "{created:?}");
+        let created = check(&s, m, WriteMode::Verified, &create, today()).unwrap_err();
+        assert!(
+            created.to_string().contains("yearly-from-completion"),
+            "{created}"
+        );
         let mut done = yearly_snap();
         let i = idx(&done, "gate-yearly");
         done.tasks[i].from_completion = true;
@@ -4123,10 +4121,27 @@ mod unlock_round {
             WriteMode::Verified,
             &complete("gate-yearly"),
             today(),
+        )
+        .unwrap_err();
+        assert!(
+            completed.to_string().contains("yearly-from-completion"),
+            "{completed}"
         );
-        // Pinned as observed: completion checks only the independent yearly and
-        // from-completion profiles.
-        assert!(completed.is_ok(), "{completed:?}");
+        let candidate = unlock_candidate();
+        assert_eq!(
+            check(&s, &candidate, WriteMode::Verified, &create, today()),
+            Ok(())
+        );
+        assert_eq!(
+            check(
+                &done,
+                &candidate,
+                WriteMode::Verified,
+                &complete("gate-yearly"),
+                today()
+            ),
+            Ok(())
+        );
 
         // A start date on a plain monthly checklist: refused.
         let e = Env::new(
@@ -4145,9 +4160,157 @@ mod unlock_round {
             "{err}"
         );
     }
+
+    /// A standalone open task due 2026-12-10, date-only and without a start, as if its rule
+    /// were `rrule` (`None`: a one-time task), anchored on completion when `fc`.
+    fn ad_snap(rrule: Option<&str>, fc: bool) -> Snapshot {
+        let mut s = yearly_snap();
+        let i = idx(&s, "gate-yearly");
+        s.tasks[i].start = None;
+        s.tasks[i].rrule = rrule.map(Into::into);
+        s.tasks[i].from_completion = fc;
+        s
+    }
+
+    fn ad_edit(s: &Snapshot, m: &Matrix, changes: Vec<Change>) -> Result<(), Blocked> {
+        check(
+            s,
+            m,
+            WriteMode::Verified,
+            &edit("gate-yearly", changes),
+            today(),
+        )
+    }
+
+    fn to(text: &str) -> Vec<Change> {
+        vec![Change::Repeat(Some(repeat(text)))]
+    }
+
+    #[test]
+    fn yearly_after_done_follows_the_observed_transitions() {
+        let m = unlock_candidate();
+        let y = Some("FREQ=YEARLY");
+        type Row<'a> = (Option<&'a str>, bool, Vec<Change>, bool, &'a str);
+        let cases: [Row; 11] = [
+            (
+                None,
+                false,
+                to("yearly after done"),
+                true,
+                "none to after done",
+            ),
+            (
+                y,
+                false,
+                to("yearly after done"),
+                true,
+                "yearly to after done",
+            ),
+            (
+                y,
+                true,
+                vec![Change::Repeat(None)],
+                true,
+                "after done to none",
+            ),
+            (y, true, to("2y after done"), true, "after done to 2y"),
+            (
+                y,
+                true,
+                vec![Change::RepeatInterval(2)],
+                true,
+                "to interval 2",
+            ),
+            (
+                y,
+                false,
+                to("2y after done"),
+                true,
+                "yearly to 2y after done",
+            ),
+            (
+                Some("FREQ=MONTHLY"),
+                true,
+                to("yearly after done"),
+                false,
+                "monthly after done",
+            ),
+            (
+                y,
+                true,
+                to("weekly after done"),
+                false,
+                "to weekly after done",
+            ),
+            (
+                None,
+                false,
+                to("yearly after done until 2027-06-01"),
+                false,
+                "ending",
+            ),
+            (
+                Some("FREQ=DAILY"),
+                false,
+                to("yearly after done"),
+                false,
+                "daily",
+            ),
+            (y, false, to("yearly after done 3 times"), false, "count"),
+        ];
+        for (rrule, fc, changes, ok, what) in cases {
+            let s = ad_snap(rrule, fc);
+            let r = ad_edit(&s, &m, changes.clone());
+            assert_eq!(r.is_ok(), ok, "{what}: {r:?}");
+            if ok {
+                let r = ad_edit(&s, Matrix::embedded(), changes);
+                assert!(r.is_err(), "{what}: refused on the shipped matrix");
+            }
+        }
+    }
+
+    #[test]
+    fn yearly_after_done_with_a_start_stays_refused() {
+        let m = unlock_candidate();
+        let mut s = ad_snap(None, false);
+        let i = idx(&s, "gate-yearly");
+        s.tasks[i].start = Some(IcalDateTime::Date(date(2026, 12, 7)));
+        assert!(ad_edit(&s, &m, to("yearly after done")).is_err());
+        let mut s = ad_snap(Some("FREQ=YEARLY"), true);
+        s.tasks[i].start = Some(IcalDateTime::Date(date(2026, 12, 7)));
+        assert!(ad_edit(&s, &m, to("2y after done")).is_err());
+    }
+
+    #[test]
+    fn yearly_after_done_on_a_project_stays_refused() {
+        let m = unlock_candidate();
+        let mut s = ad_snap(Some("FREQ=YEARLY"), false);
+        let i = idx(&s, "gate-yearly");
+        s.tasks[i].kind = twydo_core::model::TaskKind::Project;
+        assert!(ad_edit(&s, &m, to("yearly after done")).is_err());
+    }
+
+    #[test]
+    fn completing_other_series_does_not_need_the_yearly_contract() {
+        let m = Matrix::embedded();
+        for (rrule, fc) in [("FREQ=MONTHLY", true), ("FREQ=YEARLY", false)] {
+            let s = ad_snap(Some(rrule), fc);
+            let r = check(
+                &s,
+                m,
+                WriteMode::Verified,
+                &complete("gate-yearly"),
+                today(),
+            );
+            let reason = r.err().map(|e| e.to_string()).unwrap_or_default();
+            assert!(
+                !reason.contains("yearly-from-completion"),
+                "{rrule}: {reason}"
+            );
+        }
+    }
 }
 
-#[allow(dead_code)] // used by the unlock round tests that follow
 const UNLOCK_ROWS: [twydo_core::compat::ContractId; 10] = {
     use twydo_core::compat::ContractId as C;
     [
@@ -4166,7 +4329,6 @@ const UNLOCK_ROWS: [twydo_core::compat::ContractId; 10] = {
 
 /// The shipped matrix with the unlock round's ten rows passing: what the branch daemon writes
 /// with during the round, and what the rows become when their shapes match.
-#[allow(dead_code)]
 fn unlock_candidate() -> Matrix {
     let mut m = Matrix::embedded().clone();
     for id in UNLOCK_ROWS {

@@ -329,6 +329,16 @@ fn check_with(checker: &Checker<'_>, op: &Op) -> Result<(), Blocked> {
 
     let reshaped = matches!((target, op), (Some(i), Op::Edit { changes, .. }) if reshapes_repeat(snap, i, changes));
 
+    // The unlock round's yearly after-done edits have their own contract and replace the
+    // plain and from-completion shape checks below, which never covered them.
+    let yearly_after_done = match (target, op) {
+        (Some(i), Op::Edit { changes, .. }) => yearly_after_done_edit(snap, m, mode, i, changes),
+        _ => None,
+    };
+    if let Some(Err(blocked)) = &yearly_after_done {
+        return Err(blocked.clone());
+    }
+
     if let (Some(i), Op::Edit { changes, .. }) = (target, op)
         && new_repeat(changes).is_some()
         && (snap.tasks[i].kind == TaskKind::Checklist
@@ -338,6 +348,7 @@ fn check_with(checker: &Checker<'_>, op: &Op) -> Result<(), Blocked> {
     }
     if let (Some(i), Op::Edit { changes, .. }) = (target, op)
         && reshaped
+        && yearly_after_done.is_none()
         && (matches!(cases.own, "daily" | "yearly")
             || after.is_some_and(|a| matches!(a.own, "daily" | "yearly")))
     {
@@ -393,6 +404,7 @@ fn check_with(checker: &Checker<'_>, op: &Op) -> Result<(), Blocked> {
     }
 
     if let (Some(i), Op::Edit { changes, .. }) = (target, op)
+        && yearly_after_done.is_none()
         && ((snap.tasks[i].rrule.is_some() && snap.tasks[i].from_completion)
             || new_repeat(changes)
                 .flatten()
@@ -426,6 +438,15 @@ fn check_with(checker: &Checker<'_>, op: &Op) -> Result<(), Blocked> {
             }
         }
         if let Op::Complete { .. } = op {
+            if task.from_completion
+                && task
+                    .rrule
+                    .as_deref()
+                    .and_then(|r| parse_rrule(r).ok())
+                    .is_some_and(|r| r.freq == Freq::Yearly)
+            {
+                require(m, mode, ContractId::SetRepeatYearlyFromCompletion)?;
+            }
             // A recurring project's completion was captured for a plain rule only.
             let ends = task
                 .rrule
@@ -1232,7 +1253,15 @@ fn operation_contracts(
                 Some("project-recurring-child") => C::CreateRecurringProjectItem,
                 _ => C::CreateTask,
             };
-            require(m, mode, id)
+            require(m, mode, id)?;
+            if let Op::Create(n) = op
+                && n.repeat
+                    .as_ref()
+                    .is_some_and(|r| r.from_completion && r.rule.freq == Freq::Yearly)
+            {
+                require(m, mode, C::SetRepeatYearlyFromCompletion)?;
+            }
+            Ok(())
         }
         Op::Complete { .. } => require(
             m,
@@ -1529,6 +1558,80 @@ fn captured_automatic_alarm(snap: &Snapshot, t: &Task) -> bool {
                     _ => false,
                 })
         })
+}
+
+/// The yearly after-done edits the unlock round captured: a standalone, open task with a
+/// date-only due on day 1-28 and no start, alert, delay or end, going none, yearly or another
+/// interval of yearly after done to yearly after done, or yearly after done to none. `None`
+/// for any other edit, which keeps today's checks; `Some` carries this contract's verdict.
+fn yearly_after_done_edit(
+    snap: &Snapshot,
+    m: &Matrix,
+    mode: WriteMode,
+    i: usize,
+    changes: &[Change],
+) -> Option<Result<(), Blocked>> {
+    let t = &snap.tasks[i];
+    if changes.is_empty()
+        || !changes
+            .iter()
+            .all(|c| matches!(c, Change::Repeat(_) | Change::RepeatInterval(_)))
+        || t.kind != TaskKind::Task
+        || declared_kind(t) != TaskKind::Task
+        || t.status != Status::Open
+        || snap.parent(i).is_some()
+        || !snap.children(i).is_empty()
+        || !matches!(t.due, Some(IcalDateTime::Date(d)) if (1..=28).contains(&d.day()))
+        || !date_only_schedule(t)
+    {
+        return None;
+    }
+    let meta = json_meta(t)?;
+    let old = match t.rrule.as_deref() {
+        None => None,
+        Some(raw) => Some(parse_rrule(raw).ok()?),
+    };
+    // Reopened history keeps a foreign series id; a new rule there would fork the series.
+    if old.is_none()
+        && meta
+            .get_str("RUID")
+            .is_some_and(|r| !r.is_empty() && r != t.uid)
+    {
+        return None;
+    }
+    // The rule the changes leave, in order.
+    let mut rule = old.clone();
+    let mut from_completion = t.from_completion;
+    for c in changes {
+        match c {
+            Change::Repeat(r) => {
+                rule = r.as_ref().map(|r| r.rule.clone());
+                from_completion = r.as_ref().is_some_and(|r| r.from_completion);
+            }
+            Change::RepeatInterval(n) => {
+                if let Some(r) = rule.as_mut() {
+                    r.interval = *n;
+                }
+            }
+            _ => {}
+        }
+    }
+    let plain_yearly = |r: &RRule| {
+        let mut shape = r.clone();
+        shape.interval = 1;
+        r.end == End::Never && plain_rule(&shape, &[Freq::Yearly])
+    };
+    let admitted = match (&old, &rule) {
+        (None, Some(new)) => from_completion && plain_yearly(new),
+        (Some(old), Some(new)) => plain_yearly(old) && plain_yearly(new) && from_completion,
+        (Some(old), None) => plain_yearly(old) && t.from_completion,
+        (None, None) => false,
+    };
+    // A plain yearly rule may only become after done; after done may change its interval.
+    if !admitted {
+        return None;
+    }
+    Some(require(m, mode, ContractId::SetRepeatYearlyFromCompletion))
 }
 
 /// RF/RA evidence covers ordinary monthly edits and plain monthly/weekly anchor

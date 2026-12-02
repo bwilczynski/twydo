@@ -1936,3 +1936,21 @@ fn completes_weekly_timed_start_like_phone() {
         );
     }
 }
+
+#[test]
+fn yearly_after_done_completion_advances_from_today() {
+    let text = String::from_utf8(fixture("complete/yearly-calendar", "create/list1", YEARLY))
+        .unwrap()
+        .replace("20261115", "20261210");
+    let mut cal = parse(text.as_bytes()).unwrap();
+    set_meta(&mut cal, "RecurrenceFrom", 2);
+    let done = DateTime::parse_from_rfc3339("2026-12-05T15:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let (live, copy) = complete_recurring(&cal, done, done.date_naive(), YEARLY_COPY).unwrap();
+    assert_eq!(todo(&live).prop("DUE").unwrap().value, "20271205");
+    assert_eq!(todo(&live).prop("STATUS").unwrap().value, "NEEDS-ACTION");
+    let copy = copy.expect("one history copy");
+    assert_eq!(todo(&copy).prop("UID").unwrap().value, YEARLY_COPY);
+    assert_eq!(todo(&copy).prop("STATUS").unwrap().value, "COMPLETED");
+}
