@@ -684,11 +684,11 @@ notes = "Unlock round 2026-12-02: a date-only start on a plain monthly or after-
 
 [[contract]]
 id = "complete.recurring-project-ended"
-iphone_baseline = "unverified"
-twydo_to_iphone = "unverified"
-iphone_to_twydo = "unverified"
-evidence = []
-notes = "Unlock round: unverified until its phone round."
+iphone_baseline = "pass"
+twydo_to_iphone = "pass"
+iphone_to_twydo = "pass"
+evidence = ["complete/ending-projects"]
+notes = "Unlock round 2026-12-02: monthly projects ending by UNTIL or COUNT=1 complete in place identically on the phone and in Twydo."
 
 [[contract]]
 id = "create.recurring-checklist-yearly-count"

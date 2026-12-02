@@ -4848,6 +4848,11 @@ mod ending_round {
             let (_tmp, s) = ending_project(rule, false);
             assert_eq!(complete_with(&s, &candidate, RP), Ok(()), "{rule}");
             assert_eq!(
+                complete_with(&s, Matrix::embedded(), RP),
+                Ok(()),
+                "{rule} on the shipped matrix"
+            );
+            assert_eq!(
                 complete_with(&s, &pre_unlock(), RP),
                 blocked(PROJECT_ENDS),
                 "{rule} before the round"
