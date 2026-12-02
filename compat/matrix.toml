@@ -197,9 +197,10 @@ evidence = []
 [[contract]]
 id = "reopen.repeating-calendar"
 iphone_baseline = "pass"
-twydo_to_iphone = "unverified"
+twydo_to_iphone = "pass"
 iphone_to_twydo = "pass"
-evidence = ["complete/mixed-families", "complete/standalone-lifecycle"]
+evidence = ["complete/mixed-families", "complete/standalone-lifecycle", "reopen/ended-series"]
+notes = "Unlock round 2026-12-02: reopening the last occurrence of a monthly or yearly COUNT=1 task is written identically by the phone and Twydo; the twins show alike on the phone."
 
 [[contract]]
 id = "reopen.repeating-other"
