@@ -1774,7 +1774,7 @@ mod recurring_checklist_writes {
     fn verified_checklist_rows_allow_only_captured_creation_and_text_conversion() {
         let e = env("phone-create-convert/list1");
         let s = e.snap();
-        let m = crate::pre_round_and_unlock();
+        let m = crate::pre_round();
         for op in [
             Op::Create(parent()),
             Op::Create(NewTask {
@@ -3609,11 +3609,11 @@ fn reopening_a_cancelled_monthly_task_needs_its_repeating_contract() {
     );
 }
 
-/// The shipped matrix with the repeat round's candidate rows passing: what the branch daemon
-/// writes with during the round, and what the rows become when their shapes match.
+/// The shipped matrix before the unlock round, with the repeat round's candidate rows passing:
+/// what the branch daemon wrote with during that round, and what its rows became.
 fn candidate() -> Matrix {
     use twydo_core::compat::{ContractId as C, Verdict};
-    let mut m = Matrix::embedded().clone();
+    let mut m = pre_unlock();
     for id in [
         C::SetRepeatProject,
         C::SetRepeatChecklistInterval,
@@ -3627,11 +3627,11 @@ fn candidate() -> Matrix {
     m
 }
 
-/// The shipped matrix as it was before the repeat round: its six rows unverified. Tests of
-/// the boundaries the round moved keep their pre-round statement on this matrix.
+/// The shipped matrix as it was before the repeat round and the unlock round: their rows
+/// unverified. Tests of the boundaries those rounds moved keep their earlier statement on it.
 fn pre_round() -> Matrix {
     use twydo_core::compat::{ContractId as C, Verdict};
-    let mut m = Matrix::embedded().clone();
+    let mut m = pre_unlock();
     for id in [
         C::SetRepeatProject,
         C::SetRepeatChecklistInterval,
@@ -3868,6 +3868,18 @@ mod checklist_variant_round {
                 "shipped {text} day {day}"
             );
         }
+        // The unlock round admitted plain yearly on the shipped matrix.
+        let yearly = Op::Create(checklist("yearly", 10));
+        assert!(
+            check(
+                &s,
+                Matrix::embedded(),
+                WriteMode::Verified,
+                &yearly,
+                today()
+            )
+            .is_ok()
+        );
         // C2: an after-done task converted to a checklist.
         let mut s = convert_env().snap();
         reshaped(&mut s, "twydo-p8-c29-d", "FREQ=MONTHLY;INTERVAL=3", true);
@@ -4923,6 +4935,11 @@ mod ending_round {
         for text in ["yearly", "monthly 2 times"] {
             let op = create_checklist(text, 10);
             assert_eq!(at(&op, &blank, &candidate), Ok(()), "create {text}");
+            assert_eq!(
+                at(&op, &blank, Matrix::embedded()),
+                Ok(()),
+                "create {text} on the shipped matrix"
+            );
             assert!(
                 at(&op, &blank, &pre_unlock()).is_err(),
                 "create {text} before"
@@ -4953,6 +4970,11 @@ mod ending_round {
         task.tasks[i].start = None;
         let convert = edit("gate-yearly", vec![Change::Kind(TaskKind::Checklist)]);
         assert_eq!(at(&convert, &task, &candidate), Ok(()), "convert yearly");
+        assert_eq!(
+            at(&convert, &task, Matrix::embedded()),
+            Ok(()),
+            "convert yearly on the shipped matrix"
+        );
         assert!(
             at(&convert, &task, &pre_unlock()).is_err(),
             "convert before"
@@ -4973,6 +4995,11 @@ mod ending_round {
                 assert!(
                     complete_with(&s, &pre_unlock(), FC).is_err(),
                     "complete {rule} before"
+                );
+                assert_eq!(
+                    complete_with(&s, Matrix::embedded(), FC),
+                    Ok(()),
+                    "complete {rule} on the shipped matrix"
                 );
             }
         }
@@ -5451,17 +5478,6 @@ fn unlock_candidate() -> Matrix {
     let mut m = Matrix::embedded().clone();
     for id in UNLOCK_ROWS {
         common::set_contract(&mut m, id, twydo_core::compat::Verdict::Pass);
-    }
-    m
-}
-
-/// The shipped matrix as it was before the repeat round and the unlock round.
-fn pre_round_and_unlock() -> Matrix {
-    let mut m = pre_round();
-    let before = pre_unlock();
-    for id in UNLOCK_ROWS {
-        let row = before.contract.iter().find(|r| r.id == id).unwrap().clone();
-        *m.contract.iter_mut().find(|r| r.id == id).unwrap() = row;
     }
     m
 }
