@@ -1313,17 +1313,27 @@ fn operation_contracts(
                 _ => C::CompleteTask,
             },
         ),
-        Op::Reopen { .. } => require(
-            m,
-            mode,
-            match (before.family, before.own) {
+        Op::Reopen { .. } => {
+            let id = match (before.family, before.own) {
                 (Some("recurring-checklist"), _) => C::ReopenRecurringChecklist,
                 (_, "monthly" | "yearly") => C::ReopenRepeatingCalendar,
                 (_, "daily" | "weekly") => C::ReopenRepeatingOther,
                 (_, "from-completion") => C::ReopenFromCompletion,
                 _ => C::ReopenResource,
-            },
-        ),
+            };
+            // A completed ended series is handled by its own rule above, so only a repeating
+            // task in another state (cancelled) reaches these rows. The unlock round observed
+            // the ended last occurrences only: its verdicts do not cover this reopen.
+            if mode == WriteMode::Verified
+                && matches!(
+                    id,
+                    C::ReopenRepeatingCalendar | C::ReopenRepeatingOther | C::ReopenFromCompletion
+                )
+            {
+                return blocked(REOPEN_REPEATING_NOT_ENDED);
+            }
+            require(m, mode, id)
+        }
         Op::Edit { changes, .. } => {
             for change in changes {
                 let id = match change {
@@ -1920,6 +1930,8 @@ fn captured_automatic_alarm(snap: &Snapshot, t: &Task) -> bool {
         })
 }
 
+const REOPEN_REPEATING_NOT_ENDED: &str =
+    "reopening a repeating task that is not a completed, ended last occurrence is not verified yet";
 const YEARLY_AFTER_DONE_SHAPE: &str = "yearly after done is verified only for a standalone task with a date-only due on day 1-28, no start, alert or end";
 
 /// The task shape Y1 captured for yearly after done: an open, standalone task with a

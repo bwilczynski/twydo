@@ -3587,10 +3587,11 @@ fn text_capability_refuses_ambiguous_member_aliases_and_hidden_descendants() {
     }
 }
 
-/// Completed repeating tasks are handled by the ended-series rule, but a cancelled one
-/// reaches the repeating-reopen contracts, which keep 0.1.9's unverified phone direction.
+/// Completed repeating tasks are handled by the ended-series rule. A cancelled one is not an
+/// ended last occurrence, which is all the unlock round observed: its reopen stays refused on
+/// the shipped matrix even though the repeating-reopen rows now pass.
 #[test]
-fn reopening_a_cancelled_monthly_task_needs_its_repeating_contract() {
+fn reopening_a_cancelled_monthly_task_stays_refused() {
     let env = common::Env::new(
         WriteMode::Verified,
         "complete/recurrence-profiles/seed/list1",
@@ -3600,13 +3601,15 @@ fn reopening_a_cancelled_monthly_task_needs_its_repeating_contract() {
     let i = s.tasks.iter().position(|t| t.uid == uid).unwrap();
     s.tasks[i].status = twydo_core::model::Status::Cancelled;
     let op = Op::Reopen { uid: uid.into() };
-    assert_eq!(
-        check(&s, Matrix::embedded(), WriteMode::Verified, &op, today())
-            .unwrap_err()
-            .to_string(),
-        "reopening a monthly or yearly repeating task is not verified yet \
-         (reopen.repeating-calendar: twydo_to_iphone)"
-    );
+    for m in [Matrix::embedded(), &pre_unlock()] {
+        assert_eq!(
+            check(&s, m, WriteMode::Verified, &op, today())
+                .unwrap_err()
+                .to_string(),
+            "reopening a repeating task that is not a completed, ended last occurrence is not \
+             verified yet"
+        );
+    }
 }
 
 /// The shipped matrix before the unlock round, with the repeat round's candidate rows passing:
@@ -5217,7 +5220,10 @@ mod ending_round {
                     Ok(()),
                     "{what} {mode:?}"
                 );
-                if matches!(id, C::ReopenEndedProject | C::ReopenEndedChecklist) {
+                if matches!(
+                    id,
+                    C::ReopenEndedProject | C::ReopenEndedChecklist | C::ReopenRepeatingCalendar
+                ) {
                     assert_eq!(
                         check(s, Matrix::embedded(), mode, &reopen(&uid), today()),
                         Ok(()),
