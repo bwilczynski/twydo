@@ -2,9 +2,10 @@
 
 mod common;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use twydo_core::edit::{
-    EditError, complete_one_time, complete_recurring, next_due, reopen_one_time,
+    Change, Due, EditError, apply_changes, complete_one_time, complete_recurring, next_due,
+    reopen_one_time,
 };
 use twydo_core::ical::{Calendar, parse, serialize};
 use twydo_core::model::meta_edit::MetaJson;
@@ -1953,4 +1954,110 @@ fn yearly_after_done_completion_advances_from_today() {
     let copy = copy.expect("one history copy");
     assert_eq!(todo(&copy).prop("UID").unwrap().value, YEARLY_COPY);
     assert_eq!(todo(&copy).prop("STATUS").unwrap().value, "COMPLETED");
+}
+
+/// The parent of a started recurring checklist: a plain monthly or an every-3-months after-done
+/// rule, due 2026-12-10, started 2026-12-07 through the start edit.
+fn started_checklist(rrule: &str, from_completion: bool) -> Calendar {
+    const CHECKLIST: &str = "61ed74be3ba34212ab7476b698de1263";
+    let mut cal = parse(&fixture(
+        "complete/checklist-and-until",
+        "first-phone-actions/list1",
+        CHECKLIST,
+    ))
+    .unwrap();
+    let rule = parse_rrule(rrule).unwrap();
+    set_meta(&mut cal, "RecurrenceValue", i64::from(rule.interval));
+    set_meta(
+        &mut cal,
+        "RecurrenceFrom",
+        if from_completion { 2 } else { 1 },
+    );
+    let todo = cal
+        .root
+        .children
+        .iter_mut()
+        .find(|c| c.name == "VTODO")
+        .unwrap();
+    todo.prop_mut("RRULE").unwrap().set_value(rrule);
+    apply_changes(
+        &mut cal,
+        &[Change::Start(Some(Due::Date(date(2026, 12, 7))))],
+        now(),
+    )
+    .unwrap();
+    cal
+}
+
+#[test]
+fn checklist_start_moves_with_its_due_on_completion() {
+    let completed = Utc.with_ymd_and_hms(2026, 12, 5, 9, 0, 0).unwrap();
+    for (rrule, from_completion, due, start) in [
+        ("FREQ=MONTHLY", false, "20270110", 1_799_280_000),
+        ("FREQ=MONTHLY;INTERVAL=3", true, "20270305", 1_803_945_600),
+    ] {
+        let input = started_checklist(rrule, from_completion);
+        assert_eq!(
+            json_i64(&input, "StartDate"),
+            Some(1_796_601_600),
+            "{rrule}: the start edit wrote 2026-12-07"
+        );
+        let (live, copy) =
+            complete_recurring(&input, completed, completed.date_naive(), "synthetic-copy")
+                .unwrap();
+        assert_eq!(todo(&live).prop("DUE").unwrap().value, due, "{rrule}: due");
+        assert_eq!(json_i64(&live, "StartDate"), Some(start), "{rrule}: start");
+        let copy = copy.unwrap();
+        assert_eq!(
+            json_i64(&copy, "StartDate"),
+            Some(1_796_601_600),
+            "{rrule}: the history copy keeps the old start"
+        );
+        assert_eq!(todo(&copy).prop("DUE").unwrap().value, "20261210");
+    }
+}
+
+/// An after-done completion can move the due backwards (here 2027-12-10 to 2027-03-02, three
+/// months from 2026-12-02). A start of 1970-01-02 would move before the epoch, which 2Do's
+/// `StartDate` cannot hold (it reads back as no start): the completion is refused whole.
+#[test]
+fn checklist_start_shifted_before_the_epoch_is_refused() {
+    let completed = Utc.with_ymd_and_hms(2026, 12, 2, 9, 0, 0).unwrap();
+    let mut input = started_checklist("FREQ=MONTHLY;INTERVAL=3", true);
+    {
+        let todo = input
+            .root
+            .children
+            .iter_mut()
+            .find(|c| c.name == "VTODO")
+            .unwrap();
+        todo.prop_mut("DUE").unwrap().set_value("20271210");
+        todo.prop_mut("DTSTART").unwrap().set_value("20271210");
+    }
+    apply_changes(
+        &mut input,
+        &[Change::Start(Some(Due::Date(date(1970, 1, 2))))],
+        now(),
+    )
+    .unwrap();
+    assert_eq!(json_i64(&input, "StartDate"), Some(86_400));
+    let err = complete_recurring(&input, completed, completed.date_naive(), "synthetic-copy")
+        .unwrap_err();
+    assert!(err.to_string().contains("1970-01-01"), "{err}");
+    // The same checklist started a year later moves its start and completes.
+    let mut later = input.clone();
+    apply_changes(
+        &mut later,
+        &[Change::Start(Some(Due::Date(date(1971, 1, 2))))],
+        now(),
+    )
+    .unwrap();
+    assert!(
+        complete_recurring(&later, completed, completed.date_naive(), "synthetic-copy").is_ok()
+    );
+}
+
+fn json_i64(cal: &Calendar, key: &str) -> Option<i64> {
+    let raw = todo(cal).prop("X-2DOAPP-METADATA")?.value.clone();
+    MetaJson::parse(&raw)?.get_i64(key)
 }

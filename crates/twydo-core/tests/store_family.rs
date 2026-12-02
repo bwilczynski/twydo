@@ -4957,3 +4957,108 @@ fn ending_checklist_last_occurrence_completes() {
         Some("20261210")
     );
 }
+
+/// The shipped matrix with the unlock round's checklist-start row passing.
+fn start_matrix() -> Matrix {
+    let mut m = Matrix::embedded().clone();
+    common::set_contract(
+        &mut m,
+        twydo_core::compat::ContractId::SetStartRecurringChecklist,
+        twydo_core::compat::Verdict::Pass,
+    );
+    m
+}
+
+/// `FC` and its items, the items without the date they inherit from it.
+fn undated_items_env() -> (Env, Store) {
+    let env = Env::new(
+        WriteMode::Verified,
+        "complete/checklist-and-until/first-phone-actions/list1",
+    );
+    let snap = env.snap();
+    let p = snap.find(FC).unwrap();
+    for &c in snap.children(p) {
+        let path = env.file(&snap.tasks[c].uid);
+        let text = fs::read_to_string(&path).unwrap();
+        let kept: String = text
+            .split_inclusive('\n')
+            .filter(|l| !l.starts_with("DUE") && !l.starts_with("DTSTART"))
+            .collect();
+        fs::write(path, kept).unwrap();
+    }
+    let store = env.store(start_matrix());
+    (env, store)
+}
+
+fn start_on_dec_7() -> Change {
+    Change::Start(Some(twydo_core::edit::Due::Date(
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 7).unwrap(),
+    )))
+}
+
+#[test]
+fn checklist_start_with_refused_alert_writes_nothing() {
+    let save = |changes: Vec<Change>| Op::Save {
+        uid: FC.into(),
+        changes,
+        to: None,
+    };
+    // The start alone is a valid save, so the alert is what a refusal below is about.
+    let (env, mut store) = undated_items_env();
+    store
+        .apply(&env.snap(), &save(vec![start_on_dec_7()]), now())
+        .unwrap();
+
+    let (env, mut store) = undated_items_env();
+    let before = env.files();
+    let alert = Change::Alert(twydo_core::model::AlertOffset::new(15));
+    assert!(
+        store
+            .apply(&env.snap(), &save(vec![start_on_dec_7(), alert]), now())
+            .is_err()
+    );
+    assert_eq!(env.files(), before, "the checklist's bytes are unchanged");
+    assert!(env.journal().is_empty(), "no journal entry");
+}
+
+#[test]
+fn completing_a_started_checklist_moves_its_start_and_resets_its_items() {
+    let (env, mut store) = undated_items_env();
+    store.apply(&env.snap(), &save_start(), now()).unwrap();
+    store
+        .apply(&env.snap(), &Op::Complete { uid: FC.into() }, later())
+        .unwrap();
+
+    let snap = env.snap();
+    let live = snap.find(FC).unwrap();
+    let t = &snap.tasks[live];
+    assert_eq!(t.status, twydo_core::model::Status::Open);
+    assert_eq!(
+        t.due,
+        Some(twydo_core::ical::value::IcalDateTime::Date(
+            chrono::NaiveDate::from_ymd_opt(2027, 1, 10).unwrap()
+        ))
+    );
+    assert_eq!(
+        t.start,
+        Some(twydo_core::ical::value::IcalDateTime::Date(
+            chrono::NaiveDate::from_ymd_opt(2027, 1, 7).unwrap()
+        ))
+    );
+    for &c in snap.children(live) {
+        let item = &snap.tasks[c];
+        assert!(
+            item.due.is_none() && item.start.is_none(),
+            "{}: no dates of its own",
+            item.uid
+        );
+    }
+}
+
+fn save_start() -> Op {
+    Op::Save {
+        uid: FC.into(),
+        changes: vec![start_on_dec_7()],
+        to: None,
+    }
+}
