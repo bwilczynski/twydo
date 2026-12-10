@@ -113,7 +113,7 @@ fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
 /// The single alert Twydo edits: exactly one VALARM with a relative `RELATED=END` trigger of a
 /// whole number of minutes, zero or before. A zero offset has no [`AlertOffset`], so it reads
 /// as [`CustomAlert::Unsupported`].
-fn custom_alert(todo: &Component) -> CustomAlert {
+pub(crate) fn custom_alert(todo: &Component) -> CustomAlert {
     let alarms: Vec<_> = todo.children_named("VALARM").collect();
     let [a] = alarms.as_slice() else {
         return if alarms.is_empty() {
@@ -181,6 +181,19 @@ fn facts(cal: &Calendar) -> Option<Facts> {
     })
 }
 
+/// Whether an `UNTIL` has the form its anchor needs (design section 4).
+pub(crate) fn until_fits(anchor: &IcalDateTime, until: &IcalDateTime) -> bool {
+    matches!(
+        (anchor, until),
+        (IcalDateTime::Date(_), IcalDateTime::Date(_))
+            | (IcalDateTime::Floating(_), IcalDateTime::Floating(_))
+            | (
+                IcalDateTime::Utc(_) | IcalDateTime::Zoned { .. },
+                IcalDateTime::Utc(_)
+            )
+    )
+}
+
 /// Why `rule` cannot be written back, when its `UNTIL` does not take the form of the anchor.
 fn repeat_problem(raw: &str, anchor: Option<&IcalDateTime>) -> Option<String> {
     let rule = match crate::recur::parse_strict(raw) {
@@ -193,15 +206,7 @@ fn repeat_problem(raw: &str, anchor: Option<&IcalDateTime>) -> Option<String> {
     let End::Until(until) = &rule.end else {
         return None;
     };
-    let fits = matches!(
-        (anchor, until),
-        (IcalDateTime::Date(_), IcalDateTime::Date(_))
-            | (IcalDateTime::Floating(_), IcalDateTime::Floating(_))
-            | (
-                IcalDateTime::Utc(_) | IcalDateTime::Zoned { .. },
-                IcalDateTime::Utc(_)
-            )
-    );
+    let fits = until_fits(anchor, until);
     (!fits).then(|| "UNTIL does not match the form of the start or due date".to_string())
 }
 

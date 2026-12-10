@@ -1,0 +1,517 @@
+//! Field edits in Twydo's own storage format (design sections 4, 7 and 8). Nothing here
+//! writes `X-2DOAPP-*`; every line an edit does not touch keeps its bytes.
+
+use std::fmt;
+
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+use chrono_tz::Tz;
+
+use super::alert::{CANT_EDIT, NEEDS_DUE};
+use super::complete::rule_text;
+use super::{Change, Due, EditError, set_date_prop, set_summary, set_text, the_todo, touch};
+use crate::ical::value::{IcalDateTime, Resolved, escape_text, parse_date_time};
+use crate::ical::{Calendar, Component, Param, Property};
+use crate::model::AlertOffset;
+use crate::model::alert::CustomAlert;
+use crate::model::own::{custom_alert, until_fits};
+use crate::model::repeat::{End, RRule};
+use crate::recur::{self, DayEdit};
+
+/// A written value that differs from what the user typed; shown to them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Notice {
+    StartTimeDropped,
+    StartAtMidnight,
+    StartConverted { from: String, to: String },
+    UntilConverted,
+}
+
+impl fmt::Display for Notice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Notice::StartTimeDropped => {
+                write!(f, "The start time was dropped: the due date has no time.")
+            }
+            Notice::StartAtMidnight => {
+                write!(f, "The start is at 00:00: the due date has a time.")
+            }
+            Notice::StartConverted { from, to } => {
+                write!(
+                    f,
+                    "The start changed from {from} to {to} to match the due date."
+                )
+            }
+            Notice::UntilConverted => {
+                write!(f, "The repeat now ends at the end of its last day.")
+            }
+        }
+    }
+}
+
+const DUE_AFTER: &[&str] = &["DTSTART", "LAST-MODIFIED", "DTSTAMP", "CREATED"];
+const START_AFTER: &[&str] = &["LAST-MODIFIED", "DTSTAMP", "CREATED"];
+
+/// Apply `changes` in order to the resource's VTODO, then [`touch`] it once. All or nothing:
+/// on error `cal` is left unchanged. The notices say what was written differently from what
+/// was asked.
+pub fn apply_changes(
+    cal: &mut Calendar,
+    changes: &[Change],
+    now: DateTime<Utc>,
+    tz: Tz,
+) -> Result<Vec<Notice>, EditError> {
+    let mut work = cal.clone();
+    let todo = the_todo(&mut work)?;
+    let mut notes = Vec::new();
+    for c in changes {
+        apply_one(todo, c, tz, &mut notes)?;
+    }
+    touch(todo, now);
+    *cal = work;
+    Ok(notes)
+}
+
+fn unsupported(msg: impl Into<String>) -> EditError {
+    EditError::Unsupported(msg.into())
+}
+
+fn apply_one(
+    todo: &mut Component,
+    change: &Change,
+    tz: Tz,
+    notes: &mut Vec<Notice>,
+) -> Result<(), EditError> {
+    match change {
+        Change::Summary(s) => set_summary(todo, s),
+        Change::Description(d) => {
+            match d.as_deref() {
+                None | Some("") => {
+                    todo.remove_props("DESCRIPTION");
+                }
+                Some(s) => set_text(todo, "DESCRIPTION", &escape_text(s), "SUMMARY"),
+            }
+            Ok(())
+        }
+        Change::Due(d) => set_due(todo, *d, tz, notes),
+        Change::Start(s) => set_start(todo, *s, tz, notes),
+        Change::RepeatInterval(n) => set_interval(todo, *n),
+        Change::Repeat(spec) => set_repeat(todo, spec.as_ref(), notes),
+        Change::Alert(a) => set_alert(todo, *a),
+        Change::Kind(_) => Err(unsupported("the new format has no task types")),
+    }
+}
+
+fn read_date(todo: &Component, name: &str) -> Result<Option<IcalDateTime>, EditError> {
+    todo.prop(name)
+        .map(|p| parse_date_time(p).map_err(|e| unsupported(format!("unreadable {name}: {e}"))))
+        .transpose()
+}
+
+fn to_ical(d: Due) -> IcalDateTime {
+    match d {
+        Due::Date(x) => IcalDateTime::Date(x),
+        Due::Time(t) => IcalDateTime::Floating(t),
+    }
+}
+
+fn civil(v: &IcalDateTime, tz: Tz) -> NaiveDate {
+    match v {
+        IcalDateTime::Date(d) => *d,
+        IcalDateTime::Floating(n) => n.date(),
+        other => other.local_date(tz),
+    }
+}
+
+/// The civil date of a value in its own frame (the day a repeat is counted from).
+fn frame_date(v: &IcalDateTime) -> NaiveDate {
+    match v {
+        IcalDateTime::Date(d) => *d,
+        IcalDateTime::Floating(n) => n.date(),
+        IcalDateTime::Utc(t) => t.date_naive(),
+        IcalDateTime::Zoned { local, .. } => local.date(),
+    }
+}
+
+fn instant_of(v: &IcalDateTime, tz: Tz) -> Result<DateTime<Utc>, EditError> {
+    match v.resolve(tz).0 {
+        Resolved::Instant(t) => Ok(t.with_timezone(&Utc)),
+        Resolved::Date(_) => Err(unsupported("a date has no time of day")),
+    }
+}
+
+fn show(v: &IcalDateTime) -> String {
+    match v {
+        IcalDateTime::Date(d) => d.format("%Y-%m-%d").to_string(),
+        IcalDateTime::Floating(n) => n.format("%Y-%m-%d %H:%M").to_string(),
+        IcalDateTime::Utc(t) => format!("{} UTC", t.format("%Y-%m-%d %H:%M")),
+        IcalDateTime::Zoned { local, tzid } => format!("{} {tzid}", local.format("%Y-%m-%d %H:%M")),
+    }
+}
+
+/// Whether `due` is strictly after `start`, which are in the same form.
+fn is_before(start: &IcalDateTime, due: &IcalDateTime, tz: Tz) -> Result<bool, EditError> {
+    Ok(match (start, due) {
+        (IcalDateTime::Date(s), IcalDateTime::Date(d)) => s < d,
+        (IcalDateTime::Floating(s), IcalDateTime::Floating(d)) => s < d,
+        _ => instant_of(start, tz)? < instant_of(due, tz)?,
+    })
+}
+
+/// The start as it is written next to `due` (design section 4's table), or a refusal.
+fn reconcile_start(
+    start: &IcalDateTime,
+    due: &IcalDateTime,
+    tz: Tz,
+    notes: &mut Vec<Notice>,
+) -> Result<IcalDateTime, EditError> {
+    use IcalDateTime::{Date, Floating, Utc, Zoned};
+    let out = match (due, start) {
+        (Date(_), Date(_)) => start.clone(),
+        (Date(_), _) => {
+            notes.push(Notice::StartTimeDropped);
+            Date(civil(start, tz))
+        }
+        (_, Date(s)) => {
+            notes.push(Notice::StartAtMidnight);
+            let midnight = s.and_time(NaiveTime::MIN);
+            match due {
+                Zoned { tzid, .. } => Zoned {
+                    local: midnight,
+                    tzid: tzid.clone(),
+                },
+                Utc(_) => Utc(instant_of(&Floating(midnight), tz)?),
+                _ => Floating(midnight),
+            }
+        }
+        (_, timed) => {
+            let same = match (timed, due) {
+                (Floating(_), Floating(_)) | (Utc(_), Utc(_)) => true,
+                (Zoned { tzid: a, .. }, Zoned { tzid: b, .. }) => a == b,
+                _ => false,
+            };
+            if same {
+                start.clone()
+            } else {
+                let at = instant_of(timed, tz)?;
+                let new = match due {
+                    Utc(_) => Utc(at),
+                    Zoned { tzid, .. } => {
+                        let zone: Tz = tzid
+                            .parse()
+                            .map_err(|_| unsupported(format!("unknown time zone {tzid}")))?;
+                        Zoned {
+                            local: at.with_timezone(&zone).naive_local(),
+                            tzid: tzid.clone(),
+                        }
+                    }
+                    _ => Floating(at.with_timezone(&tz).naive_local()),
+                };
+                notes.push(Notice::StartConverted {
+                    from: show(timed),
+                    to: show(&new),
+                });
+                new
+            }
+        }
+    };
+    if !is_before(&out, due, tz)? {
+        return Err(unsupported(if due.is_date_only() {
+            "the start must be before the due date"
+        } else {
+            "the start must be before the due time"
+        }));
+    }
+    Ok(out)
+}
+
+/// Write a date property. A `TZID` is only written when `DUE` already carries it.
+fn write_date(
+    todo: &mut Component,
+    name: &str,
+    v: &IcalDateTime,
+    after: &[&str],
+) -> Result<(), EditError> {
+    if let IcalDateTime::Zoned { tzid, .. } = v {
+        let due_zone = todo.prop("DUE").and_then(|p| p.param("TZID"));
+        if due_zone != Some(tzid.as_str()) {
+            return Err(unsupported("a new time zone cannot be written"));
+        }
+    }
+    set_date_prop(todo, name, v, after);
+    Ok(())
+}
+
+fn from_completion(todo: &Component) -> bool {
+    todo.prop("X-TWYDO-REPEAT-FROM")
+        .is_some_and(|p| p.value.trim().eq_ignore_ascii_case("COMPLETION"))
+}
+
+fn recur_err(e: recur::RecurError) -> EditError {
+    unsupported(e.to_string())
+}
+
+/// The rule with an `UNTIL` in the form of `anchor`: a date `UNTIL` on a timed anchor ends at
+/// the end of that day in the anchor's form.
+fn fit_until(
+    mut rule: RRule,
+    anchor: &IcalDateTime,
+    notes: &mut Vec<Notice>,
+) -> Result<RRule, EditError> {
+    let End::Until(until) = &rule.end else {
+        return Ok(rule);
+    };
+    if until_fits(anchor, until) {
+        return Ok(rule);
+    }
+    let last = frame_date(until);
+    let end_of_day = last.and_hms_opt(23, 59, 59).unwrap_or_default();
+    let new = match anchor {
+        IcalDateTime::Date(_) => IcalDateTime::Date(last),
+        IcalDateTime::Floating(_) => IcalDateTime::Floating(end_of_day),
+        IcalDateTime::Utc(_) => IcalDateTime::Utc(end_of_day.and_utc()),
+        IcalDateTime::Zoned { tzid, .. } => IcalDateTime::Utc(
+            recur::instant(&IcalDateTime::Zoned {
+                local: end_of_day,
+                tzid: tzid.clone(),
+            })
+            .map_err(recur_err)?,
+        ),
+    };
+    rule.end = End::Until(new);
+    notes.push(Notice::UntilConverted);
+    Ok(rule)
+}
+
+/// Write `RRULE`, keeping its bytes when the rule does not change.
+fn write_rule(todo: &mut Component, rule: &RRule) {
+    let value = rule_text(rule);
+    match todo.prop_mut("RRULE") {
+        Some(p) => {
+            if recur::parse_strict(&p.value).ok().as_ref() != Some(rule) {
+                p.set_value(&value);
+            }
+        }
+        None => {
+            let after = ["DUE", "DTSTART"]
+                .into_iter()
+                .find(|n| todo.prop(n).is_some());
+            todo.insert_prop(Property::new("RRULE", Vec::new(), &value), after);
+        }
+    }
+}
+
+/// After a date of a repeating task changed: write the new day into the rule (`day`) and bring
+/// its `UNTIL` to the form of `anchor`.
+fn refit_rule(
+    todo: &mut Component,
+    anchor: &IcalDateTime,
+    day: Option<NaiveDate>,
+    notes: &mut Vec<Notice>,
+) -> Result<(), EditError> {
+    let Some(p) = todo.prop("RRULE") else {
+        return Ok(());
+    };
+    let mut rule = recur::parse_strict(&p.value).map_err(recur_err)?;
+    if let Some(d) = day {
+        rule = recur::with_day(&rule, d, from_completion(todo), DayEdit::DueEdited)
+            .map_err(recur_err)?;
+    }
+    let rule = fit_until(rule, anchor, notes)?;
+    write_rule(todo, &rule);
+    Ok(())
+}
+
+fn alarm_triggers(todo: &Component) -> impl Iterator<Item = &Property> {
+    todo.children_named("VALARM")
+        .filter_map(|a| a.prop("TRIGGER"))
+}
+
+fn is_end_related(p: &Property) -> bool {
+    p.param("RELATED")
+        .is_some_and(|r| r.eq_ignore_ascii_case("END"))
+}
+
+fn is_start_related(p: &Property) -> bool {
+    !is_end_related(p)
+        && !p
+            .param("VALUE")
+            .is_some_and(|v| v.eq_ignore_ascii_case("DATE-TIME"))
+}
+
+fn set_due(
+    todo: &mut Component,
+    due: Option<Due>,
+    tz: Tz,
+    notes: &mut Vec<Notice>,
+) -> Result<(), EditError> {
+    let start = read_date(todo, "DTSTART")?;
+    let Some(d) = due else {
+        if todo.prop("DUE").is_none() {
+            return Ok(());
+        }
+        if todo.prop("RRULE").is_some() && start.is_none() {
+            return Err(unsupported("this task repeats: remove the repeat first"));
+        }
+        if alarm_triggers(todo).any(is_end_related) {
+            return Err(unsupported(
+                "this task has an alert before the due date: remove the alert first",
+            ));
+        }
+        todo.remove_props("DUE");
+        if let Some(s) = &start {
+            refit_rule(todo, s, None, notes)?;
+        }
+        return Ok(());
+    };
+    let new = to_ical(d);
+    let new_start = start
+        .as_ref()
+        .map(|s| reconcile_start(s, &new, tz, notes))
+        .transpose()?;
+    write_date(todo, "DUE", &new, DUE_AFTER)?;
+    if let (Some(old), Some(fresh)) = (&start, &new_start)
+        && old != fresh
+    {
+        write_date(todo, "DTSTART", fresh, START_AFTER)?;
+    }
+    refit_rule(todo, &new, Some(frame_date(&new)), notes)
+}
+
+fn set_start(
+    todo: &mut Component,
+    start: Option<Due>,
+    tz: Tz,
+    notes: &mut Vec<Notice>,
+) -> Result<(), EditError> {
+    let due = read_date(todo, "DUE")?;
+    let Some(s) = start else {
+        if todo.prop("DTSTART").is_none() {
+            return Ok(());
+        }
+        if todo.prop("RRULE").is_some() && due.is_none() {
+            return Err(unsupported("this task repeats: remove the repeat first"));
+        }
+        if alarm_triggers(todo).any(is_start_related) {
+            return Err(unsupported(
+                "this task has an alert before the start: remove the alert first",
+            ));
+        }
+        todo.remove_props("DTSTART");
+        return Ok(());
+    };
+    let given = to_ical(s);
+    let new = match &due {
+        Some(d) => reconcile_start(&given, d, tz, notes)?,
+        None => given,
+    };
+    write_date(todo, "DTSTART", &new, START_AFTER)?;
+    if due.is_none() {
+        refit_rule(todo, &new, Some(frame_date(&new)), notes)?;
+    }
+    Ok(())
+}
+
+fn set_repeat(
+    todo: &mut Component,
+    spec: Option<&crate::repeatinput::RepeatSpec>,
+    notes: &mut Vec<Notice>,
+) -> Result<(), EditError> {
+    let Some(spec) = spec else {
+        for name in ["RRULE", "X-TWYDO-REPEAT-FROM", "X-TWYDO-START-DAY"] {
+            todo.remove_props(name);
+        }
+        return Ok(());
+    };
+    let anchor = match read_date(todo, "DUE")? {
+        Some(a) => a,
+        None => read_date(todo, "DTSTART")?
+            .ok_or_else(|| unsupported("set a due or start date first"))?,
+    };
+    let rule = recur::with_day(
+        &spec.rule,
+        frame_date(&anchor),
+        spec.from_completion,
+        DayEdit::Chosen,
+    )
+    .map_err(recur_err)?;
+    let rule = fit_until(rule, &anchor, notes)?;
+    write_rule(todo, &rule);
+    if spec.from_completion {
+        match todo.prop_mut("X-TWYDO-REPEAT-FROM") {
+            Some(p) => {
+                if p.value != "COMPLETION" {
+                    p.set_value("COMPLETION");
+                }
+            }
+            None => todo.insert_prop(
+                Property::new("X-TWYDO-REPEAT-FROM", Vec::new(), "COMPLETION"),
+                Some("RRULE"),
+            ),
+        }
+    } else {
+        todo.remove_props("X-TWYDO-REPEAT-FROM");
+    }
+    Ok(())
+}
+
+fn set_interval(todo: &mut Component, n: u32) -> Result<(), EditError> {
+    if n == 0 {
+        return Err(unsupported("repeat interval must be at least 1"));
+    }
+    let raw = todo
+        .prop("RRULE")
+        .ok_or_else(|| unsupported("task does not repeat"))?
+        .value
+        .clone();
+    let mut rule = recur::parse_strict(&raw).map_err(recur_err)?;
+    if rule.interval == n {
+        return Ok(());
+    }
+    rule.interval = n;
+    recur::shape(&rule).map_err(recur_err)?;
+    write_rule(todo, &rule);
+    Ok(())
+}
+
+fn set_alert(todo: &mut Component, alert: Option<AlertOffset>) -> Result<(), EditError> {
+    let current = custom_alert(todo);
+    if current == CustomAlert::Unsupported {
+        return Err(unsupported(CANT_EDIT));
+    }
+    let Some(offset) = alert else {
+        todo.remove_children(|c| c.name == "VALARM");
+        return Ok(());
+    };
+    if todo.prop("DUE").is_none() {
+        return Err(unsupported(NEEDS_DUE));
+    }
+    let trigger = format!("-PT{}M", offset.minutes());
+    match current {
+        CustomAlert::One(o) if o == offset => {}
+        CustomAlert::One(_) => {
+            let p = todo
+                .children_named_mut("VALARM")
+                .next()
+                .and_then(|a| a.prop_mut("TRIGGER"))
+                .ok_or_else(|| unsupported(CANT_EDIT))?;
+            p.set_value(&trigger);
+        }
+        _ => {
+            let summary = todo.prop("SUMMARY").map_or("", |p| p.value.as_str());
+            let related = vec![Param {
+                name: "RELATED".into(),
+                values: vec!["END".into()],
+            }];
+            let mut a = Component::new("VALARM");
+            for (name, params, value) in [
+                ("ACTION", Vec::new(), "DISPLAY"),
+                ("DESCRIPTION", Vec::new(), summary),
+                ("TRIGGER", related, trigger.as_str()),
+            ] {
+                a.insert_prop(Property::new(name, params, value), None);
+            }
+            todo.push_child(a);
+        }
+    }
+    Ok(())
+}
