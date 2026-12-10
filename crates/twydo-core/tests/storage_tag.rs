@@ -731,3 +731,26 @@ fn a_remote_confirmed_legacy_list_delete_holds_a_new_daemon_until_reconciled() {
     let record = operation::prepare(&new_cfg, request, now()).unwrap();
     assert_eq!(record.storage, StorageFormat::New);
 }
+
+#[test]
+fn a_foreign_queued_item_is_not_withdrawn_and_an_unreadable_manifest_is_listed() {
+    let env = env();
+    add_second_task(&env);
+    let item = queue_legacy_edit(&env, "Queued");
+    let new = writer_in(&env, StorageFormat::New);
+    let err = new.cancel(&item, &ctx(&env)).unwrap_err().to_string();
+    assert!(err.contains("made under the legacy format"), "{err}");
+    assert_eq!(
+        Queue::open(new.state_dir()).unwrap().list().unwrap().len(),
+        1
+    );
+
+    let state = new.state_dir().to_path_buf();
+    fs::create_dir_all(state.join("sync")).unwrap();
+    fs::write(Manifest::path(&state), "{ not json").unwrap();
+    let scan = twydo_core::store::journal::scan_pending(&state, StorageFormat::Legacy).unwrap();
+    assert!(
+        scan.unreadable.iter().any(|u| u == "sync manifest"),
+        "{scan:?}"
+    );
+}

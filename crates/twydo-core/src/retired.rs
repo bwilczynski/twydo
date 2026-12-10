@@ -288,6 +288,14 @@ pub(crate) fn forget_fenced(cfg: &Config, p: &Preview, now: DateTime<Utc>) -> io
 }
 
 fn retire(cfg: &Config, p: &Preview, now: DateTime<Utc>, recover: bool) -> io::Result<Backup> {
+    // Restoring a list retired on the new format arrives with the new-format move planner (Task 7
+    // of plan 3a); until then retiring there would strand the backup.
+    if cfg.storage.format == crate::config::StorageFormat::New {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            crate::config::NEW_FORMAT_REFUSAL,
+        ));
+    }
     if !plain(&p.collection) {
         return Err(invalid("invalid collection id"));
     }

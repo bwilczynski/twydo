@@ -736,15 +736,9 @@ pub fn scan_pending(state: &Path, bound: crate::config::StorageFormat) -> io::Re
         Err(_) => scan.unreadable.push("list operation".into()),
     }
     match crate::conflicts::ConflictStore::existing(state) {
-        Ok(Some(store)) => match store.list() {
+        Ok(Some(store)) => match store.unresolved_records() {
             Ok(all) => {
-                for c in all.iter().filter(|c| {
-                    matches!(
-                        c.state,
-                        crate::conflicts::ConflictState::Open
-                            | crate::conflicts::ConflictState::Chosen
-                    )
-                }) {
+                for c in &all {
                     scan.put(bound, &[c.storage], format!("conflict {}", c.id));
                 }
             }
@@ -753,14 +747,15 @@ pub fn scan_pending(state: &Path, bound: crate::config::StorageFormat) -> io::Re
         Ok(None) => {}
         Err(_) => scan.unreadable.push("conflicts".into()),
     }
-    if let Ok(m) = crate::sync::manifest::Manifest::load(state)
-        && !m.held.is_empty()
-    {
-        scan.put(
+    match crate::sync::manifest::Manifest::load(state) {
+        Ok(m) if !m.held.is_empty() => scan.put(
             bound,
             &[m.storage],
             "sync manifest (lists emptied on the server)".into(),
-        );
+        ),
+        Ok(_) => {}
+        // The run warns and replaces an unreadable manifest itself; here it is only listed.
+        Err(_) => scan.unreadable.push("sync manifest".into()),
     }
     Ok(scan)
 }

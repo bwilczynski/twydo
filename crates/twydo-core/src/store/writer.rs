@@ -265,6 +265,7 @@ impl Writer {
 
     /// Withdraws a queued item no drain has claimed; `false` when one has.
     pub fn cancel(&self, item: &Item, ctx: &Ctx<'_>) -> Result<bool, WriteError> {
+        self.check_tag(item.storage, "the queued edit", "withdraw")?;
         Ok(Queue::open(&self.state)?.cancel_by(item, ctx.request.clone(), ctx.now)?)
     }
 
@@ -497,7 +498,8 @@ impl Locked<'_> {
     }
 
     /// Marks the unfinished entry `id` Abandoned so writes can continue. Its files are left as
-    /// they are. `false` when the entry was already `Abandoned`.
+    /// they are. Deliberately allowed for a prepared entry of either storage format: it is the
+    /// user's explicit manual escape hatch, and nothing is ever discarded automatically. `false` when the entry was already `Abandoned`.
     pub fn abandon(&self, id: &str) -> Result<bool, WriteError> {
         let e = self.writer.journal.get(id)?.ok_or_else(|| no_entry(id))?;
         if e.stage == Stage::Abandoned {

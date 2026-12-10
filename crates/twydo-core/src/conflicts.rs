@@ -243,6 +243,31 @@ impl ConflictStore {
         ok.then(|| self.dir.join(id))
     }
 
+    /// The unresolved conflict records, without their version files (for scans).
+    pub fn unresolved_records(&self) -> io::Result<Vec<Conflict>> {
+        let mut out = Vec::new();
+        for e in fs::read_dir(&self.dir)? {
+            let e = e?;
+            if !e.file_type()?.is_dir() {
+                continue;
+            }
+            let Some(text) = read_opt(&e.path().join(RECORD))? else {
+                continue;
+            };
+            let c: Conflict = serde_json::from_str(&text).map_err(|err| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{}: {err}", e.path().display()),
+                )
+            })?;
+            if c.unresolved() {
+                out.push(c);
+            }
+        }
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(out)
+    }
+
     fn load(&self, id: &str) -> io::Result<Option<Conflict>> {
         let Some(dir) = self.entry_dir(id) else {
             return Ok(None);
