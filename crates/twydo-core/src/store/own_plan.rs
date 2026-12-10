@@ -196,11 +196,13 @@ impl Work<'_> {
                     let adv =
                         edit::advance_member(&m.cal, &m_copy, uid, &copy_uid, step, self.now)?;
                     self.writes.push(create(&t.collection, &m_copy, &adv.copy)?);
-                    self.uids.push(m_uid);
                     self.uids.push(m_copy.clone());
                     self.member_copies.push(m_copy);
                     match adv.live {
-                        Some(cal) => moved.push(m.update(&cal)?),
+                        Some(cal) => {
+                            self.uids.push(m_uid);
+                            moved.push(m.update(&cal)?);
+                        }
                         None => self.held.push(idx),
                     }
                 }
@@ -289,6 +291,7 @@ impl Work<'_> {
             .iter()
             .map(|&(i, _)| self.snap.tasks[i].uid.clone())
             .collect();
+        // `uids` holds old/new pairs here (old UID, then its new UID): `recover_list` relies on it.
         let new_head = new_uid();
         let mut creates = Vec::new();
         let mut removes = vec![t.remove()];

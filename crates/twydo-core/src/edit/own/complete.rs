@@ -67,7 +67,7 @@ pub fn complete_repeating(
     }
     open_only(todo)?;
     let raw = match todo.props_named("RRULE").collect::<Vec<_>>().as_slice() {
-        [p] => p.value.clone(),
+        [p] => crate::model::own::rrule_text(p),
         [] => return refuse("task does not repeat"),
         _ => return refuse("several RRULEs are not supported"),
     };

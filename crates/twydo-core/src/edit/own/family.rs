@@ -34,7 +34,7 @@ pub fn parent_step(before: &Calendar, after: &Calendar) -> Result<Step, EditErro
     let mut new = after.clone();
     let (old, new) = (the_todo(&mut old)?, the_todo(&mut new)?);
     let raw = match old.prop("RRULE") {
-        Some(p) => p.value.clone(),
+        Some(p) => crate::model::own::rrule_text(p),
         None => return refuse("task does not repeat"),
     };
     let freq = recur::parse_strict(&raw).map_err(recur_err)?.freq;

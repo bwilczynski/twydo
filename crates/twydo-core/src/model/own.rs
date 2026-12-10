@@ -120,7 +120,7 @@ fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
         completed,
         created,
         last_modified,
-        rrule: c.prop("RRULE").map(|p| p.value.trim().to_string()),
+        rrule: c.prop("RRULE").map(rrule_text),
         parent,
         kind: TaskKind::Task,
         alarms,
@@ -184,6 +184,11 @@ struct Facts {
     parent_links: usize,
     /// Every `UID` property of every task component of the resource, trimmed.
     uids: Vec<String>,
+}
+
+/// The text of an RRULE property, as the model and the editors both read it: trimmed.
+pub(crate) fn rrule_text(p: &crate::ical::Property) -> String {
+    p.value.trim().to_string()
 }
 
 const SINGLETONS: [&str; 4] = ["RRULE", "DUE", "DTSTART", "STATUS"];
