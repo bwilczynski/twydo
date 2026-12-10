@@ -7,8 +7,6 @@ use std::path::{Path, PathBuf};
 use super::alert::{AlertOffset, CustomAlert};
 use super::task::{Task, TaskKind, date_field, read_alarms, read_status, text_field};
 use crate::ical::value::{IcalDateTime, parse_duration, unescape_text};
-use chrono::{NaiveDateTime, NaiveTime};
-
 use crate::ical::{Calendar, Component};
 use crate::model::repeat::End;
 
@@ -147,6 +145,7 @@ fn custom_alert(todo: &Component) -> CustomAlert {
 struct Facts {
     has_2do_metadata: bool,
     extra_components: bool,
+    extra_uids: bool,
     status: Option<String>,
     /// The first parent link, as the reader takes it.
     parent: Option<String>,
@@ -171,6 +170,7 @@ fn facts(cal: &Calendar) -> Option<Facts> {
         parent: links.first().cloned(),
         parent_links: links.len(),
         has_2do_metadata: master.prop("X-2DOAPP-METADATA").is_some(),
+        extra_uids: master.props_named("UID").nth(1).is_some(),
         extra_components: todos.len() > 1
             || ["RECURRENCE-ID", "RDATE", "EXDATE"]
                 .iter()
@@ -205,12 +205,21 @@ fn repeat_problem(raw: &str, anchor: Option<&IcalDateTime>) -> Option<String> {
     (!fits).then(|| "UNTIL does not match the form of the start or due date".to_string())
 }
 
-fn key(d: &IcalDateTime) -> NaiveDateTime {
-    match d {
-        IcalDateTime::Date(d) => d.and_time(NaiveTime::MIN),
-        IcalDateTime::Floating(n) => *n,
-        IcalDateTime::Utc(u) => u.naive_utc(),
-        IcalDateTime::Zoned { local, .. } => *local,
+/// Whether `due` is strictly after `start`. Instants are compared for UTC and zoned values;
+/// without a configured zone, a floating value only compares with a floating one and a date
+/// only with a date. Anything else, or an unknown zone, does not fit.
+fn start_before_due(start: &IcalDateTime, due: &IcalDateTime) -> bool {
+    use IcalDateTime::{Date, Floating, Utc, Zoned};
+    match (start, due) {
+        (Date(s), Date(d)) => d > s,
+        (Floating(s), Floating(d)) => d > s,
+        (Utc(_) | Zoned { .. }, Utc(_) | Zoned { .. }) => {
+            match (crate::recur::instant(start), crate::recur::instant(due)) {
+                (Ok(s), Ok(d)) => d > s,
+                _ => false,
+            }
+        }
+        _ => false,
     }
 }
 
@@ -229,13 +238,20 @@ pub fn classify(tasks: &mut [Task], sources: &HashMap<PathBuf, Vec<u8>>) {
             .get(&t.path)
             .and_then(|b| crate::ical::parse(b).ok())
             .and_then(|c| facts(&c));
-        let Some(f) = f else { continue };
+        let Some(f) = f else {
+            // Fail closed: nothing is known about this task, so it is not written.
+            t.parent = None;
+            *reason = Some("unreadable".to_string());
+            continue;
+        };
         // Display fixes of an earlier run are undone.
         t.parent = f.parent.clone();
         *reason = if f.has_2do_metadata {
             Some("2Do format".to_string())
         } else if f.extra_components {
             Some("recurrence overrides or extra dates are not supported".to_string())
+        } else if f.extra_uids {
+            Some("more than one UID".to_string())
         } else if f.status.as_deref() == Some("IN-PROCESS") {
             Some("status in progress is not supported".to_string())
         } else if f.status.as_deref() == Some("CANCELLED") {
@@ -338,7 +354,7 @@ pub fn classify(tasks: &mut [Task], sources: &HashMap<PathBuf, Vec<u8>>) {
     // Reason 10: start and due.
     for (t, reason) in tasks.iter().zip(&mut reasons) {
         if let (None, Some(s), Some(d)) = (&*reason, &t.start, &t.due)
-            && (s.is_date_only() != d.is_date_only() || key(d) <= key(s))
+            && !start_before_due(s, d)
         {
             *reason = Some("start and due do not fit together".to_string());
         }

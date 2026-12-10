@@ -54,6 +54,7 @@ fn reason_2_overrides_and_extra_dates() {
     let msg = Some("recurrence overrides or extra dates are not supported");
     assert_eq!(blocked(&load_case("overrides"), "t"), msg);
     assert_eq!(blocked(&load_case("rdate"), "t"), msg);
+    assert_eq!(blocked(&load_case("exdate"), "t"), msg);
 }
 
 #[test]
@@ -172,4 +173,53 @@ fn classification_is_redone_after_overlay() {
     assert_eq!(blocked(&r, "dup"), None);
     assert_eq!(task(&r, "child").parent.as_deref(), Some("dup"));
     assert_eq!(blocked(&r, "child"), None);
+}
+
+#[test]
+fn more_than_one_uid_is_read_only() {
+    assert_eq!(
+        blocked(&load_case("two-uids"), "t"),
+        Some("more than one UID")
+    );
+}
+
+#[test]
+fn a_three_member_cycle_is_blocked_throughout() {
+    let r = load_case("cycle3");
+    for u in ["a", "b", "c"] {
+        assert_eq!(blocked(&r, u), Some("parent cycle"), "{u}");
+        assert_eq!(task(&r, u).parent, None);
+    }
+}
+
+#[test]
+fn a_fourth_level_hangs_under_the_top() {
+    let r = load_case("chain4");
+    assert_eq!(blocked(&r, "a"), None);
+    assert_eq!(blocked(&r, "b"), None);
+    for u in ["c", "d"] {
+        assert_eq!(blocked(&r, u), Some("third level"), "{u}");
+        assert_eq!(task(&r, u).parent.as_deref(), Some("a"));
+    }
+}
+
+#[test]
+fn start_and_due_compare_as_instants() {
+    let r = load_case("zones");
+    let msg = Some("start and due do not fit together");
+    assert_eq!(blocked(&r, "utc-after"), msg);
+    assert_eq!(blocked(&r, "zoned-before"), None);
+    assert_eq!(blocked(&r, "float-mix"), msg);
+    assert_eq!(blocked(&r, "two-zones"), None);
+    assert_eq!(blocked(&r, "unknown-zone"), msg);
+}
+
+#[test]
+fn a_task_without_readable_source_is_blocked() {
+    let root = dir("clean-family");
+    let mut r = load_case("clean-family");
+    r.sources.remove(&Path::new(&root).join("work/a.ics"));
+    r.overlay_writes(Path::new(&root), &[]);
+    assert_eq!(blocked(&r, "a"), Some("unreadable"));
+    assert_eq!(task(&r, "a").parent, None);
 }
