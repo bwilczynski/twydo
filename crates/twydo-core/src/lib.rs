@@ -13,6 +13,7 @@ pub mod gate;
 pub mod ical;
 pub mod lists;
 pub mod model;
+pub mod recur;
 pub mod remind;
 pub mod repeatinput;
 pub mod retired;
