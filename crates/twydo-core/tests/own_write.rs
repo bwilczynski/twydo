@@ -1146,12 +1146,67 @@ fn undo_of_a_repeating_subtask_completion_guards_its_parent() {
         line(&env.file("work/s.ics"), "DUE").as_deref(),
         Some("20270112")
     );
+    let copy_before = env.file(&copy_file);
+    let after = env.file("work/s.ics");
     store.undo_last(later(1)).unwrap();
     assert!(!env.exists(&copy_file));
     assert_eq!(env.file("work/s.ics"), before);
     // The redo writes the copy again under the guard of the parent head.
     store.redo_last(later(2)).unwrap();
     assert!(env.exists(&copy_file));
+    assert_eq!(env.file(&copy_file), copy_before);
+    assert_eq!(env.file("work/s.ics"), after);
+}
+
+/// A repeating subtask completed through the store: the entry id, the copy's file and the
+/// state of every file.
+fn completed_subtask() -> (OwnEnv, common::store::Store, String, String) {
+    let sub = "RELATED-TO;RELTYPE=PARENT:p\nX-TWYDO-ORDER:1\nDUE;VALUE=DATE:20270105\n\
+               RRULE:FREQ=WEEKLY;BYDAY=TU\n";
+    let env = OwnEnv::from_files(&[("work", "p", &ics("p", "")), ("work", "s", &ics("s", sub))]);
+    let mut store = env.store();
+    let id = store.apply(&env.snap(), &complete("s"), now()).unwrap();
+    let copy = copy_uid(&store, &id, "s");
+    (env, store, id, format!("work/{copy}.ics"))
+}
+
+fn every_file(env: &OwnEnv) -> Vec<(String, String)> {
+    env.files()
+        .into_iter()
+        .map(|f| (env.file(&f), f))
+        .map(|(t, f)| (f, t))
+        .collect()
+}
+
+#[test]
+fn undo_of_a_completion_is_refused_once_its_copy_changed() {
+    let (env, mut store, id, copy_file) = completed_subtask();
+    let copy = copy_file
+        .trim_start_matches("work/")
+        .trim_end_matches(".ics")
+        .to_string();
+    store
+        .apply(&env.snap(), &retitle(&copy, "Renamed copy"), later(1))
+        .unwrap();
+    let files = every_file(&env);
+    let err = store.undo(&id, later(2)).unwrap_err();
+    assert!(matches!(err, WriteError::Stale(_)), "{err:?}");
+    assert_eq!(every_file(&env), files, "nothing was reverted");
+}
+
+#[test]
+fn undo_of_a_completion_is_refused_once_a_sibling_arrived() {
+    let (env, mut store, id, _) = completed_subtask();
+    // A sync brings a new subtask of the parent.
+    std::fs::write(
+        env.vdir.join("work/late.ics"),
+        ics("late", "RELATED-TO;RELTYPE=PARENT:p\nX-TWYDO-ORDER:2\n"),
+    )
+    .unwrap();
+    let files = every_file(&env);
+    let r = store.undo(&id, later(2));
+    assert_eq!(every_file(&env), files);
+    assert!(matches!(r, Err(WriteError::Stale(_))), "{r:?}");
 }
 
 #[test]
