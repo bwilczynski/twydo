@@ -615,6 +615,8 @@ pub fn try_recover(vdir: &Path, state_dir: &Path) -> io::Result<Option<RecoveryR
 /// Prepared entries are applied in id order; each that applies is marked
 /// Applied. A conflicting, invalid or unparseable entry is left as it is and
 /// reported as stuck. I/O errors abort recovery.
+// Deliberately not refused on the new storage format: it only rolls forward entries prepared
+// earlier, and refusing would leave a half-applied vdir.
 pub fn recover_locked(vdir: &Path, journal: &Journal) -> io::Result<RecoveryReport> {
     crate::lists::operation::ensure_idle(journal.dir.parent().expect("journal state directory"))?;
     crate::retired::resume_locked(vdir, journal.dir.parent().expect("journal state directory"))?;

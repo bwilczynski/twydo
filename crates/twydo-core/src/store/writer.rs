@@ -100,7 +100,7 @@ impl Writer {
     pub(super) fn refuse_new_format(&self) -> Result<(), WriteError> {
         if self.format == crate::config::StorageFormat::New {
             return Err(WriteError::Blocked(Blocked(
-                super::plan::NEW_FORMAT_REFUSAL.into(),
+                crate::config::NEW_FORMAT_REFUSAL.into(),
             )));
         }
         Ok(())

@@ -282,6 +282,12 @@ pub(crate) fn forget_fenced(cfg: &Config, p: &Preview, now: DateTime<Utc>) -> io
 }
 
 fn retire(cfg: &Config, p: &Preview, now: DateTime<Utc>, recover: bool) -> io::Result<Backup> {
+    if cfg.storage.format == crate::config::StorageFormat::New {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            crate::config::NEW_FORMAT_REFUSAL,
+        ));
+    }
     if !plain(&p.collection) {
         return Err(invalid("invalid collection id"));
     }
