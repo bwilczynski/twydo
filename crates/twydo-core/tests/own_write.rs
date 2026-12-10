@@ -615,65 +615,102 @@ fn later_operations_are_not_yet_supported() {
 
 #[test]
 fn check_and_plan_agree() {
-    let mut cases: Vec<(OwnEnv, Vec<Op>)> = Vec::new();
-    cases.push((
-        OwnEnv::new(),
-        vec![
-            create(None, "t"),
-            create(Some("parent-1"), "s"),
-            create(Some("sub-1"), "s"),
-            create(Some("sub-3"), "s"),
-            retitle("sub-1", "x"),
-            retitle("nobody", "x"),
-            reorder("sub-2", "sub-1", Placement::Before),
-            reorder("sub-2", "sub-3", Placement::After),
-            reorder("parent-1", "sub-1", Placement::After),
-            Op::Delete {
-                uid: "sub-1".into(),
-            },
-            Op::Delete {
-                uid: "nobody".into(),
-            },
-            Op::CreateAt {
-                task: new_in("work", "i", None),
-                anchor: "sub-2".into(),
-                placement: Placement::After,
-            },
-            Op::Save {
-                uid: "sub-1".into(),
-                changes: vec![Change::Summary("y".into())],
-                to: None,
-            },
-        ],
-    ));
-    cases.push((
-        OwnEnv::from_files(&[
-            ("work", "p", &ics("p", "")),
-            (
-                "work",
-                "ok",
-                &ics("ok", "RELATED-TO;RELTYPE=PARENT:p\nX-TWYDO-ORDER:1\n"),
-            ),
-            (
-                "work",
-                "ro",
-                &ics(
-                    "ro",
-                    "RELATED-TO;RELTYPE=PARENT:p\nX-TWYDO-ORDER:2\nRDATE:20270401T100000Z\n",
+    let cases: Vec<(OwnEnv, Vec<Op>)> = vec![
+        (
+            OwnEnv::new(),
+            vec![
+                create(None, "t"),
+                create(Some("parent-1"), "s"),
+                create(Some("sub-1"), "s"),
+                create(Some("sub-3"), "s"),
+                retitle("sub-1", "x"),
+                retitle("nobody", "x"),
+                reorder("sub-2", "sub-1", Placement::Before),
+                reorder("sub-2", "sub-3", Placement::After),
+                reorder("parent-1", "sub-1", Placement::After),
+                Op::Delete {
+                    uid: "sub-1".into(),
+                },
+                Op::Delete {
+                    uid: "nobody".into(),
+                },
+                Op::CreateAt {
+                    task: new_in("work", "i", None),
+                    anchor: "sub-2".into(),
+                    placement: Placement::After,
+                },
+                Op::Save {
+                    uid: "sub-1".into(),
+                    changes: vec![Change::Summary("y".into())],
+                    to: None,
+                },
+            ],
+        ),
+        (
+            OwnEnv::new(),
+            vec![
+                Op::Complete {
+                    uid: "sub-2".into(),
+                },
+                Op::Reopen {
+                    uid: "sub-3".into(),
+                },
+                Op::Move {
+                    uid: "parent-1".into(),
+                    to: "home".into(),
+                },
+                Op::Reparent {
+                    uid: "sub-2".into(),
+                    collection: "work".into(),
+                    parent: None,
+                },
+                Op::Save {
+                    uid: "parent-1".into(),
+                    changes: Vec::new(),
+                    to: Some("home".into()),
+                },
+                Op::Delete {
+                    uid: "parent-1".into(),
+                },
+                // The same operations, refused by the rules before they are unsupported.
+                Op::Complete {
+                    uid: "nobody".into(),
+                },
+                Op::Move {
+                    uid: "nobody".into(),
+                    to: "home".into(),
+                },
+            ],
+        ),
+        (
+            OwnEnv::from_files(&[
+                ("work", "p", &ics("p", "")),
+                (
+                    "work",
+                    "ok",
+                    &ics("ok", "RELATED-TO;RELTYPE=PARENT:p\nX-TWYDO-ORDER:1\n"),
                 ),
-            ),
-            ("work", "dup1", &ics("dup", "")),
-            ("work", "dup2", &ics("dup", "")),
-        ]),
-        vec![
-            reorder("ok", "ro", Placement::After),
-            retitle("ro", "x"),
-            retitle("dup", "x"),
-            Op::Delete { uid: "ro".into() },
-            create(Some("p"), "s"),
-            create(Some("dup"), "s"),
-        ],
-    ));
+                (
+                    "work",
+                    "ro",
+                    &ics(
+                        "ro",
+                        "RELATED-TO;RELTYPE=PARENT:p\nX-TWYDO-ORDER:2\nRDATE:20270401T100000Z\n",
+                    ),
+                ),
+                ("work", "dup1", &ics("dup", "")),
+                ("work", "dup2", &ics("dup", "")),
+            ]),
+            vec![
+                reorder("ok", "ro", Placement::After),
+                retitle("ro", "x"),
+                retitle("dup", "x"),
+                Op::Delete { uid: "ro".into() },
+                create(Some("p"), "s"),
+                create(Some("dup"), "s"),
+            ],
+        ),
+    ];
     for (env, ops) in cases {
         let store = env.store();
         let snap: Snapshot = env.snap();
@@ -687,6 +724,32 @@ fn check_and_plan_agree() {
                 (c, p) => panic!("{op:?}: check {c:?}, plan {p:?}"),
             }
         }
+    }
+    // The unsupported ones give the same plain refusal from both.
+    let env = OwnEnv::new();
+    let store = env.store();
+    let snap = env.snap();
+    for op in [
+        Op::Complete {
+            uid: "sub-2".into(),
+        },
+        Op::Reopen {
+            uid: "sub-3".into(),
+        },
+        Op::Move {
+            uid: "parent-1".into(),
+            to: "home".into(),
+        },
+        Op::Delete {
+            uid: "parent-1".into(),
+        },
+    ] {
+        let check = gate::check_at(&snap, Matrix::embedded(), WriteMode::Verified, &op, now());
+        assert_eq!(check.unwrap_err().0, "not yet supported on the new format");
+        assert!(matches!(
+            store.writer.plan(&snap, &op, now()),
+            Err(WriteError::Blocked(b)) if b.0 == "not yet supported on the new format"
+        ));
     }
 }
 
