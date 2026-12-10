@@ -312,3 +312,21 @@ fn edit_only_save_preserves_each_edit_dependency_lifetime() {
         assert_eq!(save.entry.kind, "save");
     }
 }
+
+#[test]
+fn plan_refuses_writes_on_the_new_storage_format() {
+    let env = Env::new(WriteMode::Test, FIXTURE);
+    let mut snap = env.snap();
+    snap.config.storage.format = twydo_core::config::StorageFormat::New;
+    let policy = Policy {
+        matrix: Matrix::embedded(),
+        mode: WriteMode::Test,
+    };
+    match plan(&snap, &title_edit(), policy, now()) {
+        Err(WriteError::Blocked(got)) => assert_eq!(
+            got.0,
+            "writes on the new storage format arrive in a later version"
+        ),
+        other => panic!("expected Blocked, got {other:?}"),
+    }
+}

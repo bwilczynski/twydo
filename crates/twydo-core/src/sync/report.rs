@@ -93,7 +93,8 @@ fn load_locked(cfg: &Config) -> Result<LoadReport, String> {
         Some(state) => VdirLock::reader(&state).map_err(|e| lock_err(&state, e))?,
         None => None,
     };
-    vdir::load(&cfg.vdir).map_err(|e| format!("cannot read vdir {}: {e}", cfg.vdir.display()))
+    vdir::load_as(&cfg.vdir, cfg.storage.format)
+        .map_err(|e| format!("cannot read vdir {}: {e}", cfg.vdir.display()))
 }
 
 /// Display names of the lists a run reported on (best effort; empty when unreadable).

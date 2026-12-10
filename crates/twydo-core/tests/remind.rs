@@ -180,6 +180,7 @@ fn config(lists: &[(&str, ListPrefs)]) -> Config {
         sync: None,
         daemon: Default::default(),
         notifications: Default::default(),
+        storage: Default::default(),
     }
 }
 

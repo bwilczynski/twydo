@@ -483,6 +483,15 @@
               "null"
             ]
           },
+          "storage": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Storage"
+              }
+            ],
+            "description": "Never on the wire until clients understand it.",
+            "writeOnly": true
+          },
           "sync": {
             "anyOf": [
               {
@@ -3414,6 +3423,29 @@
           "refusals"
         ],
         "type": "object"
+      },
+      "Storage": {
+        "additionalProperties": false,
+        "description": "`[storage]` table.",
+        "properties": {
+          "format": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StorageFormat"
+              }
+            ],
+            "default": "legacy"
+          }
+        },
+        "type": "object"
+      },
+      "StorageFormat": {
+        "description": "Which on-disk task format a vdir uses.",
+        "enum": [
+          "legacy",
+          "new"
+        ],
+        "type": "string"
       },
       "StuckView": {
         "description": "An entry recovery could not finish.",

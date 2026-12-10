@@ -5,8 +5,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::config::StorageFormat;
 use crate::ical;
-use crate::model::{Task, tasks_from_calendar};
+use crate::model::{Task, own, read_tasks};
 use crate::store::journal::Write;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +28,8 @@ pub struct LoadReport {
     /// The bytes of every `.ics` file that was read, keyed by its path, so a writer can
     /// check that a file has not changed since it was loaded.
     pub sources: HashMap<PathBuf, Vec<u8>>,
+    /// The storage format the tasks were read as.
+    pub format: StorageFormat,
 }
 
 /// Parse `#RRGGBB` or `#RRGGBBAA` (alpha ignored).
@@ -70,7 +73,15 @@ fn entries(dir: &Path) -> io::Result<Vec<(String, PathBuf, io::Result<fs::Metada
 /// Load every collection under `root`. Fails only when `root` itself cannot be read.
 /// Never writes: files are opened for reading only.
 pub fn load(root: &Path) -> io::Result<LoadReport> {
-    let mut report = LoadReport::default();
+    load_as(root, StorageFormat::Legacy)
+}
+
+/// [`load`], reading the tasks in `format`.
+pub fn load_as(root: &Path, format: StorageFormat) -> io::Result<LoadReport> {
+    let mut report = LoadReport {
+        format,
+        ..LoadReport::default()
+    };
     for (id, dir, meta) in entries(root)? {
         match meta {
             Ok(m) if m.is_dir() => {}
@@ -110,15 +121,23 @@ pub fn load(root: &Path) -> io::Result<LoadReport> {
                 Ok(bytes) => {
                     match ical::parse(&bytes) {
                         Err(e) => report.errors.push((path.clone(), e.to_string())),
-                        Ok(cal) => report.tasks.extend(tasks_from_calendar(&cal, &id, &path)),
+                        Ok(cal) => report.tasks.extend(read_tasks(&cal, &id, &path, format)),
                     }
                     report.sources.insert(path, bytes);
                 }
             }
         }
     }
-    flag_duplicate_uids(&mut report.tasks);
+    classify(&mut report);
     Ok(report)
+}
+
+/// Cross-file checks after loading: duplicate UIDs (legacy) or the new format's own.
+fn classify(report: &mut LoadReport) {
+    match report.format {
+        StorageFormat::Legacy => flag_duplicate_uids(&mut report.tasks),
+        StorageFormat::New => own::classify(&mut report.tasks),
+    }
 }
 
 impl LoadReport {
@@ -137,7 +156,7 @@ impl LoadReport {
                 Err(e) => self.errors.push((path.clone(), e.to_string())),
                 Ok(cal) => self
                     .tasks
-                    .extend(tasks_from_calendar(&cal, collection, &path)),
+                    .extend(read_tasks(&cal, collection, &path, self.format)),
             }
             self.sources.insert(path, bytes);
         }
@@ -146,7 +165,7 @@ impl LoadReport {
         for t in &mut self.tasks {
             t.warnings.retain(|w| w != DUPLICATE_UID);
         }
-        flag_duplicate_uids(&mut self.tasks);
+        classify(self);
     }
 }
 

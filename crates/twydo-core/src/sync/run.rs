@@ -602,7 +602,7 @@ fn one_pass(
 
 /// The display name of local list `id`, when it has one.
 fn list_display_name(cfg: &Config, id: &str) -> Option<String> {
-    crate::vdir::load(&cfg.vdir)
+    crate::vdir::load_as(&cfg.vdir, cfg.storage.format)
         .ok()?
         .collections
         .into_iter()
@@ -659,7 +659,7 @@ fn missing_during_discovery(
     status: &SyncStatus,
     stderr: &str,
 ) -> io::Result<BTreeMap<String, CollState>> {
-    let active = crate::vdir::load(&cfg.vdir)?.collections;
+    let active = crate::vdir::load_as(&cfg.vdir, cfg.storage.format)?.collections;
     let mut missing: BTreeMap<_, _> = active
         .iter()
         .filter_map(|c| match status.collections.get(&c.id) {

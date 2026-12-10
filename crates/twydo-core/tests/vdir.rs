@@ -2,7 +2,8 @@ use std::fs;
 use std::path::Path;
 use std::time::SystemTime;
 
-use twydo_core::vdir::{load, parse_color};
+use twydo_core::config::StorageFormat;
+use twydo_core::vdir::{load, load_as, parse_color};
 
 fn sample() -> &'static Path {
     Path::new(concat!(
@@ -194,4 +195,13 @@ fn overlay_replaces_creates_and_removes() {
     assert_eq!(report.tasks, fresh.tasks);
     assert_eq!(report.sources, fresh.sources);
     assert_eq!(report.errors, fresh.errors);
+}
+
+#[test]
+fn load_as_records_the_format() {
+    assert_eq!(
+        load_as(sample(), StorageFormat::New).unwrap().format,
+        StorageFormat::New
+    );
+    assert_eq!(load(sample()).unwrap().format, StorageFormat::Legacy);
 }

@@ -143,6 +143,7 @@ pub fn from_wire(w: WireSnapshot) -> Snapshot {
             .map(|e| (vdir.join(e.path), e.message))
             .collect(),
         sources: HashMap::new(),
+        format: Default::default(),
     };
     Snapshot::new(report, config)
         .with_pending(pending)

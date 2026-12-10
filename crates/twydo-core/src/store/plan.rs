@@ -50,6 +50,11 @@ pub(super) fn plan_in(
     policy: Policy<'_>,
     now: DateTime<Utc>,
 ) -> Result<Prepared, WriteError> {
+    if snap.config.storage.format == crate::config::StorageFormat::New {
+        return Err(WriteError::Blocked(crate::gate::Blocked(
+            "writes on the new storage format arrive in a later version".into(),
+        )));
+    }
     let today = now.with_timezone(&snap.tz()).date_naive();
     let planner = Planner { vdir, policy };
     planner.gate(snap, op, today)?;
