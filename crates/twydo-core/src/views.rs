@@ -87,7 +87,12 @@ impl Snapshot {
         let legacy = report.format == StorageFormat::Legacy;
         for (i, t) in tasks.iter_mut().enumerate() {
             // Record timezone fallbacks (e.g. an unknown TZID read in local time) once.
-            for v in [&t.due, &t.start, &t.completed].into_iter().flatten() {
+            // A new-format task already carries `classify`'s warning; skip it there.
+            for v in [&t.due, &t.start, &t.completed]
+                .into_iter()
+                .flatten()
+                .filter(|_| legacy)
+            {
                 if let (_, Some(w)) = v.resolve(tz)
                     && !t.warnings.contains(&w)
                 {

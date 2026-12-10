@@ -428,3 +428,19 @@ fn a_multi_fault_file_shows_its_first_reason_and_is_not_a_parent() {
     assert_eq!(p1.blocked.as_deref(), Some("2Do format"));
     assert_eq!(blocked(&r, "c"), Some("parent not found"));
 }
+
+#[test]
+fn an_unknown_zone_warns_once_in_a_new_format_snapshot() {
+    let r = load_case("zones");
+    let snap = twydo_core::views::Snapshot::new(
+        r,
+        twydo_core::config::Config::with_vdir(dir("zones").into()),
+    );
+    let t = snap.tasks.iter().find(|t| t.uid == "unknown-zone").unwrap();
+    let n = t
+        .warnings
+        .iter()
+        .filter(|w| w.contains("Nowhere/Land"))
+        .count();
+    assert_eq!(n, 1, "{:?}", t.warnings);
+}
