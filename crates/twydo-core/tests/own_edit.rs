@@ -313,14 +313,6 @@ fn the_remembered_start_day_is_reset_with_the_start() {
     let mut c = task(&base);
     edit(&mut c, Change::Due(Some(Due::Date(day(2027, 3, 2))))).unwrap();
     assert!(has(&c, "X-TWYDO-START-DAY:31"));
-    // one that changes the start resets it
-    let mut c = task(&[
-        "DTSTART;VALUE=DATE:20270228",
-        "DUE;VALUE=DATE:20270301",
-        "X-TWYDO-START-DAY:31",
-    ]);
-    edit(&mut c, Change::Due(Some(Due::Time(time(2027, 3, 1, 9, 0))))).unwrap();
-    assert!(!text(&c).contains("X-TWYDO-START-DAY"));
 }
 
 #[test]
@@ -366,7 +358,7 @@ fn conversions_on_existing_dates() {
     // UTC due + date start: local midnight
     let mut c = task(&["DUE:20270310T160000Z"]);
     let n = edit(&mut c, Change::Start(Some(Due::Date(day(2027, 3, 1))))).unwrap();
-    assert!(has(&c, "DTSTART:20270228T230000Z"));
+    assert!(has(&c, "DTSTART:20270301T000000Z"));
     assert_eq!(n, vec![Notice::StartAtMidnight]);
     // zoned due + floating start keeps the due's TZID
     let mut c = task(&["DUE;TZID=Europe/Warsaw:20270310T170000"]);
@@ -441,4 +433,119 @@ fn creates_plain_and_subtask_files() {
     let mut proj = NewTask::plain("l", "P");
     proj.kind = TaskKind::Project;
     assert!(new_task(&proj, "u4", None, now(), TZ).is_err());
+}
+
+fn read_back(c: &Calendar) -> twydo_core::model::Task {
+    let mut v =
+        twydo_core::model::own::tasks_from_calendar(c, "work", std::path::Path::new("w/t.ics"));
+    assert_eq!(v.len(), 1);
+    v.remove(0)
+}
+
+#[test]
+fn a_date_start_is_midnight_of_the_dues_own_form() {
+    let mut c = task(&["DUE:20270310T160000Z"]);
+    let n = edit(&mut c, Change::Start(Some(Due::Date(day(2027, 3, 1))))).unwrap();
+    assert!(has(&c, "DTSTART:20270301T000000Z"));
+    assert_eq!(n, vec![Notice::StartAtMidnight]);
+    let t = read_back(&c);
+    assert!(t.blocked.is_none(), "{:?}", t.blocked);
+    let mut c = task(&["DUE:20270310T160000"]);
+    edit(&mut c, Change::Start(Some(Due::Date(day(2027, 3, 1))))).unwrap();
+    assert!(has(&c, "DTSTART:20270301T000000"));
+}
+
+#[test]
+fn a_conversion_that_cannot_round_trip_is_refused() {
+    // 01:30Z on 2027-10-31 is the second 02:30 in Warsaw; the first-occurrence rule reads it
+    // back as 00:30Z, so the floating form cannot hold it.
+    let mut c = task(&["DTSTART:20271031T013000Z", "DUE:20271101T080000Z"]);
+    let before = text(&c);
+    assert!(
+        edit(
+            &mut c,
+            Change::Due(Some(Due::Time(time(2027, 11, 1, 9, 0))))
+        )
+        .is_err()
+    );
+    assert_eq!(text(&c), before);
+    // an ordinary one round-trips
+    let mut c = task(&["DTSTART:20271030T013000Z", "DUE:20271101T080000Z"]);
+    edit(
+        &mut c,
+        Change::Due(Some(Due::Time(time(2027, 11, 1, 9, 0)))),
+    )
+    .unwrap();
+    assert!(has(&c, "DTSTART:20271030T033000"));
+}
+
+#[test]
+fn clearing_a_due_rewrites_the_day_from_the_start() {
+    let mut c = task(&[
+        "DTSTART;VALUE=DATE:20270101",
+        "DUE;VALUE=DATE:20270131",
+        "RRULE:FREQ=MONTHLY;BYMONTHDAY=-1",
+    ]);
+    edit(&mut c, Change::Due(None)).unwrap();
+    assert!(has(&c, "RRULE:FREQ=MONTHLY;BYMONTHDAY=1"));
+    let t = read_back(&c);
+    assert!(t.blocked.is_none(), "{:?}", t.blocked);
+}
+
+#[test]
+fn a_written_rule_must_pass_the_reader() {
+    let mut c = task(&["DUE;VALUE=DATE:20270115"]);
+    let mut r = monthly();
+    r.end = End::Count(0);
+    let before = text(&c);
+    assert!(edit(&mut c, spec(r, false)).is_err());
+    assert_eq!(text(&c), before);
+}
+
+#[test]
+fn a_form_change_keeps_the_remembered_start_day() {
+    let mut c = task(&[
+        "DTSTART;VALUE=DATE:20270228",
+        "DUE;VALUE=DATE:20270301",
+        "X-TWYDO-START-DAY:31",
+    ]);
+    edit(&mut c, Change::Due(Some(Due::Time(time(2027, 3, 1, 9, 0))))).unwrap();
+    assert!(has(&c, "X-TWYDO-START-DAY:31"));
+    assert_eq!(read_back(&c).start_day, Some(31));
+    // a change of the start's calendar date drops it
+    let mut c = task(&[
+        "DTSTART:20270227T233000Z",
+        "DUE:20270310T090000Z",
+        "X-TWYDO-START-DAY:31",
+    ]);
+    edit(
+        &mut c,
+        Change::Due(Some(Due::Time(time(2027, 3, 10, 9, 0)))),
+    )
+    .unwrap();
+    assert!(has(&c, "DTSTART:20270228T003000"));
+    assert!(!text(&c).contains("X-TWYDO-START-DAY"));
+}
+
+#[test]
+fn a_zero_end_alarm_is_at_due() {
+    let zero = [
+        "DUE:20270310T090000Z",
+        "BEGIN:VALARM",
+        "ACTION:DISPLAY",
+        "DESCRIPTION:x",
+        "TRIGGER;RELATED=END:PT0M",
+        "END:VALARM",
+    ];
+    let mut c = task(&zero);
+    assert_eq!(
+        read_back(&c).custom_alert,
+        twydo_core::model::CustomAlert::AtDue
+    );
+    edit(&mut c, Change::Alert(None)).unwrap();
+    assert!(!text(&c).contains("VALARM"));
+    let mut c = task(&zero);
+    edit(&mut c, Change::Alert(AlertOffset::new(30))).unwrap();
+    assert_eq!(text(&c).matches("BEGIN:VALARM").count(), 1);
+    assert!(has(&c, "TRIGGER;RELATED=END:-PT30M"));
 }

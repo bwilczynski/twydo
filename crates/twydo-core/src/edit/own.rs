@@ -11,10 +11,10 @@ use super::complete::rule_text;
 use super::{
     Change, Due, EditError, NewTask, set_date_prop, set_summary, set_text, the_todo, touch,
 };
-use crate::ical::value::{IcalDateTime, Resolved, escape_text, parse_date_time};
+use crate::ical::value::{IcalDateTime, escape_text, parse_date_time};
 use crate::ical::{Calendar, Component, Param, Property, new_calendar};
 use crate::model::alert::CustomAlert;
-use crate::model::own::{custom_alert, until_fits};
+use crate::model::own::{custom_alert, instant_in, repeat_problem, until_fits};
 use crate::model::repeat::{End, RRule};
 use crate::model::{AlertOffset, TaskKind};
 use crate::recur::{self, DayEdit};
@@ -200,10 +200,7 @@ fn frame_date(v: &IcalDateTime) -> NaiveDate {
 }
 
 fn instant_of(v: &IcalDateTime, tz: Tz) -> Result<DateTime<Utc>, EditError> {
-    match v.resolve(tz).0 {
-        Resolved::Instant(t) => Ok(t.with_timezone(&Utc)),
-        Resolved::Date(_) => Err(unsupported("a date has no time of day")),
-    }
+    instant_in(v, tz).ok_or_else(|| unsupported("a date has no time of day"))
 }
 
 fn show(v: &IcalDateTime) -> String {
@@ -246,7 +243,7 @@ fn reconcile_start(
                     local: midnight,
                     tzid: tzid.clone(),
                 },
-                Utc(_) => Utc(instant_of(&Floating(midnight), tz)?),
+                Utc(_) => Utc(midnight.and_utc()),
                 _ => Floating(midnight),
             }
         }
@@ -273,6 +270,14 @@ fn reconcile_start(
                     }
                     _ => Floating(at.with_timezone(&tz).naive_local()),
                 };
+                // The new form must read back as the same instant (design section 7's rule
+                // for a fold or a gap).
+                if instant_of(&new, tz)? != at {
+                    return Err(unsupported(format!(
+                        "the start {} cannot be written next to this due date",
+                        show(timed)
+                    )));
+                }
                 notes.push(Notice::StartConverted {
                     from: show(timed),
                     to: show(&new),
@@ -374,6 +379,14 @@ fn write_rule(todo: &mut Component, rule: &RRule) {
     }
 }
 
+/// Refuse a rule the reader would block, given the date it counts from.
+fn check_rule(rule: &RRule, anchor: &IcalDateTime, from_completion: bool) -> Result<(), EditError> {
+    match repeat_problem(&rule_text(rule), Some(anchor), from_completion) {
+        Some(why) => Err(unsupported(why)),
+        None => Ok(()),
+    }
+}
+
 /// After a date of a repeating task changed: write the new day into the rule (`day`) and bring
 /// its `UNTIL` to the form of `anchor`.
 fn refit_rule(
@@ -392,6 +405,7 @@ fn refit_rule(
             .map_err(recur_err)?;
     }
     let rule = fit_until(rule, anchor, old_anchor, notes)?;
+    check_rule(&rule, anchor, from_completion(todo))?;
     write_rule(todo, &rule);
     Ok(())
 }
@@ -436,7 +450,7 @@ fn set_due(
         }
         todo.remove_props("DUE");
         if let Some(s) = &start {
-            refit_rule(todo, s, old_anchor.as_ref(), None, notes)?;
+            refit_rule(todo, s, old_anchor.as_ref(), Some(frame_date(s)), notes)?;
         }
         return Ok(());
     };
@@ -450,7 +464,9 @@ fn set_due(
         && old != fresh
     {
         write_date(todo, "DTSTART", fresh, START_AFTER)?;
-        todo.remove_props(START_DAY);
+        if frame_date(old) != frame_date(fresh) {
+            todo.remove_props(START_DAY);
+        }
     }
     refit_rule(
         todo,
@@ -528,6 +544,7 @@ fn set_repeat(
     )
     .map_err(recur_err)?;
     let rule = fit_until(rule, &anchor, None, notes)?;
+    check_rule(&rule, &anchor, spec.from_completion)?;
     write_rule(todo, &rule);
     todo.remove_props(START_DAY);
     if spec.from_completion {
@@ -582,7 +599,7 @@ fn set_alert(todo: &mut Component, alert: Option<AlertOffset>) -> Result<(), Edi
     let trigger = format!("-PT{}M", offset.minutes());
     match current {
         CustomAlert::One(o) if o == offset => {}
-        CustomAlert::One(_) => {
+        CustomAlert::One(_) | CustomAlert::AtDue => {
             let p = todo
                 .children_named_mut("VALARM")
                 .next()

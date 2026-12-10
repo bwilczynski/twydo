@@ -107,7 +107,7 @@ fn rel(mins: i64, end: bool) -> Alarm {
             related_end: end,
         },
         index: 0,
-        nominal: false,
+        days: 0,
     }
 }
 
@@ -133,7 +133,7 @@ fn alarm_descriptions() {
     let abs = Alarm {
         trigger: Trigger::Absolute(Utc.with_ymd_and_hms(2026, 11, 6, 14, 0, 0).unwrap()),
         index: 0,
-        nominal: false,
+        days: 0,
     };
     assert_eq!(describe_alarm(&abs, &t, NY), "at 09:00 6 Nov");
 }

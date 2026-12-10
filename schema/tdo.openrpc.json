@@ -47,15 +47,16 @@
       },
       "Alarm": {
         "properties": {
+          "days": {
+            "description": "The signed nominal day part of a relative trigger (weeks x 7 + days, RFC 5545 section\n3.3.6); `offset` keeps the total, so the elapsed part is `offset - days x 24 h`.",
+            "format": "int64",
+            "type": "integer"
+          },
           "index": {
             "description": "Position among the VTODO's VALARMs.",
             "format": "uint",
             "minimum": 0,
             "type": "integer"
-          },
-          "nominal": {
-            "description": "A relative trigger counted in nominal days (`W`/`D` units only, RFC 5545 section 3.3.6).",
-            "type": "boolean"
           },
           "trigger": {
             "$ref": "#/components/schemas/Trigger"

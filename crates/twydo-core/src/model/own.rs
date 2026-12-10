@@ -113,8 +113,7 @@ fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
 }
 
 /// The single alert Twydo edits: exactly one VALARM with a relative `RELATED=END` trigger of a
-/// whole number of minutes, zero or before. A zero offset has no [`AlertOffset`], so it reads
-/// as [`CustomAlert::Unsupported`].
+/// whole number of minutes, zero or before. A zero offset reads as [`CustomAlert::AtDue`].
 pub(crate) fn custom_alert(todo: &Component) -> CustomAlert {
     let alarms: Vec<_> = todo.children_named("VALARM").collect();
     let [a] = alarms.as_slice() else {
@@ -138,9 +137,10 @@ pub(crate) fn custom_alert(todo: &Component) -> CustomAlert {
         if secs > 0 || secs % 60 != 0 {
             return None;
         }
-        AlertOffset::new(u32::try_from(-secs / 60).ok()?)
+        let minutes = u32::try_from(-secs / 60).ok()?;
+        Some(AlertOffset::new(minutes).map_or(CustomAlert::AtDue, CustomAlert::One))
     });
-    editable.map_or(CustomAlert::Unsupported, CustomAlert::One)
+    editable.unwrap_or(CustomAlert::Unsupported)
 }
 
 /// What the component of one task says that classification needs, read from the original
@@ -240,7 +240,7 @@ pub(crate) fn until_fits(anchor: &IcalDateTime, until: &IcalDateTime) -> bool {
 }
 
 /// Why `rule` cannot be written back, when its `UNTIL` does not take the form of the anchor.
-fn repeat_problem(
+pub(crate) fn repeat_problem(
     raw: &str,
     anchor: Option<&IcalDateTime>,
     from_completion: bool,
@@ -268,7 +268,7 @@ fn repeat_problem(
 
 /// The instant of a date-time: a floating value, or one in a zone this build does not know,
 /// is local time in `tz` (design section 4). A date has none.
-fn instant_in(v: &IcalDateTime, tz: Tz) -> Option<chrono::DateTime<Utc>> {
+pub(crate) fn instant_in(v: &IcalDateTime, tz: Tz) -> Option<chrono::DateTime<Utc>> {
     let local = |l: &NaiveDateTime| match tz.from_local_datetime(l) {
         LocalResult::Single(t) | LocalResult::Ambiguous(t, _) => Some(t.with_timezone(&Utc)),
         LocalResult::None => crate::recur::instant(&IcalDateTime::Zoned {

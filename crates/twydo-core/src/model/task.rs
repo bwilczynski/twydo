@@ -57,9 +57,37 @@ pub struct Alarm {
     pub trigger: Trigger,
     /// Position among the VTODO's VALARMs.
     pub index: usize,
-    /// A relative trigger counted in nominal days (`W`/`D` units only, RFC 5545 section 3.3.6).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub nominal: bool,
+    /// The signed nominal day part of a relative trigger (weeks x 7 + days, RFC 5545 section
+    /// 3.3.6); `offset` keeps the total, so the elapsed part is `offset - days x 24 h`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub days: i64,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+/// The signed `W`/`D` part of a duration text already accepted by `parse_duration`.
+fn nominal_days(text: &str) -> i64 {
+    let (neg, rest) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
+    };
+    let date_part = rest.trim_start_matches(['P', 'p']);
+    let date_part = date_part.split(['T', 't']).next().unwrap_or("");
+    let (mut days, mut num) = (0i64, 0i64);
+    for c in date_part.chars() {
+        match c.to_digit(10) {
+            Some(d) => num = num.saturating_mul(10).saturating_add(i64::from(d)),
+            None => {
+                let unit = if c.eq_ignore_ascii_case(&'W') { 7 } else { 1 };
+                days = days.saturating_add(num.saturating_mul(unit));
+                num = 0;
+            }
+        }
+    }
+    if neg { -days } else { days }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -337,7 +365,7 @@ pub(crate) fn read_alarms(c: &Component, warnings: &mut Vec<String>) -> Vec<Alar
         let is_dt = p
             .param("VALUE")
             .is_some_and(|v| v.eq_ignore_ascii_case("DATE-TIME"));
-        let mut nominal = false;
+        let mut days = 0;
         let trigger = if is_dt {
             match parse_date_time(p) {
                 Ok(IcalDateTime::Utc(u)) => Ok(Trigger::Absolute(u)),
@@ -345,7 +373,7 @@ pub(crate) fn read_alarms(c: &Component, warnings: &mut Vec<String>) -> Vec<Alar
                 Err(e) => Err(e.to_string()),
             }
         } else {
-            nominal = !p.value.contains(['T', 't']);
+            days = nominal_days(p.value.trim());
             parse_duration(p.value.trim())
                 .map(|offset| Trigger::Relative {
                     offset,
@@ -357,11 +385,15 @@ pub(crate) fn read_alarms(c: &Component, warnings: &mut Vec<String>) -> Vec<Alar
         };
         match trigger {
             Ok(trigger) => {
-                let nominal = nominal && matches!(trigger, Trigger::Relative { .. });
+                let days = if matches!(trigger, Trigger::Relative { .. }) {
+                    days
+                } else {
+                    0
+                };
                 out.push(Alarm {
                     trigger,
                     index,
-                    nominal,
+                    days,
                 });
             }
             Err(e) => warnings.push(format!("invalid TRIGGER: {e}")),

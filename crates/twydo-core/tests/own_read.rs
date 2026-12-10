@@ -45,8 +45,8 @@ fn a_start_is_dtstart_even_with_2do_metadata() {
 fn alarm_durations_keep_nominal_days_apart() {
     let t = load(include_bytes!("data/own/read/alarms.ics"));
     assert_eq!(t.alarms.len(), 2);
-    for (a, nominal) in t.alarms.iter().zip([true, false]) {
-        assert_eq!(a.nominal, nominal);
+    for (a, days) in t.alarms.iter().zip([-1, 0]) {
+        assert_eq!(a.days, days);
         assert_eq!(
             a.trigger,
             Trigger::Relative {
@@ -62,7 +62,7 @@ fn alarm_durations_keep_nominal_days_apart() {
         t.custom_alert,
         CustomAlert::One(AlertOffset::new(30).unwrap())
     );
-    assert!(!t.alarms[0].nominal);
+    assert_eq!(t.alarms[0].days, 0);
 }
 
 #[test]
@@ -81,4 +81,22 @@ fn invalid_twydo_properties_warn_and_read_as_none() {
         (None, None, false)
     );
     assert_eq!(t.warnings.len(), 3, "{:?}", t.warnings);
+}
+
+#[test]
+fn alarm_durations_are_lossless() {
+    let mk = |trig: &str| {
+        let s = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//S//EN\r\nBEGIN:VTODO\r\nUID:a\r\nSUMMARY:s\r\nDUE:20270310T090000Z\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;RELATED=END:{trig}\r\nEND:VALARM\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+        );
+        load(s.as_bytes())
+    };
+    for (trig, days) in [("-P1DT2H", -1), ("-PT26H", 0), ("-P1W2D", -9), ("P1D", 1)] {
+        let a = &mk(trig).alarms[0];
+        assert_eq!(a.days, days, "{trig}");
+    }
+    let Trigger::Relative { offset, .. } = mk("-P1DT2H").alarms[0].trigger else {
+        panic!()
+    };
+    assert_eq!(offset, Duration::hours(-26));
 }
