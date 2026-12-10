@@ -23,7 +23,10 @@ mod complete;
 mod family;
 
 pub use complete::{Repeated, complete, complete_repeating, reopen, reopen_ended};
-pub use family::{advance_member, complete_in_place, parent_step};
+pub use family::{
+    advance_member, complete_in_place, moved, moved_alone, parent_step, remap_references,
+    reparented,
+};
 
 /// A written value that differs from what the user typed; shown to them.
 #[derive(Debug, Clone, PartialEq, Eq)]

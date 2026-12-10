@@ -12,22 +12,11 @@ use crate::views::Snapshot;
 
 use super::Blocked;
 
-/// What the new format refuses to plan yet. The one place later tasks lift an operation, so
-/// the check and the planner cannot disagree: planned operations are creation, field edits,
-/// saves without a move, sibling order, and the completion, reopening and deletion of a task
-/// with or without subtasks. Moving and reparenting are not yet.
-pub(crate) fn not_yet(op: &Op) -> Result<(), Blocked> {
-    match op {
-        Op::Create(_)
-        | Op::CreateAt { .. }
-        | Op::Reorder { .. }
-        | Op::Edit { .. }
-        | Op::Save { to: None, .. }
-        | Op::Delete { .. }
-        | Op::Complete { .. }
-        | Op::Reopen { .. } => Ok(()),
-        _ => Err(Blocked("not yet supported on the new format".into())),
-    }
+/// What the new format refuses to plan yet. The one place an operation is lifted, so the
+/// check and the planner cannot disagree. Every operation is planned now; the function stays
+/// as the single fence for whatever is added next.
+pub(crate) fn not_yet(_op: &Op) -> Result<(), Blocked> {
+    Ok(())
 }
 
 /// Allow `op` on the new format or say why not.

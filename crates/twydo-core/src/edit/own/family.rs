@@ -2,6 +2,8 @@
 //! completion is [`super::complete_repeating`]; this carries its calendar step to the members.
 //! Reopening a member is [`super::reopen`], which keeps its rule.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 
 use super::complete::{COPY_OF, open_only, write_start_day};
@@ -9,7 +11,7 @@ use super::{START_DAY, read_date, recur_err, set_date_prop};
 use crate::edit::complete::{State, mark_completed, mark_open, state};
 use crate::edit::{EditError, the_todo, touch};
 use crate::ical::value::IcalDateTime;
-use crate::ical::{Calendar, Component, Property};
+use crate::ical::{Calendar, Component, Param, Property};
 use crate::recur::{self, Dates, Step};
 
 fn refuse<T>(why: &str) -> Result<T, EditError> {
@@ -145,4 +147,118 @@ pub fn advance_member(
         None
     };
     Ok(Advanced { live, copy })
+}
+
+/// A task moved to another list with the family it travels with (design section 9): its UID
+/// becomes `map[uid]`, and every `RELATED-TO` (any `RELTYPE`, parameters kept) and
+/// `X-TWYDO-COPY-OF` that names a UID in `map` names its new UID. A reference to a UID
+/// outside the map, and every other line, keeps its bytes.
+pub fn moved(
+    cal: &Calendar,
+    map: &BTreeMap<String, String>,
+    now: DateTime<Utc>,
+) -> Result<Calendar, EditError> {
+    let mut work = cal.clone();
+    let todo = the_todo(&mut work)?;
+    let uid = todo
+        .prop("UID")
+        .map(|p| p.value.trim().to_string())
+        .unwrap_or_default();
+    let Some(new) = map.get(&uid) else {
+        return refuse("a moved task needs a new UID");
+    };
+    if let Some(p) = todo.prop_mut("UID") {
+        p.set_value(new);
+    }
+    remap_references(todo, map);
+    touch(todo, now);
+    Ok(work)
+}
+
+/// Rewrite the `RELATED-TO` and `X-TWYDO-COPY-OF` values of `todo` that name a key of `map`.
+pub fn remap_references(todo: &mut Component, map: &BTreeMap<String, String>) {
+    for p in &mut todo.props {
+        let link =
+            p.name.eq_ignore_ascii_case("RELATED-TO") || p.name.eq_ignore_ascii_case(COPY_OF);
+        if link && let Some(new) = map.get(p.value.trim()) {
+            p.set_value(new);
+        }
+    }
+}
+
+/// A subtask moved alone: a top-level task under `new_uid`. Its parent link and its rank are
+/// gone; its copies stay behind under the old parent. Every other line keeps its bytes.
+pub fn moved_alone(
+    cal: &Calendar,
+    new_uid: &str,
+    now: DateTime<Utc>,
+) -> Result<Calendar, EditError> {
+    let mut work = cal.clone();
+    let todo = the_todo(&mut work)?;
+    if new_uid.is_empty() {
+        return refuse("a moved task needs a new UID");
+    }
+    if let Some(p) = todo.prop_mut("UID") {
+        p.set_value(new_uid);
+    }
+    detach(todo);
+    touch(todo, now);
+    Ok(work)
+}
+
+/// Remove the parent link and the rank.
+fn detach(todo: &mut Component) {
+    todo.remove_props_where(|p| {
+        p.name.eq_ignore_ascii_case("RELATED-TO") && crate::model::own::is_parent_link(p)
+    });
+    todo.remove_props("X-TWYDO-ORDER");
+}
+
+/// Indent under `parent` with rank `rank`, or outdent (`parent` = `None`): the parent link
+/// is replaced where it is (its form kept) or removed, and the UID, dates and every other
+/// `RELATED-TO` stay. Indenting appends the rank; outdenting removes it.
+pub fn reparented(
+    cal: &Calendar,
+    parent: Option<(&str, i64)>,
+    now: DateTime<Utc>,
+) -> Result<Calendar, EditError> {
+    let mut work = cal.clone();
+    let todo = the_todo(&mut work)?;
+    match parent {
+        None => detach(todo),
+        Some((puid, rank)) => {
+            let mut linked = false;
+            for p in &mut todo.props {
+                if p.name.eq_ignore_ascii_case("RELATED-TO") && crate::model::own::is_parent_link(p)
+                {
+                    if linked {
+                        return refuse("the task has more than one parent");
+                    }
+                    p.set_value(puid);
+                    linked = true;
+                }
+            }
+            if !linked {
+                let rel = Param {
+                    name: "RELTYPE".into(),
+                    values: vec!["PARENT".into()],
+                };
+                todo.insert_prop(Property::new("RELATED-TO", vec![rel], puid), None);
+            }
+            let order = rank.to_string();
+            match todo.prop_mut("X-TWYDO-ORDER") {
+                Some(p) => {
+                    if !p.params.is_empty() {
+                        p.set_params(Vec::new());
+                    }
+                    if p.value.trim() != order {
+                        p.set_value(&order);
+                    }
+                }
+                None => todo.insert_prop(Property::new("X-TWYDO-ORDER", Vec::new(), &order), None),
+            }
+        }
+    }
+    touch(todo, now);
+    Ok(work)
 }

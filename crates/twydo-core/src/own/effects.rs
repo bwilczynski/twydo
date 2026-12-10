@@ -620,15 +620,19 @@ impl Cx<'_> {
         if self.task(i).collection == to {
             return refuse("the task is already in that list");
         }
-        if self.is_subtask(i)? {
-            return refuse(SAME_LIST_AS_PARENT);
-        }
         let mut e = self.only(i);
-        for j in self.members(i)? {
-            e.changed.push(Member {
-                idx: j,
-                role: self.role(j),
-            });
+        if self.is_subtask(i)? {
+            // A subtask moves alone and becomes a top-level task; its copies stay behind.
+            if let Some(old) = self.parent_of(i)? {
+                e.heads.push(self.head(old)?);
+            }
+        } else {
+            for j in self.members(i)? {
+                e.changed.push(Member {
+                    idx: j,
+                    role: self.role(j),
+                });
+            }
         }
         e.heads.push(self.head(i)?);
         e.heads.push(Head::Allocated {
@@ -666,7 +670,8 @@ impl Cx<'_> {
                 return refuse(PARENT_BECOMES_SUBTASK);
             }
             let siblings: Vec<usize> = self.members(p)?.into_iter().filter(|&j| j != i).collect();
-            let (_, setter) = self.next_rank(&siblings)?;
+            let (rank, setter) = self.next_rank(&siblings)?;
+            e.ranks.push((i, rank));
             e.holds.push(p);
             e.holds.extend(setter);
             heads.push(self.head(p)?);

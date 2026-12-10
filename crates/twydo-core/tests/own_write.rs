@@ -574,36 +574,6 @@ fn save_without_a_move() {
 }
 
 #[test]
-fn later_operations_are_not_yet_supported() {
-    let env = OwnEnv::new();
-    let store = env.store();
-    let snap = env.snap();
-    for op in [
-        Op::Move {
-            uid: "parent-1".into(),
-            to: "home".into(),
-        },
-        Op::Reparent {
-            uid: "sub-2".into(),
-            collection: "work".into(),
-            parent: None,
-        },
-        Op::Save {
-            uid: "parent-1".into(),
-            changes: Vec::new(),
-            to: Some("home".into()),
-        },
-    ] {
-        match store.writer.plan(&snap, &op, now()) {
-            Err(WriteError::Blocked(b)) => {
-                assert_eq!(b.0, "not yet supported on the new format", "{op:?}")
-            }
-            other => panic!("{op:?}: {other:?}"),
-        }
-    }
-}
-
-#[test]
 fn check_and_plan_agree() {
     let cases: Vec<(OwnEnv, Vec<Op>)> = vec![
         (
@@ -679,6 +649,33 @@ fn check_and_plan_agree() {
                     uid: "nobody".into(),
                     to: "home".into(),
                 },
+                Op::Move {
+                    uid: "sub-2".into(),
+                    to: "home".into(),
+                },
+                Op::Move {
+                    uid: "parent-1".into(),
+                    to: "work".into(),
+                },
+                Op::Move {
+                    uid: "parent-1".into(),
+                    to: "nowhere".into(),
+                },
+                Op::Reparent {
+                    uid: "parent-1".into(),
+                    collection: "work".into(),
+                    parent: None,
+                },
+                Op::Reparent {
+                    uid: "sub-2".into(),
+                    collection: "work".into(),
+                    parent: Some("sub-3".into()),
+                },
+                Op::Save {
+                    uid: "sub-2".into(),
+                    changes: vec![Change::Summary("z".into())],
+                    to: Some("home".into()),
+                },
             ],
         ),
         (
@@ -736,28 +733,6 @@ fn check_and_plan_agree() {
                 (c, p) => panic!("{op:?}: check {c:?}, plan {p:?}"),
             }
         }
-    }
-    // The unsupported ones give the same plain refusal from both.
-    let env = OwnEnv::new();
-    let store = env.store();
-    let snap = env.snap();
-    for op in [
-        Op::Move {
-            uid: "parent-1".into(),
-            to: "home".into(),
-        },
-        Op::Reparent {
-            uid: "sub-2".into(),
-            collection: "work".into(),
-            parent: None,
-        },
-    ] {
-        let check = gate::check_at(&snap, Matrix::embedded(), WriteMode::Verified, &op, now());
-        assert_eq!(check.unwrap_err().0, "not yet supported on the new format");
-        assert!(matches!(
-            store.writer.plan(&snap, &op, now()),
-            Err(WriteError::Blocked(b)) if b.0 == "not yet supported on the new format"
-        ));
     }
 }
 

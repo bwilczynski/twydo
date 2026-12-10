@@ -647,3 +647,277 @@ fn copy_under_count(env: &OwnEnv, of: &str, under: &str) -> usize {
         .filter(|t| line(t, "RELATED-TO").as_deref() == Some(under))
         .count()
 }
+
+// ---- move, reparent and save with a move ----
+
+fn mv(uid: &str, to: &str) -> Op {
+    Op::Move {
+        uid: uid.into(),
+        to: to.into(),
+    }
+}
+
+fn journal_len(env: &OwnEnv) -> usize {
+    twydo_core::store::journal::Journal::open(&env.state)
+        .unwrap()
+        .list()
+        .unwrap()
+        .len()
+}
+
+/// A family `p` in "work" with an open subtask `s`, its completed copy `sc`, a cancelled
+/// subtask `c`, a bare-parent child `b` that `s` names as a sibling, a top-level copy `pc` of
+/// `p`, and a link to a task outside the family. "home" is empty.
+fn family() -> OwnEnv {
+    let env = OwnEnv::from_files(&[
+        ("work", "p", &ics("p", "DUE;VALUE=DATE:20270105\n")),
+        (
+            "work",
+            "s",
+            &ics(
+                "s",
+                &sub(
+                    1,
+                    "RELATED-TO;RELTYPE=SIBLING:b\nRELATED-TO;RELTYPE=SIBLING:outside\n",
+                ),
+            ),
+        ),
+        (
+            "work",
+            "sc",
+            &ics("sc", &sub(2, &format!("{DONE}X-TWYDO-COPY-OF:s\n"))),
+        ),
+        ("work", "c", &ics("c", &sub(3, "STATUS:CANCELLED\n"))),
+        ("work", "b", &ics("b", "RELATED-TO:p\nX-TWYDO-ORDER:4\n")),
+        (
+            "work",
+            "pc",
+            &ics("pc", &format!("{DONE}X-TWYDO-COPY-OF:p\n")),
+        ),
+        ("work", "outside", &ics("outside", "")),
+    ]);
+    std::fs::create_dir_all(env.vdir.join("home")).unwrap();
+    env
+}
+
+/// The resource in `list` whose summary (the UID it had) is `was`.
+fn moved_file(env: &OwnEnv, list: &str, was: &str) -> String {
+    let found: Vec<String> = env
+        .files()
+        .into_iter()
+        .filter(|f| f.starts_with(&format!("{list}/")))
+        .map(|f| env.file(&f))
+        .filter(|t| line(t, "SUMMARY").as_deref() == Some(was))
+        .collect();
+    assert_eq!(found.len(), 1, "{was} in {list}: {found:?}");
+    found.into_iter().next().unwrap()
+}
+
+#[test]
+fn move_family_relinks_inside_the_set() {
+    let env = family();
+    let before = journal_len(&env);
+    let outside = env.file("work/outside.ics");
+    let pc = env.file("work/pc.ics");
+    let mut store = env.store();
+    apply(&env, &mut store, &mv("p", "home"), later(1));
+    assert_eq!(journal_len(&env), before + 1, "one entry");
+    // The family moved; only the history copy and the unrelated task stayed.
+    assert_eq!(
+        env.files()
+            .iter()
+            .filter(|f| f.starts_with("home/"))
+            .count(),
+        5
+    );
+    assert_eq!(
+        env.files()
+            .iter()
+            .filter(|f| f.starts_with("work/"))
+            .collect::<Vec<_>>(),
+        ["work/outside.ics", "work/pc.ics"]
+    );
+    assert_eq!(env.file("work/outside.ics"), outside);
+    assert_eq!(env.file("work/pc.ics"), pc, "its earlier copy is untouched");
+    let uid = |was: &str| line(&moved_file(&env, "home", was), "UID").unwrap();
+    let (p, s, sc, c, b) = (uid("p"), uid("s"), uid("sc"), uid("c"), uid("b"));
+    for (was, new) in [("p", &p), ("s", &s), ("sc", &sc), ("c", &c), ("b", &b)] {
+        assert_ne!(new, was, "{was} gets a new UID");
+    }
+    let rel = |was: &str| line(&moved_file(&env, "home", was), "RELATED-TO");
+    for was in ["s", "sc", "c", "b"] {
+        assert_eq!(rel(was).as_deref(), Some(p.as_str()), "{was} follows p");
+    }
+    let text = moved_file(&env, "home", "s");
+    assert!(
+        text.contains(&format!("RELATED-TO;RELTYPE=SIBLING:{b}\r\n")),
+        "{text}"
+    );
+    assert!(
+        text.contains("RELATED-TO;RELTYPE=SIBLING:outside\r\n"),
+        "a link to a file outside the set is kept: {text}"
+    );
+    assert!(
+        text.contains(&format!("RELATED-TO;RELTYPE=PARENT:{p}\r\n")),
+        "{text}"
+    );
+    assert_eq!(
+        line(&moved_file(&env, "home", "sc"), "X-TWYDO-COPY-OF").as_deref(),
+        Some(s.as_str()),
+        "a subtask copy follows its subtask"
+    );
+    // The family still reads as one.
+    let snap = env.snap();
+    assert_eq!(snap.children(snap.find(&p).unwrap()).len(), 4);
+}
+
+#[test]
+fn move_subtask_alone() {
+    let env = family();
+    let mut store = env.store();
+    apply(&env, &mut store, &mv("s", "home"), later(1));
+    assert!(!env.exists("work/s.ics"));
+    let text = moved_file(&env, "home", "s");
+    assert_ne!(line(&text, "UID").as_deref(), Some("s"));
+    assert_eq!(line(&text, "X-TWYDO-ORDER"), None, "no rank");
+    assert!(!text.contains("RELTYPE=PARENT"), "no parent link: {text}");
+    assert!(
+        text.contains("RELATED-TO;RELTYPE=SIBLING:b\r\n"),
+        "other links stay: {text}"
+    );
+    // Its copy stays under the old parent as history.
+    assert_eq!(
+        line(&env.file("work/sc.ics"), "X-TWYDO-COPY-OF").as_deref(),
+        Some("s")
+    );
+    assert_eq!(
+        line(&env.file("work/sc.ics"), "RELATED-TO").as_deref(),
+        Some("p")
+    );
+    let t = env.task(&line(&text, "UID").unwrap());
+    assert!(t.parent.is_none());
+    assert_eq!(t.collection, "home");
+}
+
+#[test]
+fn same_list_move_refused() {
+    let env = family();
+    let err = gate::check_at(
+        &env.snap(),
+        Matrix::embedded(),
+        WriteMode::Verified,
+        &mv("p", "work"),
+        now(),
+    )
+    .unwrap_err();
+    assert!(err.0.contains("already in that list"), "{err:?}");
+    assert!(
+        gate::check_at(
+            &env.snap(),
+            Matrix::embedded(),
+            WriteMode::Verified,
+            &mv("p", "nowhere"),
+            now()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn indent_and_outdent_keep_the_uid() {
+    let env = OwnEnv::from_files(&[
+        ("work", "p", &ics("p", "")),
+        (
+            "work",
+            "s",
+            &ics(
+                "s",
+                &sub(1, "DUE;VALUE=DATE:20270120\nRELATED-TO;RELTYPE=SIBLING:q\n"),
+            ),
+        ),
+        ("work", "q", &ics("q", "DUE;VALUE=DATE:20270121\n")),
+        ("work", "p2", &ics("p2", "")),
+    ]);
+    let mut store = env.store();
+    let reparent = |uid: &str, parent: Option<&str>| Op::Reparent {
+        uid: uid.into(),
+        collection: "work".into(),
+        parent: parent.map(String::from),
+    };
+    // Indent q under p: it becomes the last subtask, its UID and due date kept.
+    apply(&env, &mut store, &reparent("q", Some("p")), later(1));
+    let q = env.file("work/q.ics");
+    assert_eq!(line(&q, "UID").as_deref(), Some("q"));
+    assert_eq!(line(&q, "RELATED-TO").as_deref(), Some("p"));
+    assert!(q.contains("RELATED-TO;RELTYPE=PARENT:p\r\n"), "{q}");
+    assert_eq!(line(&q, "X-TWYDO-ORDER").as_deref(), Some("2"));
+    assert_eq!(line(&q, "DUE").as_deref(), Some("20270121"));
+    // Outdent s: the parent link and the rank go, the sibling link stays.
+    apply(&env, &mut store, &reparent("s", None), later(2));
+    let s = env.file("work/s.ics");
+    assert_eq!(line(&s, "UID").as_deref(), Some("s"));
+    assert!(!s.contains("RELTYPE=PARENT"), "{s}");
+    assert_eq!(line(&s, "X-TWYDO-ORDER"), None);
+    assert!(s.contains("RELATED-TO;RELTYPE=SIBLING:q\r\n"), "{s}");
+    assert_eq!(line(&s, "DUE").as_deref(), Some("20270120"));
+    // Indent s under p2: the link is replaced where it was, rank 1.
+    apply(&env, &mut store, &reparent("s", Some("p2")), later(3));
+    let s = env.file("work/s.ics");
+    assert!(s.contains("RELATED-TO;RELTYPE=PARENT:p2\r\n"), "{s}");
+    assert_eq!(line(&s, "X-TWYDO-ORDER").as_deref(), Some("1"));
+    // Moving it between parents replaces the link in place, a bare one stays bare.
+    let env = OwnEnv::from_files(&[
+        ("work", "p", &ics("p", "")),
+        ("work", "p2", &ics("p2", "")),
+        ("work", "b", &ics("b", "RELATED-TO:p\nX-TWYDO-ORDER:1\n")),
+    ]);
+    let mut store = env.store();
+    apply(&env, &mut store, &reparent("b", Some("p2")), later(1));
+    let b = env.file("work/b.ics");
+    assert_eq!(line(&b, "RELATED-TO").as_deref(), Some("p2"));
+    assert!(!b.contains("RELTYPE"), "{b}");
+    assert_eq!(line(&b, "X-TWYDO-ORDER").as_deref(), Some("1"));
+}
+
+#[test]
+fn save_with_move() {
+    let env = family();
+    let before = journal_len(&env);
+    let mut store = env.store();
+    let op = Op::Save {
+        uid: "p".into(),
+        changes: vec![twydo_core::edit::Change::Summary("renamed".into())],
+        to: Some("home".into()),
+    };
+    apply(&env, &mut store, &op, later(1));
+    assert_eq!(journal_len(&env), before + 1, "one entry");
+    assert!(!env.exists("work/p.ics"));
+    let text = moved_file(&env, "home", "renamed");
+    let p = line(&text, "UID").unwrap();
+    assert_ne!(p, "p");
+    assert_eq!(
+        line(&moved_file(&env, "home", "s"), "RELATED-TO").as_deref(),
+        Some(p.as_str())
+    );
+    // One undo puts everything back, the edit included.
+    store.undo_last(later(2)).unwrap();
+    assert!(env.exists("work/p.ics"));
+    assert_eq!(
+        line(&env.file("work/p.ics"), "SUMMARY").as_deref(),
+        Some("p")
+    );
+    assert!(env.files().iter().all(|f| !f.starts_with("home/")));
+}
+
+#[test]
+fn undo_of_a_family_move_restores_every_file() {
+    let env = family();
+    let before = every_file(&env);
+    let mut store = env.store();
+    apply(&env, &mut store, &mv("p", "home"), later(1));
+    store.undo_last(later(2)).unwrap();
+    for (f, text) in &before {
+        assert_eq!(&env.file(f), text, "{f}");
+    }
+    assert!(env.files().iter().all(|f| !f.starts_with("home/")));
+}

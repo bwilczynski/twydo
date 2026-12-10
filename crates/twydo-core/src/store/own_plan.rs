@@ -8,7 +8,7 @@
 //! forward after a crash, still apply. Each family head gets a guard whose member set covers
 //! the held and the written paths; an allocated head is bound to the UID written for it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 
@@ -16,7 +16,7 @@ use super::WriteError;
 use super::journal::{FamilyGuard, Write};
 use super::plan::{JournalReads, Plan, PlanReads, Planner, create};
 use crate::edit::own as edit;
-use crate::edit::{Op, new_uid};
+use crate::edit::{Change, Op, new_uid};
 use crate::gate::Blocked;
 use crate::own::{Effects, Head, Role, Slot, Subject, effects};
 use crate::views::Snapshot;
@@ -57,6 +57,7 @@ pub(super) fn plan(
         copy: None,
         member_copies: Vec::new(),
         held: Vec::new(),
+        moved: None,
     };
     match op {
         Op::Create(t) => w.created_task(t, "create")?,
@@ -75,7 +76,12 @@ pub(super) fn plan(
             w.kind = "reorder";
             w.uids.push(uid.clone());
         }
-        Op::Edit { uid, changes } | Op::Save { uid, changes, .. } => {
+        Op::Edit { uid, changes }
+        | Op::Save {
+            uid,
+            changes,
+            to: None,
+        } => {
             w.kind = if matches!(op, Op::Save { .. }) {
                 "save"
             } else {
@@ -88,10 +94,26 @@ pub(super) fn plan(
             w.uids.push(uid.clone());
             w.writes.push(t.update(&cal)?);
         }
+        Op::Move { uid, to } => {
+            w.relocate(uid, to, &[])?;
+            return w.finish();
+        }
+        Op::Save {
+            uid,
+            changes,
+            to: Some(to),
+        } => {
+            w.relocate(uid, to, changes)?;
+            w.kind = "save";
+            return w.finish();
+        }
+        Op::Reparent { uid, parent, .. } => {
+            w.reparent(uid, parent.as_deref())?;
+            return w.finish();
+        }
         Op::Delete { .. } => w.delete()?,
         Op::Complete { uid } => w.complete(uid)?,
         Op::Reopen { uid } => w.reopen(uid)?,
-        _ => return Err(not_yet()),
     }
     w.renumber()?;
     w.finish()
@@ -115,6 +137,8 @@ struct Work<'a> {
     member_copies: Vec<String>,
     /// Members the entry reads but leaves as they are.
     held: Vec<usize>,
+    /// The new UIDs of a moved family, its head first.
+    moved: Option<Vec<String>>,
 }
 
 impl Work<'_> {
@@ -248,6 +272,77 @@ impl Work<'_> {
         Ok(())
     }
 
+    /// Move `uid` to list `to` after applying `changes` to it (design section 9). A top-level
+    /// task takes its family along: every member gets a new UID and every reference inside the
+    /// set follows. A subtask moves alone and becomes a top-level task.
+    fn relocate(&mut self, uid: &str, to: &str, changes: &[Change]) -> Result<(), WriteError> {
+        self.kind = "move";
+        let t = self.planner.target(self.snap, uid)?;
+        let mut head = t.cal.clone();
+        if !changes.is_empty() {
+            let notes = edit::apply_changes(&mut head, changes, self.now, self.snap.tz())?;
+            self.notices = notes.iter().map(ToString::to_string).collect();
+        }
+        let members: Vec<String> = self
+            .members()
+            .iter()
+            .map(|&(i, _)| self.snap.tasks[i].uid.clone())
+            .collect();
+        let new_head = new_uid();
+        let mut creates = Vec::new();
+        let mut removes = vec![t.remove()];
+        let mut fresh = vec![new_head.clone()];
+        self.uids.push(uid.to_owned());
+        self.uids.push(new_head.clone());
+        if members.is_empty() && !own_parent_links(&head).is_empty() {
+            creates.push(create(
+                to,
+                &new_head,
+                &edit::moved_alone(&head, &new_head, self.now)?,
+            )?);
+        } else {
+            let mut map = BTreeMap::from([(uid.to_owned(), new_head.clone())]);
+            for m in &members {
+                map.insert(m.clone(), new_uid());
+            }
+            creates.push(create(to, &new_head, &edit::moved(&head, &map, self.now)?)?);
+            for m in &members {
+                let target = self.planner.target(self.snap, m)?;
+                let new = map[m].clone();
+                creates.push(create(
+                    to,
+                    &new,
+                    &edit::moved(&target.cal, &map, self.now)?,
+                )?);
+                removes.push(target.remove());
+                self.uids.push(m.clone());
+                self.uids.push(new.clone());
+                fresh.push(new);
+            }
+        }
+        self.writes.extend(creates);
+        self.writes.extend(removes);
+        self.moved = Some(fresh);
+        Ok(())
+    }
+
+    /// Indent under `parent`, or outdent: the target's link is rewritten, its UID kept.
+    fn reparent(&mut self, uid: &str, parent: Option<&str>) -> Result<(), WriteError> {
+        self.kind = "reparent";
+        let t = self.planner.target(self.snap, uid)?;
+        let link = match parent {
+            Some(p) => {
+                let rank = self.fx.ranks.first().map(|&(_, r)| r).ok_or_else(not_yet)?;
+                Some((p, rank))
+            }
+            None => None,
+        };
+        let cal = edit::reparented(&t.cal, link, self.now)?;
+        self.writes.push(t.update(&cal)?);
+        self.uids.push(uid.to_owned());
+        Ok(())
+    }
+
     /// The rank rewrites of existing siblings, after the creation.
     fn renumber(&mut self) -> Result<(), WriteError> {
         for &(idx, rank) in &self.fx.ranks {
@@ -352,9 +447,28 @@ impl Work<'_> {
                         parent_aliases: BTreeSet::new(),
                     }
                 }
-                Head::Allocated { .. } => return Err(not_yet()),
+                Head::Allocated {
+                    slot: Slot::Moved(_),
+                    collection,
+                } => {
+                    let fresh = self.moved.as_ref().ok_or_else(not_yet)?;
+                    FamilyGuard {
+                        collection: collection.clone(),
+                        loaded: fresh
+                            .iter()
+                            .map(|u| format!("{collection}/{}", crate::edit::file_name(u)))
+                            .collect(),
+                        parent_uid: fresh[0].clone(),
+                        parent_aliases: BTreeSet::new(),
+                    }
+                }
             });
         }
         Ok(out)
     }
+}
+
+/// The parent links of the resource's task.
+fn own_parent_links(cal: &crate::ical::Calendar) -> Vec<String> {
+    crate::model::own::master_todo(cal).map_or_else(Vec::new, crate::model::own::parent_links)
 }

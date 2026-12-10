@@ -162,13 +162,23 @@ fn a_move_to_the_same_list() {
 }
 
 #[test]
-fn a_subtask_moves_with_its_parent_only() {
+fn a_subtask_moves_alone() {
     let s = family();
     let op = Op::Move {
         uid: "open".into(),
         to: "other".into(),
     };
-    assert_eq!(blocked(&s, &op), "a subtask must be in its parent's list");
+    let e = ok(&s, &op);
+    assert_eq!(changed(&s, &e), pairs(&[("open", Role::Target)]));
+    assert!(e.heads.iter().any(|h| matches!(
+        h,
+        Head::Allocated { slot: Slot::Moved(u), collection } if u == "open" && collection == "other"
+    )));
+    assert!(
+        e.heads
+            .iter()
+            .any(|h| matches!(h, Head::Existing { uid, .. } if uid == "top"))
+    );
 }
 
 #[test]
@@ -319,7 +329,8 @@ fn a_save_checks_the_edit_and_the_move() {
         changes: vec![],
         to: Some("other".into()),
     };
-    assert_eq!(blocked(&s, &sub), "a subtask must be in its parent's list");
+    let e = ok(&s, &sub);
+    assert_eq!(changed(&s, &e), pairs(&[("open", Role::Target)]));
 }
 
 // ---- changed, per table cell ----

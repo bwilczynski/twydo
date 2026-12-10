@@ -195,11 +195,12 @@ impl Component {
 
     /// Remove every property of that name (and its layout slot); returns how many.
     pub fn remove_props(&mut self, name: &str) -> usize {
-        let gone: Vec<bool> = self
-            .props
-            .iter()
-            .map(|q| q.name.eq_ignore_ascii_case(name))
-            .collect();
+        self.remove_props_where(|q| q.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Remove every property matching `pred` (and its layout slot); returns how many.
+    pub fn remove_props_where(&mut self, pred: impl Fn(&Property) -> bool) -> usize {
+        let gone: Vec<bool> = self.props.iter().map(pred).collect();
         let n = gone.iter().filter(|&&g| g).count();
         if n == 0 {
             return 0;
