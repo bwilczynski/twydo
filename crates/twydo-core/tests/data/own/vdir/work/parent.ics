@@ -1,0 +1,21 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Synthetic//EN
+BEGIN:VTODO
+UID:parent-1
+DTSTAMP:20261201T080000Z
+CREATED:20261201T080000Z
+LAST-MODIFIED:20261201T080000Z
+SUMMARY:Synthetic parent
+DESCRIPTION:A synthetic note that is long enough to be folded across more t
+ han one physical line when it is written out by a calendar client.
+X-SYNTH-TAG:same
+X-SYNTH-TAG:same
+X-SYNTH-FLAG:kept
+BEGIN:X-SYNTH-NOTE
+X-SYNTH-TEXT:nested unknown component
+X-SYNTH-TEXT:nested unknown component
+END:X-SYNTH-NOTE
+X-TWYDO-ORDER:1
+END:VTODO
+END:VCALENDAR
