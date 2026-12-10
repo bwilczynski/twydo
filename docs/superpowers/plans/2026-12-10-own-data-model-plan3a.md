@@ -59,14 +59,19 @@ The roadmap's and Plan 2's global constraints apply unchanged. In particular:
 6. The completion day for after-done rules is `now` in the configured `timezone` (§7).
 7. A copy keeps the live task's alarms and drops `RRULE`, `X-TWYDO-REPEAT-FROM` and
    `X-TWYDO-START-DAY`.
-8. **"Exhausted" is computed, not stored.** A completed repeating subtask is exhausted when its
-   series could not advance from its current dates (`COUNT=1`, or the next occurrence by due is
-   after `UNTIL`); otherwise it was completed by its parent and a parent reopen reopens it. No new
-   property is written. Cost if wrong: an after-done subtask that ended by `UNTIL` measured from
-   its completion day may be reopened with its parent and end again on its next completion.
+8. **User decision (2026-12-10, design §5 updated): reopening a parent reopens every completed
+   subtask**, a repeating one with its rule, whether its series had ended or its parent closed
+   it. "Exhausted repeating subtask" means a completed subtask with an `RRULE`; it matters only
+   for the "parent repeats" row (copied, stays completed). No property records why a subtask was
+   completed.
 9. Records made under the other format are held, never selectively replayed: if any pending
-   record's format differs from the daemon's, all pending work (journal, queue, retirement,
-   conflict choices) stays durable and untouched, and the status says which format finishes it.
+   record's format differs from the daemon's, all pending work stays durable and untouched.
+   Pending work is: prepared entries, applied-but-unsynced entries (`Journal::pending`), queue
+   items, unfinished retirements and list operations, and conflicts (open or chosen). The status
+   names the case: **one foreign format** ("set `[storage] format = "<other>"`, start the daemon
+   once, then switch back"); **mixed formats or an unreadable record** (lists each record ID and
+   path; the user finishes it with `tdo op abandon <id>` per record, which writes nothing to the
+   vdir). Legacy stuck/corruption diagnostics keep their current text under `legacy`.
 
 ## Review Focus
 
@@ -80,7 +85,7 @@ The roadmap's and Plan 2's global constraints apply unchanged. In particular:
    and its open subtasks are completed in place; reopening restores the rule. Test in Task 5.
 4. **A queued op drained after another write changed its target**: the drain recomputes
    admission and refuses a now-read-only target instead of writing. Test in Task 8.
-5. **Switching format with work pending in either direction** (a legacy delete applied before
+5. **Switching format with work pending in either direction, or mixed** (a legacy delete applied before
    the switch, then undo under `new`; a new-format queued edit, then a legacy start): nothing is
    applied, overlaid or inverted across formats. Test in Task 1.
 
@@ -108,15 +113,23 @@ The roadmap's and Plan 2's global constraints apply unchanged. In particular:
 
 **Interfaces:**
 - Produces:
-  - `storage: StorageFormat` on `journal::Entry`, `queue::Item`, the retired archive manifest
-    and the held conflict choice record; `#[serde(default, skip_serializing_if =
+  - `storage: StorageFormat` on `journal::Entry`, `queue::Item`, the retired archive manifest,
+    `lists::operation::ListOperation`, and each conflict record in `ConflictStore` (tagged at
+    detection; `record`'s de-duplication keys on the tag too, so a conflict never changes
+    origin); `#[serde(default, skip_serializing_if =
     "StorageFormat::is_legacy")]` (absent = `Legacy`).
-  - `journal::foreign_pending(state: &Path, bound: StorageFormat) -> io::Result<Option<String>>`
-    replacing `has_pending_work`: `Some(message)` when any prepared or unreadable entry, queued
-    or claimed or unreadable item, unfinished retirement or held conflict choice has a format
-    other than `bound` (unreadable counts as foreign, fail closed). The message names the format
-    that finishes it (`set [storage] format = "<other>", start the daemon once, then switch
-    back`).
+  - `journal::foreign_pending(state: &Path, bound: StorageFormat) -> io::Result<Foreign>`
+    replacing `has_pending_work`, `enum Foreign { None, One(StorageFormat), Mixed(Vec<String>),
+    Unreadable(Vec<String>) }` over the pending work of call 9; the daemon status
+    (`server/mod.rs` startup message, currently hard-coded to legacy) renders it per call 9.
+  - Validation at use, not only by scan: `Locked::commit`/`run` refuse a `Prepared`/`Entry`
+    whose tag differs from the writer's; `enqueue`, requeue, `queue::view` overlay and drain
+    check the item, its embedded `Prepared` and a referenced revert entry; sync refuses before
+    transfer while unsynced entries or destructive evidence (force-delete) are foreign;
+    conflict matching, selection, application, retry and `resolve_with` check the conflict's
+    tag; list-operation reconciliation checks the operation's tag.
+  - The sync conflict hook receives the sync runner's bound format (an argument or environment
+    variable set by `sync/vdirsyncer.rs`) instead of re-reading the config.
   - Every entry creator tags with the bound format: the planner, `Writer::enqueue`, inverses
     (`revert_item`/`revert_inner` copy the **source entry's** tag and refuse when it differs
     from the bound format: "made under the <format> format; undo it there"), conflict restore,
@@ -138,9 +151,17 @@ The roadmap's and Plan 2's global constraints apply unchanged. In particular:
     `Legacy` one under a new daemon, are held with the right message; a legacy **applied** delete
     then `undo` under `new` is refused and recreates nothing; a queued legacy item is neither
     overlaid in `queue::view` nor drained; an inverse of a `New` entry is tagged `New`.
-  - Conflict choices: a legacy-tagged held choice with an otherwise empty state dir is not
-    applied under `new` (both temporary files and the conflict state unchanged); a `New` choice
-    under `new` resolves normally; same in reverse.
+  - Conflicts: legacy-tagged held and unheld conflicts, first selected under `new` with an
+    otherwise empty state dir, are not applied (both temporary files and the conflict state
+    unchanged); a `New` conflict under `new` resolves normally; same in reverse; a config flip
+    during a sync does not change the hook's format.
+  - `Foreign` cases: one foreign format, mixed, unreadable (status text per call 9; `tdo op
+    abandon` clears a held record without touching the vdir); an applied-but-unsynced legacy
+    delete fences the next sync under `new`; a remote-confirmed legacy list delete followed by a
+    restart under `new` is held.
+  - A legacy `Prepared` handed directly to a new writer's `commit` is refused.
+  - Plan 2's same-format expectations that this task changes are updated here, not left
+    failing.
   - Wire: `to_wire`/JSON/`from_wire` keeps `storage_format()` for both formats; legacy JSON has
     no `storage` key.
 - [ ] **Step 2: Implement; Step 3: Verify** `cargo test -p twydo-core`, daemon `storage_format`,
@@ -155,14 +176,32 @@ The roadmap's and Plan 2's global constraints apply unchanged. In particular:
 **Interfaces:**
 - Produces: `own::effects(snap: &Snapshot, op: &Op, now: DateTime<Utc>) -> Result<Effects,
   Blocked>`, used by both the gate and the planner so they cannot disagree.
-  `Effects { target: usize, changed: Vec<Member>, holds: Vec<usize>, heads: Vec<String>,
-  completion: Option<Completion> }` where `Member { idx: usize, role: Role }`, `Role` is one of
-  `Target, OpenSub, CompletedSub, ExhaustedSub, CancelledSub, Copy, Sibling (rank change)`, and
-  `Completion { Advances, EndsInPlace, OneTime }` (decided once from the target's rule and
-  `now`, so gate, plan and drain use the same answer).
-- Membership reads the **original** links from `snap.source(path)` (the `RELATED-TO;RELTYPE=
-  PARENT` of each file), not `Task.parent` after `classify`'s display repair; a member whose
-  link cannot be resolved uniquely blocks the op.
+  `Effects { target: Subject, changed: Vec<Member>, holds: Vec<usize>, heads: Vec<Head>,
+  completion: Option<Completion> }` where
+  - `Subject { Existing(usize), New { collection: String, parent: Option<usize> } }` (a create in
+    an empty list has no index);
+  - `Member { idx: usize, role: Role }`, `Role` one of `Target, OpenSub, CompletedSub,
+    ExhaustedSub (completed with RRULE), CancelledSub, Copy, Sibling (rank change)`;
+  - `Head { Existing { uid: String, members: BTreeSet<String> }, Allocated { slot: Slot,
+    collection: String } }` with `Slot { Copy, Moved(String) }`: a head that does not exist yet
+    is symbolic; the planner allocates its UID once and binds it, so the guard names exactly the
+    UID it writes;
+  - `Completion { Advances, EndsInPlace, OneTime }`, decided once from the target's rule and the
+    operation instant.
+- Validation order: the original target's §10 reason first (Task 3), then lifecycle and
+  structure, then a **dry run of the field edits** (`edit::own::apply_changes` on a clone of the
+  target's calendar) so an invalid `Edit` (clearing the last repeat anchor) fails in check as in
+  plan; `Save` validates the original target, the edited task, and the moved result.
+- Membership reads the **original** links from `snap.source(path)` with the reader's parent
+  predicate (`RELATED-TO` with `RELTYPE=PARENT` **or no `RELTYPE`**, as `model/own.rs` does), not
+  `Task.parent` after `classify`'s display repair; only the families the op touches are scanned,
+  so an unrelated broken link never vetoes a create; a member whose link cannot be resolved
+  uniquely blocks the op.
+- The operation instant: `gate::Checker` takes `now: DateTime<Utc>` (today is derived from it in
+  the configured zone) and passes it to `effects`; reports and probes pass their own `now`; a
+  queued item is revalidated at drain with its original planning instant (`Prepared.entry.
+  created`), so a queue that crosses local midnight decides `Completion` as when it was
+  planned.
 - `changed` lists every resource whose bytes or history the op writes: the target; for family
   ops the §5 members the table changes (untouched cells are not listed); for `CreateAt`/
   `Reorder` every sibling whose rank is rewritten; for `Move`/`Save`-with-move every moved
@@ -181,7 +220,11 @@ The roadmap's and Plan 2's global constraints apply unchanged. In particular:
 
 - [ ] **Step 1: Tests**: one per refusal (exact text); `changed` for each §5 cell and for
   reorder (rewritten siblings only); original-link reading (a file whose `classify` repair
-  differs from its link); `Completion` for `COUNT=1`, `UNTIL` just passed, after-done.
+  differs from its link; a bare `RELATED-TO` child counts as a member, a `RELTYPE=SIBLING`
+  link does not); `Completion` for `COUNT=1`, `UNTIL` just passed, after-done; create in an
+  empty vdir; an invalid `Edit` refused by `effects`; a malformed repeating target returns its
+  §10 reason, not a recurrence error; a queued completion drained after local midnight keeps
+  its planned `Completion`.
 - [ ] **Step 2: Implement; Step 3: Verify, commit** — `feat(core): compute the effects of an op on
   the new format`
 
@@ -220,11 +263,14 @@ The roadmap's and Plan 2's global constraints apply unchanged. In particular:
   - `own_plan::plan(snap, op, now) -> Result<OwnPlan, WriteError>`, `OwnPlan { plan: Plan,
     notices: Vec<String> }`; `plan_in` dispatches on `snap.storage_format()` (keeping its
     explicit `vdir` for relative paths) and copies notices into `Prepared.notices`.
-  - Guards from `Effects`: a hold on each `changed` and `holds` resource; a family guard for
-    each of `heads`. `journal::check_family` evaluates new-format membership by
-    `RELATED-TO;RELTYPE=PARENT` only (other `RELATED-TO` and 2Do aliases are not links) when the
-    entry's `storage` is `New`; legacy guards are unchanged. Guards are stored in the entry so
-    recovery and inverses re-check them.
+  - Guards from `Effects`: byte holds only on **unchanged** dependencies (`Effects.holds`);
+    changed paths are protected by each write's `before`/`after` pair, so undo and roll-forward
+    after a crash still apply; a family guard for each `Head` (allocated heads bound to the UID
+    the planner wrote), whose member set covers both held and written paths.
+    `journal::check_family` evaluates new-format membership with the reader's parent predicate
+    (call it from `model::own`), keeps the identity-collision check, and ignores other
+    `RELATED-TO` types and 2Do aliases, when the entry's `storage` is `New`; legacy guards are
+    unchanged. Guards are stored in the entry so recovery and inverses re-check them.
   - `WriteResult.notices` and the durable request record's notices (both optional, omitted when
     empty), filled for applied and queued writes and rehydrated on a retried request,
     including a queued item that has since drained.
@@ -239,8 +285,10 @@ The roadmap's and Plan 2's global constraints apply unchanged. In particular:
   - `create_top_level`, `create_subtask_appends` (call 3, including no ranked sibling, ties and
     overflow), `create_at_and_reorder_renumber_siblings` and the display order through
     `build_view`.
-  - `concurrent_appends`: two creates planned on one snapshot → the second commit fails on its
-    hold (`Stale`), never a duplicate rank.
+  - `concurrent_appends`: two creates planned on one snapshot → the second commit fails on the
+    parent's family guard, never a duplicate rank.
+  - `undo_a_single_edit_immediately` and `recovery_after_the_first_write_of_a_family_op`: both
+    succeed with the guards above.
   - `edit_returns_notices`: assert `Prepared.notices` (via `writer.plan`) equals the `Notice`
     display text; daemon: the socket reply carries it; after a lost reply and a daemon restart
     the retried request returns it; legacy replies have no `notices` key.
@@ -264,13 +312,18 @@ The roadmap's and Plan 2's global constraints apply unchanged. In particular:
 
 **Interfaces:**
 - Produces in `recur`:
-  - `pub fn shift(value: &IcalDateTime, by: Step, clamp_day: Option<u32>) -> Result<(
-    IcalDateTime, Option<u32>), RecurError>` with `pub enum Step { Days(i64), Months(i32),
-    Years(i32) }`: moves a value by a signed calendar difference in its own frame, clamping
-    to month end and returning the remembered day when clamped. `advance` uses it for the
-    start (its anchor replacement for the due is unchanged).
-  - `pub fn step_between(from: NaiveDate, to: NaiveDate, freq: Freq) -> Step`: months or years
-    between the two dates' year-months for monthly/yearly rules, days otherwise.
+  - `pub enum Step { Days(i64), Months(i32), Years(i32) }`;
+    `pub fn shift(value: &IcalDateTime, by: Step, day: Option<u32>) -> Result<IcalDateTime,
+    RecurError>`: one value moved by a signed calendar difference in its own frame, landing on
+    `day` (default: its own day) clamped to month end.
+  - `pub fn shift_pair(dates: &Dates, by: Step) -> Result<Dates, RecurError>`: due and start
+    each `shift`ed, the start using its `start_day`; then the §7 before-due correction (a start
+    at or after the due moves to the day before the due, keeping its time) and the remembered
+    day update, exactly as `advance` does for the start. `advance` uses it for the start (its
+    anchor replacement for the due is unchanged).
+  - `pub fn step_between(from: &IcalDateTime, to: &IcalDateTime, freq: Freq) -> Step`: from the
+    dates in each value's stored frame; months or years between year-months for monthly/yearly
+    rules, days otherwise.
   - `pub fn series_over(dates: &Dates, rule: &RRule) -> Result<bool, RecurError>` (call 8):
     `count_exhausted`, or the next occurrence by due (start for start-only) is after `UNTIL`
     (inclusive equality is not over).
@@ -282,8 +335,10 @@ The roadmap's and Plan 2's global constraints apply unchanged. In particular:
   rule. The `Completion` from `own::effects` decides which path runs.
 
 - [ ] **Step 1: Tests** (dates in 2027; each on its own fixture):
-  - `shift`/`step_between`: Jan 1/31 → Feb 1/28 → Mar 1/31; Jan 1/10 → Feb 1/10; Jan 30/31 →
-    Feb 27/28 (before-due correction) → Mar 30/31 (remembered 30); Wed/Fri → +7 days.
+  - `shift_pair`/`step_between`: Jan 1/31 → Feb 1/28 → Mar 1/31; Jan 1/10 → Feb 1/10;
+    Jan 30/31 → Feb 27/28 (before-due correction, remembers 30) → Mar 30/31; Wed/Fri → +7 days;
+    date-only start Jan 9 with due Jan 12 and `Months(1)` → due Feb 12, start Feb 9 (a member's
+    pair shifts by the step, not to the parent's selected day).
   - `complete_one_time_and_reopen`: exact bytes (call 5).
   - `complete_repeating_copies_and_advances`: last-day monthly, start 1 Jan / due 31 Jan →
     live 1 Feb / 28 Feb; the copy as call 7, `X-TWYDO-COPY-OF:<live>`; `uids == [live, copy]`.
@@ -304,18 +359,20 @@ fixtures `tests/data/own/family/`.
 
 **Interfaces:**
 - Consumes: Task 5's editors, `recur::{shift, step_between, series_over}`, `Effects`.
-- Produces: the §5 rows for complete parent, reopen parent, parent repeats and delete parent,
-  and a repeating subtask's own completion (§7). Members shift by the parent's
-  `step_between(old due, new due)`: due and start each `shift`ed (a start-only member shifts its
-  start; an undated member does not move; a shifted start not before its due takes the §7
-  before-due correction); a member's own `RRULE` and `COUNT` are not touched. A parent's
+- Produces: the §5 rows (with call 8) for complete parent, reopen parent, parent repeats and
+  delete parent, and a repeating subtask's own completion (§7). Members shift by
+  `step_between(old anchor, new anchor)` of the **parent's** anchor (its due, else its start):
+  each member's pair through `shift_pair` with its own `X-TWYDO-START-DAY` (a start-only member
+  shifts its start; an undated member does not move); a member's own `RRULE` and `COUNT` are not
+  touched. A parent's
   completion that ends in place completes its open subtasks in place. One entry per op.
 
 - [ ] **Step 1: Tests**
   - One test per §5 table cell (exact member states afterwards).
-  - `parent_completion_distinguishes_exhausted_from_parent_completed` (call 8): a parent with a
-    `COUNT=1`-completed child and a child completed by an earlier parent completion with
-    occurrences left; reopening the parent reopens only the second.
+  - `reopening_a_parent_reopens_every_completed_subtask` (call 8): a `COUNT=1`-ended repeating
+    child and a one-time completed child both reopen; the repeating one keeps its rule.
+  - `start_only_parent_shifts_dated_children`; `second_tuesday_parent_shifts_a_member_by_one_
+    month` (parent Jan 12 → Feb 9; a member due Jan 20 → Feb 20).
   - `repeating_parent_copies_every_live_subtask`: copies under the parent's copy with
     `X-TWYDO-COPY-OF:<live subtask UID>`, completion time kept or the parent's; dated subtasks
     shifted.
@@ -335,19 +392,22 @@ fixtures `tests/data/own/family/`.
 **Interfaces:**
 - Produces:
   - `Move` of a top-level task (§9): each member (live subtasks, their copies, cancelled) gets a
-    new UID; within the moved set every `RELATED-TO;RELTYPE=PARENT` and `X-TWYDO-COPY-OF` naming
-    a moved UID is rewritten; links from outside are kept; sources removed; one entry.
+    new UID; within the moved set **every** `RELATED-TO` (any `RELTYPE`, parameters kept) and
+    `X-TWYDO-COPY-OF` naming a moved UID is rewritten; unmapped references and files outside the
+    set are kept; sources removed; one entry.
   - `Move` of a subtask alone: top-level in the destination, new UID, parent link and
     `X-TWYDO-ORDER` removed; its copies stay under the old parent.
-  - `Reparent` per call 2; `Save` with `to: Some(list)`: edits then move, one entry.
+  - `Reparent` per call 2: the parent link (explicit or bare) is replaced or removed; indent
+    appends `X-TWYDO-ORDER` (call 3), outdent removes it; `Save` with `to: Some(list)`: edits
+    then move, one entry.
   - Retirement and list deletion on the new format (lifting the Plan 2 refusals in `retired.rs`
     and `lists/backup.rs` for same-format work); the archive is loaded with its own tag; restore
     requires archive, saved recovery entry and destination to share a format (including the
-    retry shortcut), and remaps `UID`, parent links and `X-TWYDO-COPY-OF` with **one mapping over
-    the whole archive**, all or nothing, idempotent on retry, undoable as today.
+    retry shortcut), and remaps `UID`, every `RELATED-TO` and `X-TWYDO-COPY-OF` with **one
+    mapping over the whole archive**, all or nothing, idempotent on retry, undoable as today.
 
 - [ ] **Step 1: Tests**: `move_family_relinks_inside_the_set` (P, S, S′, cancelled C, top-level
-  P′ stays); `move_subtask_alone`; `indent_and_outdent_keep_the_uid` (another `RELATED-TO` kept);
+  P′ stays; a bare-parent child and a `RELTYPE=SIBLING` link between members both follow); `move_subtask_alone`; `indent_and_outdent_keep_the_uid` (another `RELATED-TO` kept);
   `same_list_move_refused`; `save_with_move`; `retire_and_restore_relinks_copies` including a
   top-level copy whose series root is another restored family; `legacy_archive_under_new_is_
   held`; restore retry after a crash.
