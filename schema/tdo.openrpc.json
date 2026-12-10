@@ -193,7 +193,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "`None` removes the due date. A `Due::Time` keeps the form of an existing timed due: its\nzone, UTC, or floating; a due with no time yet becomes floating.",
+            "description": "`None` removes the due date. A `Due::Time` keeps the form of an existing timed due: its\nzone, UTC, or floating (a UTC due reads the typed time in the configured\ntimezone); a due with no time yet becomes floating. A time in a clock-change gap is\nrefused.",
             "properties": {
               "Due": {
                 "anyOf": [

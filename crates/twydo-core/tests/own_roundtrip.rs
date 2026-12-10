@@ -651,6 +651,20 @@ fn refused_edits_preserve_the_input() {
             }))],
         ),
         (
+            "a due in a spring-forward gap, zoned",
+            "home/zoned.ics",
+            vec![Change::Due(Some(Due::Time(
+                day(2027, 3, 28).and_hms_opt(2, 30, 0).unwrap(),
+            )))],
+        ),
+        (
+            "a due in a spring-forward gap, UTC",
+            "home/utc.ics",
+            vec![Change::Due(Some(Due::Time(
+                day(2027, 3, 28).and_hms_opt(2, 30, 0).unwrap(),
+            )))],
+        ),
+        (
             "task type",
             "work/parent.ics",
             vec![Change::Kind(TaskKind::Project)],
