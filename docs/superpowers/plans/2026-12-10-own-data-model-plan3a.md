@@ -67,11 +67,17 @@ The roadmap's and Plan 2's global constraints apply unchanged. In particular:
 9. Records made under the other format are held, never selectively replayed: if any pending
    record's format differs from the daemon's, all pending work stays durable and untouched.
    Pending work is: prepared entries, applied-but-unsynced entries (`Journal::pending`), queue
-   items, unfinished retirements and list operations, and conflicts (open or chosen). The status
-   names the case: **one foreign format** ("set `[storage] format = "<other>"`, start the daemon
-   once, then switch back"); **mixed formats or an unreadable record** (lists each record ID and
-   path; the user finishes it with `tdo op abandon <id>` per record, which writes nothing to the
-   vdir). Legacy stuck/corruption diagnostics keep their current text under `legacy`.
+   items, unfinished retirements and list operations, conflicts (open or chosen) and the sync
+   manifest's deletion evidence. The fence is checked **before admitting** any new write, queue
+   item or list operation as well as at replay, so a daemon never adds native work beside
+   foreign work: Twydo itself cannot produce a mixed state. The status lists each held record's
+   kind, ID or path, and its remedy, all of which run under the record's own format: start the
+   daemon with `[storage] format = "<origin>"` and let recovery, drain and list reconciliation
+   finish; for an applied-but-unsynced edit, also sync; for an open conflict, also choose a
+   version (`tdo conflicts`) and sync; then switch back. `tdo op abandon` stays limited to
+   prepared journal entries, as today. A record whose format cannot be read, or a mixed state
+   found on disk anyway, is reported with the existing stuck/corruption diagnostics and
+   procedure, unchanged, under both formats; nothing is discarded automatically.
 
 ## Review Focus
 
@@ -114,6 +120,7 @@ The roadmap's and Plan 2's global constraints apply unchanged. In particular:
 **Interfaces:**
 - Produces:
   - `storage: StorageFormat` on `journal::Entry`, `queue::Item`, the retired archive manifest,
+    the sync manifest's deletion evidence,
     `lists::operation::ListOperation`, and each conflict record in `ConflictStore` (tagged at
     detection; `record`'s de-duplication keys on the tag too, so a conflict never changes
     origin); `#[serde(default, skip_serializing_if =
@@ -155,10 +162,16 @@ The roadmap's and Plan 2's global constraints apply unchanged. In particular:
     otherwise empty state dir, are not applied (both temporary files and the conflict state
     unchanged); a `New` conflict under `new` resolves normally; same in reverse; a config flip
     during a sync does not change the hook's format.
-  - `Foreign` cases: one foreign format, mixed, unreadable (status text per call 9; `tdo op
-    abandon` clears a held record without touching the vdir); an applied-but-unsynced legacy
-    delete fences the next sync under `new`; a remote-confirmed legacy list delete followed by a
-    restart under `new` is held.
+  - `Foreign` cases, each **run to completion** by its call 9 remedy: a legacy queue plus a
+    prepared entry under `new` (held; finished by one legacy start; then `new` writes work); an
+    unreadable record (existing diagnostics, unchanged); a legacy open conflict (chosen and
+    synced under `legacy`); a remote-confirmed legacy list delete followed by a restart under
+    `new` (held, then reconciled under `legacy`). Under a held state, a new submit, enqueue and
+    list operation are refused before anything is written.
+  - Sync evidence: the manifest's counted and held-list evidence (`sync/manifest.rs`) carries the
+    format it was recorded under (legacy manifests read as `Legacy`, bytes unchanged); after a
+    switch with an empty journal, an old manifest covering a remotely emptied list does not
+    authorize automatic force-delete (`sync/run.rs::auto_force`).
   - A legacy `Prepared` handed directly to a new writer's `commit` is refused.
   - Plan 2's same-format expectations that this task changes are updated here, not left
     failing.
@@ -183,15 +196,19 @@ The roadmap's and Plan 2's global constraints apply unchanged. In particular:
   - `Member { idx: usize, role: Role }`, `Role` one of `Target, OpenSub, CompletedSub,
     ExhaustedSub (completed with RRULE), CancelledSub, Copy, Sibling (rank change)`;
   - `Head { Existing { uid: String, members: BTreeSet<String> }, Allocated { slot: Slot,
-    collection: String } }` with `Slot { Copy, Moved(String) }`: a head that does not exist yet
+    collection: String } }` with `Slot { Created, Copy, Moved(String) }`: a head that does not exist yet
     is symbolic; the planner allocates its UID once and binds it, so the guard names exactly the
     UID it writes;
-  - `Completion { Advances, EndsInPlace, OneTime }`, decided once from the target's rule and the
-    operation instant.
+  - `Completion { Advances, EndsInPlace, OneTime }`, decided once for the task being completed
+    from its rule, its repeat basis and the operation instant, with the same steps as the editor
+    (`count_exhausted`, `advance` with `Basis::Due` or `Basis::Completion(local day)`,
+    `until_passed`); family-member states never use it (they use status and `RRULE`, call 8).
 - Validation order: the original target's §10 reason first (Task 3), then lifecycle and
   structure, then a **dry run of the field edits** (`edit::own::apply_changes` on a clone of the
   target's calendar) so an invalid `Edit` (clearing the last repeat anchor) fails in check as in
-  plan; `Save` validates the original target, the edited task, and the moved result.
+  plan; `Create`/`CreateAt` are validated by a dry run of `edit::own::new_task` itself (empty
+  summary, a type, a repeat without a date all fail in check); `Save` validates the original
+  target, the edited task, and the moved result.
 - Membership reads the **original** links from `snap.source(path)` with the reader's parent
   predicate (`RELATED-TO` with `RELTYPE=PARENT` **or no `RELTYPE`**, as `model/own.rs` does), not
   `Task.parent` after `classify`'s display repair; only the families the op touches are scanned,
@@ -209,7 +226,8 @@ The roadmap's and Plan 2's global constraints apply unchanged. In particular:
 - `holds` lists unchanged resources whose state decided admission or a value (the parent of a
   new subtask, the siblings that set the next rank). `heads` lists the family heads whose
   membership must not change before commit, old and new (the destination head of a move, a
-  parent that is currently childless, the copy's head after completion).
+  parent that is currently childless, the copy's head after completion, a newly created task,
+  so undoing its creation is refused once a subtask has attached to it).
 - Lifecycle and structure refusals happen here: complete only an open task, reopen only a
   completed one; no self-link; a move to the same list; creating or indenting under a subtask
   ("subtasks cannot have subtasks"); indenting a task that has subtasks ("a task with subtasks
@@ -287,6 +305,8 @@ The roadmap's and Plan 2's global constraints apply unchanged. In particular:
     `build_view`.
   - `concurrent_appends`: two creates planned on one snapshot → the second commit fails on the
     parent's family guard, never a duplicate rank.
+  - `invalid_create_refused_by_check_and_submit`; `undo_of_a_create_after_a_child_arrived`
+    (refused by the created head's guard).
   - `undo_a_single_edit_immediately` and `recovery_after_the_first_write_of_a_family_op`: both
     succeed with the guards above.
   - `edit_returns_notices`: assert `Prepared.notices` (via `writer.plan`) equals the `Notice`
@@ -316,17 +336,17 @@ The roadmap's and Plan 2's global constraints apply unchanged. In particular:
     `pub fn shift(value: &IcalDateTime, by: Step, day: Option<u32>) -> Result<IcalDateTime,
     RecurError>`: one value moved by a signed calendar difference in its own frame, landing on
     `day` (default: its own day) clamped to month end.
-  - `pub fn shift_pair(dates: &Dates, by: Step) -> Result<Dates, RecurError>`: due and start
-    each `shift`ed, the start using its `start_day`; then the §7 before-due correction (a start
-    at or after the due moves to the day before the due, keeping its time) and the remembered
-    day update, exactly as `advance` does for the start. `advance` uses it for the start (its
-    anchor replacement for the due is unchanged).
+  - `pub fn correct_start(start: &IcalDateTime, due: &IcalDateTime, start_day: Option<u32>) ->
+    Result<(IcalDateTime, Option<u32>), RecurError>`: the §7 before-due correction against the
+    **actual destination due** (a start at or after it moves to the day before, keeping its
+    time) and the remembered-day update. `advance` selects the head's next due first, shifts the
+    start by the calendar step, then calls `correct_start` with that selected due.
+  - `pub fn shift_member(dates: &Dates, by: Step) -> Result<Dates, RecurError>`: for a family
+    member: its own due and start each `shift`ed (start on its `start_day`), then
+    `correct_start` against the member's own shifted due.
   - `pub fn step_between(from: &IcalDateTime, to: &IcalDateTime, freq: Freq) -> Step`: from the
     dates in each value's stored frame; months or years between year-months for monthly/yearly
     rules, days otherwise.
-  - `pub fn series_over(dates: &Dates, rule: &RRule) -> Result<bool, RecurError>` (call 8):
-    `count_exhausted`, or the next occurrence by due (start for start-only) is after `UNTIL`
-    (inclusive equality is not over).
 - Produces in `edit::own`: `complete(cal, now)`, `reopen(cal, now)` (call 5; `reopen` also
   removes `X-TWYDO-COPY-OF`, §7); `complete_repeating(cal, now, tz, copy_uid) ->
   Result<Repeated, EditError>`, `enum Repeated { Advanced { live: Calendar, copy: Calendar },
@@ -335,10 +355,14 @@ The roadmap's and Plan 2's global constraints apply unchanged. In particular:
   rule. The `Completion` from `own::effects` decides which path runs.
 
 - [ ] **Step 1: Tests** (dates in 2027; each on its own fixture):
-  - `shift_pair`/`step_between`: Jan 1/31 → Feb 1/28 → Mar 1/31; Jan 1/10 → Feb 1/10;
-    Jan 30/31 → Feb 27/28 (before-due correction, remembers 30) → Mar 30/31; Wed/Fri → +7 days;
-    date-only start Jan 9 with due Jan 12 and `Months(1)` → due Feb 12, start Feb 9 (a member's
-    pair shifts by the step, not to the parent's selected day).
+  - Head advancement through `complete_repeating`: Jan 1/31 → Feb 1/28 → Mar 1/31 (last day);
+    Jan 1/10 → Feb 1/10; `BYMONTHDAY=-1` start Jan 30 / due Jan 31 → Feb 27/28 (corrected,
+    remembers 30) → Mar 30/31; weekly Friday, start Wednesday → +7 days; second Tuesday with a
+    date-only start Jan 9 / due Jan 12 → due Feb 9, start Feb 8 (corrected against the selected
+    due).
+  - Member shifting through `shift_member`: start Feb 27 (remembered 30) / due Feb 28 with
+    `Months(1)` → due Mar 28, start Mar 27 (corrected against its own due, remembers 30);
+    start Jan 9 / due Jan 12 with `Months(1)` → Feb 9 / Feb 12.
   - `complete_one_time_and_reopen`: exact bytes (call 5).
   - `complete_repeating_copies_and_advances`: last-day monthly, start 1 Jan / due 31 Jan →
     live 1 Feb / 28 Feb; the copy as call 7, `X-TWYDO-COPY-OF:<live>`; `uids == [live, copy]`.
@@ -358,11 +382,11 @@ The roadmap's and Plan 2's global constraints apply unchanged. In particular:
 fixtures `tests/data/own/family/`.
 
 **Interfaces:**
-- Consumes: Task 5's editors, `recur::{shift, step_between, series_over}`, `Effects`.
+- Consumes: Task 5's editors, `recur::{shift_member, step_between}`, `Effects`.
 - Produces: the §5 rows (with call 8) for complete parent, reopen parent, parent repeats and
   delete parent, and a repeating subtask's own completion (§7). Members shift by
   `step_between(old anchor, new anchor)` of the **parent's** anchor (its due, else its start):
-  each member's pair through `shift_pair` with its own `X-TWYDO-START-DAY` (a start-only member
+  each member's pair through `shift_member` with its own `X-TWYDO-START-DAY` (a start-only member
   shifts its start; an undated member does not move); a member's own `RRULE` and `COUNT` are not
   touched. A parent's
   completion that ends in place completes its open subtasks in place. One entry per op.
@@ -371,6 +395,9 @@ fixtures `tests/data/own/family/`.
   - One test per §5 table cell (exact member states afterwards).
   - `reopening_a_parent_reopens_every_completed_subtask` (call 8): a `COUNT=1`-ended repeating
     child and a one-time completed child both reopen; the repeating one keeps its rule.
+  - `completed_repeating_child_in_both_parent_ops`: the same completed child with occurrences
+    left stays completed (copied) when the parent repeats, and reopens when the parent is
+    reopened.
   - `start_only_parent_shifts_dated_children`; `second_tuesday_parent_shifts_a_member_by_one_
     month` (parent Jan 12 → Feb 9; a member due Jan 20 → Feb 20).
   - `repeating_parent_copies_every_live_subtask`: copies under the parent's copy with
