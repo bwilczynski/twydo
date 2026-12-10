@@ -221,3 +221,46 @@ fn opening_a_store_recovers_before_the_journal_exists() {
     let (_store, report) = common::store::Store::open_with(&env.cfg, matrix()).unwrap();
     assert!(report.stuck.is_empty() && report.resumed.is_empty());
 }
+
+fn new_format_writer(env: &Env) -> Writer {
+    let mut cfg = env.cfg.clone();
+    cfg.storage.format = twydo_core::config::StorageFormat::New;
+    Writer::open(&cfg, matrix()).unwrap()
+}
+
+const REFUSAL: &str = "writes on the new storage format arrive in a later version";
+
+fn file(env: &Env) -> std::path::PathBuf {
+    env.snap().tasks[0].path.clone()
+}
+
+#[test]
+fn a_prepared_entry_is_not_committed_on_the_new_storage_format() {
+    let env = env();
+    let prepared = Writer::open(&env.cfg, matrix())
+        .unwrap()
+        .plan(&env.snap(), &title("Planned"), now())
+        .unwrap();
+    let before = std::fs::read(file(&env)).unwrap();
+    let writer = new_format_writer(&env);
+    let lock = writer.lock(Duration::ZERO).unwrap().expect("lock is free");
+    let err = lock.commit(prepared, &ctx(&env)).unwrap_err();
+    assert_eq!(err.to_string(), REFUSAL);
+    assert_eq!(std::fs::read(file(&env)).unwrap(), before);
+}
+
+#[test]
+fn a_revert_is_not_applied_on_the_new_storage_format() {
+    let env = env();
+    let legacy = Writer::open(&env.cfg, matrix()).unwrap();
+    let prepared = legacy.plan(&env.snap(), &title("Planned"), now()).unwrap();
+    let lock = legacy.lock(Duration::ZERO).unwrap().unwrap();
+    let id = lock.commit(prepared, &ctx(&env)).unwrap();
+    drop(lock);
+    let after = std::fs::read(file(&env)).unwrap();
+    let writer = new_format_writer(&env);
+    let lock = writer.lock(Duration::ZERO).unwrap().unwrap();
+    let err = lock.revert(&id, &ctx(&env)).unwrap_err();
+    assert_eq!(err.to_string(), REFUSAL);
+    assert_eq!(std::fs::read(file(&env)).unwrap(), after);
+}

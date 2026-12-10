@@ -301,6 +301,13 @@ impl ListService {
     }
 
     pub fn delete_list(&mut self, preview: &DeletePreview) -> Result<ListResult, ListError> {
+        if self.config.storage.format == crate::config::StorageFormat::New {
+            return Err(ListError::Refused(
+                "deleting a list moves task files; writes on the new storage format arrive in a \
+                 later version"
+                    .into(),
+            ));
+        }
         self.validate_binding()?;
         capability(
             &self.matrix,

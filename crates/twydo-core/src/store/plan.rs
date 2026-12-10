@@ -41,6 +41,10 @@ pub fn plan(
     plan_in(&snap.config.vdir, snap, op, policy, now)
 }
 
+/// Why a write on a new-format vdir is refused.
+pub(super) const NEW_FORMAT_REFUSAL: &str =
+    "writes on the new storage format arrive in a later version";
+
 /// [`plan`] with the vdir named by the caller (the writer's own) instead of the snapshot's
 /// configuration.
 pub(super) fn plan_in(
@@ -52,7 +56,7 @@ pub(super) fn plan_in(
 ) -> Result<Prepared, WriteError> {
     if snap.config.storage.format == crate::config::StorageFormat::New {
         return Err(WriteError::Blocked(crate::gate::Blocked(
-            "writes on the new storage format arrive in a later version".into(),
+            NEW_FORMAT_REFUSAL.into(),
         )));
     }
     let today = now.with_timezone(&snap.tz()).date_naive();

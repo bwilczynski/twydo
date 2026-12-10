@@ -89,8 +89,13 @@ pub(crate) fn uid_of(text: &str, path: &Path) -> io::Result<String> {
 
 /// The vdir file of the task: the one whose bytes equal `local`, else the single file holding
 /// `uid`. Returns the vdir-relative path and the collection.
-fn find_local(root: &Path, uid: &str, local: &str) -> Result<(String, String), HookError> {
-    let report = vdir::load(root)?;
+fn find_local(
+    root: &Path,
+    format: crate::config::StorageFormat,
+    uid: &str,
+    local: &str,
+) -> Result<(String, String), HookError> {
+    let report = vdir::load_as(root, format)?;
     let by_bytes: Vec<&PathBuf> = report
         .sources
         .iter()
@@ -149,7 +154,7 @@ pub fn conflict_hook(
     let (path, collection) = {
         // The sync runner holds the shared lock too; a shared lock never waits on it.
         let _lock = VdirLock::shared(&state)?;
-        find_local(&cfg.vdir, &uid, &local)?
+        find_local(&cfg.vdir, cfg.storage.format, &uid, &local)?
     };
     let store = ConflictStore::open(&state)?;
     let held = store.unresolved()?.into_iter().rev().find(|c| {

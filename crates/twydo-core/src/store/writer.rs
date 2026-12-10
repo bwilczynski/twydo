@@ -95,6 +95,17 @@ impl Writer {
         })
     }
 
+    /// No write reaches a vdir stored in the new format yet. [`Locked::run`], the one place a
+    /// journal entry is prepared and applied, calls this; so do the planners.
+    pub(super) fn refuse_new_format(&self) -> Result<(), WriteError> {
+        if self.format == crate::config::StorageFormat::New {
+            return Err(WriteError::Blocked(Blocked(
+                super::plan::NEW_FORMAT_REFUSAL.into(),
+            )));
+        }
+        Ok(())
+    }
+
     /// The write policy operations are gated and planned under.
     pub fn policy(&self) -> Policy<'_> {
         Policy {
@@ -593,6 +604,7 @@ impl Locked<'_> {
     /// Prepared, which blocks later writes until it is abandoned.
     pub(super) fn run(&self, mut e: Entry) -> Result<String, WriteError> {
         let w = self.writer;
+        w.refuse_new_format()?;
         // Inverses can recreate resources too. Refuse existing identity collisions
         // before preparing any entry, so a stale undo cannot block unrelated writes.
         super::journal::check_create_identities(&w.vdir, &e).map_err(|err| match err {
