@@ -550,3 +550,70 @@ fn a_zero_end_alarm_is_at_due() {
     assert_eq!(text(&c).matches("BEGIN:VALARM").count(), 1);
     assert!(has(&c, "TRIGGER;RELATED=END:-PT30M"));
 }
+
+fn refused_unchanged(lines: &[&str], change: Change) {
+    let mut c = task(lines);
+    let before = serialize(&c);
+    assert!(edit(&mut c, change).is_err(), "{lines:?}");
+    assert_eq!(serialize(&c), before, "{lines:?}");
+}
+
+#[test]
+fn a_typed_time_in_a_clock_change_gap_is_refused_for_every_form() {
+    // 2027-03-28 02:30 does not exist in Warsaw. A floating due is read in that zone.
+    let gap = Due::Time(time(2027, 3, 28, 2, 30));
+    refused_unchanged(&["DUE:20270301T100000"], Change::Due(Some(gap)));
+    refused_unchanged(&["DUE;VALUE=DATE:20270301"], Change::Due(Some(gap)));
+    refused_unchanged(&[], Change::Due(Some(gap)));
+    // ... and a typed start, whatever the due is.
+    refused_unchanged(&[], Change::Start(Some(gap)));
+    refused_unchanged(&["DUE:20270401T100000"], Change::Start(Some(gap)));
+    refused_unchanged(
+        &["DUE;TZID=America/New_York:20270401T100000"],
+        Change::Start(Some(gap)),
+    );
+    // A time just outside the gap is written.
+    let mut c = task(&[]);
+    edit(
+        &mut c,
+        Change::Due(Some(Due::Time(time(2027, 3, 28, 3, 0)))),
+    )
+    .unwrap();
+    assert!(has(&c, "DUE:20270328T030000"));
+}
+
+#[test]
+fn a_date_start_that_would_become_a_midnight_in_a_gap_is_refused() {
+    // Havana springs forward at midnight on 2027-03-14: 00:00 does not exist there.
+    refused_unchanged(
+        &["DUE;TZID=America/Havana:20270320T120000"],
+        Change::Start(Some(Due::Date(day(2027, 3, 14)))),
+    );
+    // A UTC due has no such midnight problem.
+    let mut c = task(&["DUE:20270320T120000Z"]);
+    edit(&mut c, Change::Start(Some(Due::Date(day(2027, 3, 14))))).unwrap();
+    assert!(has(&c, "DTSTART:20270314T000000Z"));
+}
+
+#[test]
+fn a_whitespace_only_description_is_not_written() {
+    let mut c = task(&["DESCRIPTION:Old"]);
+    edit(&mut c, Change::Description(Some("  \n ".into()))).unwrap();
+    assert!(!text(&c).contains("DESCRIPTION"));
+    let mut c = task(&[]);
+    edit(&mut c, Change::Description(Some("  ".into()))).unwrap();
+    assert!(!text(&c).contains("DESCRIPTION"));
+    let t = twydo_core::edit::own::new_task(
+        &twydo_core::edit::NewTask {
+            description: Some(" \t".into()),
+            ..twydo_core::edit::NewTask::plain("l", "Synthetic")
+        },
+        "own-n1",
+        None,
+        now(),
+        TZ,
+    )
+    .unwrap()
+    .0;
+    assert!(!text(&t).contains("DESCRIPTION"));
+}

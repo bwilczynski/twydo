@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use chrono_tz::Tz;
 
 use super::alert::{CANT_EDIT, NEEDS_DUE};
@@ -101,7 +101,7 @@ pub fn new_task(
         todo.insert_prop(prop(n, v), None);
     }
     set_summary(&mut todo, &t.summary)?;
-    if let Some(d) = t.description.as_deref().filter(|d| !d.is_empty()) {
+    if let Some(d) = t.description.as_deref().filter(|d| !d.trim().is_empty()) {
         set_text(&mut todo, "DESCRIPTION", &escape_text(d), "SUMMARY");
     }
     if let Some(parent) = &t.parent {
@@ -160,10 +160,12 @@ fn apply_one(
         Change::Summary(s) => set_summary(todo, s),
         Change::Description(d) => {
             match d.as_deref() {
-                None | Some("") => {
+                Some(s) if !s.trim().is_empty() => {
+                    set_text(todo, "DESCRIPTION", &escape_text(s), "SUMMARY")
+                }
+                _ => {
                     todo.remove_props("DESCRIPTION");
                 }
-                Some(s) => set_text(todo, "DESCRIPTION", &escape_text(s), "SUMMARY"),
             }
             Ok(())
         }
@@ -189,37 +191,56 @@ fn to_ical(d: Due) -> IcalDateTime {
     }
 }
 
-/// The due as written: a typed wall time keeps the form of an existing timed due (a zone, UTC
-/// or floating); a due with no time yet gets a floating one. A wall time that does not exist
-/// in the due's frame (a spring-forward gap) is refused rather than shifted.
+/// Whether the wall time `t` exists in `zone` (it does not inside a spring-forward gap).
+fn wall_exists(t: &NaiveDateTime, zone: Tz) -> bool {
+    use chrono::TimeZone;
+    !matches!(zone.from_local_datetime(t), chrono::LocalResult::None)
+}
+
+fn gap_error(t: &NaiveDateTime) -> EditError {
+    unsupported(format!(
+        "{} does not exist in the time zone it is read in",
+        t.format("%Y-%m-%d %H:%M")
+    ))
+}
+
+/// The due as written, for the new format. A typed wall time keeps the form of an existing
+/// timed due (a zone, UTC, or floating; a UTC due reads the typed time in the configured
+/// timezone); a due with no time yet becomes floating. A wall time is refused, never shifted,
+/// when it falls in a clock-change gap of the zone it is read in: the due's own zone, or the
+/// configured one for a UTC or floating due.
 fn to_ical_due(d: Due, old: Option<&IcalDateTime>, tz: Tz) -> Result<IcalDateTime, EditError> {
     use chrono::TimeZone;
     let Due::Time(t) = d else {
         return Ok(to_ical(d));
     };
-    let gap = || {
-        unsupported(format!(
-            "{} does not exist in the due date's time zone",
-            t.format("%Y-%m-%d %H:%M")
-        ))
-    };
-    let exists = |zone: Tz| match zone.from_local_datetime(&t) {
-        chrono::LocalResult::None => None,
-        chrono::LocalResult::Single(x) | chrono::LocalResult::Ambiguous(x, _) => Some(x),
+    let check = |zone: Tz| {
+        if wall_exists(&t, zone) {
+            Ok(())
+        } else {
+            Err(gap_error(&t))
+        }
     };
     Ok(match old {
         Some(IcalDateTime::Zoned { tzid, .. }) => {
-            let zone = tzid.parse::<Tz>().unwrap_or(tz);
-            exists(zone).ok_or_else(gap)?;
+            check(tzid.parse::<Tz>().unwrap_or(tz))?;
             IcalDateTime::Zoned {
                 local: t,
                 tzid: tzid.clone(),
             }
         }
         Some(IcalDateTime::Utc(_)) => {
-            IcalDateTime::Utc(exists(tz).ok_or_else(gap)?.with_timezone(&Utc))
+            check(tz)?;
+            let at = tz
+                .from_local_datetime(&t)
+                .earliest()
+                .ok_or_else(|| gap_error(&t))?;
+            IcalDateTime::Utc(at.with_timezone(&Utc))
         }
-        _ => IcalDateTime::Floating(t),
+        _ => {
+            check(tz)?;
+            IcalDateTime::Floating(t)
+        }
     })
 }
 
@@ -272,6 +293,16 @@ fn reconcile_start(
         (_, Date(s)) => {
             notes.push(Notice::StartAtMidnight);
             let midnight = s.and_time(NaiveTime::MIN);
+            // Midnight must exist where it is read: the due's zone, or the configured one for
+            // a floating due (a UTC midnight always exists).
+            let zone = match due {
+                Zoned { tzid, .. } => Some(tzid.parse::<Tz>().unwrap_or(tz)),
+                Floating(_) => Some(tz),
+                _ => None,
+            };
+            if zone.is_some_and(|z| !wall_exists(&midnight, z)) {
+                return Err(gap_error(&midnight));
+            }
             match due {
                 Zoned { tzid, .. } => Zoned {
                     local: midnight,
@@ -294,6 +325,8 @@ fn reconcile_start(
                 let new = match due {
                     Utc(_) => Utc(at),
                     Zoned { tzid, .. } => {
+                        // Fail closed: unlike the reader, which reads an unknown zone as local
+                        // time, a start is never converted into a zone Twydo cannot resolve.
                         let zone: Tz = tzid
                             .parse()
                             .map_err(|_| unsupported(format!("unknown time zone {tzid}")))?;
@@ -535,6 +568,11 @@ fn set_start(
         todo.remove_props(START_DAY);
         return Ok(());
     };
+    if let Due::Time(t) = s
+        && !wall_exists(&t, tz)
+    {
+        return Err(gap_error(&t));
+    }
     let given = to_ical(s);
     let new = match &due {
         Some(d) => reconcile_start(&given, d, tz, notes)?,
