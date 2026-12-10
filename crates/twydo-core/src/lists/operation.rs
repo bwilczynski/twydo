@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::conflicts::{ConflictState, ConflictStore};
 use crate::store::bind_vdir_state;
 use crate::store::fsio::{VdirLock, remove_durable, sync_dir, write_atomic};
-use crate::store::journal::{Journal, new_op_id, recover_locked};
+use crate::store::journal::{Journal, new_op_id, recover_locked_as};
 use crate::store::queue::Queue;
 
 use super::{ListError, call::RemoteRequest, invalid, plain_id};
@@ -345,7 +345,10 @@ pub fn prepare(
     let _vdir = VdirLock::exclusive(&state)?;
     ensure_idle(&state)?;
     let journal = Journal::open(&state)?;
-    if !recover_locked(&cfg.vdir, &journal)?.stuck.is_empty() {
+    if !recover_locked_as(&cfg.vdir, &journal, cfg.storage.format)?
+        .stuck
+        .is_empty()
+    {
         return Err(invalid("unfinished task recovery must be resolved first").into());
     }
     let _fence = coordinate(&state)?;

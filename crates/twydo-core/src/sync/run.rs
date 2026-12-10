@@ -31,7 +31,7 @@ use crate::config::{Config, SyncConfig};
 use crate::conflicts::{ConflictKind, ConflictStore, NewConflict, Side};
 use crate::store::bind_vdir_state;
 use crate::store::fsio::{VdirLock, remove_durable, write_atomic};
-use crate::store::journal::{Journal, Stage, recover_locked};
+use crate::store::journal::{Journal, Stage, recover_locked_as};
 use crate::store::{Ctx, DrainOutcome, Drained, Writer};
 
 /// How `run` was asked to run.
@@ -899,7 +899,7 @@ fn recover_and_park(
         return Ok(false);
     }
     let journal = Journal::open(state)?;
-    let report = recover_locked(vdir, &journal)?;
+    let report = recover_locked_as(vdir, &journal, cfg.storage.format)?;
     let mut ids = Vec::new();
     if report.stuck.is_empty() {
         // Nothing stuck: apply what was queued while no sync held the lock.

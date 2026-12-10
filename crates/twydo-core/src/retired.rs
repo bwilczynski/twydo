@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::Config;
 use crate::conflicts::ConflictStore;
 use crate::store::fsio::{VdirLock, sync_dir, write_atomic};
-use crate::store::journal::{Entry, Journal, new_op_id, recover_locked};
+use crate::store::journal::{Entry, Journal, new_op_id, recover_locked_as};
 use crate::store::{bind_vdir_state, existing_vdir_state};
 use crate::sync::run::run_lock;
 use crate::vdir;
@@ -316,7 +316,7 @@ fn retire(cfg: &Config, p: &Preview, now: DateTime<Utc>, recover: bool) -> io::R
         &live
     };
     let recovered = if recover {
-        recover_locked(&cfg.vdir, &journal)?
+        recover_locked_as(&cfg.vdir, &journal, cfg.storage.format)?
     } else {
         Default::default()
     };
@@ -423,6 +423,11 @@ pub(crate) fn resume_locked(vdir: &Path, state: &Path) -> io::Result<()> {
         save(state, &b)?;
     }
     Ok(())
+}
+
+/// Whether a retirement is begun and not carried out (see [`resume_locked`]).
+pub(crate) fn has_pending(state: &Path) -> io::Result<bool> {
+    Ok(list_state(state)?.iter().any(|b| !b.retired))
 }
 
 pub(crate) fn archived_conflict(state: &Path, id: &str) -> io::Result<bool> {

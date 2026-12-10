@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use super::fsio::VdirLock;
 use super::journal::{
     ApplyError, Entry, FORMAT, FromQueue, Journal, RecoveryReport, RequestRef, Stage, Write,
-    apply_entry, new_op_id, recover_locked,
+    apply_entry, new_op_id, recover_locked_as,
 };
 use super::plan::{self, Policy};
 use super::queue::{self, Item, Kind, Prepared, Queue};
@@ -97,7 +97,7 @@ impl Writer {
 
     /// No write reaches a vdir stored in the new format yet. [`Locked::run`], the one place a
     /// journal entry is prepared and applied, calls this; so do the planners.
-    pub(super) fn refuse_new_format(&self) -> Result<(), WriteError> {
+    pub fn refuse_new_format(&self) -> Result<(), WriteError> {
         if self.format == crate::config::StorageFormat::New {
             return Err(WriteError::Blocked(Blocked(
                 crate::config::NEW_FORMAT_REFUSAL.into(),
@@ -203,6 +203,7 @@ impl Writer {
     /// [`Writer::enqueue`] would overwrite); `History` re-queues a cancelled item with it. The
     /// fence is checked by [`Writer::check_fence`] (`Queue::push` does not check it).
     pub(super) fn push(&self, item: &Item, fence: Fence) -> Result<(), WriteError> {
+        self.refuse_new_format()?;
         self.check_fence(fence)?;
         Queue::open(&self.state)?.push(item)?;
         Ok(())
@@ -298,7 +299,13 @@ impl Locked<'_> {
 
     /// Recovery under the held lock.
     pub fn recover(&self) -> Result<RecoveryReport, WriteError> {
-        Ok(recover_locked(&self.writer.vdir, &self.writer.journal)?)
+        recover_locked_as(&self.writer.vdir, &self.writer.journal, self.writer.format).map_err(
+            |e| match e.kind() {
+                // Unfinished legacy work under the new format: a refusal, not a failure.
+                io::ErrorKind::PermissionDenied => WriteError::Blocked(Blocked(e.to_string())),
+                _ => e.into(),
+            },
+        )
     }
 
     /// Commits a prepared entry: refused while a collection operation is unfinished, unless

@@ -165,6 +165,14 @@ pub fn conflict_hook(
     });
     let (outcome, conflict, resolved) = match held.map(|c| (c.state, c.choice, c.id)) {
         Some((ConflictState::Chosen, Some(side), id)) => {
+            // The chosen bytes would be stored in the vdir: not on the new storage format.
+            if cfg.storage.format == crate::config::StorageFormat::New {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    crate::config::NEW_FORMAT_REFUSAL,
+                )
+                .into());
+            }
             // vdirsyncer writes the two files' (now equal) content to whichever side differs.
             match side {
                 Side::Local => fs::write(remote_path, &local)?,

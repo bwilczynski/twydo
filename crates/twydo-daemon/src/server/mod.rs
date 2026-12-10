@@ -607,6 +607,20 @@ fn startup(
                 )));
                 return Ok(());
             }
+            // Work a legacy-format daemon left unfinished is never applied on the new storage
+            // format: the daemon serves (every write is refused), says what to do, and keeps
+            // the work durable.
+            if shared.cfg.storage.format == twydo_core::config::StorageFormat::New
+                && twydo_core::store::journal::has_pending_work(&shared.state_dir)
+                    .map_err(|e| e.to_string())?
+            {
+                shared.publisher.set_recovery_deferred(Some(
+                    "unfinished writes: set [storage] format = \"legacy\", start the daemon \
+                     once, then switch back"
+                        .into(),
+                ));
+                return Ok(());
+            }
             // Only the stuck ids are kept, for the status. A busy vdir defers recovery: the
             // first write recovers under the lock anyway.
             let report = match shared

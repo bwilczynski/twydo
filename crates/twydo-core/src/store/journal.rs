@@ -600,6 +600,15 @@ pub fn recover(vdir: &Path, state_dir: &Path) -> io::Result<RecoveryReport> {
 /// For opening `tdo` during a sync: the runner recovers before vdirsyncer starts, and every
 /// write recovers again under the lock, so nothing is skipped for good.
 pub fn try_recover(vdir: &Path, state_dir: &Path) -> io::Result<Option<RecoveryReport>> {
+    try_recover_as(vdir, state_dir, crate::config::StorageFormat::Legacy)
+}
+
+/// [`try_recover`] for a vdir in `format` (see [`recover_locked_as`]).
+pub fn try_recover_as(
+    vdir: &Path,
+    state_dir: &Path,
+    format: crate::config::StorageFormat,
+) -> io::Result<Option<RecoveryReport>> {
     if !state_dir.join("journal").is_dir() {
         return Ok(Some(RecoveryReport::default()));
     }
@@ -607,7 +616,7 @@ pub fn try_recover(vdir: &Path, state_dir: &Path) -> io::Result<Option<RecoveryR
         return Ok(None);
     };
     let journal = Journal::open(state_dir)?;
-    recover_locked(vdir, &journal).map(Some)
+    recover_locked_as(vdir, &journal, format).map(Some)
 }
 
 /// Like [`recover`], for callers that already hold the exclusive lock.
@@ -615,9 +624,52 @@ pub fn try_recover(vdir: &Path, state_dir: &Path) -> io::Result<Option<RecoveryR
 /// Prepared entries are applied in id order; each that applies is marked
 /// Applied. A conflicting, invalid or unparseable entry is left as it is and
 /// reported as stuck. I/O errors abort recovery.
-// Deliberately not refused on the new storage format: it only rolls forward entries prepared
-// earlier, and refusing would leave a half-applied vdir.
+// Not refused here: this is the legacy-format roll forward. A caller on the new storage format
+// uses `recover_locked_as`, which refuses to touch unfinished legacy work (it must be finished
+// with `format = "legacy"` first) instead of applying it.
 pub fn recover_locked(vdir: &Path, journal: &Journal) -> io::Result<RecoveryReport> {
+    recover_locked_as(vdir, journal, crate::config::StorageFormat::Legacy)
+}
+
+/// Why unfinished work blocks recovery on the new storage format.
+pub fn pending_refusal() -> String {
+    format!(
+        "{}: finish pending work with format = \"legacy\" first",
+        crate::config::NEW_FORMAT_REFUSAL
+    )
+}
+
+/// Whether the state directory holds work only the legacy format may finish: a Prepared or
+/// unreadable journal entry, or a retirement not yet carried out.
+pub fn has_pending_work(state: &Path) -> io::Result<bool> {
+    if state.join("journal").is_dir() {
+        for (_, parsed) in Journal::open(state)?.list_raw()? {
+            if parsed.map_or(true, |e| e.stage == Stage::Prepared) {
+                return Ok(true);
+            }
+        }
+    }
+    crate::retired::has_pending(state)
+}
+
+/// [`recover_locked`] for a vdir in `format`. On the new storage format nothing stored is
+/// applied: with unfinished work it fails ([`pending_refusal`]) before touching any file and
+/// leaves the work durable; with none it does nothing.
+pub fn recover_locked_as(
+    vdir: &Path,
+    journal: &Journal,
+    format: crate::config::StorageFormat,
+) -> io::Result<RecoveryReport> {
+    if format == crate::config::StorageFormat::New {
+        let state = journal.dir.parent().expect("journal state directory");
+        if has_pending_work(state)? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                pending_refusal(),
+            ));
+        }
+        return Ok(RecoveryReport::default());
+    }
     crate::lists::operation::ensure_idle(journal.dir.parent().expect("journal state directory"))?;
     crate::retired::resume_locked(vdir, journal.dir.parent().expect("journal state directory"))?;
     let mut report = RecoveryReport::default();
