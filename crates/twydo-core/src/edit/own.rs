@@ -189,6 +189,40 @@ fn to_ical(d: Due) -> IcalDateTime {
     }
 }
 
+/// The due as written: a typed wall time keeps the form of an existing timed due (a zone, UTC
+/// or floating); a due with no time yet gets a floating one. A wall time that does not exist
+/// in the due's frame (a spring-forward gap) is refused rather than shifted.
+fn to_ical_due(d: Due, old: Option<&IcalDateTime>, tz: Tz) -> Result<IcalDateTime, EditError> {
+    use chrono::TimeZone;
+    let Due::Time(t) = d else {
+        return Ok(to_ical(d));
+    };
+    let gap = || {
+        unsupported(format!(
+            "{} does not exist in the due date's time zone",
+            t.format("%Y-%m-%d %H:%M")
+        ))
+    };
+    let exists = |zone: Tz| match zone.from_local_datetime(&t) {
+        chrono::LocalResult::None => None,
+        chrono::LocalResult::Single(x) | chrono::LocalResult::Ambiguous(x, _) => Some(x),
+    };
+    Ok(match old {
+        Some(IcalDateTime::Zoned { tzid, .. }) => {
+            let zone = tzid.parse::<Tz>().unwrap_or(tz);
+            exists(zone).ok_or_else(gap)?;
+            IcalDateTime::Zoned {
+                local: t,
+                tzid: tzid.clone(),
+            }
+        }
+        Some(IcalDateTime::Utc(_)) => {
+            IcalDateTime::Utc(exists(tz).ok_or_else(gap)?.with_timezone(&Utc))
+        }
+        _ => IcalDateTime::Floating(t),
+    })
+}
+
 /// The civil date of a value in its own frame (the day a repeat is counted from).
 fn frame_date(v: &IcalDateTime) -> NaiveDate {
     match v {
@@ -454,7 +488,7 @@ fn set_due(
         }
         return Ok(());
     };
-    let new = to_ical(d);
+    let new = to_ical_due(d, old_due.as_ref(), tz)?;
     let new_start = start
         .as_ref()
         .map(|s| reconcile_start(s, &new, tz, notes))

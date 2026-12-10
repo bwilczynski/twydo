@@ -193,7 +193,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "`None` removes the due date.",
+            "description": "`None` removes the due date. A `Due::Time` keeps the form of an existing timed due: its\nzone, UTC, or floating; a due with no time yet becomes floating.",
             "properties": {
               "Due": {
                 "anyOf": [

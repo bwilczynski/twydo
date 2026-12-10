@@ -53,7 +53,8 @@ pub enum Change {
     Summary(String),
     /// `None` clears the notes.
     Description(Option<String>),
-    /// `None` removes the due date.
+    /// `None` removes the due date. A `Due::Time` keeps the form of an existing timed due: its
+    /// zone, UTC, or floating; a due with no time yet becomes floating.
     Due(Option<Due>),
     /// `None` removes the start. A `Due::Time` start is a floating local time, as for due.
     Start(Option<Due>),

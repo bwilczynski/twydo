@@ -346,14 +346,15 @@ fn conversions_on_existing_dates() {
     // a due edit converts the start and says so
     let mut c = task(&[
         "DTSTART;TZID=Europe/Warsaw:20270301T090000",
-        "DUE;TZID=Europe/Warsaw:20270310T170000",
+        "DUE:20270310T160000Z",
     ]);
     let n = edit(
         &mut c,
         Change::Due(Some(Due::Time(time(2027, 3, 10, 17, 0)))),
     )
     .unwrap();
-    assert!(has(&c, "DTSTART:20270301T090000"));
+    assert!(has(&c, "DUE:20270310T160000Z"));
+    assert!(has(&c, "DTSTART:20270301T080000Z"));
     assert!(matches!(n.as_slice(), [Notice::StartConverted { .. }]));
     // UTC due + date start: local midnight
     let mut c = task(&["DUE:20270310T160000Z"]);
@@ -459,7 +460,7 @@ fn a_date_start_is_midnight_of_the_dues_own_form() {
 fn a_conversion_that_cannot_round_trip_is_refused() {
     // 01:30Z on 2027-10-31 is the second 02:30 in Warsaw; the first-occurrence rule reads it
     // back as 00:30Z, so the floating form cannot hold it.
-    let mut c = task(&["DTSTART:20271031T013000Z", "DUE:20271101T080000Z"]);
+    let mut c = task(&["DTSTART:20271031T013000Z", "DUE:20271101T080000"]);
     let before = text(&c);
     assert!(
         edit(
@@ -470,7 +471,7 @@ fn a_conversion_that_cannot_round_trip_is_refused() {
     );
     assert_eq!(text(&c), before);
     // an ordinary one round-trips
-    let mut c = task(&["DTSTART:20271030T013000Z", "DUE:20271101T080000Z"]);
+    let mut c = task(&["DTSTART:20271030T013000Z", "DUE:20271101T080000"]);
     edit(
         &mut c,
         Change::Due(Some(Due::Time(time(2027, 11, 1, 9, 0)))),
@@ -515,7 +516,7 @@ fn a_form_change_keeps_the_remembered_start_day() {
     // a change of the start's calendar date drops it
     let mut c = task(&[
         "DTSTART:20270227T233000Z",
-        "DUE:20270310T090000Z",
+        "DUE:20270310T080000",
         "X-TWYDO-START-DAY:31",
     ]);
     edit(

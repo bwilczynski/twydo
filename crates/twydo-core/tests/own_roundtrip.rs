@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use chrono::{NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
 use twydo_core::config::{Config, StorageFormat};
-use twydo_core::edit::own::apply_changes;
+use twydo_core::edit::own::{Notice, apply_changes};
 use twydo_core::edit::{Change, Due};
 use twydo_core::ical::value::IcalDateTime;
 use twydo_core::ical::{parse, serialize};
@@ -20,13 +20,14 @@ use twydo_core::vdir::load_as;
 use twydo_core::views::Snapshot;
 
 const TZ: Tz = Tz::Europe__Warsaw;
-const FILES: [&str; 7] = [
+const FILES: [&str; 8] = [
     "work/parent.ics",
     "work/sub-dated.ics",
     "work/sub-undated.ics",
     "work/sub-done.ics",
     "home/last-day.ics",
     "home/zoned.ics",
+    "home/utc.ics",
     "home/twodo.ics",
 ];
 
@@ -150,6 +151,7 @@ struct Case<'a> {
     file: &'a str,
     uid: &'a str,
     changes: Vec<Change>,
+    notices: Vec<Notice>,
     replacements: Replacements<'a>,
     check: fn(&Task),
 }
@@ -161,7 +163,7 @@ fn loads_the_vdir() {
     let mut ids: Vec<&str> = report.collections.iter().map(|c| c.id.as_str()).collect();
     ids.sort();
     assert_eq!(ids, ["home", "work"]);
-    assert_eq!(report.tasks.len(), 7);
+    assert_eq!(report.tasks.len(), 8);
     let task = |uid: &str| report.tasks.iter().find(|t| t.uid == uid).unwrap();
 
     let parent = task("parent-1");
@@ -234,6 +236,7 @@ fn every_field_edit_round_trips() {
             file: "work/parent.ics",
             uid: "parent-1",
             changes: vec![Change::Summary("New title".into())],
+            notices: vec![],
             replacements: &[(&["SUMMARY:Synthetic parent"], &["SUMMARY:New title"])],
             check: |t| assert_eq!(t.summary, "New title"),
         },
@@ -242,6 +245,7 @@ fn every_field_edit_round_trips() {
             file: "work/parent.ics",
             uid: "parent-1",
             changes: vec![Change::Description(Some("Short".into()))],
+            notices: vec![],
             replacements: &[(
                 &[
                     "DESCRIPTION:A synthetic note that is long enough to be folded across more t",
@@ -256,6 +260,7 @@ fn every_field_edit_round_trips() {
             file: "work/parent.ics",
             uid: "parent-1",
             changes: vec![Change::Description(None)],
+            notices: vec![],
             replacements: &[(
                 &[
                     "DESCRIPTION:A synthetic note that is long enough to be folded across more t",
@@ -270,6 +275,7 @@ fn every_field_edit_round_trips() {
             file: "work/sub-dated.ics",
             uid: "sub-1",
             changes: vec![Change::Due(date(2027, 3, 20))],
+            notices: vec![],
             replacements: &[(&["DUE;VALUE=DATE:20270310"], &["DUE;VALUE=DATE:20270320"])],
             check: |t| assert_eq!(t.due, Some(IcalDateTime::Date(day(2027, 3, 20)))),
         },
@@ -278,6 +284,7 @@ fn every_field_edit_round_trips() {
             file: "work/sub-dated.ics",
             uid: "sub-1",
             changes: vec![Change::Due(None)],
+            notices: vec![],
             replacements: &[(&["DUE;VALUE=DATE:20270310"], &[])],
             check: |t| assert_eq!(t.due, None),
         },
@@ -286,6 +293,7 @@ fn every_field_edit_round_trips() {
             file: "work/sub-dated.ics",
             uid: "sub-1",
             changes: vec![Change::Start(None)],
+            notices: vec![],
             replacements: &[(&["DTSTART;VALUE=DATE:20270301"], &[])],
             check: |t| assert_eq!(t.start, None),
         },
@@ -297,6 +305,7 @@ fn every_field_edit_round_trips() {
                 Change::Due(date(2027, 2, 15)),
                 Change::Alert(AlertOffset::new(60)),
             ],
+            notices: vec![],
             replacements: &[
                 (&["DUE;VALUE=DATE:20270131"], &["DUE;VALUE=DATE:20270215"]),
                 (
@@ -322,6 +331,7 @@ fn every_field_edit_round_trips() {
             file: "home/last-day.ics",
             uid: "repeat-1",
             changes: vec![Change::Alert(None)],
+            notices: vec![],
             replacements: &[(
                 &[
                     "BEGIN:VALARM",
@@ -339,6 +349,7 @@ fn every_field_edit_round_trips() {
             file: "home/last-day.ics",
             uid: "repeat-1",
             changes: vec![Change::Repeat(None)],
+            notices: vec![],
             replacements: &[(
                 &["RRULE:FREQ=MONTHLY;BYMONTHDAY=-1", "X-TWYDO-START-DAY:31"],
                 &[],
@@ -350,6 +361,7 @@ fn every_field_edit_round_trips() {
             file: "home/last-day.ics",
             uid: "repeat-1",
             changes: vec![Change::RepeatInterval(2)],
+            notices: vec![],
             replacements: &[(
                 &["RRULE:FREQ=MONTHLY;BYMONTHDAY=-1"],
                 &["RRULE:FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=-1"],
@@ -369,6 +381,7 @@ fn every_field_edit_round_trips() {
                 rule: monthly(),
                 from_completion: true,
             }))],
+            notices: vec![],
             replacements: &[(
                 &["RRULE:FREQ=MONTHLY;BYMONTHDAY=-1", "X-TWYDO-START-DAY:31"],
                 &["RRULE:FREQ=MONTHLY", "X-TWYDO-REPEAT-FROM:COMPLETION"],
@@ -376,26 +389,98 @@ fn every_field_edit_round_trips() {
             check: |t| assert!(t.from_completion && t.start_day.is_none()),
         },
         Case {
-            name: "zoned due becomes floating",
+            name: "zoned due keeps its zone",
             file: "home/zoned.ics",
             uid: "zoned-1",
             changes: vec![Change::Due(Some(Due::Time(
                 day(2027, 3, 11).and_hms_opt(9, 0, 0).unwrap(),
             )))],
+            notices: vec![],
             replacements: &[(
                 &["DUE;TZID=Europe/Warsaw:20270310T170000"],
-                &["DUE:20270311T090000"],
+                &["DUE;TZID=Europe/Warsaw:20270311T090000"],
             )],
             check: |t| {
-                let want = day(2027, 3, 11).and_hms_opt(9, 0, 0).unwrap();
-                assert_eq!(t.due, Some(IcalDateTime::Floating(want)));
+                let local = day(2027, 3, 11).and_hms_opt(9, 0, 0).unwrap();
+                assert_eq!(
+                    t.due,
+                    Some(IcalDateTime::Zoned {
+                        local,
+                        tzid: "Europe/Warsaw".into()
+                    })
+                );
             },
+        },
+        Case {
+            name: "utc due reads the typed time in the configured zone",
+            file: "home/utc.ics",
+            uid: "utc-1",
+            changes: vec![Change::Due(Some(Due::Time(
+                day(2027, 3, 11).and_hms_opt(9, 0, 0).unwrap(),
+            )))],
+            notices: vec![],
+            replacements: &[(&["DUE:20270310T160000Z"], &["DUE:20270311T080000Z"])],
+            check: |t| {
+                let at = Utc.with_ymd_and_hms(2027, 3, 11, 8, 0, 0).unwrap();
+                assert_eq!(t.due, Some(IcalDateTime::Utc(at)));
+            },
+        },
+        Case {
+            name: "zoned start and due edited together",
+            file: "home/zoned.ics",
+            uid: "zoned-1",
+            changes: vec![
+                Change::Start(date(2027, 3, 1)),
+                Change::Due(Some(Due::Time(
+                    day(2027, 3, 11).and_hms_opt(9, 0, 0).unwrap(),
+                ))),
+            ],
+            notices: vec![Notice::StartAtMidnight],
+            replacements: &[
+                (
+                    &["LAST-MODIFIED:20270101T120000Z"],
+                    &[
+                        "LAST-MODIFIED:20270101T120000Z",
+                        "DTSTART;TZID=Europe/Warsaw:20270301T000000",
+                    ],
+                ),
+                (
+                    &["DUE;TZID=Europe/Warsaw:20270310T170000"],
+                    &["DUE;TZID=Europe/Warsaw:20270311T090000"],
+                ),
+            ],
+            check: |t| {
+                assert!(
+                    matches!(&t.start, Some(IcalDateTime::Zoned { tzid, .. }) if tzid == "Europe/Warsaw")
+                );
+                assert!(
+                    matches!(&t.due, Some(IcalDateTime::Zoned { tzid, .. }) if tzid == "Europe/Warsaw")
+                );
+            },
+        },
+        Case {
+            name: "date due gains a time and stays floating",
+            file: "work/sub-dated.ics",
+            uid: "sub-1",
+            changes: vec![Change::Due(Some(Due::Time(
+                day(2027, 3, 10).and_hms_opt(9, 0, 0).unwrap(),
+            )))],
+            notices: vec![Notice::StartAtMidnight],
+            replacements: &[
+                (
+                    &["DTSTART;VALUE=DATE:20270301"],
+                    &["DTSTART:20270301T000000"],
+                ),
+                (&["DUE;VALUE=DATE:20270310"], &["DUE:20270310T090000"]),
+            ],
+            check: |t| assert!(matches!(t.due, Some(IcalDateTime::Floating(_)))),
         },
         Case {
             name: "zoned start follows the due's zone",
             file: "home/zoned.ics",
             uid: "zoned-1",
             changes: vec![Change::Start(date(2027, 3, 1))],
+            notices: vec![Notice::StartAtMidnight],
             replacements: &[(
                 &["LAST-MODIFIED:20270101T120000Z"],
                 &[
@@ -414,6 +499,7 @@ fn every_field_edit_round_trips() {
             file: "home/zoned.ics",
             uid: "zoned-1",
             changes: vec![Change::Alert(AlertOffset::new(30))],
+            notices: vec![],
             replacements: &[(
                 &["END:VTODO"],
                 &[
@@ -440,6 +526,7 @@ fn every_field_edit_round_trips() {
                 rule: monthly(),
                 from_completion: false,
             }))],
+            notices: vec![],
             replacements: &[(
                 &["DUE;TZID=Europe/Warsaw:20270310T170000"],
                 &[
@@ -454,6 +541,7 @@ fn every_field_edit_round_trips() {
             file: "home/zoned.ics",
             uid: "zoned-1",
             changes: vec![Change::Due(None)],
+            notices: vec![],
             replacements: &[(&["DUE;TZID=Europe/Warsaw:20270310T170000"], &[])],
             check: |t| assert_eq!(t.due, None),
         },
@@ -462,6 +550,7 @@ fn every_field_edit_round_trips() {
             file: "work/sub-undated.ics",
             uid: "sub-2",
             changes: vec![Change::Due(date(2027, 3, 20))],
+            notices: vec![],
             replacements: &[(
                 &["LAST-MODIFIED:20270101T120000Z"],
                 &["LAST-MODIFIED:20270101T120000Z", "DUE;VALUE=DATE:20270320"],
@@ -473,6 +562,7 @@ fn every_field_edit_round_trips() {
             file: "work/sub-undated.ics",
             uid: "sub-2",
             changes: vec![Change::Start(date(2027, 3, 20))],
+            notices: vec![],
             replacements: &[(
                 &["LAST-MODIFIED:20270101T120000Z"],
                 &[
@@ -487,6 +577,7 @@ fn every_field_edit_round_trips() {
             file: "work/sub-undated.ics",
             uid: "sub-2",
             changes: vec![Change::Summary("LF title".into())],
+            notices: vec![],
             replacements: &[(
                 &["SUMMARY:Synthetic undated subtask"],
                 &["SUMMARY:LF title"],
@@ -498,6 +589,7 @@ fn every_field_edit_round_trips() {
             file: "work/sub-done.ics",
             uid: "sub-3",
             changes: vec![Change::Summary("Done title".into())],
+            notices: vec![],
             replacements: &[(
                 &["SUMMARY:Synthetic dated subtask"],
                 &["SUMMARY:Done title"],
@@ -510,8 +602,9 @@ fn every_field_edit_round_trips() {
         let input = read(c.file);
         let want = expected(&input, c.replacements);
         let mut cal = parse(&input).unwrap();
-        apply_changes(&mut cal, &c.changes, now(), TZ)
+        let notices = apply_changes(&mut cal, &c.changes, now(), TZ)
             .unwrap_or_else(|e| panic!("{}: {e:?}", c.name));
+        assert_eq!(notices, c.notices, "{}", c.name);
         let got = serialize(&cal);
         assert_eq!(
             String::from_utf8_lossy(&got),
