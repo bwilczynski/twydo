@@ -287,6 +287,108 @@ fn interrupted_family_op_rolls_forward() {
     }
 }
 
+#[test]
+fn journal_names_only_the_files_a_repeating_completion_writes() {
+    let env = OwnEnv::from_files(&[
+        (
+            "work",
+            "p",
+            &ics(
+                "p",
+                "DUE;VALUE=DATE:20270305\nRRULE:FREQ=MONTHLY;BYMONTHDAY=5\n",
+            ),
+        ),
+        (
+            "work",
+            "s1",
+            &ics(
+                "s1",
+                "RELATED-TO;RELTYPE=PARENT:p\nX-TWYDO-ORDER:1\nDUE;VALUE=DATE:20270310\n",
+            ),
+        ),
+        (
+            "work",
+            "s2",
+            &ics(
+                "s2",
+                "RELATED-TO;RELTYPE=PARENT:p\nX-TWYDO-ORDER:2\nDUE;VALUE=DATE:20270308\nSTATUS:COMPLETED\n\
+                 COMPLETED:20270301T090000Z\nRRULE:FREQ=DAILY;COUNT=1\n",
+            ),
+        ),
+    ]);
+    let entry = env
+        .store()
+        .writer
+        .plan(&env.snap(), &complete("p"), now())
+        .unwrap()
+        .entry;
+    // s2 is copied but its own file is not rewritten, so its UID is not named.
+    assert!(!entry.uids.iter().any(|u| u == "s2"), "{:?}", entry.uids);
+    for u in ["p", "s1"] {
+        assert!(entry.uids.iter().any(|x| x == u), "{u} in {:?}", entry.uids);
+    }
+    for u in &entry.uids {
+        assert!(
+            entry
+                .writes
+                .iter()
+                .any(|w| w.path.ends_with(&format!("/{u}.ics"))),
+            "{u} is written"
+        );
+    }
+}
+
+#[test]
+fn rrule_with_trailing_space_completes_alone_and_as_parent() {
+    let alone = OwnEnv::from_files(&[(
+        "work",
+        "t",
+        &ics(
+            "t",
+            "DUE;VALUE=DATE:20270305\nRRULE:FREQ=MONTHLY;BYMONTHDAY=5 \n",
+        ),
+    )]);
+    let snap = alone.snap();
+    assert!(
+        snap.tasks.iter().all(|t| t.blocked.is_none()),
+        "{:?}",
+        snap.tasks.iter().map(|t| &t.blocked).collect::<Vec<_>>()
+    );
+    alone.store().apply(&snap, &complete("t"), now()).unwrap();
+    assert_eq!(copies_of(&alone, "t").len(), 1);
+    assert_eq!(
+        line(&alone.file("work/t.ics"), "DUE").as_deref(),
+        Some("20270405")
+    );
+
+    let parent = OwnEnv::from_files(&[
+        (
+            "work",
+            "p",
+            &ics(
+                "p",
+                "DUE;VALUE=DATE:20270305\nRRULE:FREQ=MONTHLY;BYMONTHDAY=5 \n",
+            ),
+        ),
+        (
+            "work",
+            "s1",
+            &ics(
+                "s1",
+                "RELATED-TO;RELTYPE=PARENT:p\nX-TWYDO-ORDER:1\nDUE;VALUE=DATE:20270310\n",
+            ),
+        ),
+    ]);
+    let snap = parent.snap();
+    assert!(snap.tasks.iter().all(|t| t.blocked.is_none()));
+    parent.store().apply(&snap, &complete("p"), now()).unwrap();
+    assert_eq!(copies_of(&parent, "p").len(), 1);
+    assert_eq!(
+        line(&parent.file("work/s1.ics"), "DUE").as_deref(),
+        Some("20270410")
+    );
+}
+
 // ---- two desktops ----
 
 /// What one sync of desktop `a` against desktop `b` did to a task that changed on both.
@@ -445,7 +547,22 @@ fn divergent_completion_on_two_desktops() {
     );
     // Both completed copies are retained on both desktops.
     for env in [&d.a, &d.b] {
-        assert_eq!(copies_of(env, "t").len(), 2, "both copies retained");
+        let copies = copies_of(env, "t");
+        assert_eq!(copies.len(), 2, "both copies retained");
+        let mut stamps: Vec<_> = copies
+            .iter()
+            .map(|c| (line(c, "COMPLETED"), line(c, "DUE")))
+            .collect();
+        assert!(stamps.iter().all(|(c, d)| c.is_some() && d.is_some()));
+        assert!(
+            copies
+                .iter()
+                .all(|c| line(c, "STATUS").as_deref() == Some("COMPLETED"))
+        );
+        stamps.sort();
+        stamps.dedup();
+        assert_eq!(stamps.len(), 2, "the copies differ: {copies:?}");
+        assert_ne!(line(&copies[0], "COMPLETED"), line(&copies[1], "COMPLETED"));
         assert!(env.snap().tasks.iter().all(|t| t.blocked.is_none()));
     }
     // A second sync records nothing new.
