@@ -218,7 +218,7 @@ pub fn data_dir(cfg: &Config, id: &str) -> io::Result<PathBuf> {
 }
 
 pub fn collection_id(cfg: &Config, name: &str) -> io::Result<String> {
-    let report = vdir::load_as(&cfg.vdir, cfg.storage.format)?;
+    let report = vdir::load_as(&cfg.vdir, cfg.storage.format, cfg.tz())?;
     if plain(name) && report.collections.iter().any(|c| c.id == name) {
         return Ok(name.to_string());
     }
@@ -241,7 +241,7 @@ pub fn preview(cfg: &Config, name: &str) -> io::Result<Preview> {
     let state = bind_vdir_state(&cfg.state_dir(), &cfg.vdir)?;
     let _lock = VdirLock::shared(&state)?;
     let files = tree(&cfg.vdir.join(&collection))?;
-    let report = vdir::load_as(&cfg.vdir, cfg.storage.format)?;
+    let report = vdir::load_as(&cfg.vdir, cfg.storage.format, cfg.tz())?;
     let name = report
         .collections
         .iter()

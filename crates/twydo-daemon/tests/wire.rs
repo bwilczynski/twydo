@@ -148,7 +148,7 @@ fn a_new_format_family_survives_publication_and_the_client_rebuild() {
         .join("../twydo-core/tests/data/own/classify");
     for case in ["clean-family", "third-level"] {
         let dir = root.join(case);
-        let report = load_as(&dir, StorageFormat::New).unwrap();
+        let report = load_as(&dir, StorageFormat::New, chrono_tz::UTC).unwrap();
         let config = Config::with_vdir(root.clone());
         let classified = report.tasks.clone();
         let snap = Snapshot::new(report, config);

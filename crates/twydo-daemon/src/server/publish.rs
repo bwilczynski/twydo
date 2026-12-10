@@ -221,7 +221,7 @@ impl Publisher {
             return Ok(self.current().0);
         }
         let cfg = self.config();
-        let report = vdir::load_as(&cfg.vdir, cfg.storage.format)?;
+        let report = vdir::load_as(&cfg.vdir, cfg.storage.format, cfg.tz())?;
         let snap = view(report.clone(), cfg);
         self.publish(snap, Some(report), cause, uids)
     }

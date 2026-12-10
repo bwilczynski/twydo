@@ -5,6 +5,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use chrono_tz::Tz;
+
 use crate::config::StorageFormat;
 use crate::ical;
 use crate::model::{Task, own, read_tasks};
@@ -19,7 +21,7 @@ pub struct Collection {
     pub color: Option<(u8, u8, u8)>,
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct LoadReport {
     pub collections: Vec<Collection>,
     pub tasks: Vec<Task>,
@@ -30,6 +32,21 @@ pub struct LoadReport {
     pub sources: HashMap<PathBuf, Vec<u8>>,
     /// The storage format the tasks were read as.
     pub format: StorageFormat,
+    /// The configured zone the new format was classified with (the legacy reader ignores it).
+    pub tz: Tz,
+}
+
+impl Default for LoadReport {
+    fn default() -> Self {
+        Self {
+            collections: Vec::new(),
+            tasks: Vec::new(),
+            errors: Vec::new(),
+            sources: HashMap::new(),
+            format: StorageFormat::default(),
+            tz: Tz::UTC,
+        }
+    }
 }
 
 /// Parse `#RRGGBB` or `#RRGGBBAA` (alpha ignored).
@@ -73,13 +90,15 @@ fn entries(dir: &Path) -> io::Result<Vec<(String, PathBuf, io::Result<fs::Metada
 /// Load every collection under `root`. Fails only when `root` itself cannot be read.
 /// Never writes: files are opened for reading only.
 pub fn load(root: &Path) -> io::Result<LoadReport> {
-    load_as(root, StorageFormat::Legacy)
+    load_as(root, StorageFormat::Legacy, Tz::UTC)
 }
 
-/// [`load`], reading the tasks in `format`.
-pub fn load_as(root: &Path, format: StorageFormat) -> io::Result<LoadReport> {
+/// [`load`], reading the tasks in `format`; `tz` is the configured zone the new format reads
+/// floating and unknown-zone times in (the legacy format ignores it).
+pub fn load_as(root: &Path, format: StorageFormat, tz: Tz) -> io::Result<LoadReport> {
     let mut report = LoadReport {
         format,
+        tz,
         ..LoadReport::default()
     };
     for (id, dir, meta) in entries(root)? {
@@ -136,7 +155,7 @@ pub fn load_as(root: &Path, format: StorageFormat) -> io::Result<LoadReport> {
 fn classify(report: &mut LoadReport) {
     match report.format {
         StorageFormat::Legacy => flag_duplicate_uids(&mut report.tasks),
-        StorageFormat::New => own::classify(&mut report.tasks, &report.sources),
+        StorageFormat::New => own::classify(&mut report.tasks, &report.sources, report.tz),
     }
 }
 

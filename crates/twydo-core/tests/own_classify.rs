@@ -1,10 +1,13 @@
 use std::fs;
 use std::path::Path;
 
+use chrono_tz::Tz;
 use twydo_core::config::StorageFormat;
 use twydo_core::model::Task;
 use twydo_core::store::journal::Write;
 use twydo_core::vdir::{LoadReport, load, load_as};
+
+const WARSAW: Tz = Tz::Europe__Warsaw;
 
 fn dir(case: &str) -> String {
     format!(
@@ -14,7 +17,7 @@ fn dir(case: &str) -> String {
 }
 
 fn load_case(case: &str) -> LoadReport {
-    let r = load_as(Path::new(&dir(case)), StorageFormat::New).unwrap();
+    let r = load_as(Path::new(&dir(case)), StorageFormat::New, WARSAW).unwrap();
     assert!(r.errors.is_empty(), "{:?}", r.errors);
     r
 }
@@ -149,7 +152,7 @@ fn an_earlier_reason_wins_but_the_tree_is_still_fixed() {
         "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:c\r\nSUMMARY:C\r\nSTATUS:CANCELLED\r\nRELATED-TO:nobody\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
     )
     .unwrap();
-    let r = load_as(&tmp, StorageFormat::New).unwrap();
+    let r = load_as(&tmp, StorageFormat::New, WARSAW).unwrap();
     let _ = fs::remove_dir_all(&tmp);
     assert_eq!(blocked(&r, "c"), Some("cancelled"));
     assert_eq!(task(&r, "c").parent, None);
@@ -209,9 +212,18 @@ fn start_and_due_compare_as_instants() {
     let msg = Some("start and due do not fit together");
     assert_eq!(blocked(&r, "utc-after"), msg);
     assert_eq!(blocked(&r, "zoned-before"), None);
-    assert_eq!(blocked(&r, "float-mix"), msg);
+    // 09:00 floating (Warsaw) before 10:00 Warsaw; the unknown zone reads as Warsaw time.
+    assert_eq!(blocked(&r, "float-mix"), None);
     assert_eq!(blocked(&r, "two-zones"), None);
-    assert_eq!(blocked(&r, "unknown-zone"), msg);
+    assert_eq!(blocked(&r, "unknown-zone"), None);
+    assert!(
+        task(&r, "unknown-zone")
+            .warnings
+            .iter()
+            .any(|w| w.contains("Nowhere/Land")),
+        "{:?}",
+        task(&r, "unknown-zone").warnings
+    );
 }
 
 #[test]
@@ -222,4 +234,197 @@ fn a_task_without_readable_source_is_blocked() {
     r.overlay_writes(Path::new(&root), &[]);
     assert_eq!(blocked(&r, "a"), Some("unreadable"));
     assert_eq!(task(&r, "a").parent, None);
+}
+
+/// Loads `files` (name, text) of one collection as the new format under `tz`.
+fn load_files(tag: &str, files: &[(&str, &str)], tz: Tz) -> LoadReport {
+    let tmp = std::env::temp_dir().join(format!("twydo-own-r3-{}-{tag}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(tmp.join("work")).unwrap();
+    for (name, text) in files {
+        let text = text.replace('\n', "\r\n");
+        fs::write(tmp.join("work").join(name), text).unwrap();
+    }
+    let r = load_as(&tmp, StorageFormat::New, tz).unwrap();
+    let _ = fs::remove_dir_all(&tmp);
+    r
+}
+
+fn todo(body: &str) -> String {
+    format!("BEGIN:VCALENDAR\nBEGIN:VTODO\n{body}\nEND:VTODO\nEND:VCALENDAR\n")
+}
+
+#[test]
+fn repeated_singleton_properties_are_blocked() {
+    let cases = [
+        ("RRULE", "RRULE:FREQ=DAILY\nRRULE:FREQ=WEEKLY"),
+        ("DUE", "DUE:20270310T090000Z\nDUE:20270311T090000Z"),
+        (
+            "DTSTART",
+            "DTSTART:20270310T090000Z\nDTSTART:20270309T090000Z",
+        ),
+        ("STATUS", "STATUS:NEEDS-ACTION\nSTATUS:COMPLETED"),
+        ("X-TWYDO-ORDER", "X-TWYDO-ORDER:1\nX-TWYDO-ORDER:2"),
+    ];
+    for (name, props) in cases {
+        let text = todo(&format!("UID:t\nSUMMARY:T\n{props}"));
+        let r = load_files(&format!("rep-{name}"), &[("t.ics", &text)], WARSAW);
+        assert_eq!(blocked(&r, "t"), Some(format!("repeated {name}").as_str()));
+    }
+}
+
+#[test]
+fn a_missing_or_blank_uid_is_blocked() {
+    let none = todo("SUMMARY:T");
+    let blank = todo("UID:  \nSUMMARY:T");
+    let r = load_files("nouid", &[("a.ics", &none), ("b.ics", &blank)], WARSAW);
+    assert_eq!(r.tasks.len(), 2);
+    for t in &r.tasks {
+        assert_eq!(
+            t.blocked.as_deref(),
+            Some("missing UID"),
+            "{}",
+            t.path.display()
+        );
+    }
+}
+
+#[test]
+fn a_date_that_does_not_parse_is_blocked() {
+    for name in ["DUE", "DTSTART"] {
+        let text = todo(&format!("UID:t\nSUMMARY:T\n{name}:garbage"));
+        let r = load_files(&format!("bad-{name}"), &[("t.ics", &text)], WARSAW);
+        assert_eq!(blocked(&r, "t"), Some(format!("invalid {name}").as_str()));
+    }
+}
+
+#[test]
+fn an_unsupported_status_is_blocked() {
+    let ok = todo("UID:a\nSUMMARY:A\nSTATUS:NEEDS-ACTION");
+    let done = todo("UID:b\nSUMMARY:B\nSTATUS:COMPLETED");
+    let odd = todo("UID:c\nSUMMARY:C\nSTATUS:DRAFT");
+    let r = load_files(
+        "status",
+        &[("a.ics", &ok), ("b.ics", &done), ("c.ics", &odd)],
+        WARSAW,
+    );
+    assert_eq!(blocked(&r, "a"), None);
+    assert_eq!(blocked(&r, "b"), None);
+    assert_eq!(blocked(&r, "c"), Some("status DRAFT is not supported"));
+}
+
+#[test]
+fn a_uid_in_another_resources_extra_uid_is_a_duplicate() {
+    let ab = todo("UID:a\nUID:b\nSUMMARY:AB");
+    let b = todo("UID:b\nSUMMARY:B");
+    let child = todo("UID:c\nSUMMARY:C\nRELATED-TO:b");
+    let r = load_files(
+        "multiuid",
+        &[("ab.ics", &ab), ("b.ics", &b), ("c.ics", &child)],
+        WARSAW,
+    );
+    assert_eq!(blocked(&r, "a"), Some("more than one UID"));
+    assert_eq!(blocked(&r, "b"), Some("duplicate UID"));
+    assert_eq!(blocked(&r, "c"), Some("parent not found"));
+    assert_eq!(task(&r, "c").parent, None);
+}
+
+#[test]
+fn a_parent_in_another_list_is_shown_top_level() {
+    let tmp = std::env::temp_dir().join(format!("twydo-own-r3-{}-lists", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(tmp.join("one")).unwrap();
+    fs::create_dir_all(tmp.join("two")).unwrap();
+    fs::write(
+        tmp.join("one/p.ics"),
+        todo("UID:p\nSUMMARY:P").replace('\n', "\r\n"),
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("two/c.ics"),
+        todo("UID:c\nSUMMARY:C\nRELATED-TO:p").replace('\n', "\r\n"),
+    )
+    .unwrap();
+    let r = load_as(&tmp, StorageFormat::New, WARSAW).unwrap();
+    let _ = fs::remove_dir_all(&tmp);
+    assert_eq!(blocked(&r, "c"), Some("parent in another list"));
+    assert_eq!(task(&r, "c").parent, None);
+    assert_eq!(blocked(&r, "p"), None);
+}
+
+#[test]
+fn plain_monthly_and_yearly_repeat_only_after_done() {
+    let due = "DUE;VALUE=DATE:20270310";
+    let monthly = todo(&format!("UID:m\nSUMMARY:M\n{due}\nRRULE:FREQ=MONTHLY"));
+    let after = todo(&format!(
+        "UID:am\nSUMMARY:AM\n{due}\nRRULE:FREQ=MONTHLY\nX-TWYDO-REPEAT-FROM:COMPLETION"
+    ));
+    let yearly = todo(&format!("UID:y\nSUMMARY:Y\n{due}\nRRULE:FREQ=YEARLY"));
+    let dated = todo(&format!(
+        "UID:d\nSUMMARY:D\n{due}\nRRULE:FREQ=MONTHLY;BYMONTHDAY=10"
+    ));
+    let r = load_files(
+        "plain",
+        &[
+            ("m.ics", &monthly),
+            ("am.ics", &after),
+            ("y.ics", &yearly),
+            ("d.ics", &dated),
+        ],
+        WARSAW,
+    );
+    assert!(
+        blocked(&r, "m")
+            .unwrap()
+            .starts_with("repeat rule not supported: ")
+    );
+    assert!(
+        blocked(&r, "y")
+            .unwrap()
+            .starts_with("repeat rule not supported: ")
+    );
+    assert_eq!(blocked(&r, "am"), None);
+    assert_eq!(blocked(&r, "d"), None);
+}
+
+#[test]
+fn floating_values_are_read_in_the_configured_zone() {
+    let text =
+        todo("UID:t\nSUMMARY:T\nDTSTART:20270310T090000\nDUE;TZID=Europe/Warsaw:20270310T100000");
+    let w = load_files("float-w", &[("t.ics", &text)], WARSAW);
+    assert_eq!(blocked(&w, "t"), None);
+    // In UTC the floating 09:00 is 09:00Z, the same instant as 10:00 Warsaw.
+    let u = load_files("float-u", &[("t.ics", &text)], Tz::UTC);
+    assert_eq!(blocked(&u, "t"), Some("start and due do not fit together"));
+}
+
+#[test]
+fn a_date_and_a_date_time_stay_blocked() {
+    let text = todo("UID:t\nSUMMARY:T\nDTSTART;VALUE=DATE:20270310\nDUE:20270311T090000Z");
+    let r = load_files("datemix", &[("t.ics", &text)], WARSAW);
+    assert_eq!(blocked(&r, "t"), Some("start and due do not fit together"));
+}
+
+#[test]
+fn a_multi_fault_file_shows_its_first_reason_and_is_not_a_parent() {
+    let bad = todo(
+        "UID:p\nSUMMARY:P\nX-2DOAPP-METADATA:x\nDUE:20270310T090000Z\nDUE:20270311T090000Z\nSTATUS:DRAFT",
+    );
+    let dup = todo("UID:p\nSUMMARY:P2");
+    let child = todo("UID:c\nSUMMARY:C\nRELATED-TO:p");
+    let r = load_files(
+        "multi",
+        &[("p1.ics", &bad), ("p2.ics", &dup), ("c.ics", &child)],
+        WARSAW,
+    );
+    assert!(
+        r.tasks
+            .iter()
+            .filter(|t| t.uid == "p")
+            .all(|t| t.blocked.as_deref() == Some("2Do format")
+                || t.blocked.as_deref() == Some("duplicate UID"))
+    );
+    let p1 = r.tasks.iter().find(|t| t.path.ends_with("p1.ics")).unwrap();
+    assert_eq!(p1.blocked.as_deref(), Some("2Do format"));
+    assert_eq!(blocked(&r, "c"), Some("parent not found"));
 }

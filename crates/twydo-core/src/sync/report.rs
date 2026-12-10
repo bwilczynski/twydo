@@ -93,7 +93,7 @@ fn load_locked(cfg: &Config) -> Result<LoadReport, String> {
         Some(state) => VdirLock::reader(&state).map_err(|e| lock_err(&state, e))?,
         None => None,
     };
-    vdir::load_as(&cfg.vdir, cfg.storage.format)
+    vdir::load_as(&cfg.vdir, cfg.storage.format, cfg.tz())
         .map_err(|e| format!("cannot read vdir {}: {e}", cfg.vdir.display()))
 }
 

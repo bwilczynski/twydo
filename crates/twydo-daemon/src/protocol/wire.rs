@@ -135,6 +135,7 @@ pub fn from_wire(w: WireSnapshot) -> Snapshot {
         })
         .collect();
     let report = LoadReport {
+        tz: config.tz(),
         collections,
         tasks,
         errors: w

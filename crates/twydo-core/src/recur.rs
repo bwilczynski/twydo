@@ -85,7 +85,13 @@ pub fn parse_strict(raw: &str) -> Result<RRule, RecurError> {
     let text = raw.trim();
     let text = text.strip_prefix("RRULE:").unwrap_or(text);
     let mut seen: Vec<String> = Vec::new();
-    for part in text.split(';').filter(|p| !p.trim().is_empty()) {
+    if text.is_empty() {
+        return unsupported("empty repeat rule");
+    }
+    for part in text.split(';') {
+        if part.trim().is_empty() {
+            return unsupported("empty part in the repeat rule");
+        }
         let name = part.split_once('=').map_or(part, |(k, _)| k);
         let name = name.trim().to_ascii_uppercase();
         if seen.contains(&name) {

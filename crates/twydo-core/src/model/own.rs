@@ -8,7 +8,9 @@ use super::alert::{AlertOffset, CustomAlert};
 use super::task::{Task, TaskKind, date_field, read_alarms, read_status, text_field};
 use crate::ical::value::{IcalDateTime, parse_duration, unescape_text};
 use crate::ical::{Calendar, Component};
-use crate::model::repeat::End;
+use crate::model::repeat::{End, Freq};
+use chrono::{LocalResult, NaiveDateTime, TimeZone, Utc};
+use chrono_tz::Tz;
 
 /// Reads the task of one calendar resource: its master VTODO, picked as the legacy reader does.
 /// Blocking is left to [`classify`].
@@ -141,16 +143,28 @@ pub(crate) fn custom_alert(todo: &Component) -> CustomAlert {
     editable.map_or(CustomAlert::Unsupported, CustomAlert::One)
 }
 
-/// What the component of one task says that classification needs.
+/// What the component of one task says that classification needs, read from the original
+/// component before any field is extracted.
 struct Facts {
     has_2do_metadata: bool,
     extra_components: bool,
     extra_uids: bool,
+    /// The first singleton property that occurs more than once.
+    repeated: Option<String>,
+    missing_uid: bool,
+    /// The first date property that does not parse.
+    invalid_date: Option<String>,
+    /// The trimmed `STATUS` value, as written.
     status: Option<String>,
     /// The first parent link, as the reader takes it.
     parent: Option<String>,
     parent_links: usize,
+    /// Every `UID` property of every task component of the resource, trimmed.
+    uids: Vec<String>,
 }
+
+const SINGLETONS: [&str; 4] = ["RRULE", "DUE", "DTSTART", "STATUS"];
+const DATES: [&str; 5] = ["DUE", "DTSTART", "COMPLETED", "CREATED", "LAST-MODIFIED"];
 
 fn facts(cal: &Calendar) -> Option<Facts> {
     let todos: Vec<&Component> = cal.root.children_named("VTODO").collect();
@@ -166,18 +180,49 @@ fn facts(cal: &Calendar) -> Option<Facts> {
         })
         .map(|p| p.value.trim().to_string())
         .collect();
+    let mut repeated = SINGLETONS
+        .iter()
+        .find(|n| master.props_named(n).nth(1).is_some())
+        .map(|n| (*n).to_string());
+    if repeated.is_none() {
+        let mut seen: HashSet<String> = HashSet::new();
+        repeated = master
+            .props
+            .iter()
+            .map(|p| p.name.to_ascii_uppercase())
+            .filter(|n| n.starts_with("X-TWYDO-"))
+            .find(|n| !seen.insert(n.clone()));
+    }
+    let master_uids: Vec<String> = master
+        .props_named("UID")
+        .map(|p| p.value.trim().to_string())
+        .collect();
     Some(Facts {
         parent: links.first().cloned(),
         parent_links: links.len(),
         has_2do_metadata: master.prop("X-2DOAPP-METADATA").is_some(),
-        extra_uids: master.props_named("UID").nth(1).is_some(),
+        extra_uids: master_uids.len() > 1,
+        repeated,
+        missing_uid: master_uids.first().is_none_or(|u| u.is_empty()),
+        invalid_date: DATES
+            .iter()
+            .find(|n| {
+                master
+                    .prop(n)
+                    .is_some_and(|p| crate::ical::value::parse_date_time(p).is_err())
+            })
+            .map(|n| (*n).to_string()),
         extra_components: todos.len() > 1
             || ["RECURRENCE-ID", "RDATE", "EXDATE"]
                 .iter()
                 .any(|n| master.prop(n).is_some()),
-        status: master
-            .prop("STATUS")
-            .map(|p| p.value.trim().to_ascii_uppercase()),
+        status: master.prop("STATUS").map(|p| p.value.trim().to_string()),
+        uids: todos
+            .iter()
+            .flat_map(|t| t.props_named("UID"))
+            .map(|p| p.value.trim().to_string())
+            .filter(|u| !u.is_empty())
+            .collect(),
     })
 }
 
@@ -195,11 +240,22 @@ pub(crate) fn until_fits(anchor: &IcalDateTime, until: &IcalDateTime) -> bool {
 }
 
 /// Why `rule` cannot be written back, when its `UNTIL` does not take the form of the anchor.
-fn repeat_problem(raw: &str, anchor: Option<&IcalDateTime>) -> Option<String> {
+fn repeat_problem(
+    raw: &str,
+    anchor: Option<&IcalDateTime>,
+    from_completion: bool,
+) -> Option<String> {
     let rule = match crate::recur::parse_strict(raw) {
         Ok(r) => r,
         Err(e) => return Some(e.to_string()),
     };
+    // A plain monthly or yearly rule (no day or date) repeats after done only (section 7).
+    if !from_completion
+        && matches!(crate::recur::shape(&rule), Ok(crate::recur::Shape::Every))
+        && matches!(rule.freq, Freq::Monthly | Freq::Yearly)
+    {
+        return Some("a monthly or yearly repeat without a day repeats after done only".into());
+    }
     let Some(anchor) = anchor else {
         return Some("no date".to_string());
     };
@@ -210,33 +266,96 @@ fn repeat_problem(raw: &str, anchor: Option<&IcalDateTime>) -> Option<String> {
     (!fits).then(|| "UNTIL does not match the form of the start or due date".to_string())
 }
 
-/// Whether `due` is strictly after `start`. Instants are compared for UTC and zoned values;
-/// without a configured zone, a floating value only compares with a floating one and a date
-/// only with a date. Anything else, or an unknown zone, does not fit.
-fn start_before_due(start: &IcalDateTime, due: &IcalDateTime) -> bool {
-    use IcalDateTime::{Date, Floating, Utc, Zoned};
+/// The instant of a date-time: a floating value, or one in a zone this build does not know,
+/// is local time in `tz` (design section 4). A date has none.
+fn instant_in(v: &IcalDateTime, tz: Tz) -> Option<chrono::DateTime<Utc>> {
+    let local = |l: &NaiveDateTime| match tz.from_local_datetime(l) {
+        LocalResult::Single(t) | LocalResult::Ambiguous(t, _) => Some(t.with_timezone(&Utc)),
+        LocalResult::None => crate::recur::instant(&IcalDateTime::Zoned {
+            local: *l,
+            tzid: tz.name().to_string(),
+        })
+        .ok(),
+    };
+    match v {
+        IcalDateTime::Date(_) => None,
+        IcalDateTime::Utc(t) => Some(*t),
+        IcalDateTime::Floating(l) => local(l),
+        IcalDateTime::Zoned { local: l, tzid } => match tzid.parse::<Tz>() {
+            Ok(_) => crate::recur::instant(v).ok(),
+            Err(_) => local(l),
+        },
+    }
+}
+
+/// Whether `due` is strictly after `start`: dates compare with dates; date-times compare as
+/// instants, floating and unknown-zone values being read in `tz`. A date and a date-time never
+/// fit together.
+fn start_before_due(start: &IcalDateTime, due: &IcalDateTime, tz: Tz) -> bool {
     match (start, due) {
-        (Date(s), Date(d)) => d > s,
-        (Floating(s), Floating(d)) => d > s,
-        (Utc(_) | Zoned { .. }, Utc(_) | Zoned { .. }) => {
-            match (crate::recur::instant(start), crate::recur::instant(due)) {
-                (Ok(s), Ok(d)) => d > s,
-                _ => false,
-            }
+        (IcalDateTime::Date(s), IcalDateTime::Date(d)) => d > s,
+        (IcalDateTime::Date(_), _) | (_, IcalDateTime::Date(_)) => false,
+        _ => match (instant_in(start, tz), instant_in(due, tz)) {
+            (Some(s), Some(d)) => d > s,
+            _ => false,
+        },
+    }
+}
+
+fn unknown_zone_warning(v: &IcalDateTime) -> Option<String> {
+    match v {
+        IcalDateTime::Zoned { tzid, .. } if tzid.parse::<Tz>().is_err() => {
+            Some(format!("unknown time zone {tzid}, read as local time"))
         }
-        _ => false,
+        _ => None,
     }
 }
 
 /// Cross-file checks of the new format (design section 10): marks what Twydo does not write
-/// as blocked, and fixes `parent` for display. `sources` holds the bytes of every loaded file.
+/// as blocked, and fixes `parent` for display. `sources` holds the bytes of every loaded file;
+/// `tz` is the configured zone.
 ///
-/// Each task gets the first reason that applies, in the order of the design; the structural
-/// fixes to `parent` (not found, cycle, third level) apply regardless, so the tree stays
-/// displayable. Earlier results are discarded first, so this can run again after a change.
-pub fn classify(tasks: &mut [Task], sources: &HashMap<PathBuf, Vec<u8>>) {
+/// Each task gets the first reason that applies, in this order:
+///
+/// 1. 2Do format; 2. recurrence overrides, `RDATE`/`EXDATE`, or more than one `UID`;
+/// 3. a repeated singleton property; 4. a missing `UID`; 5. a date that does not parse;
+/// 6. a `STATUS` Twydo does not write (`IN-PROCESS`, `CANCELLED`, anything but `NEEDS-ACTION`
+///    and `COMPLETED`); 7. more than one parent; 8. a duplicate `UID`; 9. a repeat rule not
+///    supported (with its repeat mode); 10. parent not found or in another list; 11. parent
+///    cycle; 12. third level; 13. start and due do not fit.
+///
+/// Identity exclusion (a duplicate or multiple `UID` is nobody's parent) and the structural
+/// fixes to `parent` apply regardless of the reason shown, so the tree stays displayable.
+/// Earlier results are discarded first, so this can run again after a change.
+pub fn classify(tasks: &mut [Task], sources: &HashMap<PathBuf, Vec<u8>>, tz: Tz) {
     let mut reasons: Vec<Option<String>> = vec![None; tasks.len()];
-    // Facts that come from each task's own file (reasons 1 to 4).
+    let mut paths_of: HashMap<String, HashSet<PathBuf>> = HashMap::new();
+    let mut multi_uid: HashSet<String> = HashSet::new();
+    for (path, bytes) in sources {
+        let Some(f) = crate::ical::parse(bytes).ok().and_then(|c| facts(&c)) else {
+            continue;
+        };
+        if f.uids.len() > 1 {
+            multi_uid.extend(f.uids.iter().cloned());
+        }
+        for u in f.uids {
+            paths_of.entry(u).or_default().insert(path.clone());
+        }
+    }
+    for t in tasks.iter().filter(|t| !t.uid.is_empty()) {
+        paths_of
+            .entry(t.uid.clone())
+            .or_default()
+            .insert(t.path.clone());
+    }
+    // A UID in more than one resource, or beside another UID, is nobody's parent.
+    let duplicated: HashSet<String> = paths_of
+        .iter()
+        .filter(|(_, p)| p.len() > 1)
+        .map(|(u, _)| u.clone())
+        .collect();
+    let ambiguous: HashSet<String> = duplicated.union(&multi_uid).cloned().collect();
+    // Facts that come from each task's own file.
     for (t, reason) in tasks.iter_mut().zip(&mut reasons) {
         t.blocked = None;
         let f = sources
@@ -257,55 +376,65 @@ pub fn classify(tasks: &mut [Task], sources: &HashMap<PathBuf, Vec<u8>>) {
             Some("recurrence overrides or extra dates are not supported".to_string())
         } else if f.extra_uids {
             Some("more than one UID".to_string())
-        } else if f.status.as_deref() == Some("IN-PROCESS") {
-            Some("status in progress is not supported".to_string())
-        } else if f.status.as_deref() == Some("CANCELLED") {
-            Some("cancelled".to_string())
-        } else if f.parent_links > 1 {
-            Some("more than one parent".to_string())
+        } else if let Some(name) = &f.repeated {
+            Some(format!("repeated {name}"))
+        } else if f.missing_uid {
+            Some("missing UID".to_string())
+        } else if let Some(name) = &f.invalid_date {
+            Some(format!("invalid {name}"))
         } else {
-            None
+            match f.status.as_deref().map(str::to_ascii_uppercase).as_deref() {
+                None | Some("NEEDS-ACTION" | "COMPLETED") => {
+                    if f.parent_links > 1 {
+                        Some("more than one parent".to_string())
+                    } else {
+                        None
+                    }
+                }
+                Some("IN-PROCESS") => Some("status in progress is not supported".to_string()),
+                Some("CANCELLED") => Some("cancelled".to_string()),
+                Some(_) => Some(format!(
+                    "status {} is not supported",
+                    f.status.as_deref().unwrap_or_default()
+                )),
+            }
         };
     }
-    // Reason 5: a UID in more than one resource is nobody's parent.
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for t in tasks.iter().filter(|t| !t.uid.is_empty()) {
-        *counts.entry(&t.uid).or_default() += 1;
-    }
-    let duplicated: HashSet<String> = counts
-        .into_iter()
-        .filter(|&(_, n)| n > 1)
-        .map(|(u, _)| u.to_string())
-        .collect();
+    // Duplicate UIDs.
     for (t, reason) in tasks.iter().zip(&mut reasons) {
         if reason.is_none() && duplicated.contains(&t.uid) {
             *reason = Some("duplicate UID".to_string());
         }
     }
-    // Reason 6: the repeat rule.
+    // The repeat rule, with its repeat mode.
     for (t, reason) in tasks.iter().zip(&mut reasons) {
         if let (None, Some(raw)) = (&*reason, &t.rrule) {
             let anchor = t.due.as_ref().or(t.start.as_ref());
-            if let Some(why) = repeat_problem(raw, anchor) {
+            if let Some(why) = repeat_problem(raw, anchor, t.from_completion) {
                 *reason = Some(format!("repeat rule not supported: {why}"));
             }
         }
     }
-    // Reasons 7 to 9: the tree. A parent is a unique, loaded UID.
-    let known: HashSet<String> = tasks
+    // The tree. A parent is a unique, loaded UID in the same collection.
+    let known: HashMap<String, String> = tasks
         .iter()
-        .filter(|t| !t.uid.is_empty() && !duplicated.contains(&t.uid))
-        .map(|t| t.uid.clone())
+        .filter(|t| !t.uid.is_empty() && !ambiguous.contains(&t.uid))
+        .map(|t| (t.uid.clone(), t.collection.clone()))
         .collect();
-    let mut missing = vec![false; tasks.len()];
+    let mut missing: Vec<Option<&str>> = vec![None; tasks.len()];
     for (t, gone) in tasks.iter_mut().zip(&mut missing) {
-        if t.parent.as_ref().is_some_and(|p| !known.contains(p)) {
+        let why = match t.parent.as_ref().map(|p| known.get(p)) {
+            Some(None) => Some("parent not found"),
+            Some(Some(c)) if *c != t.collection => Some("parent in another list"),
+            _ => None,
+        };
+        if why.is_some() {
             t.parent = None;
-            *gone = true;
+            *gone = why;
         }
     }
     let mut parent_of: HashMap<String, Option<String>> = HashMap::new();
-    for t in tasks.iter().filter(|t| !duplicated.contains(&t.uid)) {
+    for t in tasks.iter().filter(|t| !ambiguous.contains(&t.uid)) {
         parent_of.insert(t.uid.clone(), t.parent.clone());
     }
     // Cycles: a chain that returns to the task it started from.
@@ -331,9 +460,9 @@ pub fn classify(tasks: &mut [Task], sources: &HashMap<PathBuf, Vec<u8>>) {
         parent_of.insert(u.clone(), None);
     }
     for (i, t) in tasks.iter_mut().enumerate() {
-        let unique = !duplicated.contains(&t.uid);
-        let structural = if missing[i] {
-            Some("parent not found")
+        let unique = !ambiguous.contains(&t.uid);
+        let structural = if missing[i].is_some() {
+            missing[i]
         } else if unique && in_cycle.contains(&t.uid) {
             t.parent = None;
             Some("parent cycle")
@@ -356,10 +485,19 @@ pub fn classify(tasks: &mut [Task], sources: &HashMap<PathBuf, Vec<u8>>) {
             reasons[i] = structural.map(str::to_string);
         }
     }
-    // Reason 10: start and due.
+    // Start and due; an unknown zone reads as local time, with a warning.
+    for t in tasks.iter_mut() {
+        t.warnings.retain(|w| !w.starts_with("unknown time zone "));
+        let found: Vec<String> = [&t.start, &t.due]
+            .into_iter()
+            .flatten()
+            .filter_map(unknown_zone_warning)
+            .collect();
+        t.warnings.extend(found);
+    }
     for (t, reason) in tasks.iter().zip(&mut reasons) {
         if let (None, Some(s), Some(d)) = (&*reason, &t.start, &t.due)
-            && !start_before_due(s, d)
+            && !start_before_due(s, d, tz)
         {
             *reason = Some("start and due do not fit together".to_string());
         }

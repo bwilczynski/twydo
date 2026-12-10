@@ -732,3 +732,13 @@ fn strict_parsing_refuses_what_the_lenient_parser_accepts() {
         );
     }
 }
+
+#[test]
+fn strict_parsing_refuses_empty_parts() {
+    for text in ["FREQ=DAILY;;COUNT=2", "FREQ=DAILY;", ";FREQ=DAILY"] {
+        assert!(
+            matches!(parse_strict(text), Err(RecurError::Unsupported(_))),
+            "{text}"
+        );
+    }
+}

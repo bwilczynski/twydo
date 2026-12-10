@@ -1716,7 +1716,7 @@ fn a_new_format_report_keeps_its_classified_model_in_the_snapshot() {
     use twydo_core::vdir::load_as;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/own/classify");
     for case in ["clean-family", "third-level"] {
-        let report = load_as(&root.join(case), StorageFormat::New).unwrap();
+        let report = load_as(&root.join(case), StorageFormat::New, chrono_tz::UTC).unwrap();
         let before: Vec<_> = report
             .tasks
             .iter()

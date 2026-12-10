@@ -200,7 +200,9 @@ fn overlay_replaces_creates_and_removes() {
 #[test]
 fn load_as_records_the_format() {
     assert_eq!(
-        load_as(sample(), StorageFormat::New).unwrap().format,
+        load_as(sample(), StorageFormat::New, chrono_tz::UTC)
+            .unwrap()
+            .format,
         StorageFormat::New
     );
     assert_eq!(load(sample()).unwrap().format, StorageFormat::Legacy);

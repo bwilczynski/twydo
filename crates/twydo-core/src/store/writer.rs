@@ -56,6 +56,7 @@ pub struct Writer {
     pub(super) state: PathBuf,
     pub(super) mode: WriteMode,
     pub(super) format: crate::config::StorageFormat,
+    pub(super) tz: chrono_tz::Tz,
     pub(super) matrix: Matrix,
     pub(super) journal: Journal,
 }
@@ -90,6 +91,7 @@ impl Writer {
             state,
             mode: cfg.writes.mode,
             format: cfg.storage.format,
+            tz: cfg.tz(),
             matrix,
             journal,
         })
@@ -489,7 +491,7 @@ impl Locked<'_> {
             return self.refuse_fenced(fence, now);
         }
         let queue = Queue::open(&w.state)?;
-        let mut report = crate::vdir::load_as(&w.vdir, w.format)?;
+        let mut report = crate::vdir::load_as(&w.vdir, w.format, w.tz)?;
         let mut steps: Vec<DrainStep> = Vec::new();
         for item in queue.list()? {
             if let Some(entry) = w.journal.by_queue_id(&item.id)? {
@@ -502,7 +504,7 @@ impl Locked<'_> {
                         }
                         break;
                     }
-                    report = crate::vdir::load_as(&w.vdir, w.format)?;
+                    report = crate::vdir::load_as(&w.vdir, w.format, w.tz)?;
                     DrainOutcome::Applied(entry.id)
                 } else {
                     DrainOutcome::AlreadyApplied(entry.id)
