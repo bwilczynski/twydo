@@ -333,7 +333,12 @@ impl Work<'_> {
         let t = self.planner.target(self.snap, uid)?;
         let link = match parent {
             Some(p) => {
-                let rank = self.fx.ranks.first().map(|&(_, r)| r).ok_or_else(invariant)?;
+                let rank = self
+                    .fx
+                    .ranks
+                    .first()
+                    .map(|&(_, r)| r)
+                    .ok_or_else(invariant)?;
                 Some((p, rank))
             }
             None => None,

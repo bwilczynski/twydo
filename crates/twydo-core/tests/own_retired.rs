@@ -9,7 +9,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use common::own::OwnEnv;
 use twydo_core::config::StorageFormat;
 use twydo_core::retired;
-use twydo_core::store::journal::Journal;
+use twydo_core::store::journal::{Journal, Stage};
 
 fn now() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2027, 1, 12, 8, 0, 0).unwrap()
@@ -188,6 +188,93 @@ fn restore_retry_after_a_crash_reuses_its_identities() {
     for (f, text) in &first {
         assert_eq!(&env.file(f), text, "{f}");
     }
+}
+
+#[test]
+fn restore_killed_mid_apply_is_rolled_forward_and_a_retry_writes_nothing() {
+    for k in 0..=5 {
+        let env = env();
+        let backup = retire(&env);
+        let mut store = env.store();
+        let (id, _) = store
+            .recover_list(&env.snap(), &backup.id, "work", now())
+            .unwrap();
+        let journal = Journal::open(&env.state).unwrap();
+        let entry = journal.get(&id).unwrap().unwrap();
+        assert_eq!(entry.writes.len(), 5);
+        let done: Vec<(String, String)> = env
+            .files()
+            .into_iter()
+            .map(|f| (f.clone(), env.file(&f)))
+            .collect();
+        // The kill: only the first k writes reached the vdir, and the entry is still Prepared.
+        for w in &entry.writes[k..] {
+            fs::remove_file(env.vdir.join(&w.path)).unwrap();
+        }
+        journal.set_stage(&id, Stage::Prepared).unwrap();
+        drop(store);
+
+        let (mut store, report) = common::store::Store::open(&env.cfg).unwrap();
+        assert_eq!(
+            report.resumed,
+            std::slice::from_ref(&id),
+            "k={k}: {:?}",
+            report.stuck
+        );
+        let now_files: Vec<(String, String)> = env
+            .files()
+            .into_iter()
+            .map(|f| (f.clone(), env.file(&f)))
+            .collect();
+        assert_eq!(
+            now_files, done,
+            "k={k}: one copy of each task, as a clean restore"
+        );
+        assert_eq!(journal.get(&id).unwrap().unwrap().stage, Stage::Applied);
+        // The retry finds everything in place.
+        let (again, written) = store
+            .recover_list(&env.snap(), &backup.id, "work", now())
+            .unwrap();
+        assert_eq!((again, written), (id, false), "k={k}");
+        assert_eq!(env.files().len(), 6, "k={k}");
+    }
+}
+
+#[test]
+fn a_saved_recovery_of_the_other_format_is_refused_before_any_write() {
+    let env = env();
+    let backup = retire(&env);
+    let mut store = env.store();
+    let (id, _) = store
+        .recover_list(&env.snap(), &backup.id, "work", now())
+        .unwrap();
+    // Undo the restore, then tag the saved recovery as made by a legacy daemon.
+    store.undo_last(now()).unwrap();
+    assert_eq!(env.files(), ["work/w.ics"]);
+    let mut saved = retired::get(&env.cfg, &backup.id).unwrap();
+    let recovery = saved.recovery.as_mut().expect("the recovery is kept");
+    assert_eq!(recovery.id, id);
+    recovery.storage = StorageFormat::Legacy;
+    let manifest = env
+        .state
+        .join("retired")
+        .join(&backup.id)
+        .join("backup.json");
+    fs::write(&manifest, serde_json::to_vec_pretty(&saved).unwrap()).unwrap();
+    let journal_before = Journal::open(&env.state).unwrap().list().unwrap().len();
+    let err = store
+        .recover_list(&env.snap(), &backup.id, "work", now())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("saved recovery") && err.contains("legacy"),
+        "{err}"
+    );
+    assert_eq!(env.files(), ["work/w.ics"], "nothing was written");
+    assert_eq!(
+        Journal::open(&env.state).unwrap().list().unwrap().len(),
+        journal_before
+    );
 }
 
 #[test]

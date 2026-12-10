@@ -144,6 +144,92 @@ fn a_valid_write_succeeds_end_to_end_on_the_new_format() {
     assert!(fx.read("c1/u1.ics").contains("SUMMARY:One"));
 }
 
+fn task_ics(uid: &str, body: &str) -> String {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//synthetic//EN\r\nBEGIN:VTODO\r\nUID:{uid}\r\n\
+         SUMMARY:{uid}\r\n{body}END:VTODO\r\nEND:VCALENDAR\r\n"
+    )
+}
+
+#[test]
+fn create_edit_complete_and_undo_over_the_socket_on_the_new_format() {
+    let fx = fx();
+    fx.write(
+        "c1/rep.ics",
+        &task_ics(
+            "rep",
+            "DUE;VALUE=DATE:20270305\r\nRRULE:FREQ=MONTHLY;BYMONTHDAY=5\r\n",
+        ),
+    );
+    let td = TestDaemon::start_cfg(&fx, cfg_in(&fx, StorageFormat::New), |_| {});
+    let c = td.client();
+    let journal = Journal::open(&fx.state()).unwrap();
+    let kind = |w: &WriteResult| {
+        let e = journal.get(&w.op_id).unwrap().unwrap();
+        assert_eq!(e.storage, StorageFormat::New);
+        e.kind
+    };
+
+    let made = submit(&c, Op::Create(NewTask::plain("c1", "Made"))).unwrap();
+    assert_eq!(made.outcome, WriteOutcome::Applied);
+    assert_eq!(kind(&made), "create");
+    let uid = made.created.expect("the created task").uid;
+    assert!(fx.read(&format!("c1/{uid}.ics")).contains("SUMMARY:Made"));
+
+    let edited = submit(&c, edit_title(&uid, "Edited")).unwrap();
+    assert_eq!(kind(&edited), "edit");
+    assert!(fx.read(&format!("c1/{uid}.ics")).contains("SUMMARY:Edited"));
+
+    // A repeating task completes into a completed copy and advances.
+    let done = submit(&c, Op::Complete { uid: "rep".into() }).unwrap();
+    assert_eq!(done.outcome, WriteOutcome::Applied);
+    assert_eq!(kind(&done), "complete");
+    let after = fx.read("c1/rep.ics");
+    assert!(after.contains("DUE;VALUE=DATE:2027"), "{after}");
+    assert!(
+        !after.contains("DUE;VALUE=DATE:20270305"),
+        "advanced: {after}"
+    );
+    let copies = journal.get(&done.op_id).unwrap().unwrap().uids;
+    assert_eq!(copies.len(), 2, "{copies:?}");
+    let copy = fx.read(&format!("c1/{}.ics", copies[1]));
+    assert!(copy.contains("X-TWYDO-COPY-OF:rep"), "{copy}");
+    assert!(copy.contains("STATUS:COMPLETED"), "{copy}");
+
+    // Undo takes the three away, newest first.
+    for _ in 0..3 {
+        assert_eq!(undo(&c).unwrap().outcome, WriteOutcome::Applied);
+    }
+    assert!(fx.read("c1/rep.ics").contains("DUE;VALUE=DATE:20270305"));
+    assert!(!fx.vdir().join(format!("c1/{}.ics", copies[1])).exists());
+    assert!(!fx.vdir().join(format!("c1/{uid}.ics")).exists());
+}
+
+#[test]
+fn check_returns_the_read_only_reason_on_the_new_format() {
+    let fx = fx();
+    let ro = task_ics("ro", "RDATE:20270401T100000Z\r\n");
+    fx.write("c1/ro.ics", &ro);
+    let td = TestDaemon::start_cfg(&fx, cfg_in(&fx, StorageFormat::New), |_| {});
+    let c = td.client();
+    let result: CheckResult = c
+        .call(
+            "op.check",
+            CheckParams {
+                based_on: based(&c),
+                op: edit_title("ro", "Changed"),
+            },
+        )
+        .unwrap();
+    assert!(!result.allowed);
+    assert_eq!(
+        result.reason.as_deref(),
+        Some("recurrence overrides or extra dates are not supported")
+    );
+    assert!(submit(&c, edit_title("ro", "Changed")).is_err());
+    assert_eq!(fx.read("c1/ro.ics"), ro);
+}
+
 /// An edit whose start time the date-only due date cannot keep.
 fn notice_edit() -> Op {
     Op::Edit {

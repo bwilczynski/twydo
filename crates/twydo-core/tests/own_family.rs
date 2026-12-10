@@ -412,6 +412,52 @@ fn a_member_keeps_its_remembered_start_day_through_the_step() {
 }
 
 #[test]
+fn weekly_parent_removes_the_remembered_start_day_of_a_member() {
+    // A step by days moves the member by days, so a day remembered for month ends is dropped.
+    let p = "DUE;VALUE=DATE:20270105\nRRULE:FREQ=WEEKLY;BYDAY=TU\n";
+    let m = sub(
+        1,
+        "DTSTART;VALUE=DATE:20270130\nDUE;VALUE=DATE:20270131\nX-TWYDO-START-DAY:30\n",
+    );
+    let env = OwnEnv::from_files(&[("work", "p", &ics("p", p)), ("work", "m", &ics("m", &m))]);
+    let mut store = env.store();
+    apply(&env, &mut store, &complete("p"), later(1));
+    let m = env.file("work/m.ics");
+    assert_eq!(line(&m, "DUE").as_deref(), Some("20270207"));
+    assert_eq!(line(&m, "DTSTART").as_deref(), Some("20270206"));
+    assert_eq!(line(&m, "X-TWYDO-START-DAY"), None, "{m}");
+}
+
+#[test]
+fn an_untouched_read_only_member_does_not_veto_the_op() {
+    // A completed member with an RDATE is read-only, but a one-time parent's completion
+    // leaves completed members alone.
+    let ro = sub(2, &format!("{DONE}RDATE:20270401T100000Z\n"));
+    let env = OwnEnv::from_files(&[
+        ("work", "p", &ics("p", "DUE;VALUE=DATE:20270105\n")),
+        (
+            "work",
+            "ok",
+            &ics("ok", &sub(1, "DUE;VALUE=DATE:20270120\n")),
+        ),
+        ("work", "ro", &ics("ro", &ro)),
+    ]);
+    assert!(env.task("ro").blocked.is_some());
+    let before = every_file(&env);
+    let mut store = env.store();
+    apply(&env, &mut store, &complete("p"), later(1));
+    assert_eq!(
+        line(&env.file("work/p.ics"), "STATUS").as_deref(),
+        Some("COMPLETED")
+    );
+    assert_eq!(
+        line(&env.file("work/ok.ics"), "STATUS").as_deref(),
+        Some("COMPLETED")
+    );
+    unchanged(&env, &before, &["ro"]);
+}
+
+#[test]
 fn repeating_parent_copies_every_live_subtask() {
     let env = every_state("DUE;VALUE=DATE:20270105\nRRULE:FREQ=MONTHLY;BYMONTHDAY=5\n");
     let mut store = env.store();
@@ -490,7 +536,8 @@ fn read_only_member_refuses_the_whole_op() {
         let snap = env.snap();
         let c = gate::check_at(&snap, Matrix::embedded(), WriteMode::Verified, &op, now());
         let p = env.store().writer.plan(&snap, &op, now());
-        // Completing leaves a read-only member that is not changed alone; a delete never does.
+        // A repeating parent shifts and copies every open member, and a delete removes every
+        // member, so the open read-only member is in the way of both.
         match (&op, c, p) {
             (Op::Delete { .. }, Err(c), Err(WriteError::Blocked(p))) => {
                 assert!(c.0.contains("\"ro\""), "{}", c.0);
@@ -571,6 +618,12 @@ fn the_worked_example() {
         assert_eq!(line(&c, "STATUS").as_deref(), Some("COMPLETED"));
     }
     let after_1 = every_file(&env);
+    let history_1: Vec<(String, String)> = after_1
+        .iter()
+        .filter(|(_, t)| line(t, "X-TWYDO-COPY-OF").as_deref() == Some("s"))
+        .cloned()
+        .collect();
+    assert_eq!(history_1.len(), 2);
 
     // 2. P completed: P'1 with S'' under it, P advanced, S shifted by one month, S'1 and S'2
     //    stay under P.
@@ -587,7 +640,16 @@ fn the_worked_example() {
     assert_eq!(line(&env.file("work/s.ics"), "STATUS"), None, "S is open");
     let s_under_p1 = copy_under(&env, "s", Some(&p1));
     assert_eq!(line(&s_under_p1, "DUE").as_deref(), Some("20270119"));
+    assert_eq!(
+        line(&s_under_p1, "COMPLETED").as_deref(),
+        Some("20270112T080300Z"),
+        "S'' is completed at the time of the operation"
+    );
     assert_eq!(copy_under_count(&env, "s", "p"), 2);
+    // S'1 and S'2 are byte for byte what they were.
+    for (path, text) in &history_1 {
+        assert_eq!(&env.file(path), text, "{path} must not change");
+    }
     let after_2 = every_file(&env);
 
     // 3. P completed again: P'2 with S''' under it; nothing else changes.
@@ -603,6 +665,28 @@ fn the_worked_example() {
     assert_eq!(copies_of(&env, "p").len(), 2);
     assert_eq!(copies_of(&env, "s").len(), 4);
     assert_eq!(copy_under_count(&env, "s", "p"), 2);
+    // S'1, S'2, P'1 and S'' are byte for byte what they were after step 2.
+    let p1_path = after_2
+        .iter()
+        .find(|(_, t)| line(t, "UID").as_deref() == Some(p1.as_str()))
+        .unwrap()
+        .0
+        .clone();
+    let s2_path = after_2
+        .iter()
+        .find(|(_, t)| *t == s_under_p1)
+        .unwrap()
+        .0
+        .clone();
+    let kept: Vec<&(String, String)> = after_2
+        .iter()
+        .filter(|(f, _)| f != "work/p.ics" && f != "work/s.ics")
+        .collect();
+    assert_eq!(kept.len(), 4, "S'1, S'2, P'1 and S''");
+    assert!(kept.iter().any(|(f, _)| *f == p1_path) && kept.iter().any(|(f, _)| *f == s2_path));
+    for (path, text) in kept {
+        assert_eq!(&env.file(path), text, "{path} must not change");
+    }
     let after_3 = every_file(&env);
 
     // 4. Undo of step 3, then step 2: P and S come back byte for byte.
@@ -800,6 +884,66 @@ fn move_subtask_alone() {
 }
 
 #[test]
+fn an_orphan_is_read_only_and_is_not_moved() {
+    // Section 10: a missing parent is shown top-level and read-only, so the task cannot
+    // be moved alone to shed its dangling link; the check and the planner both refuse it.
+    let env = OwnEnv::from_files(&[(
+        "work",
+        "o",
+        &ics("o", "RELATED-TO;RELTYPE=PARENT:gone\nX-TWYDO-ORDER:3\n"),
+    )]);
+    std::fs::create_dir_all(env.vdir.join("home")).unwrap();
+    assert!(env.task("o").parent.is_none(), "shown at the top level");
+    let before = every_file(&env);
+    let op = mv("o", "home");
+    let c = gate::check_at(
+        &env.snap(),
+        Matrix::embedded(),
+        WriteMode::Verified,
+        &op,
+        now(),
+    )
+    .unwrap_err();
+    assert_eq!(c.0, "parent not found");
+    let Err(WriteError::Blocked(p)) = env.store().writer.plan(&env.snap(), &op, now()) else {
+        panic!("the planner must refuse as well");
+    };
+    assert_eq!(p.0, c.0);
+    assert_eq!(every_file(&env), before);
+}
+
+#[test]
+fn undo_of_a_subtask_moved_alone_is_guarded_by_the_old_parent() {
+    let env = family();
+    let before = every_file(&env);
+    let mut store = env.store();
+    apply(&env, &mut store, &mv("s", "home"), later(1));
+    // A subtask arrived under the old parent: the undo would reorder a changed family.
+    std::fs::write(
+        env.vdir.join("work/late.ics"),
+        ics("late", "RELATED-TO;RELTYPE=PARENT:p\nX-TWYDO-ORDER:9\n"),
+    )
+    .unwrap();
+    let files = every_file(&env);
+    let err = store.undo_last(later(2)).unwrap_err();
+    assert!(matches!(err, WriteError::Stale(_)), "{err:?}");
+    assert_eq!(every_file(&env), files, "a refused undo writes nothing");
+    // Without it the undo restores the subtask byte for byte, and redo moves it again.
+    std::fs::remove_file(env.vdir.join("work/late.ics")).unwrap();
+    store.undo_last(later(3)).unwrap();
+    assert_eq!(every_file(&env), before);
+    store.redo_last(later(4)).unwrap();
+    assert!(!env.exists("work/s.ics"));
+    assert_eq!(
+        env.files()
+            .iter()
+            .filter(|f| f.starts_with("home/"))
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn same_list_move_refused() {
     let env = family();
     let err = gate::check_at(
@@ -835,7 +979,14 @@ fn indent_and_outdent_keep_the_uid() {
                 &sub(1, "DUE;VALUE=DATE:20270120\nRELATED-TO;RELTYPE=SIBLING:q\n"),
             ),
         ),
-        ("work", "q", &ics("q", "DUE;VALUE=DATE:20270121\n")),
+        (
+            "work",
+            "q",
+            &ics(
+                "q",
+                "DUE;VALUE=DATE:20270121\nRELATED-TO;RELTYPE=SIBLING:s\n",
+            ),
+        ),
         ("work", "p2", &ics("p2", "")),
     ]);
     let mut store = env.store();
@@ -848,8 +999,11 @@ fn indent_and_outdent_keep_the_uid() {
     apply(&env, &mut store, &reparent("q", Some("p")), later(1));
     let q = env.file("work/q.ics");
     assert_eq!(line(&q, "UID").as_deref(), Some("q"));
-    assert_eq!(line(&q, "RELATED-TO").as_deref(), Some("p"));
     assert!(q.contains("RELATED-TO;RELTYPE=PARENT:p\r\n"), "{q}");
+    assert!(
+        q.contains("RELATED-TO;RELTYPE=SIBLING:s\r\n"),
+        "indenting keeps the other link: {q}"
+    );
     assert_eq!(line(&q, "X-TWYDO-ORDER").as_deref(), Some("2"));
     assert_eq!(line(&q, "DUE").as_deref(), Some("20270121"));
     // Outdent s: the parent link and the rank go, the sibling link stays.
@@ -920,4 +1074,55 @@ fn undo_of_a_family_move_restores_every_file() {
         assert_eq!(&env.file(f), text, "{f}");
     }
     assert!(env.files().iter().all(|f| !f.starts_with("home/")));
+}
+
+#[test]
+fn a_move_killed_mid_apply_is_rolled_forward_to_one_copy_of_each_task() {
+    let start = family();
+    let planned = start
+        .store()
+        .writer
+        .plan(&start.snap(), &mv("p", "home"), later(1))
+        .unwrap()
+        .entry;
+    let n = planned.writes.len();
+    assert!(n >= 10, "five creates and five removes: {n}");
+    for k in 0..=n {
+        let env = family();
+        let id = env.crash_during(&planned, k, later(1));
+        if k > 0 && k < n {
+            // Mid-way the family really is half there: some task exists twice or not at all.
+            let names = summaries(&env);
+            assert!(
+                names.len() != 7 || has_duplicate(&names),
+                "k={k}: {names:?}"
+            );
+        }
+        let (_store, report) = common::store::Store::open(&env.cfg).unwrap();
+        assert_eq!(report.resumed, [id], "k={k}: {:?}", report.stuck);
+        let names = summaries(&env);
+        assert!(!has_duplicate(&names), "k={k}: {names:?}");
+        assert_eq!(names.len(), 7, "k={k}: {names:?}");
+        // Exactly what a clean move writes.
+        for w in &planned.writes {
+            match &w.after {
+                Some(text) => assert_eq!(&env.file(&w.path), text, "k={k} {}", w.path),
+                None => assert!(!env.exists(&w.path), "k={k} {}", w.path),
+            }
+        }
+    }
+}
+
+fn summaries(env: &OwnEnv) -> Vec<String> {
+    let mut v: Vec<String> = env
+        .files()
+        .into_iter()
+        .map(|f| line(&env.file(&f), "SUMMARY").unwrap())
+        .collect();
+    v.sort();
+    v
+}
+
+fn has_duplicate(sorted: &[String]) -> bool {
+    sorted.windows(2).any(|w| w[0] == w[1])
 }

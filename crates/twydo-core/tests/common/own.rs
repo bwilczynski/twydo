@@ -5,9 +5,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Utc};
 use twydo_core::compat::Matrix;
 use twydo_core::config::{Config, StorageFormat};
 use twydo_core::model::Task;
+use twydo_core::store::journal::{Entry, Journal, Stage, new_op_id};
 use twydo_core::views::Snapshot;
 
 use super::store::Store;
@@ -99,6 +101,23 @@ impl OwnEnv {
     /// Whether the resource at `rel` exists.
     pub fn exists(&self, rel: &str) -> bool {
         self.vdir.join(rel).exists()
+    }
+
+    /// A crash in the middle of applying `entry`: it is prepared in the journal under a new id
+    /// and only its first `applied` writes reach the vdir. Returns the id.
+    pub fn crash_during(&self, entry: &Entry, applied: usize, now: DateTime<Utc>) -> String {
+        let mut e = entry.clone();
+        e.id = new_op_id(now);
+        e.stage = Stage::Prepared;
+        Journal::open(&self.state).unwrap().prepare(&e).unwrap();
+        for w in e.writes.iter().take(applied) {
+            let path = self.vdir.join(&w.path);
+            match &w.after {
+                Some(text) => fs::write(path, text).unwrap(),
+                None => fs::remove_file(path).unwrap(),
+            }
+        }
+        e.id
     }
 
     /// The task with `uid` in the current snapshot.

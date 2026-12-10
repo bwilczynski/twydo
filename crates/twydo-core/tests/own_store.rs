@@ -1,0 +1,457 @@
+//! The write path on the new storage format as a whole (design section 12): the queue, undo
+//! and redo, an interrupted family operation, and two desktops writing the same task.
+//! Synthetic content, dated 2027.
+
+mod common;
+
+use std::fs;
+
+use chrono::{DateTime, TimeZone, Utc};
+use common::own::OwnEnv;
+use twydo_core::config::{StorageFormat, SyncConfig};
+use twydo_core::conflicts::{ConflictKind, ConflictStore, Side};
+use twydo_core::edit::{Change, NewTask, Op, Placement};
+use twydo_core::store::fsio::VdirLock;
+use twydo_core::store::journal::Journal;
+use twydo_core::store::{DrainOutcome, Submitted, bind_vdir_state};
+use twydo_core::sync::hook::{HookOutcome, conflict_hook_as};
+use twydo_core::sync::vdirsyncer::LOCAL_STORAGE;
+
+fn now() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2027, 3, 1, 10, 0, 0).unwrap()
+}
+
+fn later(minutes: i64) -> DateTime<Utc> {
+    now() + chrono::Duration::minutes(minutes)
+}
+
+fn ics(uid: &str, body: &str) -> String {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Synthetic//EN\r\nBEGIN:VTODO\r\nUID:{uid}\r\n\
+         SUMMARY:{uid}\r\n{}END:VTODO\r\nEND:VCALENDAR\r\n",
+        body.replace('\n', "\r\n")
+    )
+}
+
+fn line(text: &str, name: &str) -> Option<String> {
+    text.lines()
+        .find(|l| l.starts_with(&format!("{name}:")) || l.starts_with(&format!("{name};")))
+        .map(|l| l.split_once(':').unwrap().1.to_string())
+}
+
+fn retitle(uid: &str, to: &str) -> Op {
+    Op::Edit {
+        uid: uid.into(),
+        changes: vec![Change::Summary(to.into())],
+    }
+}
+
+fn complete(uid: &str) -> Op {
+    Op::Complete { uid: uid.into() }
+}
+
+fn every_file(env: &OwnEnv) -> Vec<(String, String)> {
+    env.files()
+        .into_iter()
+        .map(|f| (f.clone(), env.file(&f)))
+        .collect()
+}
+
+// ---- the queue ----
+
+/// Submit `op` while another process holds the vdir lock: it is queued, and nothing is written.
+fn queued(env: &OwnEnv, store: &mut common::store::Store, op: &Op) -> Submitted {
+    let held = VdirLock::exclusive(&env.state).unwrap();
+    let before = every_file(env);
+    let submitted = store
+        .submit(&env.snap(), op, "edit", "test", now())
+        .unwrap();
+    drop(held);
+    assert!(matches!(submitted, Submitted::Queued(_)), "{submitted:?}");
+    assert_eq!(every_file(env), before, "a queued op writes nothing");
+    submitted
+}
+
+#[test]
+fn queued_op_is_replayed() {
+    let env = OwnEnv::new();
+    let mut store = env.store();
+    queued(&env, &mut store, &retitle("sub-1", "Renamed"));
+    let drained = store.drain(later(1)).unwrap();
+    let [step] = &drained[..] else {
+        panic!("{drained:?}")
+    };
+    assert!(matches!(step.outcome, DrainOutcome::Applied(_)), "{step:?}");
+    assert_eq!(
+        line(&env.file("work/sub-dated.ics"), "SUMMARY").as_deref(),
+        Some("Renamed")
+    );
+    let entry = Journal::open(&env.state)
+        .unwrap()
+        .by_queue_id(&step.item.id)
+        .unwrap()
+        .expect("the entry names its queue item");
+    assert_eq!(entry.storage, StorageFormat::New);
+    assert!(store.drain(later(2)).unwrap().is_empty(), "nothing left");
+}
+
+#[test]
+fn queued_op_on_a_now_read_only_task_is_refused() {
+    let env = OwnEnv::new();
+    let mut store = env.store();
+    queued(&env, &mut store, &retitle("sub-1", "Renamed"));
+    // Another write changed the target after the op was planned: it now has an RDATE.
+    let path = env.vdir.join("work/sub-dated.ics");
+    let edited = fs::read_to_string(&path)
+        .unwrap()
+        .replace("END:VTODO", "RDATE:20270401T100000Z\r\nEND:VTODO");
+    fs::write(&path, &edited).unwrap();
+    assert!(env.task("sub-1").blocked.is_some());
+    let drained = store.drain(later(1)).unwrap();
+    let [step] = &drained[..] else {
+        panic!("{drained:?}")
+    };
+    let DrainOutcome::Refused(why) = &step.outcome else {
+        panic!("{step:?}")
+    };
+    assert_eq!(
+        why, "recurrence overrides or extra dates are not supported",
+        "the section 10 reason"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), edited, "file unchanged");
+    assert!(
+        Journal::open(&env.state)
+            .unwrap()
+            .list()
+            .unwrap()
+            .is_empty(),
+        "no entry was written"
+    );
+}
+
+// ---- undo and redo ----
+
+#[test]
+fn undo_redo_each_op_kind() {
+    let env = OwnEnv::from_files(&[
+        ("work", "par", &ics("par", "")),
+        (
+            "work",
+            "m1",
+            &ics("m1", "RELATED-TO;RELTYPE=PARENT:par\nX-TWYDO-ORDER:1\n"),
+        ),
+        (
+            "work",
+            "m2",
+            &ics("m2", "RELATED-TO;RELTYPE=PARENT:par\nX-TWYDO-ORDER:2\n"),
+        ),
+        (
+            "work",
+            "m3",
+            &ics("m3", "RELATED-TO;RELTYPE=PARENT:par\nX-TWYDO-ORDER:3\n"),
+        ),
+        ("work", "once", &ics("once", "DUE;VALUE=DATE:20270310\n")),
+        (
+            "work",
+            "rep",
+            &ics(
+                "rep",
+                "DUE;VALUE=DATE:20270305\nRRULE:FREQ=MONTHLY;BYMONTHDAY=5\n",
+            ),
+        ),
+        ("work", "leaf", &ics("leaf", "")),
+        ("work", "mover", &ics("mover", "")),
+        ("work", "q", &ics("q", "")),
+        ("home", "h", &ics("h", "")),
+    ]);
+    let ops: Vec<(&str, Op)> = vec![
+        ("create", Op::Create(NewTask::plain("work", "Made"))),
+        ("edit", retitle("par", "Renamed")),
+        ("complete one-time", complete("once")),
+        ("reopen", Op::Reopen { uid: "once".into() }),
+        ("complete repeating", complete("rep")),
+        ("delete", Op::Delete { uid: "leaf".into() }),
+        (
+            "move",
+            Op::Move {
+                uid: "mover".into(),
+                to: "home".into(),
+            },
+        ),
+        (
+            "reorder",
+            Op::Reorder {
+                uid: "m3".into(),
+                anchor: "m1".into(),
+                placement: Placement::Before,
+            },
+        ),
+        (
+            "reparent",
+            Op::Reparent {
+                uid: "q".into(),
+                collection: "work".into(),
+                parent: Some("par".into()),
+            },
+        ),
+    ];
+    let mut store = env.store();
+    let mut states = vec![every_file(&env)];
+    for (i, (name, op)) in ops.iter().enumerate() {
+        store
+            .apply(&env.snap(), op, later(i as i64 + 1))
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_ne!(&every_file(&env), states.last().unwrap(), "{name} wrote");
+        states.push(every_file(&env));
+    }
+    let n = ops.len();
+    for i in (0..n).rev() {
+        store
+            .undo_last(later(100 + i as i64))
+            .unwrap_or_else(|e| panic!("undo {}: {e:?}", ops[i].0));
+        assert_eq!(every_file(&env), states[i], "undo of {}", ops[i].0);
+    }
+    for i in 0..n {
+        store
+            .redo_last(later(200 + i as i64))
+            .unwrap_or_else(|e| panic!("redo {}: {e:?}", ops[i].0));
+        assert_eq!(every_file(&env), states[i + 1], "redo of {}", ops[i].0);
+    }
+}
+
+// ---- an interrupted family operation ----
+
+#[test]
+fn interrupted_family_op_rolls_forward() {
+    let files = [
+        (
+            "work",
+            "p",
+            ics(
+                "p",
+                "DUE;VALUE=DATE:20270305\nRRULE:FREQ=MONTHLY;BYMONTHDAY=5\n",
+            ),
+        ),
+        (
+            "work",
+            "s1",
+            ics(
+                "s1",
+                "RELATED-TO;RELTYPE=PARENT:p\nX-TWYDO-ORDER:1\nDUE;VALUE=DATE:20270310\n",
+            ),
+        ),
+        (
+            "work",
+            "s2",
+            ics("s2", "RELATED-TO;RELTYPE=PARENT:p\nX-TWYDO-ORDER:2\n"),
+        ),
+    ];
+    let make = || {
+        let list: Vec<(&str, &str, &str)> =
+            files.iter().map(|(l, s, t)| (*l, *s, t.as_str())).collect();
+        OwnEnv::from_files(&list)
+    };
+    let start = make();
+    let planned = start
+        .store()
+        .writer
+        .plan(&start.snap(), &complete("p"), now())
+        .unwrap()
+        .entry;
+    let n = planned.writes.len();
+    assert!(n >= 5, "the parent, two members and their copies: {n}");
+    for k in 0..=n {
+        let env = make();
+        let id = env.crash_during(&planned, k, now());
+        let (_store, report) = common::store::Store::open(&env.cfg).unwrap();
+        assert_eq!(
+            report.resumed,
+            std::slice::from_ref(&id),
+            "k={k}: {:?}",
+            report.stuck
+        );
+        assert!(report.stuck.is_empty());
+        for w in &planned.writes {
+            match &w.after {
+                Some(text) => assert_eq!(&env.file(&w.path), text, "k={k} {}", w.path),
+                None => assert!(!env.exists(&w.path), "k={k} {}", w.path),
+            }
+        }
+        assert_eq!(env.files().len(), 6, "k={k}: one copy of each");
+        let entry = Journal::open(&env.state)
+            .unwrap()
+            .get(&id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.stage, twydo_core::store::journal::Stage::Applied);
+    }
+}
+
+// ---- two desktops ----
+
+/// What one sync of desktop `a` against desktop `b` did to a task that changed on both.
+struct Desktops {
+    a: OwnEnv,
+    b: OwnEnv,
+    /// The files both desktops had when they last synced.
+    base: Vec<(String, String)>,
+}
+
+fn desktops(task_body: &str) -> Desktops {
+    let file = ics("t", task_body);
+    let make = || {
+        let mut env = OwnEnv::from_files(&[("work", "t", &file)]);
+        env.cfg.sync = Some(SyncConfig::default());
+        env
+    };
+    let (a, b) = (make(), make());
+    let base = every_file(&a);
+    Desktops { a, b, base }
+}
+
+impl Desktops {
+    /// A vdirsyncer round without a server: an item changed on one side only, or new, goes
+    /// to the other; one changed on both sides differently goes to the conflict hook with
+    /// desktop A as the local side. Returns the hook's outcomes.
+    fn sync(&self, at: DateTime<Utc>) -> Vec<HookOutcome> {
+        let mut conflicts = Vec::new();
+        let mut paths: Vec<String> = self.a.files();
+        paths.extend(self.b.files());
+        paths.sort();
+        paths.dedup();
+        for p in paths {
+            let (ta, tb) = (
+                self.a.exists(&p).then(|| self.a.file(&p)),
+                self.b.exists(&p).then(|| self.b.file(&p)),
+            );
+            if ta == tb {
+                continue;
+            }
+            let base = self.base.iter().find(|(f, _)| *f == p).map(|(_, t)| t);
+            let (a_changed, b_changed) = (ta.as_ref() != base, tb.as_ref() != base);
+            match (ta, tb) {
+                (Some(t), None) => fs::write(self.b.vdir.join(&p), t).unwrap(),
+                (None, Some(t)) => fs::write(self.a.vdir.join(&p), t).unwrap(),
+                (Some(la), Some(_)) if a_changed && !b_changed => {
+                    fs::write(self.b.vdir.join(&p), la).unwrap();
+                }
+                (Some(_), Some(rb)) if b_changed && !a_changed => {
+                    fs::write(self.a.vdir.join(&p), rb).unwrap();
+                }
+                (Some(la), Some(rb)) => {
+                    let dir = self.a.vdir.parent().unwrap().join("hook");
+                    fs::create_dir_all(&dir).unwrap();
+                    let (local, remote) = (dir.join(LOCAL_STORAGE), dir.join("twydo_remote"));
+                    fs::write(&local, la).unwrap();
+                    fs::write(&remote, rb).unwrap();
+                    conflicts.push(
+                        conflict_hook_as(&self.a.cfg, StorageFormat::New, &local, &remote, at)
+                            .unwrap(),
+                    );
+                }
+                (None, None) => unreachable!(),
+            }
+        }
+        conflicts
+    }
+}
+
+fn copies_of(env: &OwnEnv, of: &str) -> Vec<String> {
+    env.files()
+        .into_iter()
+        .map(|f| env.file(&f))
+        .filter(|t| line(t, "X-TWYDO-COPY-OF").as_deref() == Some(of))
+        .collect()
+}
+
+#[test]
+fn identical_completion_on_two_desktops() {
+    let d = desktops("DUE;VALUE=DATE:20270305\nRRULE:FREQ=MONTHLY;BYMONTHDAY=5\n");
+    // Both complete it in the same minute.
+    for env in [&d.a, &d.b] {
+        env.store()
+            .apply(&env.snap(), &complete("t"), now())
+            .unwrap();
+    }
+    assert_eq!(
+        d.a.file("work/t.ics"),
+        d.b.file("work/t.ics"),
+        "advanced alike"
+    );
+    assert!(d.sync(later(1)).is_empty(), "the advance needs no conflict");
+    for env in [&d.a, &d.b] {
+        let t = env.file("work/t.ics");
+        assert_eq!(line(&t, "DUE").as_deref(), Some("20270405"), "one advance");
+        let copies = copies_of(env, "t");
+        assert_eq!(copies.len(), 2, "nothing lost");
+        assert_ne!(
+            line(&copies[0], "UID"),
+            line(&copies[1], "UID"),
+            "distinct copies"
+        );
+        for c in &copies {
+            assert_eq!(line(c, "STATUS").as_deref(), Some("COMPLETED"));
+            assert_eq!(line(c, "DUE").as_deref(), Some("20270305"));
+        }
+        assert!(env.snap().tasks.iter().all(|t| t.blocked.is_none()));
+    }
+    assert_eq!(every_file(&d.a), every_file(&d.b));
+}
+
+#[test]
+fn divergent_completion_on_two_desktops() {
+    let body = "DUE;VALUE=DATE:20270305\nRRULE:FREQ=MONTHLY\nX-TWYDO-REPEAT-FROM:COMPLETION\n";
+    let d = desktops(body);
+    d.a.store()
+        .apply(&d.a.snap(), &complete("t"), now())
+        .unwrap();
+    let five_days = now() + chrono::Duration::days(5);
+    d.b.store()
+        .apply(&d.b.snap(), &complete("t"), five_days)
+        .unwrap();
+    let (mine, theirs) = (d.a.file("work/t.ics"), d.b.file("work/t.ics"));
+    assert_ne!(
+        line(&mine, "DUE"),
+        line(&theirs, "DUE"),
+        "completed on different days"
+    );
+
+    let outcomes = d.sync(later(1));
+    let [HookOutcome::Recorded(id)] = &outcomes[..] else {
+        panic!("{outcomes:?}")
+    };
+    // Both versions are in the conflict store, tagged with the format.
+    let state = bind_vdir_state(&d.a.cfg.state_dir(), &d.a.cfg.vdir).unwrap();
+    let store = ConflictStore::open_as(&state, StorageFormat::New).unwrap();
+    let held = store.unresolved().unwrap();
+    let [c] = &held[..] else { panic!("{held:?}") };
+    assert_eq!(&c.id, id);
+    assert_eq!(c.uid, "t");
+    assert_eq!(c.kind, ConflictKind::BothChanged);
+    assert!(c.held && c.vdir_holds == Side::Local);
+    assert_eq!(c.storage, StorageFormat::New);
+    assert_eq!(c.local.as_deref(), Some(mine.as_str()));
+    assert_eq!(c.remote.as_deref(), Some(theirs.as_str()));
+    // Each desktop keeps its own version until the user chooses, and the task is readable
+    // (the conflict is what marks it).
+    assert_eq!(d.a.file("work/t.ics"), mine);
+    assert_eq!(d.b.file("work/t.ics"), theirs);
+    assert!(
+        store
+            .unresolved_records()
+            .unwrap()
+            .iter()
+            .any(|r| r.uid == "t")
+    );
+    // Both completed copies are retained on both desktops.
+    for env in [&d.a, &d.b] {
+        assert_eq!(copies_of(env, "t").len(), 2, "both copies retained");
+        assert!(env.snap().tasks.iter().all(|t| t.blocked.is_none()));
+    }
+    // A second sync records nothing new.
+    let again = d.sync(later(2));
+    assert!(
+        matches!(&again[..], [HookOutcome::Unchanged(i)] if i == id),
+        "{again:?}"
+    );
+}
