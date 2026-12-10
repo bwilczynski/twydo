@@ -62,6 +62,10 @@ pub struct Entry {
         skip_serializing_if = "crate::config::StorageFormat::is_legacy"
     )]
     pub storage: crate::config::StorageFormat,
+    /// What the write changed from what was asked (`edit::own::Notice` display texts), kept so
+    /// a retried request gets them back. Empty on the legacy format.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<String>,
 }
 
 /// Names the client request behind an entry or queued item: the session and the request id
@@ -412,7 +416,11 @@ fn same(current: &Option<Vec<u8>>, want: &Option<String>) -> bool {
 }
 
 /// Reject resources newly joined to a recorded family. Call under the vdir lock.
-pub(super) fn check_family(vdir: &Path, f: &FamilyGuard) -> Result<(), ApplyError> {
+pub(super) fn check_family(
+    vdir: &Path,
+    f: &FamilyGuard,
+    storage: crate::config::StorageFormat,
+) -> Result<(), ApplyError> {
     if f.parent_uid.is_empty() {
         return Err(ApplyError::InvalidPath("empty family parent UID".into()));
     }
@@ -448,6 +456,11 @@ pub(super) fn check_family(vdir: &Path, f: &FamilyGuard) -> Result<(), ApplyErro
             // across physical lines. An unreadable resource cannot be excluded from
             // this family safely, so it also refuses the operation.
             let joined = match crate::ical::parse(&bytes) {
+                // The reader's parent predicate decides membership; the legacy aliases do not
+                // exist here.
+                Ok(cal) if storage == crate::config::StorageFormat::New => {
+                    crate::model::own::joins_family(&cal, &f.parent_uid)
+                }
                 Ok(cal) => cal.root.children_named("VTODO").any(|t| {
                     t.props_named("UID")
                         .chain(t.props_named("RELATED-TO"))
@@ -545,7 +558,7 @@ pub(super) fn check_create_identities(vdir: &Path, e: &Entry) -> Result<(), Appl
 pub fn apply_entry(vdir: &Path, e: &Entry) -> Result<(), ApplyError> {
     check_create_identities(vdir, e)?;
     for family in e.family.iter().chain(&e.families) {
-        check_family(vdir, family)?;
+        check_family(vdir, family, e.storage)?;
     }
     for (rel, content) in &e.holds {
         let path = resolve(vdir, rel)?;

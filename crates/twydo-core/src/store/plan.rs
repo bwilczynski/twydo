@@ -50,14 +50,14 @@ pub(super) fn plan_in(
     policy: Policy<'_>,
     now: DateTime<Utc>,
 ) -> Result<Prepared, WriteError> {
-    if snap.config.storage.format == crate::config::StorageFormat::New {
-        return Err(WriteError::Blocked(crate::gate::Blocked(
-            crate::config::NEW_FORMAT_REFUSAL.into(),
-        )));
-    }
     let planner = Planner { vdir, policy };
     planner.gate(snap, op, now)?;
-    let plan = planner.plan(snap, op, now)?;
+    let (plan, notices) = if snap.storage_format() == crate::config::StorageFormat::New {
+        let planned = super::own_plan::plan(&planner, snap, op, now)?;
+        (planned.plan, planned.notices)
+    } else {
+        (planner.plan(snap, op, now)?, Vec::new())
+    };
     let holds = plan.holds;
     let PlanReads {
         family,
@@ -86,12 +86,14 @@ pub(super) fn plan_in(
         families: families.clone(),
         writes: plan.writes,
         storage: snap.storage_format(),
+        notices: notices.clone(),
     };
     Ok(Prepared {
         entry,
         holds,
         family,
         families,
+        notices,
     })
 }
 

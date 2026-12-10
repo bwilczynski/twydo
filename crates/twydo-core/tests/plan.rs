@@ -314,7 +314,7 @@ fn edit_only_save_preserves_each_edit_dependency_lifetime() {
 }
 
 #[test]
-fn plan_refuses_writes_on_the_new_storage_format() {
+fn plan_decides_on_the_new_format_rules_on_the_new_storage_format() {
     let env = Env::new(WriteMode::Test, FIXTURE);
     let mut snap = env.snap();
     snap.config.storage.format = twydo_core::config::StorageFormat::New;
@@ -322,11 +322,20 @@ fn plan_refuses_writes_on_the_new_storage_format() {
         matrix: Matrix::embedded(),
         mode: WriteMode::Test,
     };
-    match plan(&snap, &title_edit(), policy, now()) {
-        Err(WriteError::Blocked(got)) => assert_eq!(
-            got.0,
-            "writes on the new storage format arrive in a later version"
-        ),
+    // The new format's admission refuses before anything is planned, in its own words.
+    let op = Op::Delete {
+        uid: "nobody".into(),
+    };
+    match plan(&snap, &op, policy, now()) {
+        Err(WriteError::Blocked(got)) => assert_eq!(got.0, "task not found"),
+        other => panic!("expected Blocked, got {other:?}"),
+    }
+    // What a later version plans is refused plainly.
+    let complete = Op::Complete {
+        uid: snap.tasks[0].uid.clone(),
+    };
+    match plan(&snap, &complete, policy, now()) {
+        Err(WriteError::Blocked(got)) => assert_eq!(got.0, "not yet supported on the new format"),
         other => panic!("expected Blocked, got {other:?}"),
     }
 }

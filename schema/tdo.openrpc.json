@@ -5135,6 +5135,13 @@
           "message": {
             "type": "string"
           },
+          "notices": {
+            "description": "What the write changed from what was asked, for the user (the new format; absent\nwhen there is nothing to say).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "op_id": {
             "type": "string"
           },

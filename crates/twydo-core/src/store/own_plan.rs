@@ -1,0 +1,234 @@
+//! The planner for the new storage format: creation, field edits, sibling order and leaf
+//! deletion. [`crate::own::effects`] decides what changes and which membership must hold; this
+//! turns it into the writes, byte holds and family guards of one journal entry, so a check
+//! and a plan cannot disagree.
+//!
+//! Byte holds cover only unchanged dependencies ([`Effects::holds`]). A changed file is
+//! protected by its write's `before` and `after`, which is what lets an undo, and a roll
+//! forward after a crash, still apply. Each family head gets a guard whose member set covers
+//! the held and the written paths; an allocated head is bound to the UID written for it.
+
+use std::collections::BTreeSet;
+
+use chrono::{DateTime, Utc};
+
+use super::WriteError;
+use super::journal::{FamilyGuard, Write};
+use super::plan::{JournalReads, Plan, PlanReads, Planner, create};
+use crate::edit::own as edit;
+use crate::edit::{Op, new_uid};
+use crate::gate::Blocked;
+use crate::own::{Effects, Head, Slot, Subject, effects};
+use crate::views::Snapshot;
+
+const NOT_YET: &str = "not yet supported on the new format";
+
+/// What planning an operation on the new format produced.
+pub(super) struct OwnPlan {
+    pub(super) plan: Plan,
+    /// What was written differently from what was asked, as display text.
+    pub(super) notices: Vec<String>,
+}
+
+fn not_yet() -> WriteError {
+    WriteError::Blocked(Blocked(NOT_YET.into()))
+}
+
+/// Plan `op` on the new-format `snap`; the gate has already allowed it.
+pub(super) fn plan(
+    planner: &Planner<'_>,
+    snap: &Snapshot,
+    op: &Op,
+    now: DateTime<Utc>,
+) -> Result<OwnPlan, WriteError> {
+    match op {
+        Op::Create(_)
+        | Op::CreateAt { .. }
+        | Op::Reorder { .. }
+        | Op::Edit { .. }
+        | Op::Save { to: None, .. }
+        | Op::Delete { .. } => {}
+        _ => return Err(not_yet()),
+    }
+    let fx = effects(snap, op, now).map_err(WriteError::Blocked)?;
+    let mut w = Work {
+        planner,
+        snap,
+        fx: &fx,
+        now,
+        kind: "edit",
+        uids: Vec::new(),
+        writes: Vec::new(),
+        notices: Vec::new(),
+        created: None,
+    };
+    match op {
+        Op::Create(t) => w.created_task(t, "create")?,
+        Op::CreateAt { task, .. } => {
+            let Subject::New {
+                parent: Some(p), ..
+            } = &fx.target
+            else {
+                return Err(not_yet());
+            };
+            let mut task = task.clone();
+            task.parent = Some(snap.tasks[*p].uid.clone());
+            w.created_task(&task, "insert")?;
+        }
+        Op::Reorder { uid, .. } => {
+            w.kind = "reorder";
+            w.uids.push(uid.clone());
+        }
+        Op::Edit { uid, changes } | Op::Save { uid, changes, .. } => {
+            w.kind = if matches!(op, Op::Save { .. }) {
+                "save"
+            } else {
+                "edit"
+            };
+            let t = planner.target(snap, uid)?;
+            let mut cal = t.cal.clone();
+            let notes = edit::apply_changes(&mut cal, changes, now, snap.tz())?;
+            w.notices = notes.iter().map(ToString::to_string).collect();
+            w.uids.push(uid.clone());
+            w.writes.push(t.update(&cal)?);
+        }
+        Op::Delete { uid } => {
+            // A task with subtasks is a family operation.
+            if fx.changed.len() > 1 {
+                return Err(not_yet());
+            }
+            w.kind = "delete";
+            w.uids.push(uid.clone());
+            w.writes.push(planner.target(snap, uid)?.remove());
+        }
+        _ => return Err(not_yet()),
+    }
+    w.renumber()?;
+    w.finish()
+}
+
+/// The entry being assembled.
+struct Work<'a> {
+    planner: &'a Planner<'a>,
+    snap: &'a Snapshot,
+    fx: &'a Effects,
+    now: DateTime<Utc>,
+    kind: &'static str,
+    uids: Vec<String>,
+    writes: Vec<Write>,
+    notices: Vec<String>,
+    /// The UID allocated for the created task.
+    created: Option<String>,
+}
+
+impl Work<'_> {
+    /// The new task, written first.
+    fn created_task(
+        &mut self,
+        t: &crate::edit::NewTask,
+        kind: &'static str,
+    ) -> Result<(), WriteError> {
+        let uid = new_uid();
+        let (cal, notes) = edit::new_task(t, &uid, self.fx.new_rank, self.now, self.snap.tz())?;
+        self.notices = notes.iter().map(ToString::to_string).collect();
+        self.writes.push(create(&t.collection, &uid, &cal)?);
+        self.kind = kind;
+        self.uids.push(uid.clone());
+        self.created = Some(uid);
+        Ok(())
+    }
+
+    /// The rank rewrites of existing siblings, after the creation.
+    fn renumber(&mut self) -> Result<(), WriteError> {
+        for &(idx, rank) in &self.fx.ranks {
+            let uid = self.snap.tasks[idx].uid.clone();
+            let t = self.planner.target(self.snap, &uid)?;
+            let mut cal = t.cal.clone();
+            edit::set_order(&mut cal, rank, self.now)?;
+            self.writes.push(t.update(&cal)?);
+            if !self.uids.contains(&uid) {
+                self.uids.push(uid);
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<OwnPlan, WriteError> {
+        let mut holds: Vec<(String, String)> = Vec::new();
+        for &i in &self.fx.holds {
+            let held = self
+                .planner
+                .target(self.snap, &self.snap.tasks[i].uid)?
+                .hold();
+            if self.writes.iter().all(|w| w.path != held.0) && holds.iter().all(|h| h.0 != held.0) {
+                holds.push(held);
+            }
+        }
+        let families = self.guards(&holds)?;
+        Ok(OwnPlan {
+            plan: Plan {
+                reads: PlanReads {
+                    family: None,
+                    families,
+                    journal: JournalReads::Holds,
+                },
+                kind: self.kind,
+                uids: self.uids,
+                writes: self.writes,
+                holds,
+            },
+            notices: self.notices,
+        })
+    }
+
+    /// One guard per family head. The member set covers the held and the written paths too,
+    /// so the entry's own files never count as newcomers.
+    fn guards(&self, holds: &[(String, String)]) -> Result<Vec<FamilyGuard>, WriteError> {
+        let covered: BTreeSet<String> = self
+            .writes
+            .iter()
+            .map(|w| w.path.clone())
+            .chain(holds.iter().map(|h| h.0.clone()))
+            .collect();
+        let mut out = Vec::new();
+        for head in &self.fx.heads {
+            out.push(match head {
+                Head::Existing { uid, members } => {
+                    let mut loaded = covered.clone();
+                    let mut collection = None;
+                    for t in &self.snap.tasks {
+                        if t.uid == *uid || members.contains(&t.uid) {
+                            loaded.insert(self.planner.rel(&t.path)?);
+                        }
+                        if t.uid == *uid {
+                            collection.get_or_insert_with(|| t.collection.clone());
+                        }
+                    }
+                    FamilyGuard {
+                        collection: collection.ok_or_else(not_yet)?,
+                        parent_uid: uid.clone(),
+                        loaded,
+                        parent_aliases: BTreeSet::new(),
+                    }
+                }
+                Head::Allocated {
+                    slot: Slot::Created,
+                    collection,
+                } => {
+                    let uid = self.created.clone().ok_or_else(not_yet)?;
+                    FamilyGuard {
+                        collection: collection.clone(),
+                        loaded: BTreeSet::from([format!(
+                            "{collection}/{}",
+                            crate::edit::file_name(&uid)
+                        )]),
+                        parent_uid: uid,
+                        parent_aliases: BTreeSet::new(),
+                    }
+                }
+                Head::Allocated { .. } => return Err(not_yet()),
+            });
+        }
+        Ok(out)
+    }
+}

@@ -10,6 +10,7 @@ use twydo_core::store::{bind_vdir_state, existing_vdir_state, vdir_state_dir};
 
 fn entry(id: &str, writes: Vec<Write>) -> Entry {
     Entry {
+        notices: Vec::new(),
         format: 1,
         id: id.to_string(),
         created: Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 0).unwrap(),

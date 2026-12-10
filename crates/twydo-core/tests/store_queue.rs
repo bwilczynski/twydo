@@ -391,6 +391,7 @@ fn make_stuck(env: &Env) {
     let journal = Journal::open(&env.state).unwrap();
     journal
         .prepare(&Entry {
+            notices: Vec::new(),
             format: FORMAT,
             id: "20261104T145900Z-stuck".to_string(),
             created: now(),

@@ -286,6 +286,7 @@ fn durable(shared: &Shared, request_id: &str) -> Option<Result<WriteResult, RpcE
             Ok(Some(Queued::Pending(i) | Queued::Claimed(i))) => {
                 return Some(Ok(WriteResult {
                     outcome: WriteOutcome::Queued,
+                    notices: item_notices(&i),
                     op_id: i.id,
                     revision,
                     message: format!("already queued{QUEUED}"),
@@ -304,6 +305,7 @@ fn durable(shared: &Shared, request_id: &str) -> Option<Result<WriteResult, RpcE
             Ok(Some(Queued::Cancelled(c))) => {
                 return Some(Ok(WriteResult {
                     outcome: WriteOutcome::Queued,
+                    notices: item_notices(&c.item),
                     op_id: c.item.id,
                     revision,
                     message: "already queued; since undone".into(),
@@ -326,6 +328,7 @@ fn durable(shared: &Shared, request_id: &str) -> Option<Result<WriteResult, RpcE
         Ok(Some(e)) => Some(match e.stage {
             Stage::Applied => Ok(WriteResult {
                 outcome: WriteOutcome::Applied,
+                notices: e.notices.clone(),
                 created: replayed_created(shared, &e),
                 op_id: e.id,
                 revision,
@@ -384,6 +387,7 @@ fn withdrawn(
             message: "already undone".into(),
             created: None,
             undid: None,
+            notices: Vec::new(),
         }),
         _ => Err(RpcError::refused(ErrorKind::Blocked, UNDO_CUT_SHORT)),
     }
@@ -596,6 +600,7 @@ fn run_submit(
         config: &cfg,
     };
     let mut drained = Vec::new();
+    let mut notices = Vec::new();
     let outcome = with_lane(shared, &lane, |writer, long| {
         if let Some(hook) = &shared.in_commit {
             hook();
@@ -605,6 +610,7 @@ fn run_submit(
         writer.check_fence(fence_for(long))?;
         // A long job holds the vdir: plan and queue at once, without trying the lock.
         let prepared = writer.plan(&view.snap, &p.op, ctx.now)?;
+        notices.clone_from(&prepared.notices);
         if long.is_none()
             && let Some(locked) = writer.lock(TRY_LOCK)?
         {
@@ -646,9 +652,10 @@ fn run_submit(
                 message,
                 created,
                 undid: None,
+                notices,
             }
         }
-        Submitted::Queued(item) => queued(shared, item, message, None),
+        Submitted::Queued(item) => queued(shared, item, message, None, notices),
         Submitted::Cancelled => unreachable!("a submit never cancels"),
     };
     drop(lane);
@@ -669,7 +676,21 @@ fn item_uids(shared: &Shared, item: &Item) -> Vec<String> {
     }
 }
 
-fn queued(shared: &Arc<Shared>, item: &Item, message: String, undid: Option<Undid>) -> WriteResult {
+/// What planning told the user about a queued write.
+fn item_notices(item: &Item) -> Vec<String> {
+    match &item.kind {
+        Kind::Op { prepared, .. } => prepared.notices.clone(),
+        Kind::Revert { .. } => Vec::new(),
+    }
+}
+
+fn queued(
+    shared: &Arc<Shared>,
+    item: &Item,
+    message: String,
+    undid: Option<Undid>,
+    notices: Vec<String>,
+) -> WriteResult {
     if let Some(hook) = &shared.before_queued_reply {
         hook();
     }
@@ -690,6 +711,7 @@ fn queued(shared: &Arc<Shared>, item: &Item, message: String, undid: Option<Undi
         message,
         created: None,
         undid,
+        notices,
     }
 }
 
@@ -759,9 +781,10 @@ fn run_undo(
                 message,
                 created: None,
                 undid,
+                notices: Vec::new(),
             }
         }
-        Submitted::Queued(item) => queued(shared, item, message, undid),
+        Submitted::Queued(item) => queued(shared, item, message, undid, Vec::new()),
         Submitted::Cancelled => {
             // The undo removed a still-queued item: nothing reached the vdir. As for a queued
             // reply, publishing the overlay without it must not hold up the answer.
@@ -773,6 +796,7 @@ fn run_undo(
                 message,
                 created: None,
                 undid,
+                notices: Vec::new(),
             }
         }
     };
@@ -854,9 +878,10 @@ fn run_revert(shared: &Arc<Shared>, p: &JournalRevertParams) -> Result<WriteResu
                 message,
                 created: None,
                 undid: None,
+                notices: Vec::new(),
             }
         }
-        Submitted::Queued(item) => queued(shared, item, message, None),
+        Submitted::Queued(item) => queued(shared, item, message, None, Vec::new()),
         Submitted::Cancelled => unreachable!("a revert never cancels"),
     };
     drop(lane);

@@ -641,7 +641,9 @@ mod sync {
                     uid: "uid-a".into(),
                 },
                 prepared: Prepared {
+                    notices: Vec::new(),
                     entry: Entry {
+                        notices: Vec::new(),
                         format: 1,
                         id: "x".into(),
                         created: at,

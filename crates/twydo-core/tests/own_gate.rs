@@ -272,11 +272,20 @@ fn admission_depends_on_the_instant() {
             .unwrap()
             .completion
     };
-    assert_eq!(completion(at(1, 10)), Some(twydo_core::own::Completion::Advances));
-    assert_eq!(completion(at(10, 10)), Some(twydo_core::own::Completion::EndsInPlace));
+    assert_eq!(
+        completion(at(1, 10)),
+        Some(twydo_core::own::Completion::Advances)
+    );
+    assert_eq!(
+        completion(at(10, 10)),
+        Some(twydo_core::own::Completion::EndsInPlace)
+    );
     // Only an instant decides the check: 23:30 UTC on 4 March is already 5 March in Warsaw.
     let late = Utc.with_ymd_and_hms(2027, 3, 4, 23, 30, 0).unwrap();
-    assert_eq!(completion(late), Some(twydo_core::own::Completion::EndsInPlace));
+    assert_eq!(
+        completion(late),
+        Some(twydo_core::own::Completion::EndsInPlace)
+    );
     for t in [at(1, 10), late] {
         let m = Matrix::embedded();
         assert_eq!(

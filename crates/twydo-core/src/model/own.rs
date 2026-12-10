@@ -49,6 +49,17 @@ pub(crate) fn parent_links(todo: &Component) -> Vec<String> {
         .collect()
 }
 
+/// Whether the resource belongs to the family of `uid` or is its identity: some `VTODO` in it
+/// has that UID or a parent link (the reader's predicate) to it. Other `RELATED-TO` types and
+/// 2Do's own identities are not membership. Every `VTODO` counts, not only the master, so an
+/// override cannot slip a member in unseen.
+pub(crate) fn joins_family(cal: &Calendar, uid: &str) -> bool {
+    cal.root.children_named("VTODO").any(|t| {
+        t.props_named("UID").any(|p| p.value.trim() == uid)
+            || parent_links(t).iter().any(|p| p == uid)
+    })
+}
+
 fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
     let mut warnings = Vec::new();
     let uid = match c.prop("UID") {

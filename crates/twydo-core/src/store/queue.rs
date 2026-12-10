@@ -52,6 +52,10 @@ pub struct Prepared {
     /// Additional membership dependencies, including both sides of relocation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub families: Vec<FamilyGuard>,
+    /// What planning changed from what was asked, for the user; also kept on the committed
+    /// entry. Empty on the legacy format.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<String>,
 }
 
 /// What a queued item does.

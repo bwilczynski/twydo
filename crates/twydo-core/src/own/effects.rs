@@ -98,6 +98,10 @@ pub struct Effects {
     pub heads: Vec<Head>,
     /// Set for a completion only.
     pub completion: Option<Completion>,
+    /// The rank a task being created takes; none for a top-level one.
+    pub new_rank: Option<i64>,
+    /// The rank each existing member of `changed` is rewritten with, by index.
+    pub ranks: Vec<(usize, i64)>,
 }
 
 /// What `op` would change, or why it is refused. `now` is the operation instant: a queued
@@ -303,6 +307,8 @@ impl Cx<'_> {
             holds: Vec::new(),
             heads: Vec::new(),
             completion: None,
+            new_rank: None,
+            ranks: Vec::new(),
         }
     }
 
@@ -364,6 +370,9 @@ impl Cx<'_> {
     }
 
     fn create(&self, t: &NewTask) -> Result<Effects, Blocked> {
+        if !self.snap.collections.iter().any(|c| c.id == t.collection) {
+            return refuse("no such list");
+        }
         let created = Head::Allocated {
             slot: Slot::Created,
             collection: t.collection.clone(),
@@ -379,6 +388,8 @@ impl Cx<'_> {
                 holds: Vec::new(),
                 heads: vec![created],
                 completion: None,
+                new_rank: None,
+                ranks: Vec::new(),
             });
         };
         let p = self.open_parent(puid, &t.collection)?;
@@ -396,6 +407,8 @@ impl Cx<'_> {
             holds,
             heads: vec![self.head(p)?, created],
             completion: None,
+            new_rank: Some(rank),
+            ranks: Vec::new(),
         })
     }
 
@@ -444,15 +457,19 @@ impl Cx<'_> {
         let mut changed = Vec::new();
         let mut holds = vec![p];
         let mut new_rank = None;
+        let mut ranks = Vec::new();
         for (n, item) in order.iter().enumerate() {
             let rank = i64::try_from(n + 1).map_err(|_| Blocked(RANK_OVERFLOW.into()))?;
             match item {
-                Some(j) if Some(*j) == moving => {}
+                Some(j) if Some(*j) == moving => ranks.push((*j, rank)),
                 Some(j) if self.task(*j).order == Some(rank) => holds.push(*j),
-                Some(j) => changed.push(Member {
-                    idx: *j,
-                    role: Role::Sibling,
-                }),
+                Some(j) => {
+                    ranks.push((*j, rank));
+                    changed.push(Member {
+                        idx: *j,
+                        role: Role::Sibling,
+                    });
+                }
                 None => new_rank = Some(rank),
             }
             if item.is_some() && *item == moving {
@@ -491,6 +508,8 @@ impl Cx<'_> {
             holds,
             heads,
             completion: None,
+            new_rank,
+            ranks,
         })
     }
 

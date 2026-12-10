@@ -375,6 +375,7 @@ impl Locked<'_> {
             self.writer.check_family(f)?;
         }
         let mut entry = p.entry;
+        entry.notices = p.notices;
         entry.id = new_op_id(now);
         entry.created = now;
         entry.from_queue = from_queue;
@@ -440,6 +441,7 @@ impl Locked<'_> {
             })
             .collect();
         self.run(Entry {
+            notices: Vec::new(),
             format: FORMAT,
             id: new_op_id(now),
             created: now,
@@ -472,6 +474,7 @@ impl Locked<'_> {
     ) -> Result<String, WriteError> {
         check_plain_path(path)?;
         let entry = Entry {
+            notices: Vec::new(),
             format: FORMAT,
             id: new_op_id(ctx.now),
             created: ctx.now,

@@ -528,8 +528,13 @@ fn a_new_subtask_holds_its_parent_and_the_sibling_that_sets_its_rank() {
 #[test]
 fn a_create_in_an_empty_vdir_has_no_parent_and_no_holds() {
     let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("work")).unwrap();
     let s = snap_at(dir.path());
     let e = ok(&s, &Op::Create(NewTask::plain("work", "first")));
+    assert_eq!(
+        blocked(&s, &Op::Create(NewTask::plain("nowhere", "first"))),
+        "no such list"
+    );
     assert_eq!(
         e.target,
         Subject::New {
@@ -751,7 +756,12 @@ fn a_folded_related_to_still_makes_a_member() {
     )
     .unwrap();
     let s = snap_at(dir.path());
-    let e = ok(&s, &Op::Delete { uid: "parent-task".into() });
+    let e = ok(
+        &s,
+        &Op::Delete {
+            uid: "parent-task".into(),
+        },
+    );
     assert_eq!(
         changed(&s, &e),
         pairs(&[("parent-task", Role::Target), ("kid", Role::OpenSub)])

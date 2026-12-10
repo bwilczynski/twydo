@@ -73,6 +73,7 @@ fn retirement_preserves_pending_evidence_and_the_other_half_of_a_move() {
     let state = bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap();
     let journal = Journal::open(&state).unwrap();
     let entry = Entry {
+        notices: Vec::new(),
         format: FORMAT,
         id: "pending-edit".into(),
         created: now(),
