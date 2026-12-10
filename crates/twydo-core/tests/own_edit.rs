@@ -398,3 +398,47 @@ fn conversions_on_existing_dates() {
     edit(&mut c, Change::Alert(AlertOffset::new(5))).unwrap();
     assert!(text(&c).contains("DESCRIPTION:a\\, b\\; c\r\nTRIGGER"));
 }
+
+#[test]
+fn creates_plain_and_subtask_files() {
+    use std::path::Path;
+    use twydo_core::edit::NewTask;
+    use twydo_core::edit::own::new_task;
+    use twydo_core::model::own::tasks_from_calendar;
+
+    let (plain, notes) = new_task(&NewTask::plain("l", "Plain"), "u1", None, now(), TZ).unwrap();
+    assert!(notes.is_empty());
+    let t = text(&plain);
+    assert!(!t.contains("DESCRIPTION") && !t.contains("X-2DOAPP-") && !t.contains("RELATED-TO"));
+    assert!(has(&plain, "SEQUENCE:0") && has(&plain, "STATUS:NEEDS-ACTION"));
+    assert!(has(&plain, "CREATED:20270101T120000Z") && has(&plain, "CALSCALE:GREGORIAN"));
+    let r = &tasks_from_calendar(&plain, "l", Path::new("u1.ics"))[0];
+    assert_eq!((r.uid.as_str(), r.summary.as_str()), ("u1", "Plain"));
+    assert!(r.parent.is_none() && r.order.is_none());
+
+    let mut sub = NewTask::plain("l", "Sub");
+    sub.parent = Some("p".into());
+    sub.description = Some("Notes".into());
+    let (sub, _) = new_task(&sub, "u2", Some(2), now(), TZ).unwrap();
+    assert!(has(&sub, "RELATED-TO;RELTYPE=PARENT:p") && has(&sub, "X-TWYDO-ORDER:2"));
+    assert!(has(&sub, "DESCRIPTION:Notes"));
+    let r = &tasks_from_calendar(&sub, "l", Path::new("u2.ics"))[0];
+    assert_eq!(r.parent.as_deref(), Some("p"));
+    assert_eq!(r.order, Some(2));
+    assert_eq!(r.description.as_deref(), Some("Notes"));
+
+    let mut rep = NewTask::plain("l", "Rep");
+    rep.due = Some(Due::Date(day(2027, 1, 31)));
+    rep.repeat = Some(RepeatSpec {
+        rule: monthly(),
+        from_completion: false,
+    });
+    let (rep, _) = new_task(&rep, "u3", None, now(), TZ).unwrap();
+    assert!(has(&rep, "RRULE:FREQ=MONTHLY;BYMONTHDAY=-1"));
+    let r = &tasks_from_calendar(&rep, "l", Path::new("u3.ics"))[0];
+    assert!(r.due.is_some() && r.rrule.is_some());
+
+    let mut proj = NewTask::plain("l", "P");
+    proj.kind = TaskKind::Project;
+    assert!(new_task(&proj, "u4", None, now(), TZ).is_err());
+}

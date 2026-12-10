@@ -8,13 +8,15 @@ use chrono_tz::Tz;
 
 use super::alert::{CANT_EDIT, NEEDS_DUE};
 use super::complete::rule_text;
-use super::{Change, Due, EditError, set_date_prop, set_summary, set_text, the_todo, touch};
+use super::{
+    Change, Due, EditError, NewTask, set_date_prop, set_summary, set_text, the_todo, touch,
+};
 use crate::ical::value::{IcalDateTime, Resolved, escape_text, parse_date_time};
-use crate::ical::{Calendar, Component, Param, Property};
-use crate::model::AlertOffset;
+use crate::ical::{Calendar, Component, Param, Property, new_calendar};
 use crate::model::alert::CustomAlert;
 use crate::model::own::{custom_alert, until_fits};
 use crate::model::repeat::{End, RRule};
+use crate::model::{AlertOffset, TaskKind};
 use crate::recur::{self, DayEdit};
 
 /// A written value that differs from what the user typed; shown to them.
@@ -70,6 +72,78 @@ pub fn apply_changes(
     touch(todo, now);
     *cal = work;
     Ok(notes)
+}
+
+/// Build the resource for `t` with UID `uid` in the new format. The dates and the repeat go
+/// through the same rules as an edit, so they give the same notices and refusals.
+pub fn new_task(
+    t: &NewTask,
+    uid: &str,
+    order: Option<i64>,
+    now: DateTime<Utc>,
+    tz: Tz,
+) -> Result<(Calendar, Vec<Notice>), EditError> {
+    if t.kind != TaskKind::Task {
+        return Err(unsupported("the new format has no task types"));
+    }
+    let stamp = now.format("%Y%m%dT%H%M%SZ").to_string();
+    let prop = |n: &str, v: &str| Property::new(n, Vec::new(), v);
+    let mut todo = Component::new("VTODO");
+    for (n, v) in [
+        ("UID", uid),
+        ("DTSTAMP", stamp.as_str()),
+        ("CREATED", stamp.as_str()),
+        ("LAST-MODIFIED", stamp.as_str()),
+        ("SEQUENCE", "0"),
+        ("SUMMARY", "x"),
+        ("STATUS", "NEEDS-ACTION"),
+    ] {
+        todo.insert_prop(prop(n, v), None);
+    }
+    set_summary(&mut todo, &t.summary)?;
+    if let Some(d) = t.description.as_deref().filter(|d| !d.is_empty()) {
+        set_text(&mut todo, "DESCRIPTION", &escape_text(d), "SUMMARY");
+    }
+    if let Some(parent) = &t.parent {
+        todo.insert_prop(
+            Property::new(
+                "RELATED-TO",
+                vec![Param {
+                    name: "RELTYPE".into(),
+                    values: vec!["PARENT".into()],
+                }],
+                parent,
+            ),
+            None,
+        );
+    }
+    if let Some(o) = order {
+        todo.insert_prop(prop("X-TWYDO-ORDER", &o.to_string()), None);
+    }
+    let mut root = Component::new("VCALENDAR");
+    root.insert_prop(prop("VERSION", "2.0"), None);
+    root.insert_prop(
+        prop(
+            "PRODID",
+            concat!("-//Twydo//tdo ", env!("CARGO_PKG_VERSION"), "//EN"),
+        ),
+        None,
+    );
+    root.insert_prop(prop("CALSCALE", "GREGORIAN"), None);
+    root.push_child(todo);
+    let mut cal = new_calendar(root);
+    let mut changes = Vec::new();
+    if t.start.is_some() {
+        changes.push(Change::Start(t.start));
+    }
+    if t.due.is_some() {
+        changes.push(Change::Due(t.due));
+    }
+    if t.repeat.is_some() {
+        changes.push(Change::Repeat(t.repeat.clone()));
+    }
+    let notes = apply_changes(&mut cal, &changes, now, tz)?;
+    Ok((cal, notes))
 }
 
 fn unsupported(msg: impl Into<String>) -> EditError {
