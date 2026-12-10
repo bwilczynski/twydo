@@ -740,10 +740,9 @@ fn compare(s: &Snapshot, c: &Clock, key: Key, descending: bool, a: usize, b: usi
 pub fn compare_items(s: &Snapshot, tz: Tz, a: usize, b: usize) -> Ordering {
     let (a, b) = (&s.tasks[a], &s.tasks[b]);
     let ranks = if s.storage_format() == crate::config::StorageFormat::New {
-        // The new format keeps one rank per subtask (`X-TWYDO-ORDER`); an unranked one
-        // follows the ranked ones.
-        let key = |t: &Task| t.order.map_or((true, 0), |o| (false, o));
-        key(a).cmp(&key(b))
+        // The new format keeps one rank per subtask (`X-TWYDO-ORDER`); an unranked one counts
+        // as 0, as the legacy reader does, so a new subtask (highest rank + 1) comes last.
+        a.order.unwrap_or(0).cmp(&b.order.unwrap_or(0))
     } else {
         a.meta.display_order().cmp(&b.meta.display_order())
     };

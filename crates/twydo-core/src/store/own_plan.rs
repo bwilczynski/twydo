@@ -41,16 +41,8 @@ pub(super) fn plan(
     op: &Op,
     now: DateTime<Utc>,
 ) -> Result<OwnPlan, WriteError> {
-    match op {
-        Op::Create(_)
-        | Op::CreateAt { .. }
-        | Op::Reorder { .. }
-        | Op::Edit { .. }
-        | Op::Save { to: None, .. }
-        | Op::Delete { .. } => {}
-        _ => return Err(not_yet()),
-    }
     let fx = effects(snap, op, now).map_err(WriteError::Blocked)?;
+    crate::gate::own::not_yet(op, &fx).map_err(WriteError::Blocked)?;
     let mut w = Work {
         planner,
         snap,
@@ -93,10 +85,6 @@ pub(super) fn plan(
             w.writes.push(t.update(&cal)?);
         }
         Op::Delete { uid } => {
-            // A task with subtasks is a family operation.
-            if fx.changed.len() > 1 {
-                return Err(not_yet());
-            }
             w.kind = "delete";
             w.uids.push(uid.clone());
             w.writes.push(planner.target(snap, uid)?.remove());

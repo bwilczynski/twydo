@@ -155,6 +155,18 @@ fn create_subtask_ranks_with_no_ranked_sibling_ties_and_overflow() {
         .unwrap();
     let uid = journal_uid(&store, &id);
     assert_eq!(env.task(&uid).order, Some(1));
+    // Unranked siblings count as 0, so the new subtask is shown last.
+    let env2 = OwnEnv::from_files(&[
+        ("work", "p", &ics("p", "")),
+        ("work", "u1", &ics("u1", "RELATED-TO;RELTYPE=PARENT:p\n")),
+        ("work", "u2", &ics("u2", "RELATED-TO;RELTYPE=PARENT:p\n")),
+    ]);
+    let mut store2 = env2.store();
+    store2
+        .apply(&env2.snap(), &create(Some("p"), "appended"), now())
+        .unwrap();
+    assert_eq!(shown_children(&env2, "p").last().unwrap(), "appended");
+    assert_eq!(shown_children(&env2, "p").len(), 3);
     // Ties: the highest of two equal ranks, plus one.
     let env = OwnEnv::from_files(&[
         ("work", "p", &ics("p", "")),

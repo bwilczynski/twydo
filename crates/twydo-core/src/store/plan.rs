@@ -86,7 +86,8 @@ pub(super) fn plan_in(
         families: families.clone(),
         writes: plan.writes,
         storage: snap.storage_format(),
-        notices: notices.clone(),
+        // Set from `Prepared::notices` when the entry is committed.
+        notices: Vec::new(),
     };
     Ok(Prepared {
         entry,

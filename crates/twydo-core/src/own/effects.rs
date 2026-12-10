@@ -394,10 +394,12 @@ impl Cx<'_> {
         };
         let p = self.open_parent(puid, &t.collection)?;
         let members = self.members(p)?;
-        let (rank, setter) = self.next_rank(&members)?;
+        let (rank, _) = self.next_rank(&members)?;
         self.dry_create(t, Some(rank))?;
+        // Every live sibling is held: a sync that ranks one of them must not leave a
+        // duplicate rank behind a queued create.
         let mut holds = vec![p];
-        holds.extend(setter);
+        holds.extend(self.live(&members));
         Ok(Effects {
             target: Subject::New {
                 collection: t.collection.clone(),

@@ -501,7 +501,7 @@ fn an_edit_changes_only_its_target() {
 // ---- ranks ----
 
 #[test]
-fn a_new_subtask_holds_its_parent_and_the_sibling_that_sets_its_rank() {
+fn a_new_subtask_holds_its_parent_and_every_live_sibling() {
     let s = family();
     let e = ok(&s, &Op::Create(new_in("work", "x", Some("top"))));
     assert_eq!(
@@ -514,8 +514,9 @@ fn a_new_subtask_holds_its_parent_and_the_sibling_that_sets_its_rank() {
     assert!(e.changed.is_empty());
     let mut held = uids(&s, &e.holds);
     held.sort();
-    // The copy's order 9 is ignored; the completed `ended` has the highest live order.
-    assert_eq!(held, vec!["ended".to_string(), "top".to_string()]);
+    // The copy (order 9) is not live and not held; every live sibling is.
+    let want = ["done", "ended", "open", "top"].map(String::from).to_vec();
+    assert_eq!(held, want);
     assert!(e.heads.contains(&Head::Allocated {
         slot: Slot::Created,
         collection: "work".into()

@@ -12,6 +12,26 @@ use crate::views::Snapshot;
 
 use super::Blocked;
 
+/// What the new format refuses to plan yet. The one place later tasks lift an operation, so
+/// the check and the planner cannot disagree: planned operations are creation, field edits,
+/// saves without a move, sibling order and the deletion of a task without subtasks.
+pub(crate) fn not_yet(op: &Op, fx: &crate::own::Effects) -> Result<(), Blocked> {
+    let planned = match op {
+        Op::Create(_)
+        | Op::CreateAt { .. }
+        | Op::Reorder { .. }
+        | Op::Edit { .. }
+        | Op::Save { to: None, .. } => true,
+        Op::Delete { .. } => fx.changed.len() <= 1,
+        _ => false,
+    };
+    if planned {
+        Ok(())
+    } else {
+        Err(Blocked("not yet supported on the new format".into()))
+    }
+}
+
 /// Allow `op` on the new format or say why not.
 pub fn check(snap: &Snapshot, op: &Op, now: DateTime<Utc>) -> Result<(), Blocked> {
     let e = effects(snap, op, now)?;
@@ -38,7 +58,7 @@ pub fn check(snap: &Snapshot, op: &Op, now: DateTime<Utc>) -> Result<(), Blocked
         }
         return Err(read_only(snap, m, why));
     }
-    Ok(())
+    not_yet(op, &e)
 }
 
 fn read_only(snap: &Snapshot, m: &Member, why: &str) -> Blocked {
