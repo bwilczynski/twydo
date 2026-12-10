@@ -1,7 +1,8 @@
-//! The planner for the new storage format: creation, field edits, sibling order, completion and
-//! reopening, and leaf deletion. [`crate::own::effects`] decides what changes and which membership must hold; this
-//! turns it into the writes, byte holds and family guards of one journal entry, so a check
-//! and a plan cannot disagree.
+//! The planner for the new storage format: creation (also at a position), field edits, sibling
+//! order, completion and reopening, deletion, move, reparent, save with a move; every
+//! operation the gate admits. [`crate::own::effects`] decides what changes and which
+//! membership must hold; this turns it into the writes, byte holds and family guards of one
+//! journal entry, so a check and a plan cannot disagree.
 //!
 //! Byte holds cover only unchanged dependencies ([`Effects::holds`]). A changed file is
 //! protected by its write's `before` and `after`, which is what lets an undo, and a roll
@@ -21,7 +22,7 @@ use crate::gate::Blocked;
 use crate::own::{Effects, Head, Role, Slot, Subject, effects};
 use crate::views::Snapshot;
 
-const NOT_YET: &str = "not yet supported on the new format";
+const INVARIANT: &str = "planner invariant broken: the checked effects and the plan disagree";
 const DISAGREE: &str = "the repeat could not be advanced the way it was checked";
 
 /// What planning an operation on the new format produced.
@@ -31,8 +32,9 @@ pub(super) struct OwnPlan {
     pub(super) notices: Vec<String>,
 }
 
-fn not_yet() -> WriteError {
-    WriteError::Blocked(Blocked(NOT_YET.into()))
+/// An internal invariant failed; the checked effects promised what the plan did not find.
+fn invariant() -> WriteError {
+    WriteError::Blocked(Blocked(INVARIANT.into()))
 }
 
 /// Plan `op` on the new-format `snap`; the gate has already allowed it.
@@ -43,7 +45,6 @@ pub(super) fn plan(
     now: DateTime<Utc>,
 ) -> Result<OwnPlan, WriteError> {
     let fx = effects(snap, op, now).map_err(WriteError::Blocked)?;
-    crate::gate::own::not_yet(op).map_err(WriteError::Blocked)?;
     let mut w = Work {
         planner,
         snap,
@@ -66,7 +67,7 @@ pub(super) fn plan(
                 parent: Some(p), ..
             } = &fx.target
             else {
-                return Err(not_yet());
+                return Err(invariant());
             };
             let mut task = task.clone();
             task.parent = Some(snap.tasks[*p].uid.clone());
@@ -332,7 +333,7 @@ impl Work<'_> {
         let t = self.planner.target(self.snap, uid)?;
         let link = match parent {
             Some(p) => {
-                let rank = self.fx.ranks.first().map(|&(_, r)| r).ok_or_else(not_yet)?;
+                let rank = self.fx.ranks.first().map(|&(_, r)| r).ok_or_else(invariant)?;
                 Some((p, rank))
             }
             None => None,
@@ -410,7 +411,7 @@ impl Work<'_> {
                         }
                     }
                     FamilyGuard {
-                        collection: collection.ok_or_else(not_yet)?,
+                        collection: collection.ok_or_else(invariant)?,
                         parent_uid: uid.clone(),
                         loaded,
                         parent_aliases: BTreeSet::new(),
@@ -420,7 +421,7 @@ impl Work<'_> {
                     slot: Slot::Created,
                     collection,
                 } => {
-                    let uid = self.created.clone().ok_or_else(not_yet)?;
+                    let uid = self.created.clone().ok_or_else(invariant)?;
                     FamilyGuard {
                         collection: collection.clone(),
                         loaded: BTreeSet::from([format!(
@@ -435,7 +436,7 @@ impl Work<'_> {
                     slot: Slot::Copy,
                     collection,
                 } => {
-                    let uid = self.copy.clone().ok_or_else(not_yet)?;
+                    let uid = self.copy.clone().ok_or_else(invariant)?;
                     let loaded = std::iter::once(&uid)
                         .chain(&self.member_copies)
                         .map(|u| format!("{collection}/{}", crate::edit::file_name(u)))
@@ -451,7 +452,7 @@ impl Work<'_> {
                     slot: Slot::Moved(_),
                     collection,
                 } => {
-                    let fresh = self.moved.as_ref().ok_or_else(not_yet)?;
+                    let fresh = self.moved.as_ref().ok_or_else(invariant)?;
                     FamilyGuard {
                         collection: collection.clone(),
                         loaded: fresh

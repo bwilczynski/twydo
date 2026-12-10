@@ -12,13 +12,6 @@ use crate::views::Snapshot;
 
 use super::Blocked;
 
-/// What the new format refuses to plan yet. The one place an operation is lifted, so the
-/// check and the planner cannot disagree. Every operation is planned now; the function stays
-/// as the single fence for whatever is added next.
-pub(crate) fn not_yet(_op: &Op) -> Result<(), Blocked> {
-    Ok(())
-}
-
 /// Allow `op` on the new format or say why not.
 pub fn check(snap: &Snapshot, op: &Op, now: DateTime<Utc>) -> Result<(), Blocked> {
     let e = effects(snap, op, now)?;
@@ -45,7 +38,7 @@ pub fn check(snap: &Snapshot, op: &Op, now: DateTime<Utc>) -> Result<(), Blocked
         }
         return Err(read_only(snap, m, why));
     }
-    not_yet(op)
+    Ok(())
 }
 
 fn read_only(snap: &Snapshot, m: &Member, why: &str) -> Blocked {
