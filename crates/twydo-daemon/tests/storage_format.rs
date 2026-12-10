@@ -97,25 +97,24 @@ fn a_live_flip_to_legacy_needs_a_restart_and_changes_nothing() {
     let st = wait_restart_needed(&c);
     assert_eq!(st.config.restart_needed, ["storage"]);
     let check = check(&c);
-    assert!(!check.allowed);
-    assert_eq!(check.reason.as_deref(), Some(NEW_FORMAT_REFUSAL));
+    // The check reads the new format's rules; the planner still refuses every write.
+    assert!(check.allowed);
     let err = submit(&c, edit_title("u1", "Changed")).unwrap_err();
     assert!(err.to_string().contains(NEW_FORMAT_REFUSAL), "{err}");
     assert_eq!(fx.read("c1/u1.ics"), before);
 }
 
 #[test]
-fn check_and_apply_agree_on_the_new_format() {
+fn the_check_reads_new_rules_while_the_planner_still_refuses() {
     let fx = fx();
     let td = TestDaemon::start_cfg(&fx, cfg_in(&fx, StorageFormat::New), |_| {});
     let c = td.client();
     let r = check(&c);
-    assert!(!r.allowed);
+    // The check reads the new format's rules; the planner still refuses every write until it
+    // plans there.
+    assert!(r.allowed);
     let err = submit(&c, edit_title("u1", "Changed")).unwrap_err();
-    assert!(
-        err.to_string().contains(r.reason.as_deref().unwrap()),
-        "{err}"
-    );
+    assert!(err.to_string().contains(NEW_FORMAT_REFUSAL), "{err}");
     assert!(
         Journal::open(&fx.state())
             .unwrap()
@@ -211,8 +210,9 @@ fn unfinished_writes_are_reported_and_left_alone_on_the_new_format() {
         .unwrap()
         .unwrap();
     assert_eq!(e.stage, Stage::Prepared);
-    // Writes stay refused.
-    assert!(!check(&c).allowed);
+    // Writes stay refused by the planner.
+    let err = submit(&c, edit_title("u1", "Changed")).unwrap_err();
+    assert!(err.to_string().contains(NEW_FORMAT_REFUSAL), "{err}");
     assert!(snapshot(&c).tasks.len() == 1);
     drop(td);
     // Under legacy the daemon finishes it.

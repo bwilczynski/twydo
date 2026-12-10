@@ -228,8 +228,6 @@ fn new_format_writer(env: &Env) -> Writer {
     Writer::open(&cfg, matrix()).unwrap()
 }
 
-const REFUSAL: &str = "writes on the new storage format arrive in a later version";
-
 fn file(env: &Env) -> std::path::PathBuf {
     env.snap().tasks[0].path.clone()
 }
@@ -373,16 +371,22 @@ fn a_pending_retirement_is_not_resumed_on_the_new_storage_format() {
 }
 
 #[test]
-fn the_shared_gate_refuses_every_check_on_the_new_storage_format() {
+fn the_shared_gate_checks_the_new_storage_format_on_its_own_rules() {
     let env = env();
     let mut snap = env.snap();
     snap.config.storage.format = twydo_core::config::StorageFormat::New;
     let today = now().date_naive();
     let m = matrix();
-    let err = twydo_core::gate::check(&snap, &m, WriteMode::Test, &title("x"), today).unwrap_err();
-    assert_eq!(err.to_string(), REFUSAL);
+    let op = twydo_core::edit::Op::Delete {
+        uid: "nobody".into(),
+    };
+    let err = twydo_core::gate::check(&snap, &m, WriteMode::Test, &op, today).unwrap_err();
+    assert_eq!(err.to_string(), "task not found");
     let checker = twydo_core::gate::Checker::new(&snap, &m, WriteMode::Test, today);
-    assert_eq!(checker.check(&title("x")).unwrap_err().to_string(), REFUSAL);
+    assert_eq!(
+        checker.check(&op).unwrap_err().to_string(),
+        "task not found"
+    );
 }
 
 #[test]

@@ -3,13 +3,14 @@
 
 mod checklist_edit;
 mod history_reopen;
+pub mod own;
 mod relocate;
 mod reparent;
 mod text_edit;
 
 use std::fmt;
 
-use chrono::{Datelike, NaiveDate};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 
 use crate::compat::{ContractId, Matrix, OperationId};
 use crate::config::WriteMode;
@@ -60,6 +61,8 @@ pub struct Checker<'a> {
     matrix: &'a Matrix,
     mode: WriteMode,
     today: NaiveDate,
+    /// The operation instant on the new format; unset, midnight of `today`.
+    now: Option<DateTime<Utc>>,
     relationships: std::sync::OnceLock<relationships::Index>,
 }
 
@@ -70,8 +73,34 @@ impl<'a> Checker<'a> {
             matrix,
             mode,
             today,
+            now: None,
             relationships: Default::default(),
         }
+    }
+
+    /// A checker for the operation instant `now`, which the new format reads instead of
+    /// `today` (the legacy format keeps `today`, the local date of `now`).
+    pub fn at(snap: &'a Snapshot, matrix: &'a Matrix, mode: WriteMode, now: DateTime<Utc>) -> Self {
+        let today = now.with_timezone(&snap.tz()).date_naive();
+        Self {
+            now: Some(now),
+            ..Self::new(snap, matrix, mode, today)
+        }
+    }
+
+    /// The operation instant: the one given, or the start of `today` in the configured zone.
+    fn instant(&self) -> DateTime<Utc> {
+        self.now.unwrap_or_else(|| {
+            use chrono::TimeZone;
+            self.snap
+                .tz()
+                .from_local_datetime(&self.today.and_hms_opt(0, 0, 0).unwrap())
+                .earliest()
+                .map_or_else(
+                    || self.today.and_hms_opt(0, 0, 0).unwrap().and_utc(),
+                    |t| t.with_timezone(&Utc),
+                )
+        })
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -99,11 +128,23 @@ pub fn check(
     Checker::new(snap, m, mode, today).check(op)
 }
 
+/// [`check`] at the operation instant `now`, which a queued operation takes from when it was
+/// planned.
+pub fn check_at(
+    snap: &Snapshot,
+    m: &Matrix,
+    mode: WriteMode,
+    op: &Op,
+    now: DateTime<Utc>,
+) -> Result<(), Blocked> {
+    Checker::at(snap, m, mode, now).check(op)
+}
+
 fn check_with(checker: &Checker<'_>, op: &Op) -> Result<(), Blocked> {
     let (snap, m, mode, today) = (checker.snap, checker.matrix, checker.mode, checker.today);
     // The one admission every check, probe, plan and drain shares, before any 2Do-format parser.
-    if snap.config.storage.format == crate::config::StorageFormat::New {
-        return Err(Blocked(crate::config::NEW_FORMAT_REFUSAL.into()));
+    if snap.storage_format() == crate::config::StorageFormat::New {
+        return own::check(snap, op, checker.instant());
     }
     if let Op::Reparent {
         uid,

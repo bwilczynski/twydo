@@ -1014,15 +1014,12 @@ pub fn get(shared: &Arc<Shared>, p: OpGetParams) -> Result<Value, RpcError> {
 /// The gate's verdict on `op` against the snapshot `based_on` names; never writes.
 pub fn check(shared: &Arc<Shared>, p: CheckParams) -> Result<Value, RpcError> {
     let view = planning_view(shared, &p.based_on)?;
-    let today = Utc::now()
-        .with_timezone(&view.snap.config.tz())
-        .date_naive();
-    let verdict = gate::check(
+    let verdict = gate::check_at(
         &view.snap,
         &shared.matrix,
         shared.cfg.writes.mode,
         &p.op,
-        today,
+        Utc::now(),
     );
     let r = CheckResult {
         allowed: verdict.is_ok(),

@@ -578,8 +578,7 @@ impl Locked<'_> {
                     let mut prepared = prepared.clone();
                     prepared.entry.request = item.request.clone();
                     let snap = Snapshot::new(report.clone(), ctx.config.clone());
-                    let today = item.created.with_timezone(&snap.tz()).date_naive();
-                    gate::check(&snap, &w.matrix, w.mode, op, today)
+                    gate::check_at(&snap, &w.matrix, w.mode, op, prepared.entry.created)
                         .map_err(WriteError::Blocked)
                         .and_then(|()| self.commit_inner(prepared, Some(from_queue), now))
                 }

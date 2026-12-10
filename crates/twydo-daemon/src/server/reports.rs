@@ -152,12 +152,7 @@ fn operation_summary(
         p("No tasks to assess.".into());
         return;
     }
-    let checker = twydo_core::gate::Checker::new(
-        snap,
-        matrix,
-        mode,
-        now.with_timezone(&snap.tz()).date_naive(),
-    );
+    let checker = twydo_core::gate::Checker::at(snap, matrix, mode, now);
     let rows: Vec<_> = (0..snap.tasks.len())
         .map(|i| probes_with(&checker, i))
         .collect();

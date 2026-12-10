@@ -194,6 +194,11 @@ impl Snapshot {
         self.sources.get(path).map(Vec::as_slice)
     }
 
+    /// Every loaded file's bytes, by path.
+    pub(crate) fn sources(&self) -> &HashMap<PathBuf, Vec<u8>> {
+        &self.sources
+    }
+
     /// Replace the loaded bytes of the file at `path`: a grouped write plans its later part
     /// on what its earlier part wrote. The parsed tasks are left as they are.
     pub(crate) fn set_source(&mut self, path: &Path, bytes: Vec<u8>) {

@@ -335,6 +335,26 @@ fn unknown_zone_warning(v: &IcalDateTime) -> Option<String> {
 /// fixes to `parent` apply regardless of the reason shown, so the tree stays displayable.
 /// Earlier results are discarded first, so this can run again after a change.
 pub fn classify(tasks: &mut [Task], sources: &HashMap<PathBuf, Vec<u8>>, tz: Tz) {
+    classify_with(tasks, sources, tz, false);
+}
+
+/// [`classify`] with reason 6 left out for `CANCELLED`: a cancelled task reads as an open one,
+/// so what shows is its other defect, if any. For the one case design section 10 allows a
+/// cancelled subtask to travel with its parent.
+pub(crate) fn classify_ignoring_cancelled(
+    tasks: &mut [Task],
+    sources: &HashMap<PathBuf, Vec<u8>>,
+    tz: Tz,
+) {
+    classify_with(tasks, sources, tz, true);
+}
+
+fn classify_with(
+    tasks: &mut [Task],
+    sources: &HashMap<PathBuf, Vec<u8>>,
+    tz: Tz,
+    ignore_cancelled: bool,
+) {
     let mut reasons: Vec<Option<String>> = vec![None; tasks.len()];
     let mut paths_of: HashMap<String, HashSet<PathBuf>> = HashMap::new();
     let mut multi_uid: HashSet<String> = HashSet::new();
@@ -390,7 +410,12 @@ pub fn classify(tasks: &mut [Task], sources: &HashMap<PathBuf, Vec<u8>>, tz: Tz)
         } else if let Some(name) = &f.invalid_date {
             Some(format!("invalid {name}"))
         } else {
-            match f.status.as_deref().map(str::to_ascii_uppercase).as_deref() {
+            let status = f.status.as_deref().map(str::to_ascii_uppercase);
+            let status = match status.as_deref() {
+                Some("CANCELLED") if ignore_cancelled => Some("NEEDS-ACTION"),
+                other => other,
+            };
+            match status {
                 None | Some("NEEDS-ACTION" | "COMPLETED") => {
                     if f.parent_links > 1 {
                         Some("more than one parent".to_string())

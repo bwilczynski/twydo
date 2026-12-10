@@ -26,8 +26,7 @@ pub fn probes(
     idx: usize,
     now: DateTime<Utc>,
 ) -> Vec<Probe> {
-    let today = now.with_timezone(&snap.tz()).date_naive();
-    let checker = twydo_core::gate::Checker::new(snap, matrix, mode, today);
+    let checker = twydo_core::gate::Checker::at(snap, matrix, mode, now);
     probes_with(&checker, idx)
 }
 
