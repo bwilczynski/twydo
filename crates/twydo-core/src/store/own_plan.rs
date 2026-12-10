@@ -18,7 +18,7 @@ use super::plan::{JournalReads, Plan, PlanReads, Planner, create};
 use crate::edit::own as edit;
 use crate::edit::{Op, new_uid};
 use crate::gate::Blocked;
-use crate::own::{Effects, Head, Slot, Subject, effects};
+use crate::own::{Effects, Head, Role, Slot, Subject, effects};
 use crate::views::Snapshot;
 
 const NOT_YET: &str = "not yet supported on the new format";
@@ -43,7 +43,7 @@ pub(super) fn plan(
     now: DateTime<Utc>,
 ) -> Result<OwnPlan, WriteError> {
     let fx = effects(snap, op, now).map_err(WriteError::Blocked)?;
-    crate::gate::own::not_yet(op, &fx).map_err(WriteError::Blocked)?;
+    crate::gate::own::not_yet(op).map_err(WriteError::Blocked)?;
     let mut w = Work {
         planner,
         snap,
@@ -55,6 +55,8 @@ pub(super) fn plan(
         notices: Vec::new(),
         created: None,
         copy: None,
+        member_copies: Vec::new(),
+        held: Vec::new(),
     };
     match op {
         Op::Create(t) => w.created_task(t, "create")?,
@@ -86,20 +88,9 @@ pub(super) fn plan(
             w.uids.push(uid.clone());
             w.writes.push(t.update(&cal)?);
         }
-        Op::Delete { uid } => {
-            w.kind = "delete";
-            w.uids.push(uid.clone());
-            w.writes.push(planner.target(snap, uid)?.remove());
-        }
+        Op::Delete { .. } => w.delete()?,
         Op::Complete { uid } => w.complete(uid)?,
-        Op::Reopen { uid } => {
-            w.kind = "reopen";
-            let t = planner.target(snap, uid)?;
-            let mut cal = t.cal.clone();
-            edit::reopen(&mut cal, now)?;
-            w.uids.push(uid.clone());
-            w.writes.push(t.update(&cal)?);
-        }
+        Op::Reopen { uid } => w.reopen(uid)?,
         _ => return Err(not_yet()),
     }
     w.renumber()?;
@@ -120,6 +111,10 @@ struct Work<'a> {
     created: Option<String>,
     /// The UID allocated for the completed copy of a repeating task.
     copy: Option<String>,
+    /// The UIDs allocated for the copies of its members, which hang from `copy`.
+    member_copies: Vec<String>,
+    /// Members the entry reads but leaves as they are.
+    held: Vec<usize>,
 }
 
 impl Work<'_> {
@@ -139,13 +134,24 @@ impl Work<'_> {
         Ok(())
     }
 
+    /// The members of the target the operation changes, after the target itself.
+    fn members(&self) -> Vec<(usize, Role)> {
+        self.fx
+            .changed
+            .iter()
+            .skip(1)
+            .map(|m| (m.idx, m.role))
+            .collect()
+    }
+
     /// Complete the target: a copy and the live task moved on, the series ended in place, or a
-    /// one-time completion, as the effects decided.
+    /// one-time completion, as the effects decided. Its members follow (design section 5).
     fn complete(&mut self, uid: &str) -> Result<(), WriteError> {
         use crate::own::Completion;
         self.kind = "complete";
         let t = self.planner.target(self.snap, uid)?;
         self.uids.push(uid.to_owned());
+        let members = self.members();
         match self.fx.completion {
             Some(Completion::Advances) => {
                 let copy_uid = new_uid();
@@ -155,8 +161,26 @@ impl Work<'_> {
                     return Err(WriteError::Blocked(Blocked(DISAGREE.into())));
                 };
                 self.writes.push(create(&t.collection, &copy_uid, &copy)?);
-                self.writes.push(t.update(&live)?);
                 self.uids.push(copy_uid.clone());
+                let step = edit::parent_step(&t.cal, &live)?;
+                let mut moved = Vec::new();
+                for (idx, _) in members {
+                    let m_uid = self.snap.tasks[idx].uid.clone();
+                    let m = self.planner.target(self.snap, &m_uid)?;
+                    let m_copy = new_uid();
+                    let adv =
+                        edit::advance_member(&m.cal, &m_copy, uid, &copy_uid, step, self.now)?;
+                    self.writes.push(create(&t.collection, &m_copy, &adv.copy)?);
+                    self.uids.push(m_uid);
+                    self.uids.push(m_copy.clone());
+                    self.member_copies.push(m_copy);
+                    match adv.live {
+                        Some(cal) => moved.push(m.update(&cal)?),
+                        None => self.held.push(idx),
+                    }
+                }
+                self.writes.push(t.update(&live)?);
+                self.writes.extend(moved);
                 self.copy = Some(copy_uid);
             }
             Some(Completion::EndsInPlace) => {
@@ -168,12 +192,58 @@ impl Work<'_> {
                     }
                 };
                 self.writes.push(t.update(&cal)?);
+                self.members_in_place(members)?;
             }
             _ => {
                 let mut cal = t.cal.clone();
                 edit::complete(&mut cal, self.now)?;
                 self.writes.push(t.update(&cal)?);
+                self.members_in_place(members)?;
             }
+        }
+        Ok(())
+    }
+
+    /// The open subtasks of a parent that was completed where it is.
+    fn members_in_place(&mut self, members: Vec<(usize, Role)>) -> Result<(), WriteError> {
+        for (idx, _) in members {
+            let uid = self.snap.tasks[idx].uid.clone();
+            let m = self.planner.target(self.snap, &uid)?;
+            let mut cal = m.cal.clone();
+            edit::complete_in_place(&mut cal, self.now)?;
+            self.writes.push(m.update(&cal)?);
+            self.uids.push(uid);
+        }
+        Ok(())
+    }
+
+    /// Reopen the target and every completed subtask, a series that ended included.
+    fn reopen(&mut self, uid: &str) -> Result<(), WriteError> {
+        self.kind = "reopen";
+        let mut all = vec![uid.to_owned()];
+        all.extend(
+            self.members()
+                .iter()
+                .map(|&(i, _)| self.snap.tasks[i].uid.clone()),
+        );
+        for u in all {
+            let t = self.planner.target(self.snap, &u)?;
+            let mut cal = t.cal.clone();
+            edit::reopen(&mut cal, self.now)?;
+            self.writes.push(t.update(&cal)?);
+            self.uids.push(u);
+        }
+        Ok(())
+    }
+
+    /// Delete the target and every member of it, whatever its state.
+    fn delete(&mut self) -> Result<(), WriteError> {
+        self.kind = "delete";
+        for m in &self.fx.changed {
+            let uid = self.snap.tasks[m.idx].uid.clone();
+            self.writes
+                .push(self.planner.target(self.snap, &uid)?.remove());
+            self.uids.push(uid);
         }
         Ok(())
     }
@@ -195,7 +265,7 @@ impl Work<'_> {
 
     fn finish(self) -> Result<OwnPlan, WriteError> {
         let mut holds: Vec<(String, String)> = Vec::new();
-        for &i in &self.fx.holds {
+        for &i in self.fx.holds.iter().chain(&self.held) {
             let held = self
                 .planner
                 .target(self.snap, &self.snap.tasks[i].uid)?
@@ -271,12 +341,13 @@ impl Work<'_> {
                     collection,
                 } => {
                     let uid = self.copy.clone().ok_or_else(not_yet)?;
+                    let loaded = std::iter::once(&uid)
+                        .chain(&self.member_copies)
+                        .map(|u| format!("{collection}/{}", crate::edit::file_name(u)))
+                        .collect();
                     FamilyGuard {
                         collection: collection.clone(),
-                        loaded: BTreeSet::from([format!(
-                            "{collection}/{}",
-                            crate::edit::file_name(&uid)
-                        )]),
+                        loaded,
                         parent_uid: uid,
                         parent_aliases: BTreeSet::new(),
                     }

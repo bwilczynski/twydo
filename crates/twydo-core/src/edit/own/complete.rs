@@ -11,7 +11,7 @@ use crate::edit::{EditError, the_todo, touch};
 use crate::ical::{Calendar, Component, Property};
 use crate::recur::{self, Dates};
 
-const COPY_OF: &str = "X-TWYDO-COPY-OF";
+pub(super) const COPY_OF: &str = "X-TWYDO-COPY-OF";
 
 fn refuse<T>(why: &str) -> Result<T, EditError> {
     Err(EditError::Unsupported(why.into()))
@@ -40,7 +40,7 @@ pub fn complete(cal: &mut Calendar, now: DateTime<Utc>) -> Result<(), EditError>
     Ok(())
 }
 
-fn open_only(todo: &Component) -> Result<(), EditError> {
+pub(super) fn open_only(todo: &Component) -> Result<(), EditError> {
     match state(todo) {
         State::Open => Ok(()),
         State::Completed => refuse("task is already completed"),
@@ -108,25 +108,32 @@ pub fn complete_repeating(
     if let Some(v) = &next.start {
         set_date_prop(todo, "DTSTART", v, &[]);
     }
-    match next.start_day {
+    write_start_day(todo, next.start_day);
+    write_rule(todo, &recur::decrement_count(&rule));
+    touch(todo, now);
+    Ok(Repeated::Advanced { live, copy })
+}
+
+/// Remember `day` as the day the start returns to, or forget it.
+pub(super) fn write_start_day(todo: &mut Component, day: Option<u32>) {
+    match day {
         Some(d) => match todo.prop_mut(START_DAY) {
             Some(p) => {
                 if p.value != d.to_string() {
                     p.set_value(&d.to_string());
                 }
             }
-            None => todo.insert_prop(
-                Property::new(START_DAY, Vec::new(), &d.to_string()),
-                Some("RRULE"),
-            ),
+            None => {
+                let after = ["RRULE", "DUE", "DTSTART"]
+                    .into_iter()
+                    .find(|n| todo.prop(n).is_some());
+                todo.insert_prop(Property::new(START_DAY, Vec::new(), &d.to_string()), after);
+            }
         },
         None => {
             todo.remove_props(START_DAY);
         }
     }
-    write_rule(todo, &recur::decrement_count(&rule));
-    touch(todo, now);
-    Ok(Repeated::Advanced { live, copy })
 }
 
 /// Reopen a completed task: open again, no completion time, no progress. A copy becomes an

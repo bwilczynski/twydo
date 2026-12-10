@@ -14,24 +14,19 @@ use super::Blocked;
 
 /// What the new format refuses to plan yet. The one place later tasks lift an operation, so
 /// the check and the planner cannot disagree: planned operations are creation, field edits,
-/// saves without a move, sibling order, and the deletion, completion and reopening of a task
-/// without subtasks.
-pub(crate) fn not_yet(op: &Op, fx: &crate::own::Effects) -> Result<(), Blocked> {
-    let planned = match op {
+/// saves without a move, sibling order, and the completion, reopening and deletion of a task
+/// with or without subtasks. Moving and reparenting are not yet.
+pub(crate) fn not_yet(op: &Op) -> Result<(), Blocked> {
+    match op {
         Op::Create(_)
         | Op::CreateAt { .. }
         | Op::Reorder { .. }
         | Op::Edit { .. }
-        | Op::Save { to: None, .. } => true,
-        // Writes the target alone. A parent whose members the operation leaves as they are
-        // (all completed, say) qualifies too, as section 5 has it; the head guard covers it.
-        Op::Delete { .. } | Op::Complete { .. } | Op::Reopen { .. } => fx.changed.len() <= 1,
-        _ => false,
-    };
-    if planned {
-        Ok(())
-    } else {
-        Err(Blocked("not yet supported on the new format".into()))
+        | Op::Save { to: None, .. }
+        | Op::Delete { .. }
+        | Op::Complete { .. }
+        | Op::Reopen { .. } => Ok(()),
+        _ => Err(Blocked("not yet supported on the new format".into())),
     }
 }
 
@@ -61,7 +56,7 @@ pub fn check(snap: &Snapshot, op: &Op, now: DateTime<Utc>) -> Result<(), Blocked
         }
         return Err(read_only(snap, m, why));
     }
-    not_yet(op, &e)
+    not_yet(op)
 }
 
 fn read_only(snap: &Snapshot, m: &Member, why: &str) -> Blocked {

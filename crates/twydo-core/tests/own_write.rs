@@ -579,10 +579,6 @@ fn later_operations_are_not_yet_supported() {
     let store = env.store();
     let snap = env.snap();
     for op in [
-        // A parent with open subtasks completes them with it.
-        Op::Complete {
-            uid: "parent-1".into(),
-        },
         Op::Move {
             uid: "parent-1".into(),
             to: "home".into(),
@@ -596,10 +592,6 @@ fn later_operations_are_not_yet_supported() {
             uid: "parent-1".into(),
             changes: Vec::new(),
             to: Some("home".into()),
-        },
-        // Deleting a task that has subtasks is a family operation.
-        Op::Delete {
-            uid: "parent-1".into(),
         },
     ] {
         match store.writer.plan(&snap, &op, now()) {
@@ -715,6 +707,19 @@ fn check_and_plan_agree() {
                 Op::Delete { uid: "ro".into() },
                 create(Some("p"), "s"),
                 create(Some("dup"), "s"),
+                complete("p"),
+                reopen("p"),
+                Op::Delete { uid: "p".into() },
+            ],
+        ),
+        (
+            OwnEnv::new(),
+            vec![
+                complete("parent-1"),
+                reopen("parent-1"),
+                Op::Delete {
+                    uid: "parent-1".into(),
+                },
             ],
         ),
     ];
@@ -737,15 +742,14 @@ fn check_and_plan_agree() {
     let store = env.store();
     let snap = env.snap();
     for op in [
-        Op::Complete {
-            uid: "parent-1".into(),
-        },
         Op::Move {
             uid: "parent-1".into(),
             to: "home".into(),
         },
-        Op::Delete {
-            uid: "parent-1".into(),
+        Op::Reparent {
+            uid: "sub-2".into(),
+            collection: "work".into(),
+            parent: None,
         },
     ] {
         let check = gate::check_at(&snap, Matrix::embedded(), WriteMode::Verified, &op, now());
