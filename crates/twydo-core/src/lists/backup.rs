@@ -301,9 +301,6 @@ impl ListService {
     }
 
     pub fn delete_list(&mut self, preview: &DeletePreview) -> Result<ListResult, ListError> {
-        if self.config.storage.format == crate::config::StorageFormat::New {
-            return Err(ListError::Refused(crate::config::NEW_FORMAT_REFUSAL.into()));
-        }
         self.validate_binding()?;
         capability(
             &self.matrix,

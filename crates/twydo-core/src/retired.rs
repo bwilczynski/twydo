@@ -288,14 +288,6 @@ pub(crate) fn forget_fenced(cfg: &Config, p: &Preview, now: DateTime<Utc>) -> io
 }
 
 fn retire(cfg: &Config, p: &Preview, now: DateTime<Utc>, recover: bool) -> io::Result<Backup> {
-    // Restoring a list retired on the new format arrives with the new-format move planner (Task 7
-    // of plan 3a); until then retiring there would strand the backup.
-    if cfg.storage.format == crate::config::StorageFormat::New {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            crate::config::NEW_FORMAT_REFUSAL,
-        ));
-    }
     if !plain(&p.collection) {
         return Err(invalid("invalid collection id"));
     }
@@ -452,7 +444,10 @@ pub fn snapshot(cfg: &Config, id: &str) -> io::Result<crate::views::Snapshot> {
     if files.keys().cloned().collect::<Vec<_>>() != b.files {
         return Err(invalid("backup files no longer match its manifest"));
     }
-    let mut report = vdir::load(&root)?;
+    // The archive is read in the format it was made under.
+    let mut cfg = cfg.clone();
+    cfg.storage.format = b.storage;
+    let mut report = vdir::load_as(&root, b.storage, cfg.tz())?;
     let rebase = |p: &Path| cfg.vdir.join(p.strip_prefix(&root).unwrap());
     for c in &mut report.collections {
         c.path = rebase(&c.path);

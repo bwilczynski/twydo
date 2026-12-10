@@ -45,12 +45,7 @@ fn snap_of(files: &[(&str, &str, &str, &str)]) -> Snapshot {
 }
 
 fn verdict(s: &Snapshot, op: &Op) -> Result<(), String> {
-    // These tests are about the admission rules. What the planner does not plan yet is
-    // reported last, after the rules allowed the operation, so it counts as admitted here.
-    match gate::check_at(s, Matrix::embedded(), WriteMode::Verified, op, now()) {
-        Err(b) if b.0 == "not yet supported on the new format" => Ok(()),
-        other => other.map_err(|b| b.0),
-    }
+    gate::check_at(s, Matrix::embedded(), WriteMode::Verified, op, now()).map_err(|b| b.0)
 }
 
 fn delete(uid: &str) -> Op {
@@ -261,10 +256,7 @@ fn a_new_format_check_needs_the_operation_instant() {
 }
 
 fn verdict_at(s: &Snapshot, op: &Op, t: DateTime<Utc>) -> Result<(), String> {
-    match gate::check_at(s, Matrix::embedded(), WriteMode::Verified, op, t) {
-        Err(b) if b.0 == "not yet supported on the new format" => Ok(()),
-        other => other.map_err(|b| b.0),
-    }
+    gate::check_at(s, Matrix::embedded(), WriteMode::Verified, op, t).map_err(|b| b.0)
 }
 
 #[test]

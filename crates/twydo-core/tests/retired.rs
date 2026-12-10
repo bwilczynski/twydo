@@ -385,18 +385,7 @@ fn recovered_operation_survives_journal_pruning() {
     );
 }
 
-#[test]
-fn forgetting_a_list_is_refused_on_the_new_storage_format() {
-    let (_dir, mut cfg) = env();
-    let preview = retired::preview(&cfg, "old").unwrap();
-    let before = fs::read(cfg.vdir.join("old/task.ics")).unwrap();
-    cfg.storage.format = twydo_core::config::StorageFormat::New;
-    let err = retired::forget(&cfg, &preview, now()).unwrap_err();
-    assert_eq!(err.to_string(), twydo_core::config::NEW_FORMAT_REFUSAL);
-    assert_eq!(fs::read(cfg.vdir.join("old/task.ics")).unwrap(), before);
-}
-
-/// The retirement's tag round trips; a successful forget under `new` waits for Task 7.
+/// The retirement's tag round trips; a forget under `new` is in `own_retired.rs`.
 #[test]
 fn a_retirement_manifest_carries_its_storage_tag() {
     use twydo_core::config::StorageFormat;

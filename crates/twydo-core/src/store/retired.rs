@@ -44,6 +44,8 @@ pub fn recover_list(
         ));
     }
     if let Some(entry) = b.recovery.clone() {
+        // The saved operation is replayed only under the format it was planned for.
+        writer.check_tag(entry.storage, "the saved recovery", "recover")?;
         if b.destination.as_deref() != Some(to) {
             return Err(io_error(
                 io::ErrorKind::InvalidInput,
@@ -88,12 +90,9 @@ pub fn recover_list(
             "backup contains unreadable or unsupported task resources",
         ));
     }
-    let planner = super::plan::Planner {
-        vdir: &writer.vdir,
-        policy: super::plan::Policy {
-            matrix: &writer.matrix,
-            mode: writer.mode,
-        },
+    let policy = || super::plan::Policy {
+        matrix: &writer.matrix,
+        mode: writer.mode,
     };
     let mut writes = Vec::new();
     let mut mapping = std::collections::BTreeMap::new();
@@ -105,13 +104,14 @@ pub fn recover_list(
             uid: source.tasks[i].uid.clone(),
             to: to.into(),
         };
-        planner.gate(&source, &op, now)?;
-        let plan = planner.plan(&source, &op, now)?;
-        for pair in plan.uids.as_chunks::<2>().0 {
+        // The gate and the planner of the archive's own format.
+        let planned = super::plan::plan_in(&writer.vdir, &source, &op, policy(), now)?.entry;
+        for pair in planned.uids.as_chunks::<2>().0 {
             mapping.insert(pair[0].clone(), pair[1].clone());
         }
         writes.extend(
-            plan.writes
+            planned
+                .writes
                 .into_iter()
                 .filter(|w| crate::retired::in_collection(&w.path, to)),
         );
@@ -122,13 +122,17 @@ pub fn recover_list(
             "backup family cannot be recovered as one complete set",
         ));
     }
-    // References between archived families/history are remapped with the same
-    // known UID/parentuid/RUID fields used by the existing move implementation.
+    // References between archived families and history are remapped with one mapping over the
+    // whole archive: a copy whose series root is another restored family follows it too.
     for w in &mut writes {
         let text = w.after.as_ref().expect("move destination");
         let mut cal = ical::parse(text.as_bytes())
             .map_err(|e| io_error(io::ErrorKind::InvalidData, e.to_string()))?;
         for todo in cal.root.children_named_mut("VTODO") {
+            if b.storage == crate::config::StorageFormat::New {
+                crate::edit::own::remap_references(todo, &mapping);
+                continue;
+            }
             if let Some(p) = todo.prop_mut("RELATED-TO")
                 && let Some(new) = mapping.get(&p.value)
             {

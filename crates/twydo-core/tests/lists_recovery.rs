@@ -211,6 +211,23 @@ fn delete_sends_one_delete_retires_local_copy_and_keeps_backup() {
 }
 
 #[test]
+fn delete_retires_the_local_copy_on_the_new_format() {
+    let (d, _server, mut cfg) = offline();
+    cfg.storage.format = twydo_core::config::StorageFormat::New;
+    let mut service = ListService::open(&cfg, None).unwrap();
+    let preview = service.preview_delete("synthetic").unwrap();
+    let ListResult::Deleted { retired, .. } = service.delete_list(&preview).unwrap() else {
+        panic!("expected a deletion")
+    };
+    assert_eq!(deletes(d.path()), 1);
+    assert!(!cfg.vdir.join("synthetic").exists());
+    let kept = twydo_core::retired::get(&cfg, &retired).unwrap();
+    assert!(kept.retired);
+    assert_eq!(kept.storage, twydo_core::config::StorageFormat::New);
+    no_active(&cfg);
+}
+
+#[test]
 fn delete_succeeds_when_the_collection_was_forgotten_before() {
     let (_d, _server, cfg) = offline();
     // A copy retired with a later timestamp must not be mistaken for this deletion's.
