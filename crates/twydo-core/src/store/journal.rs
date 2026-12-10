@@ -640,13 +640,19 @@ pub fn pending_refusal() -> String {
 }
 
 /// Whether the state directory holds work only the legacy format may finish: a Prepared or
-/// unreadable journal entry, or a retirement not yet carried out.
+/// unreadable journal entry, a queued (or claimed, or unreadable) task edit that is not yet
+/// refused, or a retirement not yet carried out.
 pub fn has_pending_work(state: &Path) -> io::Result<bool> {
     if state.join("journal").is_dir() {
         for (_, parsed) in Journal::open(state)?.list_raw()? {
             if parsed.map_or(true, |e| e.stage == Stage::Prepared) {
                 return Ok(true);
             }
+        }
+    }
+    if let Some(queue) = crate::store::queue::Queue::existing(state) {
+        if !queue.list()?.is_empty() || !queue.unreadable()?.is_empty() {
+            return Ok(true);
         }
     }
     crate::retired::has_pending(state)

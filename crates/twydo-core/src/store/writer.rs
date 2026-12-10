@@ -487,6 +487,15 @@ impl Locked<'_> {
     pub(crate) fn drain_steps(&self, ctx: &Ctx<'_>) -> Result<Vec<DrainStep>, WriteError> {
         let w = self.writer;
         let now = ctx.now;
+        // On the new storage format a queued legacy edit is neither applied nor refused: it
+        // stays queued until a legacy start finishes it.
+        if w.format == crate::config::StorageFormat::New
+            && super::journal::has_pending_work(&w.state)?
+        {
+            return Err(WriteError::Blocked(Blocked(
+                super::journal::pending_refusal(),
+            )));
+        }
         if let Err(fence) = crate::lists::operation::ensure_idle(&w.state) {
             return self.refuse_fenced(fence, now);
         }

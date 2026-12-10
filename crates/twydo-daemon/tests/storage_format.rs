@@ -215,3 +215,44 @@ fn unfinished_writes_are_reported_and_left_alone_on_the_new_format() {
     let _ = td;
     assert!(fx.vdir().join("c1/made.ics").exists());
 }
+
+#[test]
+fn a_queued_edit_is_kept_on_the_new_format_and_applied_after_a_legacy_start() {
+    let fx = fx();
+    let cfg = fx.config();
+    let state = twydo_core::store::bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap();
+    {
+        // An earlier legacy daemon queued the edit while an outside holder kept the lock.
+        let _lock = VdirLock::exclusive(&state).unwrap();
+        let op = twydo_core::edit::Op::Edit {
+            uid: "u1".into(),
+            changes: vec![twydo_core::edit::Change::Summary("Queued".into())],
+        };
+        let now = Utc::now();
+        common::queue_op(&cfg, &fx.snapshot(), &op, "edit", None, now);
+    }
+    let queue = Queue::open(&state).unwrap();
+    assert_eq!(queue.list().unwrap().len(), 1);
+    let before = fx.read("c1/u1.ics");
+    let td = TestDaemon::start_cfg(&fx, cfg_in(&fx, StorageFormat::New), |_| {});
+    let c = td.client();
+    let why = status(&c).drain_error.expect("reported");
+    assert!(why.contains("format = \"legacy\""), "{why}");
+    // Still queued, not refused, and the vdir is untouched.
+    assert_eq!(queue.list().unwrap().len(), 1);
+    assert!(queue.unshown().unwrap().is_empty());
+    assert_eq!(
+        fs::read_dir(state.join("queue/refused")).unwrap().count(),
+        0
+    );
+    assert_eq!(fx.read("c1/u1.ics"), before);
+    drop(td);
+    let td = TestDaemon::start_cfg(&fx, cfg_in(&fx, StorageFormat::Legacy), |_| {});
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !fx.read("c1/u1.ics").contains("SUMMARY:Queued") {
+        assert!(Instant::now() < deadline, "never applied");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(queue.list().unwrap().is_empty());
+    drop(td);
+}
