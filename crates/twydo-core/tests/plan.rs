@@ -331,10 +331,18 @@ fn plan_decides_on_the_new_format_rules_on_the_new_storage_format() {
         other => panic!("expected Blocked, got {other:?}"),
     }
     // What a later version plans is refused plainly.
-    let complete = Op::Complete {
+    let other = snap
+        .collections
+        .iter()
+        .find(|c| c.id != snap.tasks[0].collection)
+        .expect("a second list")
+        .id
+        .clone();
+    let moved = Op::Move {
         uid: snap.tasks[0].uid.clone(),
+        to: other,
     };
-    match plan(&snap, &complete, policy, now()) {
+    match plan(&snap, &moved, policy, now()) {
         Err(WriteError::Blocked(got)) => assert_eq!(got.0, "not yet supported on the new format"),
         other => panic!("expected Blocked, got {other:?}"),
     }

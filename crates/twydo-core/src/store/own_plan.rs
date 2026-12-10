@@ -1,5 +1,5 @@
-//! The planner for the new storage format: creation, field edits, sibling order and leaf
-//! deletion. [`crate::own::effects`] decides what changes and which membership must hold; this
+//! The planner for the new storage format: creation, field edits, sibling order, completion and
+//! reopening, and leaf deletion. [`crate::own::effects`] decides what changes and which membership must hold; this
 //! turns it into the writes, byte holds and family guards of one journal entry, so a check
 //! and a plan cannot disagree.
 //!
@@ -22,6 +22,7 @@ use crate::own::{Effects, Head, Slot, Subject, effects};
 use crate::views::Snapshot;
 
 const NOT_YET: &str = "not yet supported on the new format";
+const DISAGREE: &str = "the repeat could not be advanced the way it was checked";
 
 /// What planning an operation on the new format produced.
 pub(super) struct OwnPlan {
@@ -53,6 +54,7 @@ pub(super) fn plan(
         writes: Vec::new(),
         notices: Vec::new(),
         created: None,
+        copy: None,
     };
     match op {
         Op::Create(t) => w.created_task(t, "create")?,
@@ -89,6 +91,15 @@ pub(super) fn plan(
             w.uids.push(uid.clone());
             w.writes.push(planner.target(snap, uid)?.remove());
         }
+        Op::Complete { uid } => w.complete(uid)?,
+        Op::Reopen { uid } => {
+            w.kind = "reopen";
+            let t = planner.target(snap, uid)?;
+            let mut cal = t.cal.clone();
+            edit::reopen(&mut cal, now)?;
+            w.uids.push(uid.clone());
+            w.writes.push(t.update(&cal)?);
+        }
         _ => return Err(not_yet()),
     }
     w.renumber()?;
@@ -107,6 +118,8 @@ struct Work<'a> {
     notices: Vec<String>,
     /// The UID allocated for the created task.
     created: Option<String>,
+    /// The UID allocated for the completed copy of a repeating task.
+    copy: Option<String>,
 }
 
 impl Work<'_> {
@@ -123,6 +136,45 @@ impl Work<'_> {
         self.kind = kind;
         self.uids.push(uid.clone());
         self.created = Some(uid);
+        Ok(())
+    }
+
+    /// Complete the target: a copy and the live task moved on, the series ended in place, or a
+    /// one-time completion, as the effects decided.
+    fn complete(&mut self, uid: &str) -> Result<(), WriteError> {
+        use crate::own::Completion;
+        self.kind = "complete";
+        let t = self.planner.target(self.snap, uid)?;
+        self.uids.push(uid.to_owned());
+        match self.fx.completion {
+            Some(Completion::Advances) => {
+                let copy_uid = new_uid();
+                let repeated =
+                    edit::complete_repeating(&t.cal, self.now, self.snap.tz(), &copy_uid)?;
+                let edit::Repeated::Advanced { live, copy } = repeated else {
+                    return Err(WriteError::Blocked(Blocked(DISAGREE.into())));
+                };
+                self.writes.push(create(&t.collection, &copy_uid, &copy)?);
+                self.writes.push(t.update(&live)?);
+                self.uids.push(copy_uid.clone());
+                self.copy = Some(copy_uid);
+            }
+            Some(Completion::EndsInPlace) => {
+                let cal = match edit::complete_repeating(&t.cal, self.now, self.snap.tz(), "ended")?
+                {
+                    edit::Repeated::Ended(cal) => cal,
+                    edit::Repeated::Advanced { .. } => {
+                        return Err(WriteError::Blocked(Blocked(DISAGREE.into())));
+                    }
+                };
+                self.writes.push(t.update(&cal)?);
+            }
+            _ => {
+                let mut cal = t.cal.clone();
+                edit::complete(&mut cal, self.now)?;
+                self.writes.push(t.update(&cal)?);
+            }
+        }
         Ok(())
     }
 
@@ -204,6 +256,21 @@ impl Work<'_> {
                     collection,
                 } => {
                     let uid = self.created.clone().ok_or_else(not_yet)?;
+                    FamilyGuard {
+                        collection: collection.clone(),
+                        loaded: BTreeSet::from([format!(
+                            "{collection}/{}",
+                            crate::edit::file_name(&uid)
+                        )]),
+                        parent_uid: uid,
+                        parent_aliases: BTreeSet::new(),
+                    }
+                }
+                Head::Allocated {
+                    slot: Slot::Copy,
+                    collection,
+                } => {
+                    let uid = self.copy.clone().ok_or_else(not_yet)?;
                     FamilyGuard {
                         collection: collection.clone(),
                         loaded: BTreeSet::from([format!(

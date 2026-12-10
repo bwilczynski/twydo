@@ -592,32 +592,73 @@ pub fn advance(dates: &Dates, rule: &RRule, basis: Basis) -> Result<Dates, Recur
             start_day: None,
         });
     };
-    let old = date_of(old_start);
-    let ym_index = |d: NaiveDate| i64::from(d.year()) * 12 + i64::from(d.month0());
-    let (stepped, target, remembers) = match rule.freq {
-        Freq::Monthly | Freq::Yearly => {
-            let target = dates.start_day.unwrap_or(old.day());
-            let months = if rule.freq == Freq::Monthly {
-                ym_index(new_anchor) - ym_index(anchor)
-            } else {
-                12 * i64::from(new_anchor.year() - anchor.year())
-            };
-            (add_months(old, months, target)?, target, true)
-        }
-        Freq::Daily | Freq::Weekly => {
-            let days = new_anchor.signed_duration_since(anchor).num_days();
-            (add_days(old, days)?, old.day(), false)
+    let step = step_between(anchor_value, due.as_ref().expect("due present"), rule.freq);
+    let target = match step {
+        Step::Days(_) => None,
+        Step::Months(_) | Step::Years(_) => {
+            Some(dates.start_day.unwrap_or(date_of(old_start).day()))
         }
     };
-    let mut start = with_date(old_start, stepped);
+    let stepped = shift(old_start, step, target)?;
     let due_value = due.as_ref().expect("due present");
-    if start_reaches_due(&start, due_value)? {
-        // The start takes the day before the due's civil date, keeping its own time. In another
-        // frame that can still reach the due, so it steps back a day more, at most twice.
-        let mut day = add_days(new_anchor, -1)?;
+    let (start, start_day) = correct_start(&stepped, due_value, target)?;
+    Ok(Dates {
+        due,
+        start: Some(start),
+        start_day,
+    })
+}
+
+/// A signed calendar difference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Days(i64),
+    Months(i32),
+    Years(i32),
+}
+
+/// One value moved by `by` in its own frame, landing on `day` (default: its own day) clamped to
+/// the month end. Form, frame and time of day are kept.
+pub fn shift(value: &IcalDateTime, by: Step, day: Option<u32>) -> Result<IcalDateTime, RecurError> {
+    let date = date_of(value);
+    let moved = match by {
+        Step::Days(n) => add_days(date, n)?,
+        Step::Months(n) => add_months(date, i64::from(n), day.unwrap_or(date.day()))?,
+        Step::Years(n) => add_months(date, 12 * i64::from(n), day.unwrap_or(date.day()))?,
+    };
+    Ok(with_date(value, moved))
+}
+
+/// The step from `from` to `to`, from the dates in each value's stored frame: months or years
+/// between year-months for monthly and yearly rules, days otherwise.
+pub fn step_between(from: &IcalDateTime, to: &IcalDateTime, freq: Freq) -> Step {
+    let (a, b) = (date_of(from), date_of(to));
+    let ym = |d: NaiveDate| i64::from(d.year()) * 12 + i64::from(d.month0());
+    let narrow = |n: i64| i32::try_from(n).unwrap_or(if n < 0 { i32::MIN } else { i32::MAX });
+    match freq {
+        Freq::Monthly => Step::Months(narrow(ym(b) - ym(a))),
+        Freq::Yearly => Step::Years(narrow(i64::from(b.year() - a.year()))),
+        Freq::Daily | Freq::Weekly => Step::Days(b.signed_duration_since(a).num_days()),
+    }
+}
+
+/// The start next to its new `due` (spec section 7): a start at or after the due moves to the
+/// day before the due's civil date, keeping its time. `start_day` is the day the start is meant
+/// to be on (`None` for a daily or weekly step); the second value is the day to remember, when
+/// the start ends on another one.
+pub fn correct_start(
+    start: &IcalDateTime,
+    due: &IcalDateTime,
+    start_day: Option<u32>,
+) -> Result<(IcalDateTime, Option<u32>), RecurError> {
+    let mut start = start.clone();
+    if start_reaches_due(&start, due)? {
+        // In another frame the day before can still reach the due, so it steps back a day
+        // more, at most twice.
+        let mut day = add_days(date_of(due), -1)?;
         start = with_date(&start, day);
         for step in 0..3 {
-            if !start_reaches_due(&start, due_value)? {
+            if !start_reaches_due(&start, due)? {
                 break;
             }
             if step == 2 {
@@ -627,12 +668,61 @@ pub fn advance(dates: &Dates, rule: &RRule, basis: Basis) -> Result<Dates, Recur
             start = with_date(&start, day);
         }
     }
-    let start_day = (remembers && date_of(&start).day() != target).then_some(target);
+    let remembered = start_day.filter(|&t| date_of(&start).day() != t);
+    Ok((start, remembered))
+}
+
+/// A family member moved by the parent's step: its own due and start each shifted (the start
+/// on its remembered day), then the start corrected against its own new due.
+pub fn shift_member(dates: &Dates, by: Step) -> Result<Dates, RecurError> {
+    let due = dates.due.as_ref().map(|d| shift(d, by, None)).transpose()?;
+    let Some(old) = &dates.start else {
+        return Ok(Dates {
+            due,
+            start: None,
+            start_day: None,
+        });
+    };
+    let target = match by {
+        Step::Days(_) => None,
+        _ => Some(dates.start_day.unwrap_or(date_of(old).day())),
+    };
+    let stepped = shift(old, by, target)?;
+    let (start, start_day) = match &due {
+        Some(d) => correct_start(&stepped, d, target)?,
+        None => {
+            let kept = target.filter(|&t| date_of(&stepped).day() != t);
+            (stepped, kept)
+        }
+    };
     Ok(Dates {
         due,
         start: Some(start),
         start_day,
     })
+}
+
+/// The next occurrence, or `None` when the series ends with this one: `COUNT` used up, or the
+/// next date after `UNTIL`. The one place that decides it, for the effects and the editors.
+pub fn occurrence(dates: &Dates, rule: &RRule, basis: Basis) -> Result<Option<Dates>, RecurError> {
+    if count_exhausted(rule) {
+        return Ok(None);
+    }
+    let next = advance(dates, rule, basis)?;
+    let anchor = next.due.as_ref().or(next.start.as_ref());
+    match anchor {
+        Some(a) if until_passed(rule, a)? => Ok(None),
+        _ => Ok(Some(next)),
+    }
+}
+
+/// What a repeat is counted from at `now`: the due, or the local day of `now` in `tz`.
+pub fn basis_at(from_completion: bool, now: DateTime<Utc>, tz: chrono_tz::Tz) -> Basis {
+    if from_completion {
+        Basis::Completion(now.with_timezone(&tz).date_naive())
+    } else {
+        Basis::Due
+    }
 }
 
 /// Who chose the day a rule is written for.

@@ -1,0 +1,154 @@
+//! Completing and reopening a task on the new format (design section 7 and plan 3a calls
+//! 5 to 7). The decision whether a repeat advances or ends is [`recur::occurrence`], the one
+//! the effects use too, so the check and the plan cannot disagree.
+
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
+
+use super::{START_DAY, from_completion, read_date, recur_err, set_date_prop, write_rule};
+use crate::edit::complete::{State, mark_completed, mark_open, state};
+use crate::edit::{EditError, the_todo, touch};
+use crate::ical::{Calendar, Component, Property};
+use crate::recur::{self, Dates};
+
+const COPY_OF: &str = "X-TWYDO-COPY-OF";
+
+fn refuse<T>(why: &str) -> Result<T, EditError> {
+    Err(EditError::Unsupported(why.into()))
+}
+
+/// What completing a repeating task wrote.
+#[derive(Debug, Clone)]
+pub enum Repeated {
+    /// The live task moved to its next occurrence; the copy records the one that was done.
+    Advanced { live: Calendar, copy: Calendar },
+    /// The series ends: the task is completed where it is, keeping its rule.
+    Ended(Calendar),
+}
+
+/// Complete a task that does not repeat. All or nothing.
+pub fn complete(cal: &mut Calendar, now: DateTime<Utc>) -> Result<(), EditError> {
+    let mut work = cal.clone();
+    let todo = the_todo(&mut work)?;
+    if todo.prop("RRULE").is_some() {
+        return refuse("use complete_repeating for repeating tasks");
+    }
+    open_only(todo)?;
+    mark_completed(todo, now);
+    touch(todo, now);
+    *cal = work;
+    Ok(())
+}
+
+fn open_only(todo: &Component) -> Result<(), EditError> {
+    match state(todo) {
+        State::Open => Ok(()),
+        State::Completed => refuse("task is already completed"),
+        State::Cancelled => refuse("completing a cancelled task is not supported"),
+    }
+}
+
+/// Complete a repeating task: a completed copy under `copy_uid` and the live task moved on, or
+/// the series ended in place (`COUNT` used up, or the next date after `UNTIL`).
+pub fn complete_repeating(
+    cal: &Calendar,
+    now: DateTime<Utc>,
+    tz: Tz,
+    copy_uid: &str,
+) -> Result<Repeated, EditError> {
+    let mut live = cal.clone();
+    let todo = the_todo(&mut live)?;
+    let uid = todo
+        .prop("UID")
+        .map(|p| p.value.clone())
+        .unwrap_or_default();
+    if copy_uid.is_empty() || copy_uid == uid {
+        return refuse("the copy needs a new UID");
+    }
+    open_only(todo)?;
+    let raw = match todo.props_named("RRULE").collect::<Vec<_>>().as_slice() {
+        [p] => p.value.clone(),
+        [] => return refuse("task does not repeat"),
+        _ => return refuse("several RRULEs are not supported"),
+    };
+    let rule = recur::parse_strict(&raw).map_err(recur_err)?;
+    let dates = Dates {
+        due: read_date(todo, "DUE")?,
+        start: read_date(todo, "DTSTART")?,
+        start_day: todo
+            .prop(START_DAY)
+            .and_then(|p| p.value.trim().parse::<u32>().ok()),
+    };
+    let basis = recur::basis_at(from_completion(todo), now, tz);
+    let Some(next) = recur::occurrence(&dates, &rule, basis).map_err(recur_err)? else {
+        mark_completed(todo, now);
+        touch(todo, now);
+        return Ok(Repeated::Ended(live));
+    };
+
+    // The copy is the task as it was, done: no rule, and a link to the live task.
+    let mut copy = cal.clone();
+    let c = the_todo(&mut copy)?;
+    if let Some(p) = c.prop_mut("UID") {
+        p.set_value(copy_uid);
+    }
+    for name in ["RRULE", "X-TWYDO-REPEAT-FROM", START_DAY, COPY_OF] {
+        c.remove_props(name);
+    }
+    let after = ["X-TWYDO-ORDER", "RELATED-TO", "STATUS"]
+        .into_iter()
+        .find(|n| c.prop(n).is_some());
+    c.insert_prop(Property::new(COPY_OF, Vec::new(), &uid), after);
+    mark_completed(c, now);
+    touch(c, now);
+
+    if let Some(v) = &next.due {
+        set_date_prop(todo, "DUE", v, &[]);
+    }
+    if let Some(v) = &next.start {
+        set_date_prop(todo, "DTSTART", v, &[]);
+    }
+    match next.start_day {
+        Some(d) => match todo.prop_mut(START_DAY) {
+            Some(p) => {
+                if p.value != d.to_string() {
+                    p.set_value(&d.to_string());
+                }
+            }
+            None => todo.insert_prop(
+                Property::new(START_DAY, Vec::new(), &d.to_string()),
+                Some("RRULE"),
+            ),
+        },
+        None => {
+            todo.remove_props(START_DAY);
+        }
+    }
+    write_rule(todo, &recur::decrement_count(&rule));
+    touch(todo, now);
+    Ok(Repeated::Advanced { live, copy })
+}
+
+/// Reopen a completed task: open again, no completion time, no progress. A copy becomes an
+/// ordinary task (its link to the live task goes); a rule, links, order and alerts are kept.
+pub fn reopen(cal: &mut Calendar, now: DateTime<Utc>) -> Result<(), EditError> {
+    let mut work = cal.clone();
+    let todo = the_todo(&mut work)?;
+    if state(todo) != State::Completed {
+        return refuse("only a completed task can be reopened");
+    }
+    mark_open(todo);
+    todo.remove_props(COPY_OF);
+    touch(todo, now);
+    *cal = work;
+    Ok(())
+}
+
+/// Reopen the last occurrence of an ended series; its rule, `COUNT` included, is kept.
+pub fn reopen_ended(cal: &mut Calendar, now: DateTime<Utc>) -> Result<(), EditError> {
+    let mut work = cal.clone();
+    if the_todo(&mut work)?.prop("RRULE").is_none() {
+        return refuse("task does not repeat");
+    }
+    reopen(cal, now)
+}

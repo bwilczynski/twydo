@@ -14,7 +14,8 @@ use super::Blocked;
 
 /// What the new format refuses to plan yet. The one place later tasks lift an operation, so
 /// the check and the planner cannot disagree: planned operations are creation, field edits,
-/// saves without a move, sibling order and the deletion of a task without subtasks.
+/// saves without a move, sibling order, and the deletion, completion and reopening of a task
+/// without subtasks.
 pub(crate) fn not_yet(op: &Op, fx: &crate::own::Effects) -> Result<(), Blocked> {
     let planned = match op {
         Op::Create(_)
@@ -22,7 +23,8 @@ pub(crate) fn not_yet(op: &Op, fx: &crate::own::Effects) -> Result<(), Blocked> 
         | Op::Reorder { .. }
         | Op::Edit { .. }
         | Op::Save { to: None, .. } => true,
-        Op::Delete { .. } => fx.changed.len() <= 1,
+        // A task without members; a parent's family operation comes later.
+        Op::Delete { .. } | Op::Complete { .. } | Op::Reopen { .. } => fx.changed.len() <= 1,
         _ => false,
     };
     if planned {

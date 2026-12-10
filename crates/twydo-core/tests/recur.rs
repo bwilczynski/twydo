@@ -3,10 +3,11 @@
 use chrono::{NaiveDate, NaiveDateTime};
 use twydo_core::ical::value::IcalDateTime;
 use twydo_core::ical::value::IcalDateTime::Date as D;
-use twydo_core::model::repeat::{RRule, parse_rrule};
+use twydo_core::model::repeat::{Freq, RRule, parse_rrule};
 use twydo_core::recur::{
-    Basis, Dates, DayEdit, RecurError, advance, count_exhausted, instant, next_after, parse_strict,
-    selects, shape, until_passed, with_day,
+    Basis, Dates, DayEdit, RecurError, Step, advance, correct_start, count_exhausted, instant,
+    next_after, parse_strict, selects, shape, shift, shift_member, step_between, until_passed,
+    with_day,
 };
 
 fn d(y: i32, m: u32, day: u32) -> NaiveDate {
@@ -741,4 +742,76 @@ fn strict_parsing_refuses_empty_parts() {
             "{text}"
         );
     }
+}
+
+fn date(y: i32, m: u32, day: u32) -> IcalDateTime {
+    D(d(y, m, day))
+}
+
+#[test]
+fn shift_lands_on_the_day_clamped_to_the_month_end() {
+    assert_eq!(
+        shift(&date(2027, 1, 30), Step::Months(1), None).unwrap(),
+        date(2027, 2, 28)
+    );
+    assert_eq!(
+        shift(&date(2027, 2, 28), Step::Months(1), Some(30)).unwrap(),
+        date(2027, 3, 30)
+    );
+    assert_eq!(
+        shift(&date(2027, 2, 28), Step::Years(1), Some(29)).unwrap(),
+        date(2028, 2, 29)
+    );
+    assert_eq!(
+        shift(&fl(2027, 1, 9, 9, 30), Step::Days(-3), None).unwrap(),
+        fl(2027, 1, 6, 9, 30)
+    );
+}
+
+#[test]
+fn step_between_counts_in_the_frame_of_each_value() {
+    let (a, b) = (date(2027, 1, 31), date(2028, 3, 1));
+    assert_eq!(step_between(&a, &b, Freq::Monthly), Step::Months(14));
+    assert_eq!(step_between(&a, &b, Freq::Yearly), Step::Years(1));
+    assert_eq!(step_between(&a, &b, Freq::Weekly), Step::Days(395));
+    assert_eq!(step_between(&b, &a, Freq::Monthly), Step::Months(-14));
+}
+
+#[test]
+fn member_shifts_its_start_on_its_remembered_day_and_corrects_against_its_own_due() {
+    let moved = shift_member(
+        &Dates {
+            due: Some(date(2027, 2, 28)),
+            start: Some(date(2027, 2, 27)),
+            start_day: Some(30),
+        },
+        Step::Months(1),
+    )
+    .unwrap();
+    assert_eq!(moved.due, Some(date(2027, 3, 28)));
+    assert_eq!(moved.start, Some(date(2027, 3, 27)));
+    assert_eq!(moved.start_day, Some(30));
+    let plain = shift_member(
+        &Dates {
+            due: Some(date(2027, 1, 12)),
+            start: Some(date(2027, 1, 9)),
+            start_day: None,
+        },
+        Step::Months(1),
+    )
+    .unwrap();
+    assert_eq!(plain.due, Some(date(2027, 2, 12)));
+    assert_eq!(plain.start, Some(date(2027, 2, 9)));
+    assert_eq!(plain.start_day, None);
+}
+
+#[test]
+fn correct_start_moves_a_start_at_or_after_the_due_to_the_day_before() {
+    let (start, day) = correct_start(&date(2027, 3, 30), &date(2027, 3, 28), Some(30)).unwrap();
+    assert_eq!((start, day), (date(2027, 3, 27), Some(30)));
+    // A 09:00 start before a 17:00 due on the same day is fine.
+    let (start, day) = correct_start(&fl(2027, 3, 1, 9, 0), &fl(2027, 3, 1, 17, 0), None).unwrap();
+    assert_eq!((start, day), (fl(2027, 3, 1, 9, 0), None));
+    let (start, _) = correct_start(&fl(2027, 3, 1, 17, 0), &fl(2027, 3, 1, 9, 0), None).unwrap();
+    assert_eq!(start, fl(2027, 2, 28, 17, 0));
 }

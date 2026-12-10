@@ -19,6 +19,10 @@ use crate::model::repeat::{End, RRule};
 use crate::model::{AlertOffset, TaskKind};
 use crate::recur::{self, DayEdit};
 
+mod complete;
+
+pub use complete::{Repeated, complete, complete_repeating, reopen, reopen_ended};
+
 /// A written value that differs from what the user typed; shown to them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {

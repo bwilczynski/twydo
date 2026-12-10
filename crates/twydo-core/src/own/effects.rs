@@ -14,7 +14,7 @@ use crate::gate::Blocked;
 use crate::ical::Calendar;
 use crate::model::Status;
 use crate::model::own::{master_todo, parent_links};
-use crate::recur::{self, Basis, Dates};
+use crate::recur::{self, Dates};
 use crate::views::{Snapshot, compare_items};
 
 const NO_TYPES: &str = "the new format has no task types";
@@ -523,25 +523,18 @@ impl Cx<'_> {
         };
         let wrong = |e: recur::RecurError| Blocked(e.to_string());
         let rule = recur::parse_strict(raw).map_err(wrong)?;
-        if recur::count_exhausted(&rule) {
-            return Ok(Completion::EndsInPlace);
-        }
-        let basis = if t.from_completion {
-            Basis::Completion(self.now.with_timezone(&self.snap.tz()).date_naive())
-        } else {
-            Basis::Due
-        };
+        let basis = recur::basis_at(t.from_completion, self.now, self.snap.tz());
         let dates = Dates {
             due: t.due.clone(),
             start: t.start.clone(),
             start_day: t.start_day,
         };
-        let next = recur::advance(&dates, &rule, basis).map_err(wrong)?;
-        let anchor = next.due.as_ref().or(next.start.as_ref());
-        match anchor {
-            Some(a) if recur::until_passed(&rule, a).map_err(wrong)? => Ok(Completion::EndsInPlace),
-            _ => Ok(Completion::Advances),
-        }
+        Ok(
+            match recur::occurrence(&dates, &rule, basis).map_err(wrong)? {
+                Some(_) => Completion::Advances,
+                None => Completion::EndsInPlace,
+            },
+        )
     }
 
     fn complete(&self, uid: &str) -> Result<Effects, Blocked> {

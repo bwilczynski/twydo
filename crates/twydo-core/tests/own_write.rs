@@ -8,7 +8,7 @@ use chrono_tz::Tz;
 use common::own::OwnEnv;
 use twydo_core::compat::Matrix;
 use twydo_core::config::WriteMode;
-use twydo_core::edit::own::Notice;
+use twydo_core::edit::own::{self as edit, Notice, Repeated};
 use twydo_core::edit::{Change, Due, NewTask, Op, Placement};
 use twydo_core::gate;
 use twydo_core::store::journal::{Journal, Stage, new_op_id};
@@ -579,11 +579,9 @@ fn later_operations_are_not_yet_supported() {
     let store = env.store();
     let snap = env.snap();
     for op in [
+        // A parent with open subtasks completes them with it.
         Op::Complete {
-            uid: "sub-2".into(),
-        },
-        Op::Reopen {
-            uid: "sub-3".into(),
+            uid: "parent-1".into(),
         },
         Op::Move {
             uid: "parent-1".into(),
@@ -652,8 +650,17 @@ fn check_and_plan_agree() {
                 Op::Complete {
                     uid: "sub-2".into(),
                 },
+                Op::Complete {
+                    uid: "sub-3".into(),
+                },
                 Op::Reopen {
                     uid: "sub-3".into(),
+                },
+                Op::Reopen {
+                    uid: "sub-2".into(),
+                },
+                Op::Complete {
+                    uid: "parent-1".into(),
                 },
                 Op::Move {
                     uid: "parent-1".into(),
@@ -731,10 +738,7 @@ fn check_and_plan_agree() {
     let snap = env.snap();
     for op in [
         Op::Complete {
-            uid: "sub-2".into(),
-        },
-        Op::Reopen {
-            uid: "sub-3".into(),
+            uid: "parent-1".into(),
         },
         Op::Move {
             uid: "parent-1".into(),
@@ -751,6 +755,313 @@ fn check_and_plan_agree() {
             Err(WriteError::Blocked(b)) if b.0 == "not yet supported on the new format"
         ));
     }
+}
+
+// ---- completion ----
+
+fn complete(uid: &str) -> Op {
+    Op::Complete { uid: uid.into() }
+}
+
+fn reopen(uid: &str) -> Op {
+    Op::Reopen { uid: uid.into() }
+}
+
+fn warsaw() -> Tz {
+    "Europe/Warsaw".parse().unwrap()
+}
+
+fn cal_of(body: &str) -> twydo_core::ical::Calendar {
+    twydo_core::ical::parse(ics("t", body).as_bytes()).unwrap()
+}
+
+fn text_of(cal: &twydo_core::ical::Calendar) -> String {
+    String::from_utf8(twydo_core::ical::serialize(cal)).unwrap()
+}
+
+/// The first line named `name`, after its parameters; none when absent.
+fn line(text: &str, name: &str) -> Option<String> {
+    text.lines()
+        .find(|l| l.starts_with(&format!("{name}:")) || l.starts_with(&format!("{name};")))
+        .map(|l| l.split_once(':').unwrap().1.to_string())
+}
+
+/// Complete the repeating task `body` at `at`: the live text and the copy's.
+fn advance_at(body: &str, at: DateTime<Utc>) -> (String, String) {
+    match edit::complete_repeating(&cal_of(body), at, warsaw(), "copy-1").unwrap() {
+        Repeated::Advanced { live, copy } => (text_of(&live), text_of(&copy)),
+        Repeated::Ended(_) => panic!("the series ended"),
+    }
+}
+
+/// The body of a repeating task after its dates are replaced by those of a completion.
+fn rebody(live: &str) -> String {
+    let mut out = String::new();
+    for l in live.lines() {
+        if !matches!(
+            l.split([':', ';']).next().unwrap(),
+            "BEGIN" | "END" | "VERSION" | "PRODID" | "UID" | "SUMMARY"
+        ) {
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+#[test]
+fn head_advancement_keeps_the_start_on_the_calendar_step() {
+    let last_day = "DTSTART;VALUE=DATE:20270101\nDUE;VALUE=DATE:20270131\n\
+                    RRULE:FREQ=MONTHLY;BYMONTHDAY=-1\n";
+    let (feb, _) = advance_at(last_day, now());
+    assert_eq!(line(&feb, "DTSTART").as_deref(), Some("20270201"));
+    assert_eq!(line(&feb, "DUE").as_deref(), Some("20270228"));
+    let (mar, _) = advance_at(&rebody(&feb), now());
+    assert_eq!(line(&mar, "DTSTART").as_deref(), Some("20270301"));
+    assert_eq!(line(&mar, "DUE").as_deref(), Some("20270331"));
+
+    let tenth = "DTSTART;VALUE=DATE:20270101\nDUE;VALUE=DATE:20270110\n\
+                 RRULE:FREQ=MONTHLY;BYMONTHDAY=10\n";
+    let (feb, _) = advance_at(tenth, now());
+    assert_eq!(line(&feb, "DTSTART").as_deref(), Some("20270201"));
+    assert_eq!(line(&feb, "DUE").as_deref(), Some("20270210"));
+
+    // The start is corrected against the new due, and the day it should be on is remembered.
+    let clamped = "DTSTART;VALUE=DATE:20270130\nDUE;VALUE=DATE:20270131\n\
+                   RRULE:FREQ=MONTHLY;BYMONTHDAY=-1\n";
+    let (feb, _) = advance_at(clamped, now());
+    assert_eq!(line(&feb, "DTSTART").as_deref(), Some("20270227"));
+    assert_eq!(line(&feb, "DUE").as_deref(), Some("20270228"));
+    assert_eq!(line(&feb, "X-TWYDO-START-DAY").as_deref(), Some("30"));
+    let (mar, _) = advance_at(&rebody(&feb), now());
+    assert_eq!(line(&mar, "DTSTART").as_deref(), Some("20270330"));
+    assert_eq!(line(&mar, "DUE").as_deref(), Some("20270331"));
+    assert_eq!(line(&mar, "X-TWYDO-START-DAY"), None, "no longer clamped");
+
+    let friday = "DTSTART;VALUE=DATE:20270106\nDUE;VALUE=DATE:20270108\n\
+                  RRULE:FREQ=WEEKLY;BYDAY=FR\n";
+    let (next, _) = advance_at(friday, now());
+    assert_eq!(line(&next, "DTSTART").as_deref(), Some("20270113"));
+    assert_eq!(line(&next, "DUE").as_deref(), Some("20270115"));
+
+    // The start is corrected against the due the rule selected, not the day it would reach.
+    let tuesday = "DTSTART;VALUE=DATE:20270109\nDUE;VALUE=DATE:20270112\n\
+                   RRULE:FREQ=MONTHLY;BYDAY=2TU\n";
+    let (next, _) = advance_at(tuesday, now());
+    assert_eq!(line(&next, "DUE").as_deref(), Some("20270209"));
+    assert_eq!(line(&next, "DTSTART").as_deref(), Some("20270208"));
+}
+
+#[test]
+fn monthly_selector_changes_the_day() {
+    let body = "DTSTART;VALUE=DATE:20270306\nDUE;VALUE=DATE:20270309\n\
+                RRULE:FREQ=MONTHLY;BYDAY=2TU\n";
+    let (next, copy) = advance_at(body, now());
+    assert_eq!(line(&next, "DUE").as_deref(), Some("20270413"));
+    assert_eq!(line(&next, "DTSTART").as_deref(), Some("20270406"));
+    assert_eq!(line(&copy, "DUE").as_deref(), Some("20270309"));
+    assert_eq!(line(&copy, "DTSTART").as_deref(), Some("20270306"));
+}
+
+#[test]
+fn yearly_after_done() {
+    let body = "DTSTART;VALUE=DATE:20270301\nDUE;VALUE=DATE:20270310\n\
+                RRULE:FREQ=YEARLY\nX-TWYDO-REPEAT-FROM:COMPLETION\n";
+    let done = Utc.with_ymd_and_hms(2027, 5, 10, 8, 0, 0).unwrap();
+    let (next, _) = advance_at(body, done);
+    assert_eq!(line(&next, "DUE").as_deref(), Some("20280510"));
+    assert_eq!(line(&next, "DTSTART").as_deref(), Some("20280301"));
+}
+
+#[test]
+fn after_done_uses_the_local_completion_day() {
+    let body = "DUE;VALUE=DATE:20270105\nRRULE:FREQ=MONTHLY\nX-TWYDO-REPEAT-FROM:COMPLETION\n";
+    // 23:30 UTC on 31 January is 00:30 on 1 February in Warsaw.
+    let done = Utc.with_ymd_and_hms(2027, 1, 31, 23, 30, 0).unwrap();
+    let (next, _) = advance_at(body, done);
+    assert_eq!(line(&next, "DUE").as_deref(), Some("20270301"));
+}
+
+#[test]
+fn the_effects_and_the_editor_decide_the_end_alike() {
+    let ends = |body: &str| {
+        matches!(
+            edit::complete_repeating(&cal_of(body), now(), warsaw(), "copy-1").unwrap(),
+            Repeated::Ended(_)
+        )
+    };
+    let bodies = [
+        ("RRULE:FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=1\n", true),
+        ("RRULE:FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=2\n", false),
+        ("RRULE:FREQ=MONTHLY;BYMONTHDAY=-1;UNTIL=20270215\n", true),
+        ("RRULE:FREQ=MONTHLY;BYMONTHDAY=-1;UNTIL=20270228\n", false),
+    ];
+    for (rule, ended) in bodies {
+        let body = format!("DUE;VALUE=DATE:20270131\n{rule}");
+        assert_eq!(ends(&body), ended, "{rule}");
+        let env = OwnEnv::from_files(&[("work", "t", &ics("t", &body))]);
+        let store = env.store();
+        let plan = store
+            .writer
+            .plan(&env.snap(), &complete("t"), now())
+            .unwrap();
+        assert_eq!(plan.entry.uids.len(), if ended { 1 } else { 2 }, "{rule}");
+    }
+}
+
+#[test]
+fn count_and_until_end_in_place() {
+    let body = "DUE;VALUE=DATE:20270131\nRRULE:FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=1\n";
+    let Repeated::Ended(done) =
+        edit::complete_repeating(&cal_of(body), now(), warsaw(), "copy-1").unwrap()
+    else {
+        panic!("COUNT=1 ends the series");
+    };
+    let t = text_of(&done);
+    assert_eq!(line(&t, "STATUS").as_deref(), Some("COMPLETED"));
+    assert_eq!(line(&t, "DUE").as_deref(), Some("20270131"));
+    assert_eq!(
+        line(&t, "RRULE").as_deref(),
+        Some("FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=1")
+    );
+    // A series with occurrences left counts down.
+    let body = "DUE;VALUE=DATE:20270131\nRRULE:FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=3\n";
+    let (live, copy) = advance_at(body, now());
+    assert_eq!(
+        line(&live, "RRULE").as_deref(),
+        Some("FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=2")
+    );
+    assert_eq!(line(&copy, "RRULE"), None);
+}
+
+#[test]
+fn complete_one_time_and_reopen() {
+    let env = OwnEnv::from_files(&[(
+        "work",
+        "a",
+        &ics(
+            "a",
+            "DUE;VALUE=DATE:20270310\nX-TWYDO-ORDER:2\nBEGIN:VALARM\nACTION:DISPLAY\nDESCRIPTION:r\nTRIGGER;RELATED=END:-PT10M\nEND:VALARM\n",
+        ),
+    )]);
+    let mut store = env.store();
+    let id = store.apply(&env.snap(), &complete("a"), now()).unwrap();
+    let entry = Journal::open(store.state_dir())
+        .unwrap()
+        .get(&id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(entry.kind, "complete");
+    assert_eq!(entry.storage, twydo_core::config::StorageFormat::New);
+    assert_eq!(
+        env.file("work/a.ics"),
+        EXPECTED_COMPLETED.replace('\n', "\r\n")
+    );
+    let id = store.apply(&env.snap(), &reopen("a"), later(5)).unwrap();
+    assert_eq!(
+        Journal::open(store.state_dir())
+            .unwrap()
+            .get(&id)
+            .unwrap()
+            .unwrap()
+            .kind,
+        "reopen"
+    );
+    assert_eq!(
+        env.file("work/a.ics"),
+        EXPECTED_REOPENED.replace('\n', "\r\n")
+    );
+}
+
+const EXPECTED_COMPLETED: &str = "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Synthetic//EN\nBEGIN:VTODO\nUID:a\nSUMMARY:a\nSTATUS:COMPLETED\nPERCENT-COMPLETE:100\nCOMPLETED:20270301T100000Z\nDUE;VALUE=DATE:20270310\nX-TWYDO-ORDER:2\nDTSTAMP:20270301T100000Z\nLAST-MODIFIED:20270301T100000Z\nBEGIN:VALARM\nACTION:DISPLAY\nDESCRIPTION:r\nTRIGGER;RELATED=END:-PT10M\nEND:VALARM\nEND:VTODO\nEND:VCALENDAR\n";
+const EXPECTED_REOPENED: &str = "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Synthetic//EN\nBEGIN:VTODO\nUID:a\nSUMMARY:a\nSTATUS:NEEDS-ACTION\nPERCENT-COMPLETE:0\nDUE;VALUE=DATE:20270310\nX-TWYDO-ORDER:2\nDTSTAMP:20270301T100500Z\nLAST-MODIFIED:20270301T100500Z\nBEGIN:VALARM\nACTION:DISPLAY\nDESCRIPTION:r\nTRIGGER;RELATED=END:-PT10M\nEND:VALARM\nEND:VTODO\nEND:VCALENDAR\n";
+
+#[test]
+fn complete_repeating_copies_and_advances() {
+    let body = "DTSTART;VALUE=DATE:20270101\nDUE;VALUE=DATE:20270131\n\
+                RRULE:FREQ=MONTHLY;BYMONTHDAY=-1\nX-TWYDO-START-DAY:1\n\
+                BEGIN:VALARM\nACTION:DISPLAY\nDESCRIPTION:r\nTRIGGER;RELATED=END:-PT10M\nEND:VALARM\n";
+    let env = OwnEnv::from_files(&[("work", "live", &ics("live", body))]);
+    let mut store = env.store();
+    let id = store.apply(&env.snap(), &complete("live"), now()).unwrap();
+    let entry = Journal::open(store.state_dir())
+        .unwrap()
+        .get(&id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(entry.kind, "complete");
+    let [live, copy] = &entry.uids[..] else {
+        panic!("{:?}", entry.uids)
+    };
+    assert_eq!(live, "live");
+    let live_text = env.file("work/live.ics");
+    assert_eq!(line(&live_text, "DTSTART").as_deref(), Some("20270201"));
+    assert_eq!(line(&live_text, "DUE").as_deref(), Some("20270228"));
+    assert_eq!(line(&live_text, "COMPLETED"), None);
+    assert!(
+        live_text.contains("TRIGGER;RELATED=END:-PT10M"),
+        "{live_text}"
+    );
+    let c = env.file(&format!("work/{copy}.ics"));
+    assert_eq!(line(&c, "UID").as_deref(), Some(copy.as_str()));
+    assert_eq!(line(&c, "X-TWYDO-COPY-OF").as_deref(), Some("live"));
+    assert_eq!(line(&c, "STATUS").as_deref(), Some("COMPLETED"));
+    assert_eq!(line(&c, "COMPLETED").as_deref(), Some("20270301T100000Z"));
+    assert_eq!(line(&c, "DTSTART").as_deref(), Some("20270101"));
+    assert_eq!(line(&c, "DUE").as_deref(), Some("20270131"));
+    for gone in ["RRULE", "X-TWYDO-REPEAT-FROM", "X-TWYDO-START-DAY"] {
+        assert_eq!(line(&c, gone), None, "{gone}");
+    }
+    assert!(c.contains("TRIGGER;RELATED=END:-PT10M"), "{c}");
+    assert_eq!(env.task(copy).copy_of.as_deref(), Some("live"));
+}
+
+#[test]
+fn reopen_ended_keeps_the_rule() {
+    let body = "DUE;VALUE=DATE:20270131\nRRULE:FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=1\n";
+    let env = OwnEnv::from_files(&[("work", "t", &ics("t", body))]);
+    let mut store = env.store();
+    store.apply(&env.snap(), &complete("t"), now()).unwrap();
+    assert_eq!(env.task("t").status, twydo_core::model::Status::Completed);
+    store.apply(&env.snap(), &reopen("t"), later(1)).unwrap();
+    let t = env.file("work/t.ics");
+    assert_eq!(line(&t, "STATUS").as_deref(), Some("NEEDS-ACTION"));
+    assert_eq!(line(&t, "COMPLETED"), None);
+    assert_eq!(line(&t, "PERCENT-COMPLETE").as_deref(), Some("0"));
+    assert_eq!(
+        line(&t, "RRULE").as_deref(),
+        Some("FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=1")
+    );
+}
+
+#[test]
+fn reopening_a_copy_makes_it_ordinary() {
+    let env = OwnEnv::new();
+    let mut store = env.store();
+    assert_eq!(env.task("sub-3").copy_of.as_deref(), Some("sub-1"));
+    store.apply(&env.snap(), &reopen("sub-3"), now()).unwrap();
+    let t = env.task("sub-3");
+    assert_eq!(t.copy_of, None);
+    assert_eq!(t.status, twydo_core::model::Status::Open);
+    assert_eq!(t.order, Some(3), "its order is kept");
+    assert_eq!(t.parent.as_deref(), Some("parent-1"));
+}
+
+#[test]
+fn completing_a_completed_task_is_refused() {
+    let env = OwnEnv::new();
+    let store = env.store();
+    let why = refusal(
+        store
+            .writer
+            .plan(&env.snap(), &complete("sub-3"), now())
+            .map(|_| String::new()),
+    );
+    assert_eq!(why, "only an open task can be completed");
+    let mut done = cal_of("STATUS:COMPLETED\n");
+    assert!(edit::complete(&mut done, now()).is_err());
+    let mut open = cal_of("");
+    assert!(edit::reopen(&mut open, now()).is_err());
 }
 
 // ---- bytes ----
