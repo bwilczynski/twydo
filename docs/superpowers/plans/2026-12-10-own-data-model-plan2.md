@@ -283,6 +283,110 @@ test `tests/own_read.rs`, fixtures `tests/data/own/read/*.ics`.
 - [ ] **Step 2–4:** `cargo test -p twydo-core --test own_edit`.
 - [ ] **Step 5: Commit** — `feat(core): create tasks in the new storage format`
 
+## Review fixes (Codex plan review, 2026-12-10)
+
+Codex reviewed Plan 2 while Tasks 1–5 were already committed. Tasks R1–R4 fix its blocking
+items in the committed code and run before Task 7; Task 7 below is amended. Rulings that
+replace earlier ones: a date-only start with a UTC due is **00:00Z** (midnight in the due's
+zone, §4), not configured-zone midnight; journal recovery and held conflict choices are **not**
+run on a new-format vdir (unfinished legacy work must be finished under `legacy`); a zero
+`RELATED=END` alert reads as `CustomAlert::AtDue` (editable and removable, never created).
+
+### Task R1: one storage format per daemon, and no write path around the refusal
+
+**Files:** `crates/twydo-daemon/src/server/config.rs`, `server/mod.rs`, `server/writes.rs`,
+`server/permissions.rs`; `crates/twydo-core/src/store/{writer.rs,journal.rs}`,
+`sync/{resolve.rs,hook.rs}`; tests beside them.
+
+- The storage format is bound to the daemon instance like `vdir` and the write mode: a config
+  reload that changes `[storage] format` is reported as needing a restart and the running
+  daemon keeps its startup format everywhere (publisher, writer, queue, checks).
+- On a new-format vdir: journal recovery (`recover`/`recover_locked`, including resuming a
+  pending retirement), sync conflict resolution that applies a held choice, and any other
+  path that applies stored bytes are refused before they touch a file, with
+  `NEW_FORMAT_REFUSAL` plus "finish pending work with format = \"legacy\" first" when the
+  journal or retirement state is not empty. Daemon start with pending work under `new`
+  reports that and serves read-only.
+- Write admission is shared: `tdo op check`, the daemon's permission/probe paths, queue entry
+  and undo/redo entry refuse on the new format before any gate, speculative 2Do parsing
+  (`gate/relocate.rs`) or enqueue; a refused op leaves no queued or inverse entry.
+- Tests: a prepared journal entry, a pending retirement and a held conflict choice, each left
+  untouched by daemon start/sync under `new`; a live config flip legacy→new and new→legacy is
+  restart-needed and changes nothing; check/apply agree; a refused undo enqueues nothing.
+- Commit — `fix: bind the storage format to the daemon and fence recovery`
+
+### Task R2: the snapshot keeps the new-format model
+
+**Files:** `crates/twydo-core/src/views.rs`, `crates/twydo-daemon/src/protocol/wire.rs`;
+tests in `tests/views.rs` and the daemon's wire tests.
+
+- `Snapshot::new` applies legacy kind inference (plain task with children → project, the
+  untyped-parent warning) only for a legacy `LoadReport`; a new-format report keeps `kind`,
+  `blocked`, `parent` and warnings exactly as `classify` left them. `LoadReport.format` decides.
+- The client-side rebuild in `wire.rs` reconstructs indexes from the received tasks without
+  re-running inference (the published tasks are already normalized), whatever the format.
+- Tests: a clean family and a blocked family loaded with `New` keep their fields through
+  `Snapshot::new`, JSON serialization, deserialization and the client rebuild; the legacy
+  inference tests stay unchanged.
+- Commit — `fix(core): keep the new-format model in snapshots`
+
+### Task R3: classification from the raw components, with the configured zone
+
+**Files:** `crates/twydo-core/src/model/own.rs`, `vdir.rs`, `recur.rs`; test
+`tests/own_classify.rs`, `tests/recur.rs`.
+
+- `load_as(root, format, tz: Tz)` (all call sites pass `cfg.tz()`; legacy ignores it) and
+  `LoadReport.tz` so `overlay_writes` classifies with it; `classify(tasks, sources, tz)`.
+- Facts come from the original components before field extraction; new reasons, after
+  reason 2 and before status unless noted: more than one `RRULE`, `DUE`, `DTSTART`,
+  `STATUS` or `X-TWYDO-*` singleton property ("repeated <NAME>"); a missing or blank `UID`
+  ("missing UID"); a date property that does not parse ("invalid <NAME>"); a `STATUS` other
+  than `NEEDS-ACTION`/`COMPLETED` (reason 3 extended: `IN-PROCESS` and `CANCELLED` keep their
+  texts, others "status <value> is not supported").
+- Duplicate UIDs count distinct resource paths per UID over every `UID` property of every
+  resource (a resource with UIDs A and B makes another resource with B a duplicate).
+- Reason 6 checks the rule **with its repeat mode**: plain `FREQ=MONTHLY`/`FREQ=YEARLY`
+  without `X-TWYDO-REPEAT-FROM:COMPLETION` is unsupported (§7: plain monthly/yearly are after
+  done only). `parse_strict` refuses empty parts (`FREQ=DAILY;;COUNT=2`).
+- A parent in another collection is treated as missing ("parent in another list", shown
+  top-level, §5).
+- Reason 10 uses `tz`: floating values are read in `tz`; an unknown `TZID` resolves as local
+  time in `tz` with a warning (§4), not a block; values in two different zones compare by
+  instant (allowed on read; Twydo's writer converts on the next start edit); date vs
+  date-time stays blocked. Identity exclusion and tree repair run regardless of the reason
+  shown.
+- Tests: each new reason; the A/B multi-UID case; `09:00` floating start with a Warsaw
+  `10:00` due under Warsaw → writable; unknown zone → warning, writable when ordered; plain
+  due-based monthly → blocked, plain after-done monthly → writable; a multi-fault file shows
+  its first reason and is still excluded from parents.
+- Commit — `fix(core): classify new-format data from its raw components`
+
+### Task R4: edits keep instants, rules and alarm durations exact
+
+**Files:** `crates/twydo-core/src/edit/own.rs`, `model/task.rs`, `model/own.rs`; tests
+`tests/own_edit.rs`, `tests/own_read.rs`; schema re-bless.
+
+- A date-only start with a UTC due is `00:00Z` on that date (`Notice::StartAtMidnight`); with
+  a zoned due, 00:00 in that zone; with a floating due, floating 00:00.
+- Every conversion that changes a value's form must round-trip to the same instant; a
+  conversion that cannot (a fold or gap under the §7 DST policy, e.g. `20271031T013000Z` into
+  Warsaw wall time) refuses the edit atomically.
+- Clearing the due of a repeating task with a start re-applies the "writing the day" table
+  with the start as the anchor (Jan 1 start, Jan 31 due, `BYMONTHDAY=-1`, clear due →
+  `BYMONTHDAY=1`); the final written rule must pass `parse_strict` and the reason-6 checks
+  (e.g. a `RepeatSpec` with `End::Count(0)` is refused).
+- `X-TWYDO-START-DAY` is kept when a conversion changes only the start's form and not its
+  calendar date (Feb 28 start remembering 31 survives the due gaining a time).
+- Alarm durations become lossless: replace `Alarm.nominal: bool` with
+  `#[serde(default, skip_serializing_if = "is_zero")] days: i64`, the signed nominal day
+  part (weeks × 7 + days); `offset` keeps the total as now for legacy use; the elapsed part is
+  `offset − days × 24 h`. `-P1DT2H` → days −1, offset −26 h; `-PT26H` → days 0, offset −26 h.
+- A single `RELATED=END` zero-offset alarm reads as `CustomAlert::AtDue`: `Alert(None)`
+  removes it, `Alert(Some(30))` replaces it with the 30-minute alarm (one `VALARM`, never two).
+- Tests for each, read back through `own::tasks_from_calendar`; re-bless the schema (optional
+  field change only; `nominal` was never released).
+- Commit — `fix(core): keep instants, repeat days and alarm durations exact`
+
 ### Task 7: round trip over a new-format vdir
 
 **Files:** test `tests/own_roundtrip.rs`, fixture vdir `tests/data/own/vdir/` (two lists, a
@@ -294,9 +398,14 @@ property, and one read-only 2Do-format task).
   - `loads_the_vdir`: `load_as(.., New)` gives the expected parents, orders, copies, start
     days, alerts, and exactly one blocked task (`"2Do format"`).
   - `every_field_edit_round_trips`: for each writable task and each `Change` that applies,
-    `apply_changes` → `serialize` → `parse` → `own::tasks_from_calendar` gives the edited field
-    and leaves every other line byte for byte (compare line sets minus the changed property,
-    `DTSTAMP`, `LAST-MODIFIED`).
+    assert the **exact output bytes**: the input bytes with named replacements only (the
+    changed properties at their component paths, including coupled `DTSTART`/`RRULE`
+    changes and an inserted `VALARM`, plus `DTSTAMP`, `LAST-MODIFIED`), order, folding,
+    repeated identical lines and line endings preserved; read back through
+    `own::tasks_from_calendar` and through `load_as` + `Snapshot::new` (the published shape).
+    The fixtures add an unknown nested component, repeated identical lines, folded content and
+    a supplied `VTIMEZONE`.
+  - `refused_edits_preserve_the_input`: each refusal returns the input bytes unchanged.
   - `serialize_of_an_unedited_file_is_identical`: parse → serialize gives the same bytes for
     every fixture file.
 - [ ] **Step 2: Run** `cargo test -p twydo-core --test own_roundtrip`, then
