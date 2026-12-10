@@ -291,3 +291,110 @@ SUMMARY:Old\r\nDESCRIPTION:A long note that is folded\r\n  across two lines\r\nX
         .replace("20260101T000000Z", "20270101T120000Z");
     assert_eq!(out, expect);
 }
+
+#[test]
+fn the_remembered_start_day_is_reset_with_the_start() {
+    let base = [
+        "DTSTART;VALUE=DATE:20270228",
+        "DUE;VALUE=DATE:20270301",
+        "RRULE:FREQ=MONTHLY;BYMONTHDAY=1",
+        "X-TWYDO-START-DAY:31",
+    ];
+    let mut c = task(&base);
+    edit(&mut c, Change::Start(Some(Due::Date(day(2027, 2, 10))))).unwrap();
+    assert!(!text(&c).contains("X-TWYDO-START-DAY"));
+    let mut c = task(&base);
+    edit(&mut c, Change::Start(None)).unwrap();
+    assert!(!text(&c).contains("X-TWYDO-START-DAY"));
+    let mut c = task(&base);
+    edit(&mut c, spec(monthly(), false)).unwrap();
+    assert!(!text(&c).contains("X-TWYDO-START-DAY"));
+    // a due edit that leaves the start alone keeps it
+    let mut c = task(&base);
+    edit(&mut c, Change::Due(Some(Due::Date(day(2027, 3, 2))))).unwrap();
+    assert!(has(&c, "X-TWYDO-START-DAY:31"));
+    // one that changes the start resets it
+    let mut c = task(&[
+        "DTSTART;VALUE=DATE:20270228",
+        "DUE;VALUE=DATE:20270301",
+        "X-TWYDO-START-DAY:31",
+    ]);
+    edit(&mut c, Change::Due(Some(Due::Time(time(2027, 3, 1, 9, 0))))).unwrap();
+    assert!(!text(&c).contains("X-TWYDO-START-DAY"));
+}
+
+#[test]
+fn a_date_due_reads_a_timed_start_in_its_own_frame() {
+    let mut c = task(&["DUE;VALUE=DATE:20270310"]);
+    let n = edit(
+        &mut c,
+        Change::Start(Some(Due::Time(time(2027, 3, 1, 9, 0)))),
+    )
+    .unwrap();
+    assert_eq!(n, vec![Notice::StartTimeDropped]);
+    let mut c = task(&["DTSTART:20270301T233000Z"]);
+    let n = edit(&mut c, Change::Due(Some(Due::Date(day(2027, 3, 10))))).unwrap();
+    assert!(has(&c, "DTSTART;VALUE=DATE:20270301"));
+    assert_eq!(n, vec![Notice::StartTimeDropped]);
+}
+
+#[test]
+fn a_utc_until_becomes_a_day_of_the_old_zone() {
+    let mut c = task(&[
+        "DUE;TZID=America/New_York:20270115T090000",
+        "RRULE:FREQ=MONTHLY;BYMONTHDAY=15;UNTIL=20270701T035959Z",
+    ]);
+    let n = edit(&mut c, Change::Due(Some(Due::Date(day(2027, 1, 15))))).unwrap();
+    assert!(has(&c, "RRULE:FREQ=MONTHLY;BYMONTHDAY=15;UNTIL=20270630"));
+    assert_eq!(n, vec![Notice::UntilConverted]);
+}
+
+#[test]
+fn conversions_on_existing_dates() {
+    // a due edit converts the start and says so
+    let mut c = task(&[
+        "DTSTART;TZID=Europe/Warsaw:20270301T090000",
+        "DUE;TZID=Europe/Warsaw:20270310T170000",
+    ]);
+    let n = edit(
+        &mut c,
+        Change::Due(Some(Due::Time(time(2027, 3, 10, 17, 0)))),
+    )
+    .unwrap();
+    assert!(has(&c, "DTSTART:20270301T090000"));
+    assert!(matches!(n.as_slice(), [Notice::StartConverted { .. }]));
+    // UTC due + date start: local midnight
+    let mut c = task(&["DUE:20270310T160000Z"]);
+    let n = edit(&mut c, Change::Start(Some(Due::Date(day(2027, 3, 1))))).unwrap();
+    assert!(has(&c, "DTSTART:20270228T230000Z"));
+    assert_eq!(n, vec![Notice::StartAtMidnight]);
+    // zoned due + floating start keeps the due's TZID
+    let mut c = task(&["DUE;TZID=Europe/Warsaw:20270310T170000"]);
+    let n = edit(
+        &mut c,
+        Change::Start(Some(Due::Time(time(2027, 3, 1, 9, 0)))),
+    )
+    .unwrap();
+    assert!(has(&c, "DTSTART;TZID=Europe/Warsaw:20270301T090000"));
+    assert!(matches!(n.as_slice(), [Notice::StartConverted { .. }]));
+    // UTC anchor UNTIL
+    let mut c = task(&["DUE:20270115T090000Z"]);
+    let mut r = monthly();
+    r.end = End::Until(twydo_core::ical::value::IcalDateTime::Date(day(
+        2027, 6, 30,
+    )));
+    edit(&mut c, spec(r, false)).unwrap();
+    assert!(has(
+        &c,
+        "RRULE:FREQ=MONTHLY;BYMONTHDAY=15;UNTIL=20270630T235959Z"
+    ));
+    // empty description removes it
+    let mut c = task(&["DESCRIPTION:note"]);
+    edit(&mut c, Change::Description(Some(String::new()))).unwrap();
+    assert!(!text(&c).contains("DESCRIPTION"));
+    // alarm description is escaped
+    let mut c = task(&["DUE:20270310T090000Z"]);
+    edit(&mut c, Change::Summary("a, b; c".into())).unwrap();
+    edit(&mut c, Change::Alert(AlertOffset::new(5))).unwrap();
+    assert!(text(&c).contains("DESCRIPTION:a\\, b\\; c\r\nTRIGGER"));
+}

@@ -48,6 +48,7 @@ impl fmt::Display for Notice {
     }
 }
 
+const START_DAY: &str = "X-TWYDO-START-DAY";
 const DUE_AFTER: &[&str] = &["DTSTART", "LAST-MODIFIED", "DTSTAMP", "CREATED"];
 const START_AFTER: &[&str] = &["LAST-MODIFIED", "DTSTAMP", "CREATED"];
 
@@ -114,14 +115,6 @@ fn to_ical(d: Due) -> IcalDateTime {
     }
 }
 
-fn civil(v: &IcalDateTime, tz: Tz) -> NaiveDate {
-    match v {
-        IcalDateTime::Date(d) => *d,
-        IcalDateTime::Floating(n) => n.date(),
-        other => other.local_date(tz),
-    }
-}
-
 /// The civil date of a value in its own frame (the day a repeat is counted from).
 fn frame_date(v: &IcalDateTime) -> NaiveDate {
     match v {
@@ -169,7 +162,7 @@ fn reconcile_start(
         (Date(_), Date(_)) => start.clone(),
         (Date(_), _) => {
             notes.push(Notice::StartTimeDropped);
-            Date(civil(start, tz))
+            Date(frame_date(start))
         }
         (_, Date(s)) => {
             notes.push(Notice::StartAtMidnight);
@@ -255,6 +248,7 @@ fn recur_err(e: recur::RecurError) -> EditError {
 fn fit_until(
     mut rule: RRule,
     anchor: &IcalDateTime,
+    old_anchor: Option<&IcalDateTime>,
     notes: &mut Vec<Notice>,
 ) -> Result<RRule, EditError> {
     let End::Until(until) = &rule.end else {
@@ -263,7 +257,13 @@ fn fit_until(
     if until_fits(anchor, until) {
         return Ok(rule);
     }
-    let last = frame_date(until);
+    // A UTC end read as a day of the old anchor's zone, not of UTC.
+    let last = match (until, old_anchor) {
+        (IcalDateTime::Utc(t), Some(IcalDateTime::Zoned { tzid, .. })) => tzid
+            .parse::<Tz>()
+            .map_or_else(|_| t.date_naive(), |z| t.with_timezone(&z).date_naive()),
+        _ => frame_date(until),
+    };
     let end_of_day = last.and_hms_opt(23, 59, 59).unwrap_or_default();
     let new = match anchor {
         IcalDateTime::Date(_) => IcalDateTime::Date(last),
@@ -305,6 +305,7 @@ fn write_rule(todo: &mut Component, rule: &RRule) {
 fn refit_rule(
     todo: &mut Component,
     anchor: &IcalDateTime,
+    old_anchor: Option<&IcalDateTime>,
     day: Option<NaiveDate>,
     notes: &mut Vec<Notice>,
 ) -> Result<(), EditError> {
@@ -316,7 +317,7 @@ fn refit_rule(
         rule = recur::with_day(&rule, d, from_completion(todo), DayEdit::DueEdited)
             .map_err(recur_err)?;
     }
-    let rule = fit_until(rule, anchor, notes)?;
+    let rule = fit_until(rule, anchor, old_anchor, notes)?;
     write_rule(todo, &rule);
     Ok(())
 }
@@ -345,6 +346,8 @@ fn set_due(
     notes: &mut Vec<Notice>,
 ) -> Result<(), EditError> {
     let start = read_date(todo, "DTSTART")?;
+    let old_due = read_date(todo, "DUE")?;
+    let old_anchor = old_due.clone().or_else(|| start.clone());
     let Some(d) = due else {
         if todo.prop("DUE").is_none() {
             return Ok(());
@@ -359,7 +362,7 @@ fn set_due(
         }
         todo.remove_props("DUE");
         if let Some(s) = &start {
-            refit_rule(todo, s, None, notes)?;
+            refit_rule(todo, s, old_anchor.as_ref(), None, notes)?;
         }
         return Ok(());
     };
@@ -373,8 +376,15 @@ fn set_due(
         && old != fresh
     {
         write_date(todo, "DTSTART", fresh, START_AFTER)?;
+        todo.remove_props(START_DAY);
     }
-    refit_rule(todo, &new, Some(frame_date(&new)), notes)
+    refit_rule(
+        todo,
+        &new,
+        old_anchor.as_ref(),
+        Some(frame_date(&new)),
+        notes,
+    )
 }
 
 fn set_start(
@@ -384,6 +394,7 @@ fn set_start(
     notes: &mut Vec<Notice>,
 ) -> Result<(), EditError> {
     let due = read_date(todo, "DUE")?;
+    let old_start = read_date(todo, "DTSTART")?;
     let Some(s) = start else {
         if todo.prop("DTSTART").is_none() {
             return Ok(());
@@ -397,6 +408,7 @@ fn set_start(
             ));
         }
         todo.remove_props("DTSTART");
+        todo.remove_props(START_DAY);
         return Ok(());
     };
     let given = to_ical(s);
@@ -405,8 +417,15 @@ fn set_start(
         None => given,
     };
     write_date(todo, "DTSTART", &new, START_AFTER)?;
+    todo.remove_props(START_DAY);
     if due.is_none() {
-        refit_rule(todo, &new, Some(frame_date(&new)), notes)?;
+        refit_rule(
+            todo,
+            &new,
+            old_start.as_ref(),
+            Some(frame_date(&new)),
+            notes,
+        )?;
     }
     Ok(())
 }
@@ -417,7 +436,7 @@ fn set_repeat(
     notes: &mut Vec<Notice>,
 ) -> Result<(), EditError> {
     let Some(spec) = spec else {
-        for name in ["RRULE", "X-TWYDO-REPEAT-FROM", "X-TWYDO-START-DAY"] {
+        for name in ["RRULE", "X-TWYDO-REPEAT-FROM", START_DAY] {
             todo.remove_props(name);
         }
         return Ok(());
@@ -434,8 +453,9 @@ fn set_repeat(
         DayEdit::Chosen,
     )
     .map_err(recur_err)?;
-    let rule = fit_until(rule, &anchor, notes)?;
+    let rule = fit_until(rule, &anchor, None, notes)?;
     write_rule(todo, &rule);
+    todo.remove_props(START_DAY);
     if spec.from_completion {
         match todo.prop_mut("X-TWYDO-REPEAT-FROM") {
             Some(p) => {
