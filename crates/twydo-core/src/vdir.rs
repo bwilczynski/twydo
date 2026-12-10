@@ -136,7 +136,7 @@ pub fn load_as(root: &Path, format: StorageFormat) -> io::Result<LoadReport> {
 fn classify(report: &mut LoadReport) {
     match report.format {
         StorageFormat::Legacy => flag_duplicate_uids(&mut report.tasks),
-        StorageFormat::New => own::classify(&mut report.tasks),
+        StorageFormat::New => own::classify(&mut report.tasks, &report.sources),
     }
 }
 
