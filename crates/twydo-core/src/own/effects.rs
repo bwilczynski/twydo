@@ -22,6 +22,7 @@ const SUBTASK_OF_SUBTASK: &str = "subtasks cannot have subtasks";
 const PARENT_BECOMES_SUBTASK: &str = "a task with subtasks cannot become a subtask";
 const SAME_LIST_AS_PARENT: &str = "a subtask must be in its parent's list";
 const SIBLINGS_ONLY: &str = "can only reorder among siblings";
+const TOP_LEVEL_ALREADY: &str = "a top-level task cannot be outdented";
 const RANK_OVERFLOW: &str = "no room to number another subtask";
 
 /// What an operation acts on.
@@ -152,9 +153,38 @@ fn refuse<T>(why: impl Into<String>) -> Result<T, Blocked> {
     Err(Blocked(why.into()))
 }
 
+fn contains(bytes: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && bytes.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Whether `bytes` could name `needle`: a content line may be folded anywhere, so a value
+/// split across a line break is matched after the folds are removed.
 fn mentions(bytes: &[u8], needle: &str) -> bool {
     let n = needle.as_bytes();
-    !n.is_empty() && bytes.windows(n.len()).any(|w| w == n)
+    if contains(bytes, n) {
+        return true;
+    }
+    let mut flat = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let mut folded = false;
+    while i < bytes.len() {
+        let rest = &bytes[i..];
+        let skip = if rest.starts_with(b"\r\n ") || rest.starts_with(b"\r\n\t") {
+            3
+        } else if rest.starts_with(b"\n ") || rest.starts_with(b"\n\t") {
+            2
+        } else {
+            0
+        };
+        if skip > 0 {
+            folded = true;
+            i += skip;
+        } else {
+            flat.push(bytes[i]);
+            i += 1;
+        }
+    }
+    folded && contains(&flat, n)
 }
 
 impl Cx<'_> {
@@ -605,6 +635,9 @@ impl Cx<'_> {
             return refuse("a task cannot be its own parent");
         }
         let i = self.ready(uid)?;
+        if parent.is_none() && !self.is_subtask(i)? {
+            return refuse(TOP_LEVEL_ALREADY);
+        }
         let mut e = self.only(i);
         let mut heads = vec![self.head(i)?];
         if let Some(old) = self.parent_of(i)? {

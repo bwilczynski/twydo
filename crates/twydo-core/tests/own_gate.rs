@@ -234,3 +234,54 @@ fn the_checker_takes_the_operation_instant() {
     let c = gate::Checker::at(&s, Matrix::embedded(), WriteMode::Verified, now());
     assert_eq!(c.check(&retitle("a")), Ok(()));
 }
+
+// ---- the operation instant ----
+
+#[test]
+fn a_new_format_check_needs_the_operation_instant() {
+    let s = snap_of(&[("work", "a", "a", "\n")]);
+    let day = now().date_naive();
+    let m = Matrix::embedded();
+    // `check_at` decides; a checker built from a date alone, whose midnight could differ from
+    // the instant, refuses to.
+    assert_eq!(verdict(&s, &retitle("a")), Ok(()));
+    for refused in [
+        gate::check(&s, m, WriteMode::Verified, &retitle("a"), day).unwrap_err(),
+        gate::Checker::new(&s, m, WriteMode::Verified, day)
+            .check(&retitle("a"))
+            .unwrap_err(),
+    ] {
+        assert!(refused.0.contains("operation instant"), "{refused}");
+    }
+}
+
+#[test]
+fn admission_depends_on_the_instant() {
+    // Completing a task that repeats from its completion day: the day is the instant's day in
+    // the configured zone, so the same operation ends the series on one instant and advances
+    // it on another. Both are admitted, each by the instant it is given.
+    let s = snap_of(&[(
+        "work",
+        "a",
+        "a",
+        "DUE;VALUE=DATE:20270301\nRRULE:FREQ=DAILY;UNTIL=20270305\nX-TWYDO-REPEAT-FROM:COMPLETION\n",
+    )]);
+    let at = |d, h| Utc.with_ymd_and_hms(2027, 3, d, h, 0, 0).unwrap();
+    let completion = |t| {
+        twydo_core::own::effects(&s, &complete("a"), t)
+            .unwrap()
+            .completion
+    };
+    assert_eq!(completion(at(1, 10)), Some(twydo_core::own::Completion::Advances));
+    assert_eq!(completion(at(10, 10)), Some(twydo_core::own::Completion::EndsInPlace));
+    // Only an instant decides the check: 23:30 UTC on 4 March is already 5 March in Warsaw.
+    let late = Utc.with_ymd_and_hms(2027, 3, 4, 23, 30, 0).unwrap();
+    assert_eq!(completion(late), Some(twydo_core::own::Completion::EndsInPlace));
+    for t in [at(1, 10), late] {
+        let m = Matrix::embedded();
+        assert_eq!(
+            gate::check_at(&s, m, WriteMode::Verified, &complete("a"), t).map_err(|b| b.0),
+            Ok(())
+        );
+    }
+}

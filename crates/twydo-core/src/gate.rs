@@ -47,6 +47,8 @@ const NESTED: &str = "nested projects and checklists are not verified yet";
 const CHILD_RECURRENCE: &str = "a repeating task inside a repeating project is not verified yet \
                                 (project-child-own-recurrence)";
 const NO_DUE: &str = "a repeating task needs a due date";
+/// What [`Checker::new`] and [`check`] answer on the new format, which needs the instant.
+const NEEDS_INSTANT: &str = "internal error: a new-format check needs the operation instant";
 const PLAIN_PARENT: &str = "subtasks of a plain task are not verified yet";
 const PROJECT_END: &str =
     "completing a recurring project that ends or repeats from completion is not verified yet";
@@ -61,7 +63,7 @@ pub struct Checker<'a> {
     matrix: &'a Matrix,
     mode: WriteMode,
     today: NaiveDate,
-    /// The operation instant on the new format; unset, midnight of `today`.
+    /// The operation instant, which the new format needs; unset for a checker built from a date.
     now: Option<DateTime<Utc>>,
     relationships: std::sync::OnceLock<relationships::Index>,
 }
@@ -79,28 +81,14 @@ impl<'a> Checker<'a> {
     }
 
     /// A checker for the operation instant `now`, which the new format reads instead of
-    /// `today` (the legacy format keeps `today`, the local date of `now`).
+    /// `today` (the legacy format keeps `today`, the local date of `now`). The only
+    /// constructor that can decide an operation on the new format.
     pub fn at(snap: &'a Snapshot, matrix: &'a Matrix, mode: WriteMode, now: DateTime<Utc>) -> Self {
         let today = now.with_timezone(&snap.tz()).date_naive();
         Self {
             now: Some(now),
             ..Self::new(snap, matrix, mode, today)
         }
-    }
-
-    /// The operation instant: the one given, or the start of `today` in the configured zone.
-    fn instant(&self) -> DateTime<Utc> {
-        self.now.unwrap_or_else(|| {
-            use chrono::TimeZone;
-            self.snap
-                .tz()
-                .from_local_datetime(&self.today.and_hms_opt(0, 0, 0).unwrap())
-                .earliest()
-                .map_or_else(
-                    || self.today.and_hms_opt(0, 0, 0).unwrap().and_utc(),
-                    |t| t.with_timezone(&Utc),
-                )
-        })
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -144,7 +132,13 @@ fn check_with(checker: &Checker<'_>, op: &Op) -> Result<(), Blocked> {
     let (snap, m, mode, today) = (checker.snap, checker.matrix, checker.mode, checker.today);
     // The one admission every check, probe, plan and drain shares, before any 2Do-format parser.
     if snap.storage_format() == crate::config::StorageFormat::New {
-        return own::check(snap, op, checker.instant());
+        // A new-format decision depends on the instant (a repeat's `UNTIL` against it), so a
+        // checker built from a date alone, whose midnight fallback could differ from the
+        // operation's instant, never decides one.
+        let Some(now) = checker.now else {
+            return blocked(NEEDS_INSTANT);
+        };
+        return own::check(snap, op, now);
     }
     if let Op::Reparent {
         uid,

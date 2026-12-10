@@ -88,7 +88,6 @@ pub fn recover_list(
             "backup contains unreadable or unsupported task resources",
         ));
     }
-    let today = now.with_timezone(&source.tz()).date_naive();
     let planner = super::plan::Planner {
         vdir: &writer.vdir,
         policy: super::plan::Policy {
@@ -106,7 +105,7 @@ pub fn recover_list(
             uid: source.tasks[i].uid.clone(),
             to: to.into(),
         };
-        planner.gate(&source, &op, today)?;
+        planner.gate(&source, &op, now)?;
         let plan = planner.plan(&source, &op, now)?;
         for pair in plan.uids.as_chunks::<2>().0 {
             mapping.insert(pair[0].clone(), pair[1].clone());

@@ -55,9 +55,8 @@ pub(super) fn plan_in(
             crate::config::NEW_FORMAT_REFUSAL.into(),
         )));
     }
-    let today = now.with_timezone(&snap.tz()).date_naive();
     let planner = Planner { vdir, policy };
-    planner.gate(snap, op, today)?;
+    planner.gate(snap, op, now)?;
     let plan = planner.plan(snap, op, now)?;
     let holds = plan.holds;
     let PlanReads {
@@ -211,9 +210,9 @@ impl Planner<'_> {
         &self,
         snap: &Snapshot,
         op: &Op,
-        today: chrono::NaiveDate,
+        now: DateTime<Utc>,
     ) -> Result<(), WriteError> {
-        gate::check(snap, self.policy.matrix, self.policy.mode, op, today)
+        gate::check_at(snap, self.policy.matrix, self.policy.mode, op, now)
             .map_err(WriteError::Blocked)
     }
 

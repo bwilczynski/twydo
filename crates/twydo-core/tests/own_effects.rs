@@ -731,3 +731,46 @@ fn a_queued_completion_follows_the_planning_instant_across_local_midnight() {
     assert_eq!(completion(&s, "a", before), Completion::Advances);
     assert_eq!(completion(&s, "a", after), Completion::EndsInPlace);
 }
+
+#[test]
+fn a_folded_related_to_still_makes_a_member() {
+    // The parent UID is split across a line break, so no byte run of the file names it.
+    let dir = tempfile::tempdir().unwrap();
+    let w = dir.path().join("work");
+    fs::create_dir_all(&w).unwrap();
+    let file = |uid: &str, extra: &str| {
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//twydo test//EN\r\nBEGIN:VTODO\r\n\
+             UID:{uid}\r\nSUMMARY:{uid}\r\n{extra}END:VTODO\r\nEND:VCALENDAR\r\n"
+        )
+    };
+    fs::write(w.join("parent-task.ics"), file("parent-task", "")).unwrap();
+    fs::write(
+        w.join("kid.ics"),
+        file("kid", "RELATED-TO;RELTYPE=PARENT:parent\r\n -task\r\n"),
+    )
+    .unwrap();
+    let s = snap_at(dir.path());
+    let e = ok(&s, &Op::Delete { uid: "parent-task".into() });
+    assert_eq!(
+        changed(&s, &e),
+        pairs(&[("parent-task", Role::Target), ("kid", Role::OpenSub)])
+    );
+}
+
+#[test]
+fn outdenting_a_top_level_task() {
+    let s = family();
+    let op = Op::Reparent {
+        uid: "plain".into(),
+        collection: "work".into(),
+        parent: None,
+    };
+    assert_eq!(blocked(&s, &op), "a top-level task cannot be outdented");
+    let sub = Op::Reparent {
+        uid: "open".into(),
+        collection: "work".into(),
+        parent: None,
+    };
+    assert!(effects(&s, &sub, now()).is_ok());
+}

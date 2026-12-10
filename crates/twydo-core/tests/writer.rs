@@ -375,18 +375,22 @@ fn the_shared_gate_checks_the_new_storage_format_on_its_own_rules() {
     let env = env();
     let mut snap = env.snap();
     snap.config.storage.format = twydo_core::config::StorageFormat::New;
-    let today = now().date_naive();
     let m = matrix();
     let op = twydo_core::edit::Op::Delete {
         uid: "nobody".into(),
     };
-    let err = twydo_core::gate::check(&snap, &m, WriteMode::Test, &op, today).unwrap_err();
+    let err = twydo_core::gate::check_at(&snap, &m, WriteMode::Test, &op, now()).unwrap_err();
     assert_eq!(err.to_string(), "task not found");
-    let checker = twydo_core::gate::Checker::new(&snap, &m, WriteMode::Test, today);
-    assert_eq!(
-        checker.check(&op).unwrap_err().to_string(),
-        "task not found"
-    );
+    let err = twydo_core::gate::Checker::at(&snap, &m, WriteMode::Test, now())
+        .check(&op)
+        .unwrap_err();
+    assert_eq!(err.to_string(), "task not found");
+    // A checker built from a date alone has no instant to decide with.
+    let today = now().date_naive();
+    let err = twydo_core::gate::Checker::new(&snap, &m, WriteMode::Test, today)
+        .check(&op)
+        .unwrap_err();
+    assert!(err.to_string().contains("operation instant"), "{err}");
 }
 
 #[test]
