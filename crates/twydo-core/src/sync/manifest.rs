@@ -13,6 +13,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use super::status::CollState;
+use crate::config::StorageFormat;
 use crate::store::fsio::write_atomic;
 use crate::store::journal::Entry;
 
@@ -22,6 +23,9 @@ pub struct Manifest {
     pub lists: BTreeMap<String, Vec<String>>,
     /// Lists emptied on the server whose record is kept until a run syncs them again.
     pub held: BTreeSet<String>,
+    /// The storage format the evidence was recorded under (absent on disk means legacy).
+    /// Evidence from the other format authorizes no automatic force-delete.
+    pub storage: StorageFormat,
 }
 
 /// The file format: `{"lists": {...}, "held": [...]}`, or the plain map of `lists` that
@@ -33,6 +37,8 @@ enum OnDisk {
         lists: BTreeMap<String, Vec<String>>,
         #[serde(default)]
         held: BTreeSet<String>,
+        #[serde(default, skip_serializing_if = "StorageFormat::is_legacy")]
+        storage: StorageFormat,
     },
     Plain(BTreeMap<String, Vec<String>>),
 }
@@ -48,10 +54,19 @@ impl Manifest {
         let path = Manifest::path(state);
         match fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice(&bytes) {
-                Ok(OnDisk::Current { lists, held }) => Ok(Manifest { lists, held }),
+                Ok(OnDisk::Current {
+                    lists,
+                    held,
+                    storage,
+                }) => Ok(Manifest {
+                    lists,
+                    held,
+                    storage,
+                }),
                 Ok(OnDisk::Plain(lists)) => Ok(Manifest {
                     lists,
                     held: BTreeSet::new(),
+                    storage: StorageFormat::Legacy,
                 }),
                 Err(e) => Err(io::Error::new(io::ErrorKind::InvalidData, e)),
             },
@@ -66,6 +81,7 @@ impl Manifest {
         let on_disk = OnDisk::Current {
             lists: self.lists.clone(),
             held: self.held.clone(),
+            storage: self.storage,
         };
         let mut json = serde_json::to_string_pretty(&on_disk).map_err(io::Error::other)?;
         json.push('\n');
@@ -120,6 +136,7 @@ impl Manifest {
                 .map(|(c, f)| (c.clone(), f.clone()))
                 .collect(),
             held: self.held.clone(),
+            storage: self.storage,
         }
     }
 
@@ -258,6 +275,7 @@ mod tests {
                     after: a.map(str::to_string),
                 })
                 .collect(),
+            storage: Default::default(),
         }
     }
 

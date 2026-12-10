@@ -150,6 +150,12 @@ impl Snapshot {
         self
     }
 
+    /// The storage format of the vdir this snapshot describes: the daemon's bound format, or
+    /// the one a client received on the wire.
+    pub fn storage_format(&self) -> StorageFormat {
+        self.config.storage.format
+    }
+
     /// The revision of task `idx`'s file, when known.
     pub fn rev(&self, idx: usize) -> Option<&str> {
         self.revs.get(&self.tasks[idx].uid).map(String::as_str)

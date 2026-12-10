@@ -24,6 +24,7 @@ fn entry(id: &str, writes: Vec<Write>) -> Entry {
         family: None,
         families: Vec::new(),
         writes,
+        storage: Default::default(),
     }
 }
 

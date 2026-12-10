@@ -453,6 +453,7 @@ fn prepare(fx: &Fixture, id: &str, rel: &str) {
                 before: None,
                 after: Some(todo_ics("zz", "Made by recovery", None)),
             }],
+            storage: Default::default(),
         })
         .unwrap();
 }

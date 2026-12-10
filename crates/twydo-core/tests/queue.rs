@@ -29,6 +29,7 @@ fn entry(id: &str) -> Entry {
             before: Some("old".to_string()),
             after: Some("new".to_string()),
         }],
+        storage: Default::default(),
     }
 }
 
@@ -49,6 +50,7 @@ fn item(op: Op, now: DateTime<Utc>) -> Item {
                 families: Vec::new(),
             },
         },
+        storage: Default::default(),
     }
 }
 

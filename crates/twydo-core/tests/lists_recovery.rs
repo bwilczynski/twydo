@@ -456,6 +456,7 @@ fn interrupted_retirement_with_partial_directory_resumes() {
         retired: false,
         recovery: None,
         destination: None,
+        storage: Default::default(),
     };
     fs::write(
         dir.join("backup.json"),
@@ -501,6 +502,7 @@ fn retirement_interrupted_after_removing_the_directory_is_finished() {
         retired: false,
         recovery: None,
         destination: None,
+        storage: Default::default(),
     };
     fs::write(
         dir.join("backup.json"),

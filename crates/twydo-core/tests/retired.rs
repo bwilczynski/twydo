@@ -98,6 +98,7 @@ fn retirement_preserves_pending_evidence_and_the_other_half_of_a_move() {
                 after: Some(task().into()),
             },
         ],
+        storage: Default::default(),
     };
     journal.prepare(&entry).unwrap();
     let preview = retired::preview(&cfg, "old").unwrap();
@@ -383,13 +384,66 @@ fn recovered_operation_survives_journal_pruning() {
     );
 }
 
+fn applied_entry(format: twydo_core::config::StorageFormat) -> Entry {
+    Entry {
+        format: FORMAT,
+        id: "pending-edit".into(),
+        created: now(),
+        kind: "edit".into(),
+        uids: vec!["original".into()],
+        stage: Stage::Applied,
+        inverse_of: None,
+        from_queue: None,
+        request: None,
+        synced: None,
+        holds: vec![],
+        family: None,
+        families: Vec::new(),
+        writes: vec![Write {
+            path: "old/task.ics".into(),
+            before: Some(task().into()),
+            after: Some(task().into()),
+        }],
+        storage: format,
+    }
+}
+
 #[test]
-fn forgetting_a_list_is_refused_on_the_new_storage_format() {
+fn forgetting_a_list_is_held_by_unsynced_work_of_the_other_format() {
+    use twydo_core::config::StorageFormat;
     let (_dir, mut cfg) = env();
+    let state = bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap();
+    Journal::open(&state)
+        .unwrap()
+        .prepare(&applied_entry(StorageFormat::Legacy))
+        .unwrap();
     let preview = retired::preview(&cfg, "old").unwrap();
     let before = fs::read(cfg.vdir.join("old/task.ics")).unwrap();
-    cfg.storage.format = twydo_core::config::StorageFormat::New;
+    cfg.storage.format = StorageFormat::New;
     let err = retired::forget(&cfg, &preview, now()).unwrap_err();
-    assert_eq!(err.to_string(), twydo_core::config::NEW_FORMAT_REFUSAL);
+    assert!(
+        err.to_string().contains("[storage] format = \"legacy\""),
+        "{err}"
+    );
     assert_eq!(fs::read(cfg.vdir.join("old/task.ics")).unwrap(), before);
+    assert!(retired::list(&cfg).unwrap().is_empty());
+}
+
+#[test]
+fn a_retirement_made_on_the_new_format_carries_its_tag() {
+    use twydo_core::config::StorageFormat;
+    let (_dir, mut cfg) = env();
+    cfg.storage.format = StorageFormat::New;
+    let preview = retired::preview(&cfg, "old").unwrap();
+    let backup = retired::forget(&cfg, &preview, now()).unwrap();
+    assert_eq!(backup.storage, StorageFormat::New);
+    let text = fs::read_to_string(
+        retired::data_dir(&cfg, &backup.id)
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("backup.json"),
+    )
+    .unwrap();
+    assert!(text.contains("\"storage\": \"new\""), "{text}");
 }

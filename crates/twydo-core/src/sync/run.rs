@@ -322,21 +322,32 @@ fn one_pass(
             Manifest::default()
         }
     };
+    // Evidence recorded under the other format authorizes nothing (held evidence of the other
+    // format already stopped the run in recovery).
+    let bound = cfg.storage.format;
+    if manifest.storage != bound {
+        manifest = Manifest::default();
+    }
+    manifest.storage = bound;
+    let empty = |m: &Manifest| m.lists.is_empty() && m.held.is_empty();
     let held = manifest.held_only();
-    let consumed = if held == Manifest::default() {
+    let consumed = if empty(&held) {
         remove_durable(&Manifest::path(state))
     } else {
         held.save(state)
             .or_else(|_| remove_durable(&Manifest::path(state)))
     };
     if let Err(e) = consumed
-        && manifest != Manifest::default()
+        && !empty(&manifest)
     {
         report.warnings.push(format!(
             "sync/manifest.json could not be removed before the sync ({e}); emptied lists \
              will not be applied automatically in this run"
         ));
-        manifest = Manifest::default();
+        manifest = Manifest {
+            storage: bound,
+            ..Manifest::default()
+        };
     }
     fs::write(&hook_log, b"")?;
     let vds = Vdirsyncer {
@@ -345,6 +356,7 @@ fn one_pass(
         vdir: &cfg.vdir,
         state,
         hook_log: Some(&hook_log),
+        storage: bound,
     };
     let control = RunControl {
         running: &guard,
@@ -448,7 +460,7 @@ fn one_pass(
         &pending,
         &manifest,
         &cfg.vdir,
-        ConflictStore::existing(state)?,
+        ConflictStore::existing_as(state, cfg.storage.format)?,
         force,
     )?;
     report.held_emptied.extend(auto.held);
@@ -527,7 +539,7 @@ fn one_pass(
         let r = reconcile(
             &cfg.vdir,
             &journal,
-            &ConflictStore::open(state)?,
+            &ConflictStore::open_as(state, cfg.storage.format)?,
             sync,
             &collections,
             &pending,
@@ -913,7 +925,7 @@ fn recover_and_park(
         ));
         return Ok(true);
     }
-    let conflicts = ConflictStore::open(state)?;
+    let conflicts = ConflictStore::open_as(state, cfg.storage.format)?;
     for (id, _reason) in &report.stuck {
         let Ok(Some(e)) = journal.get(id) else {
             continue;

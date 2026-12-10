@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::config::StorageFormat;
 use crate::store::fsio::{remove_durable, sync_dir, write_atomic};
 use crate::store::journal::{RequestRef, new_op_id};
 use crate::sync::resolve::Resolution;
@@ -116,6 +117,13 @@ pub struct Conflict {
     /// can be chosen again, and each request keeps its record so its resend replays.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<ResolvedBy>,
+    /// The storage format in force where the conflict was detected; absent means legacy. A
+    /// conflict is only chosen, applied or resolved by a daemon bound to the same format.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::config::StorageFormat::is_legacy"
+    )]
+    pub storage: crate::config::StorageFormat,
     #[serde(skip)]
     pub local: Option<String>,
     #[serde(skip)]
@@ -169,6 +177,9 @@ impl Drop for StoreLock {
 #[derive(Debug, Clone)]
 pub struct ConflictStore {
     dir: PathBuf,
+    /// The storage format new conflicts are tagged with; [`ConflictStore::open`] and
+    /// [`ConflictStore::existing`] bind legacy, the `_as` forms the daemon's.
+    format: StorageFormat,
 }
 
 fn invalid(msg: String) -> io::Error {
@@ -186,15 +197,31 @@ fn read_opt(path: &Path) -> io::Result<Option<String>> {
 impl ConflictStore {
     /// Opens the store under `state`, creating `conflicts/`.
     pub fn open(state: &Path) -> io::Result<ConflictStore> {
+        ConflictStore::open_as(state, StorageFormat::Legacy)
+    }
+
+    /// [`ConflictStore::open`] for a vdir in `format`: conflicts recorded through it carry that
+    /// tag, and only those are superseded by it.
+    pub fn open_as(state: &Path, format: StorageFormat) -> io::Result<ConflictStore> {
         let dir = state.join(DIR);
         fs::create_dir_all(&dir)?;
-        Ok(ConflictStore { dir })
+        Ok(ConflictStore { dir, format })
     }
 
     /// Opens the store if `conflicts/` exists; creates nothing.
     pub fn existing(state: &Path) -> io::Result<Option<ConflictStore>> {
+        ConflictStore::existing_as(state, StorageFormat::Legacy)
+    }
+
+    /// [`ConflictStore::existing`] for a vdir in `format`.
+    pub fn existing_as(state: &Path, format: StorageFormat) -> io::Result<Option<ConflictStore>> {
         let dir = state.join(DIR);
-        Ok(dir.is_dir().then_some(ConflictStore { dir }))
+        Ok(dir.is_dir().then_some(ConflictStore { dir, format }))
+    }
+
+    /// The format new conflicts are tagged with.
+    pub fn format(&self) -> StorageFormat {
+        self.format
     }
 
     fn lock(&self) -> io::Result<StoreLock> {
@@ -249,7 +276,7 @@ impl ConflictStore {
         let older: Vec<Conflict> = self
             .list()?
             .into_iter()
-            .filter(|o| o.path == c.path && o.unresolved())
+            .filter(|o| o.path == c.path && o.unresolved() && o.storage == self.format)
             .collect();
         let keep = older
             .iter()
@@ -298,6 +325,7 @@ impl ConflictStore {
             resolved: None,
             resolved_by: None,
             earlier: Vec::new(),
+            storage: self.format,
             local: c.local,
             remote: c.remote,
         };
@@ -331,6 +359,16 @@ impl ConflictStore {
         Ok(out)
     }
 
+    /// The conflicts detected under this store's format: the only ones it matches, chooses and
+    /// resolves.
+    pub fn mine(&self) -> io::Result<Vec<Conflict>> {
+        Ok(self
+            .list()?
+            .into_iter()
+            .filter(|c| c.storage == self.format)
+            .collect())
+    }
+
     /// The conflict a request resolved or chose, and that request's record, by its
     /// `request_id`. Every request that chose counts, not only the last one.
     pub fn by_request(&self, request_id: &str) -> io::Result<Option<(Conflict, ResolvedBy)>> {
@@ -355,8 +393,26 @@ impl ConflictStore {
     }
 
     fn load_for_update(&self, id: &str) -> io::Result<Conflict> {
-        self.load(id)?
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no conflict {id}")))
+        let c = self
+            .load(id)?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no conflict {id}")))?;
+        self.check_format(&c)?;
+        Ok(c)
+    }
+
+    /// A conflict is only changed under the format it was detected in.
+    pub fn check_format(&self, c: &Conflict) -> io::Result<()> {
+        if c.storage == self.format {
+            return Ok(());
+        }
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "conflict {} was made under the {} format; resolve it there",
+                c.id,
+                c.storage.name()
+            ),
+        ))
     }
 
     /// Records the user's choice: Open becomes Chosen, and a Chosen conflict takes the new

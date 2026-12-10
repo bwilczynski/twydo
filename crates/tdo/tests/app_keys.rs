@@ -357,6 +357,7 @@ fn conflict(id: &str, uid: &str) -> twydo_core::conflicts::Conflict {
         earlier: Vec::new(),
         local: None,
         remote: None,
+        storage: Default::default(),
     }
 }
 

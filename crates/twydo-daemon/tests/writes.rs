@@ -952,6 +952,7 @@ fn entry_mid_commit_is_pending_not_stuck() {
                     before: None,
                     after: Some(todo_ics("zz", "Mid commit", None)),
                 }],
+                storage: Default::default(),
             })
             .unwrap();
         assert_eq!(
@@ -996,6 +997,7 @@ fn replay_lookup_does_not_scan_the_journal() {
                     before: Some(filler.clone()),
                     after: Some(filler.clone()),
                 }],
+                storage: Default::default(),
             })
             .unwrap();
     }
@@ -1102,6 +1104,7 @@ fn a_resend_of_an_entry_mid_commit_is_unavailable_and_pending() {
                 before: None,
                 after: Some(todo_ics("zz", "Mid commit", None)),
             }],
+            storage: Default::default(),
         })
         .unwrap();
     for _ in 0..2 {

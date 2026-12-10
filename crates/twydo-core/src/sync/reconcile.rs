@@ -130,7 +130,7 @@ fn settle(
     let state_of = |coll: &str| states.get(coll);
     let counted = |coll: &str| matches!(state_of(coll), Some(CollState::Ok | CollState::Conflict));
 
-    let all_conflicts = conflicts.list()?;
+    let all_conflicts = conflicts.mine()?;
     // Held conflicts the user decided, or that both sides now agree on. Their paths are
     // done: whatever the vdir holds now is the user's decision.
     let held: Vec<&Conflict> = all_conflicts
@@ -474,7 +474,7 @@ fn remote_deletes(
     {
         return Ok(());
     }
-    let known = conflicts.list()?;
+    let known = conflicts.mine()?;
     let order = write_order(pending);
     for path in written_paths(&order) {
         let Some(coll) = collection_of(path) else {

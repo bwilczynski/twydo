@@ -409,6 +409,7 @@ fn make_stuck(env: &Env) {
                 before: Some("not what is on disk".to_string()),
                 after: Some("whatever".to_string()),
             }],
+            storage: Default::default(),
         })
         .unwrap();
 }

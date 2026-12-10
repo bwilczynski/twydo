@@ -630,6 +630,7 @@ fn stuck_journal_blocks_writes() {
             before: Some("neither".into()),
             after: Some("nor".into()),
         }],
+        storage: Default::default(),
     };
     journal.prepare(&stuck).unwrap();
     let before = env.files();
@@ -681,6 +682,7 @@ fn abandon_twice_is_not_an_error() {
             before: Some("neither".into()),
             after: Some("nor".into()),
         }],
+        storage: Default::default(),
     };
     journal.prepare(&stuck).unwrap();
     let (mut store, _) = Store::open_with(&env.cfg, matrix("unverified", "pass")).unwrap();

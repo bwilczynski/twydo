@@ -4893,6 +4893,14 @@
             "minimum": 0,
             "type": "integer"
           },
+          "storage": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StorageFormat"
+              }
+            ],
+            "description": "The vdir's storage format, which is not serialised inside `config` either. Omitted when\nlegacy, so an older client and a legacy snapshot keep their bytes."
+          },
           "tasks": {
             "items": {
               "$ref": "#/components/schemas/WireTask"

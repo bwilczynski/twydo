@@ -97,15 +97,42 @@ impl Writer {
         })
     }
 
-    /// No write reaches a vdir stored in the new format yet. [`Locked::run`], the one place a
-    /// journal entry is prepared and applied, calls this; so do the planners.
-    pub fn refuse_new_format(&self) -> Result<(), WriteError> {
-        if self.format == crate::config::StorageFormat::New {
-            return Err(WriteError::Blocked(Blocked(
-                crate::config::NEW_FORMAT_REFUSAL.into(),
-            )));
+    /// The storage format this writer is bound to.
+    pub fn storage(&self) -> crate::config::StorageFormat {
+        self.format
+    }
+
+    /// Pending work made under the other storage format is held, never replayed or added to
+    /// (call 9): nothing new is admitted beside it. Checked before a write, queue item or
+    /// list operation is stored.
+    pub fn refuse_foreign(&self) -> Result<(), WriteError> {
+        match super::journal::foreign_pending(&self.state, self.format)? {
+            super::journal::Foreign::One(origin) => Err(WriteError::Blocked(Blocked(
+                super::journal::pending_refusal(origin),
+            ))),
+            super::journal::Foreign::Mixed(all) => Err(WriteError::Blocked(Blocked(format!(
+                "pending records of both storage formats were found ({}); nothing is applied \
+                 or discarded: resolve them with the stuck-operation procedure",
+                all.join(", ")
+            )))),
+            super::journal::Foreign::None | super::journal::Foreign::Unreadable(_) => Ok(()),
         }
-        Ok(())
+    }
+
+    /// A record made under another format is neither applied nor reverted here.
+    pub fn check_tag(
+        &self,
+        tag: crate::config::StorageFormat,
+        what: &str,
+        verb: &str,
+    ) -> Result<(), WriteError> {
+        if tag == self.format {
+            return Ok(());
+        }
+        Err(WriteError::Blocked(Blocked(format!(
+            "{what} was made under the {} format; {verb} it there",
+            tag.name()
+        ))))
     }
 
     /// The write policy operations are gated and planned under.
@@ -184,6 +211,7 @@ impl Writer {
             origin: queue::origin(origin),
             label: label.to_string(),
             request: ctx.request.clone(),
+            storage: self.format,
             kind,
         };
         self.push(&item, fence)?;
@@ -205,7 +233,11 @@ impl Writer {
     /// [`Writer::enqueue`] would overwrite); `History` re-queues a cancelled item with it. The
     /// fence is checked by [`Writer::check_fence`] (`Queue::push` does not check it).
     pub(super) fn push(&self, item: &Item, fence: Fence) -> Result<(), WriteError> {
-        self.refuse_new_format()?;
+        self.check_tag(item.storage, "the queued edit", "finish")?;
+        if let Kind::Op { prepared, .. } = &item.kind {
+            self.check_tag(prepared.entry.storage, "the planned edit", "commit")?;
+        }
+        self.refuse_foreign()?;
         self.check_fence(fence)?;
         Queue::open(&self.state)?.push(item)?;
         Ok(())
@@ -214,6 +246,7 @@ impl Writer {
     /// The queued form of reverting journal entry `entry`.
     pub fn revert_item(&self, entry: &str) -> Result<Kind, WriteError> {
         let e = self.journal.get(entry)?.ok_or_else(|| no_entry(entry))?;
+        self.check_tag(e.storage, &format!("operation {entry}"), "undo")?;
         let writes = e
             .writes
             .iter()
@@ -314,6 +347,8 @@ impl Locked<'_> {
     /// the journal is clear and every file it reads or writes still holds the bytes it was
     /// planned on. The entry gets a fresh id, `ctx.now` and `ctx.request`.
     pub fn commit(&self, mut p: Prepared, ctx: &Ctx<'_>) -> Result<String, WriteError> {
+        self.writer
+            .check_tag(p.entry.storage, "the planned edit", "commit")?;
         crate::lists::operation::ensure_idle(&self.writer.state)?;
         p.entry.request = ctx.request.clone();
         self.commit_inner(p, None, ctx.now)
@@ -326,6 +361,8 @@ impl Locked<'_> {
         from_queue: Option<FromQueue>,
         now: DateTime<Utc>,
     ) -> Result<String, WriteError> {
+        self.writer
+            .check_tag(p.entry.storage, "the planned edit", "commit")?;
         self.check_not_stuck()?;
         for w in &p.entry.writes {
             self.writer.check_holds(&w.path, w.before.as_deref())?;
@@ -360,13 +397,17 @@ impl Locked<'_> {
         let w = self.writer;
         self.check_not_stuck()?;
         let e = w.journal.get(id)?.ok_or_else(|| no_entry(id))?;
+        w.check_tag(e.storage, &format!("operation {id}"), "undo")?;
         if e.stage != Stage::Applied {
             return Err(io_error(
                 io::ErrorKind::InvalidInput,
                 format!("operation {id} was not applied"),
             ));
         }
-        if w.mode == WriteMode::Verified && is_repeat_completion(&e) {
+        if w.mode == WriteMode::Verified
+            && e.storage == crate::config::StorageFormat::Legacy
+            && is_repeat_completion(&e)
+        {
             let ok = w
                 .matrix
                 .require(ContractId::CompleteUndo, WriteMode::Verified)
@@ -412,6 +453,7 @@ impl Locked<'_> {
             family: e.family,
             families: e.families,
             writes,
+            storage: e.storage,
         })
     }
 
@@ -442,6 +484,7 @@ impl Locked<'_> {
             holds: Vec::new(),
             family: None,
             families: Vec::new(),
+            storage: self.writer.format,
             writes: vec![Write {
                 path: path.to_string(),
                 before: expect.map(str::to_string),
@@ -487,15 +530,9 @@ impl Locked<'_> {
     pub(crate) fn drain_steps(&self, ctx: &Ctx<'_>) -> Result<Vec<DrainStep>, WriteError> {
         let w = self.writer;
         let now = ctx.now;
-        // On the new storage format a queued legacy edit is neither applied nor refused: it
-        // stays queued until a legacy start finishes it.
-        if w.format == crate::config::StorageFormat::New
-            && super::journal::has_pending_work(&w.state)?
-        {
-            return Err(WriteError::Blocked(Blocked(
-                super::journal::pending_refusal(),
-            )));
-        }
+        // Work made under the other format is neither applied nor refused: it stays queued
+        // until a start under its own format finishes it.
+        w.refuse_foreign()?;
         if let Err(fence) = crate::lists::operation::ensure_idle(&w.state) {
             return self.refuse_fenced(fence, now);
         }
@@ -622,7 +659,7 @@ impl Locked<'_> {
     /// Prepared, which blocks later writes until it is abandoned.
     pub(super) fn run(&self, mut e: Entry) -> Result<String, WriteError> {
         let w = self.writer;
-        w.refuse_new_format()?;
+        w.check_tag(e.storage, "the entry", "commit")?;
         // Inverses can recreate resources too. Refuse existing identity collisions
         // before preparing any entry, so a stale undo cannot block unrelated writes.
         super::journal::check_create_identities(&w.vdir, &e).map_err(|err| match err {

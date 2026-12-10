@@ -70,9 +70,6 @@ fn a_chosen_conflict_is_applied_on_the_legacy_format() {
 fn a_chosen_conflict_is_left_untouched_on_the_new_format() {
     let (r, local, remote) = run(StorageFormat::New);
     let err = r.unwrap_err();
-    assert!(
-        err.contains(twydo_core::config::NEW_FORMAT_REFUSAL),
-        "{err}"
-    );
+    assert!(err.contains("[storage] format = \"legacy\""), "{err}");
     assert_eq!((local.as_str(), remote.as_str()), (LOCAL, REMOTE));
 }

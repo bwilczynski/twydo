@@ -145,6 +145,7 @@ fn entry(id: &str, stage: Stage, rel: &str, before: Option<&str>, after: &str) -
             before: before.map(str::to_string),
             after: Some(after.into()),
         }],
+        storage: Default::default(),
     }
 }
 
@@ -176,7 +177,11 @@ fn a_refused_revert_enqueues_nothing() {
             },
         )
         .unwrap_err();
-    assert!(err.to_string().contains(NEW_FORMAT_REFUSAL), "{err}");
+    assert!(
+        err.to_string()
+            .contains("made under the legacy format; undo it there"),
+        "{err}"
+    );
     assert!(Queue::open(&fx.state()).unwrap().list().unwrap().is_empty());
     assert_eq!(fx.read("c1/u1.ics"), applied);
 }
@@ -195,7 +200,7 @@ fn unfinished_writes_are_reported_and_left_alone_on_the_new_format() {
     let st = status(&c);
     let why = st.drain_error.expect("reported");
     assert!(
-        why.contains("unfinished writes") && why.contains("format = \"legacy\""),
+        why.contains(&format!("journal entry {id}")) && why.contains("format = \"legacy\""),
         "{why}"
     );
     assert!(!fx.vdir().join("c1/made.ics").exists());
@@ -255,4 +260,35 @@ fn a_queued_edit_is_kept_on_the_new_format_and_applied_after_a_legacy_start() {
     }
     assert!(queue.list().unwrap().is_empty());
     drop(td);
+}
+
+#[test]
+fn unfinished_new_format_writes_are_held_by_a_legacy_daemon_and_finished_by_a_new_one() {
+    let fx = fx();
+    let before = fx.read("c1/u1.ics");
+    let id = "20261101T120000Z-0000000c";
+    let mut held = entry(id, Stage::Prepared, "c1/made.ics", None, "made");
+    held.storage = StorageFormat::New;
+    Journal::open(&fx.state()).unwrap().prepare(&held).unwrap();
+    let td = TestDaemon::start_cfg(&fx, cfg_in(&fx, StorageFormat::Legacy), |_| {});
+    let c = td.client();
+    let why = status(&c).drain_error.expect("reported");
+    assert!(
+        why.contains(&format!("journal entry {id}")) && why.contains("format = \"new\""),
+        "{why}"
+    );
+    // Held: nothing applied, and a new write is refused before anything is stored.
+    let err = submit(&c, edit_title("u1", "Changed")).unwrap_err();
+    assert!(err.to_string().contains("format = \"new\""), "{err}");
+    assert!(!fx.vdir().join("c1/made.ics").exists());
+    assert_eq!(fx.read("c1/u1.ics"), before);
+    let journal = Journal::open(&fx.state()).unwrap();
+    assert_eq!(journal.list().unwrap().len(), 1);
+    assert_eq!(journal.get(id).unwrap().unwrap().stage, Stage::Prepared);
+    drop(td);
+    // Under its own format the daemon finishes it.
+    let td = TestDaemon::start_cfg(&fx, cfg_in(&fx, StorageFormat::New), |_| {});
+    assert!(status(&td.client()).drain_error.is_none());
+    assert!(fx.vdir().join("c1/made.ics").exists());
+    assert_eq!(journal.get(id).unwrap().unwrap().stage, Stage::Applied);
 }

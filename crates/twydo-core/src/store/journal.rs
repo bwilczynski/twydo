@@ -55,6 +55,13 @@ pub struct Entry {
     /// The client request that produced this entry (the daemon's idempotency record).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<RequestRef>,
+    /// The storage format the entry was made under; absent means legacy. An entry is only
+    /// ever applied, undone or synced by a daemon bound to the same format.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::config::StorageFormat::is_legacy"
+    )]
+    pub storage: crate::config::StorageFormat,
 }
 
 /// Names the client request behind an entry or queued item: the session and the request id
@@ -625,56 +632,221 @@ pub fn try_recover_as(
 /// Applied. A conflicting, invalid or unparseable entry is left as it is and
 /// reported as stuck. I/O errors abort recovery.
 // Not refused here: this is the legacy-format roll forward. A caller on the new storage format
-// uses `recover_locked_as`, which refuses to touch unfinished legacy work (it must be finished
-// with `format = "legacy"` first) instead of applying it.
+// uses `recover_locked_as`, which holds pending work made under the other format.
 pub fn recover_locked(vdir: &Path, journal: &Journal) -> io::Result<RecoveryReport> {
     recover_locked_as(vdir, journal, crate::config::StorageFormat::Legacy)
 }
 
-/// Why unfinished work blocks recovery on the new storage format.
-pub fn pending_refusal() -> String {
+/// The pending records of a state directory, by the storage format they were made under.
+#[derive(Debug, Default)]
+pub struct PendingScan {
+    /// Records made under a format other than the bound one: their format and what they are.
+    pub foreign: Vec<(crate::config::StorageFormat, String)>,
+    /// Records made under the bound format.
+    pub own: Vec<String>,
+    /// Records that cannot be read, so whose format is unknown.
+    pub unreadable: Vec<String>,
+}
+
+/// What the pending work of a state directory means for a daemon bound to one format.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Foreign {
+    /// Nothing made under the other format.
+    None,
+    /// Work made under this one format, and none under the bound format: held.
+    One(crate::config::StorageFormat),
+    /// Records of both formats: corrupt, reported with the stuck diagnostics.
+    Mixed(Vec<String>),
+    /// No foreign record, but these cannot be read (the stuck diagnostics report them).
+    Unreadable(Vec<String>),
+}
+
+/// Why records made under `origin` block work under the bound format.
+pub fn pending_refusal(origin: crate::config::StorageFormat) -> String {
     format!(
-        "{}: finish pending work with format = \"legacy\" first",
-        crate::config::NEW_FORMAT_REFUSAL
+        "pending work made under the {o} format is held, untouched: finish it with \
+         [storage] format = \"{o}\" first",
+        o = origin.name()
     )
 }
 
-/// Whether the state directory holds work only the legacy format may finish: a Prepared or
-/// unreadable journal entry, a queued (or claimed, or unreadable) task edit that is not yet
-/// refused, or a retirement not yet carried out.
-pub fn has_pending_work(state: &Path) -> io::Result<bool> {
+impl PendingScan {
+    fn put(
+        &mut self,
+        bound: crate::config::StorageFormat,
+        tags: &[crate::config::StorageFormat],
+        what: String,
+    ) {
+        if let Some(tag) = tags.iter().copied().find(|t| *t != bound) {
+            self.foreign.push((tag, what.clone()));
+        }
+        if tags.contains(&bound) {
+            self.own.push(what);
+        }
+    }
+}
+
+/// Sorts every pending record (call 9: prepared and applied-but-unsynced entries, queue items,
+/// unfinished retirements and list operations, open or chosen conflicts, and the sync
+/// manifest's held-list evidence) by the format it was made under.
+pub fn scan_pending(state: &Path, bound: crate::config::StorageFormat) -> io::Result<PendingScan> {
+    let mut scan = PendingScan::default();
     if state.join("journal").is_dir() {
-        for (_, parsed) in Journal::open(state)?.list_raw()? {
-            if parsed.map_or(true, |e| e.stage == Stage::Prepared) {
-                return Ok(true);
+        for (id, parsed) in Journal::open(state)?.list_raw()? {
+            match parsed {
+                Ok(e)
+                    if e.stage == Stage::Prepared
+                        || (e.stage == Stage::Applied && e.synced.is_none()) =>
+                {
+                    scan.put(bound, &[e.storage], format!("journal entry {id}"));
+                }
+                Ok(_) => {}
+                Err(_) => scan.unreadable.push(format!("journal entry {id}")),
             }
         }
     }
-    if let Some(queue) = crate::store::queue::Queue::existing(state)
-        && (!queue.list()?.is_empty() || !queue.unreadable()?.is_empty())
-    {
-        return Ok(true);
+    if let Some(queue) = crate::store::queue::Queue::existing(state) {
+        for item in queue.list()? {
+            let mut tags = vec![item.storage];
+            if let crate::store::queue::Kind::Op { prepared, .. } = &item.kind {
+                tags.push(prepared.entry.storage);
+            }
+            scan.put(bound, &tags, format!("queued edit {}", item.id));
+        }
+        for path in queue.unreadable()? {
+            scan.unreadable
+                .push(format!("queued edit {}", path.display()));
+        }
     }
-    crate::retired::has_pending(state)
+    match crate::retired::list_state(state) {
+        Ok(backups) => {
+            for b in backups.iter().filter(|b| !b.retired) {
+                scan.put(
+                    bound,
+                    &[b.storage],
+                    format!("retirement of list {} ({})", b.collection, b.id),
+                );
+            }
+        }
+        Err(_) => scan.unreadable.push("list retirement".into()),
+    }
+    match crate::lists::operation::pending_tag(state) {
+        Ok(Some((id, tag))) => scan.put(bound, &[tag], format!("list operation {id}")),
+        Ok(None) => {}
+        Err(_) => scan.unreadable.push("list operation".into()),
+    }
+    match crate::conflicts::ConflictStore::existing(state) {
+        Ok(Some(store)) => match store.list() {
+            Ok(all) => {
+                for c in all.iter().filter(|c| {
+                    matches!(
+                        c.state,
+                        crate::conflicts::ConflictState::Open
+                            | crate::conflicts::ConflictState::Chosen
+                    )
+                }) {
+                    scan.put(bound, &[c.storage], format!("conflict {}", c.id));
+                }
+            }
+            Err(_) => scan.unreadable.push("conflicts".into()),
+        },
+        Ok(None) => {}
+        Err(_) => scan.unreadable.push("conflicts".into()),
+    }
+    if let Ok(m) = crate::sync::manifest::Manifest::load(state)
+        && !m.held.is_empty()
+    {
+        scan.put(
+            bound,
+            &[m.storage],
+            "sync manifest (lists emptied on the server)".into(),
+        );
+    }
+    Ok(scan)
 }
 
-/// [`recover_locked`] for a vdir in `format`. On the new storage format nothing stored is
-/// applied: with unfinished work it fails ([`pending_refusal`]) before touching any file and
-/// leaves the work durable; with none it does nothing.
+/// Whether the state directory holds pending work made under the other format (call 9).
+pub fn foreign_pending(state: &Path, bound: crate::config::StorageFormat) -> io::Result<Foreign> {
+    let scan = scan_pending(state, bound)?;
+    Ok(foreign_of(&scan))
+}
+
+fn foreign_of(scan: &PendingScan) -> Foreign {
+    if let Some((first, _)) = scan.foreign.first() {
+        if scan.own.is_empty() {
+            return Foreign::One(*first);
+        }
+        return Foreign::Mixed(
+            scan.foreign
+                .iter()
+                .map(|(_, d)| d.clone())
+                .chain(scan.own.iter().cloned())
+                .collect(),
+        );
+    }
+    if scan.unreadable.is_empty() {
+        Foreign::None
+    } else {
+        Foreign::Unreadable(scan.unreadable.clone())
+    }
+}
+
+/// Why pending work blocks the bound format, with each held record and its remedy; `None`
+/// when nothing is held. A mixed state names both sets of records.
+pub fn held_message(
+    state: &Path,
+    bound: crate::config::StorageFormat,
+) -> io::Result<Option<String>> {
+    let scan = scan_pending(state, bound)?;
+    Ok(match foreign_of(&scan) {
+        Foreign::One(origin) => {
+            let list: Vec<&str> = scan.foreign.iter().map(|(_, d)| d.as_str()).collect();
+            Some(format!(
+                "{}; held records: {}. Start the daemon with [storage] format = \"{o}\" and let \
+                 recovery, drain and list reconciliation finish (an applied edit also needs a \
+                 sync; an open conflict also needs a chosen version, tdo conflicts, and a sync), \
+                 then switch back",
+                pending_refusal(origin),
+                list.join(", "),
+                o = origin.name()
+            ))
+        }
+        Foreign::Mixed(all) => Some(format!(
+            "pending records of both storage formats were found ({}); nothing is applied or \
+             discarded: resolve them with the stuck-operation procedure",
+            all.join(", ")
+        )),
+        Foreign::None | Foreign::Unreadable(_) => None,
+    })
+}
+
+/// [`recover_locked`] for a vdir in `format`. Pending work made under the other format is
+/// held: recovery fails ([`pending_refusal`]) before touching any file and leaves every
+/// record durable. Otherwise the entries made under `format` are rolled forward.
 pub fn recover_locked_as(
     vdir: &Path,
     journal: &Journal,
     format: crate::config::StorageFormat,
 ) -> io::Result<RecoveryReport> {
-    if format == crate::config::StorageFormat::New {
-        let state = journal.dir.parent().expect("journal state directory");
-        if has_pending_work(state)? {
+    let state = journal.dir.parent().expect("journal state directory");
+    match foreign_pending(state, format)? {
+        Foreign::One(origin) => {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                pending_refusal(),
+                pending_refusal(origin),
             ));
         }
-        return Ok(RecoveryReport::default());
+        Foreign::Mixed(all) => {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "pending records of both storage formats were found ({}); nothing is \
+                     applied or discarded: resolve them with the stuck-operation procedure",
+                    all.join(", ")
+                ),
+            ));
+        }
+        Foreign::None | Foreign::Unreadable(_) => {}
     }
     crate::lists::operation::ensure_idle(journal.dir.parent().expect("journal state directory"))?;
     crate::retired::resume_locked(vdir, journal.dir.parent().expect("journal state directory"))?;
@@ -689,7 +861,7 @@ pub fn recover_locked_as(
                 continue;
             }
         };
-        if e.stage != Stage::Prepared {
+        if e.stage != Stage::Prepared || e.storage != format {
             continue;
         }
         if e.id != id {

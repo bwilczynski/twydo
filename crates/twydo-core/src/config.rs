@@ -107,6 +107,22 @@ pub enum StorageFormat {
     New,
 }
 
+impl StorageFormat {
+    /// For `skip_serializing_if`: a legacy tag is never written, so legacy records keep their
+    /// bytes.
+    pub fn is_legacy(&self) -> bool {
+        *self == StorageFormat::Legacy
+    }
+
+    /// The name used in `[storage] format` and in messages.
+    pub fn name(self) -> &'static str {
+        match self {
+            StorageFormat::Legacy => "legacy",
+            StorageFormat::New => "new",
+        }
+    }
+}
+
 /// Why every task write on a new-format vdir is refused.
 pub const NEW_FORMAT_REFUSAL: &str = "writes on the new storage format arrive in a later version";
 

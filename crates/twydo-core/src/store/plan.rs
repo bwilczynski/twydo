@@ -86,6 +86,7 @@ pub(super) fn plan_in(
         },
         families: families.clone(),
         writes: plan.writes,
+        storage: snap.storage_format(),
     };
     Ok(Prepared {
         entry,

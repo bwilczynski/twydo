@@ -13,7 +13,7 @@ pub fn recover_list(
 ) -> Result<(String, bool), WriteError> {
     let now = ctx.now;
     let writer = locked.writer();
-    writer.refuse_new_format()?;
+    writer.refuse_foreign()?;
     locked.check_not_stuck()?;
     if !crate::retired::plain(to) || !active.collections.iter().any(|c| c.id == to) {
         return Err(io_error(
@@ -30,6 +30,7 @@ pub fn recover_list(
         ));
     }
     let mut b = crate::retired::read(&writer.state, backup_id)?;
+    writer.check_tag(b.storage, "the list backup", "recover")?;
     if !b.retired {
         return Err(io_error(
             io::ErrorKind::InvalidInput,
@@ -169,6 +170,7 @@ pub fn recover_list(
         holds: Vec::new(),
         family: None,
         families: Vec::new(),
+        storage: writer.storage(),
     };
     b.destination = Some(to.into());
     b.recovery = Some(entry.clone());

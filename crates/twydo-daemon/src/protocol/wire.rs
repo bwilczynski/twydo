@@ -24,6 +24,13 @@ pub struct WireSnapshot {
     /// (an older client would reject the key). Absent means `true`.
     #[serde(default = "yes")]
     pub unit_warning: bool,
+    /// The vdir's storage format, which is not serialised inside `config` either. Omitted when
+    /// legacy, so an older client and a legacy snapshot keep their bytes.
+    #[serde(
+        default,
+        skip_serializing_if = "twydo_core::config::StorageFormat::is_legacy"
+    )]
+    pub storage: twydo_core::config::StorageFormat,
 }
 
 fn yes() -> bool {
@@ -100,6 +107,7 @@ pub fn to_wire(snap: &Snapshot, revision: u64) -> WireSnapshot {
             })
             .collect(),
         unit_warning: snap.config.daemon.unit_warning,
+        storage: snap.storage_format(),
     }
 }
 
@@ -108,6 +116,7 @@ pub fn to_wire(snap: &Snapshot, revision: u64) -> WireSnapshot {
 pub fn from_wire(w: WireSnapshot) -> Snapshot {
     let mut config = w.config;
     config.daemon.unit_warning = w.unit_warning;
+    config.storage.format = w.storage;
     let vdir = config.vdir.clone();
     let mut revs = HashMap::new();
     let mut pending = HashSet::new();

@@ -82,6 +82,13 @@ pub struct Item {
     /// The client request that queued this item; its drained entry carries it too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<RequestRef>,
+    /// The storage format the item was queued under; absent means legacy. Only a daemon bound
+    /// to the same format drains it, overlays it or reverts through it.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::config::StorageFormat::is_legacy"
+    )]
+    pub storage: crate::config::StorageFormat,
     #[serde(flatten)]
     pub kind: Kind,
 }
@@ -101,6 +108,15 @@ pub enum Queued {
 }
 
 impl Item {
+    /// Whether the item, and the entry it carries, were made under `format`.
+    pub fn of_format(&self, format: crate::config::StorageFormat) -> bool {
+        self.storage == format
+            && match &self.kind {
+                Kind::Op { prepared, .. } => prepared.entry.storage == format,
+                Kind::Revert { .. } => true,
+            }
+    }
+
     /// The writes this item will commit, for the overlay.
     pub fn writes(&self) -> &[Write] {
         match &self.kind {
@@ -165,13 +181,16 @@ fn base_matches(item: &Item, report: &LoadReport, vdir: &Path) -> bool {
 /// it and the row shows the file. Without state or a readable queue this is a plain
 /// [`Snapshot::new`]. A reverted entry whose journal record cannot be read is not marked.
 pub fn view(mut report: LoadReport, cfg: Config) -> Snapshot {
+    let format = cfg.storage.format;
     let layers = (|| -> Option<(Vec<Item>, Vec<Entry>)> {
         let state = existing_vdir_state(&cfg.state_dir(), &cfg.vdir).ok()??;
+        // Items made under the other format are held, not shown as if saved.
         let queue = Queue::existing(&state)?;
         let items: Vec<Item> = queue
             .list()
             .ok()?
             .into_iter()
+            .filter(|i| i.of_format(format))
             .filter(|i| !queue.is_refused(&i.id).unwrap_or(false))
             .collect();
         if items.is_empty() {
@@ -202,6 +221,13 @@ pub fn view(mut report: LoadReport, cfg: Config) -> Snapshot {
             continue;
         }
         if !base_matches(&item, &report, &cfg.vdir) {
+            continue;
+        }
+        if let Kind::Revert { entry, .. } = &item.kind
+            && entries
+                .iter()
+                .any(|e| e.id == *entry && e.storage != format)
+        {
             continue;
         }
         report.overlay_writes(&cfg.vdir, item.writes());
@@ -671,6 +697,7 @@ mod tests {
                 session: "s".into(),
                 request_id: "r".into(),
             }),
+            storage: Default::default(),
             kind: Kind::Revert {
                 entry: "e".into(),
                 writes: Vec::new(),

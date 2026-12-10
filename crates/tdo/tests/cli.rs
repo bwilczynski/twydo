@@ -656,12 +656,14 @@ mod sync {
                         family: None,
                         families: Vec::new(),
                         writes: Vec::new(),
+                        storage: Default::default(),
                     },
                     holds: Vec::new(),
                     family: None,
                     families: Vec::new(),
                 },
             },
+            storage: Default::default(),
         };
         let state = twydo_core::store::vdir_state_dir(&fx.path("state"), &fx.path("vdir")).unwrap();
         let q = Queue::open(&state).unwrap();

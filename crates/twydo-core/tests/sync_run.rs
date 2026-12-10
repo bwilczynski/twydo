@@ -466,6 +466,7 @@ fn stuck_journal_entry_becomes_conflict() {
                 before: Some(before),
                 after: Some(after.clone()),
             }],
+            storage: Default::default(),
         })
         .unwrap();
 
@@ -542,6 +543,7 @@ fn applied(id: &str, writes: &[(&str, Option<&str>, Option<&str>)]) -> Entry {
                 after: a.map(str::to_string),
             })
             .collect(),
+        storage: Default::default(),
     }
 }
 
@@ -1046,6 +1048,7 @@ fn stuck_entry_records_its_unapplied_writes_too() {
                     after: Some(b1.clone()),
                 },
             ],
+            storage: Default::default(),
         })
         .unwrap();
 
@@ -1777,6 +1780,7 @@ fn changed_journal_read_dependency_never_becomes_parent_write_conflict() {
                 before: Some(item.clone()),
                 after: None,
             }],
+            storage: Default::default(),
         })
         .unwrap();
     let r = run(&fx.cfg, &manual(), now()).unwrap();
@@ -2302,6 +2306,51 @@ fn held_when_queued_edit_in_list() {
     assert_held_remote(&report, HeldReason::QueuedEdits);
 }
 
+/// Evidence recorded under the other storage format authorizes no automatic force: after a
+/// switch with an empty journal, the old manifest does not cover the emptied list.
+#[test]
+fn an_old_manifest_does_not_authorize_a_force_after_a_format_switch() {
+    let mut fx = Fx::new("");
+    synced_once(&mut fx);
+    assert_eq!(
+        Manifest::load(&fx.state()).unwrap().storage,
+        twydo_core::config::StorageFormat::Legacy
+    );
+    fx.cfg.storage.format = twydo_core::config::StorageFormat::New;
+    let calls = emptying_fake(&fx, "emptied-remote.txt");
+    let report = run(&fx.cfg, &manual(), now()).unwrap();
+    assert!(!forced(&calls));
+    assert_held_remote(&report, HeldReason::NoRecord);
+    // The run records its own evidence, under its own format.
+    let m = Manifest::load(&fx.state()).unwrap();
+    assert_eq!(m.storage, twydo_core::config::StorageFormat::New);
+}
+
+/// The runner names its format to vdirsyncer, and so to the conflict hook it starts.
+#[test]
+fn the_runner_names_its_storage_format_to_vdirsyncer() {
+    for (format, name) in [
+        (twydo_core::config::StorageFormat::Legacy, "legacy"),
+        (twydo_core::config::StorageFormat::New, "new"),
+    ] {
+        let mut fx = Fx::new("");
+        fx.cfg.storage.format = format;
+        let seen = fx.path("seen");
+        write_script(
+            Path::new(&fx.cfg.sync.as_ref().unwrap().command),
+            &format!(
+                "echo \"$TWYDO_SYNC_STORAGE\" >> '{}'\n{}\nexit 0",
+                seen.display(),
+                cat_fixture("clean.txt")
+            ),
+        );
+        run(&fx.cfg, &manual(), now()).unwrap();
+        let text = fs::read_to_string(&seen).unwrap();
+        assert!(text.lines().all(|l| l == name), "{text}");
+        assert!(!text.is_empty());
+    }
+}
+
 #[test]
 fn held_without_manifest_record() {
     let mut fx = Fx::new("");
@@ -2630,6 +2679,7 @@ fn a_held_run_waiting_for_the_run_lock_writes_nothing() {
             before: Some(task("u1", "before")),
             after: Some(task("u1", "after")),
         }],
+        storage: Default::default(),
     };
     Journal::open(&state).unwrap().prepare(&entry).unwrap();
     let sync_dir = state.join("sync");
@@ -2704,6 +2754,7 @@ fn a_held_run_waiting_for_the_vdir_lock_in_recovery_writes_nothing() {
             before: Some(task("u1", "before")),
             after: Some(task("u1", "after")),
         }],
+        storage: Default::default(),
     };
     Journal::open(&state).unwrap().prepare(&entry).unwrap();
     let lock = twydo_core::store::fsio::VdirLock::exclusive(&state).unwrap();

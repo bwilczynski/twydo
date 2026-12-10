@@ -102,6 +102,7 @@ fn drain_error_is_reported_and_cleared() {
             before: Some(other("Before")),
             after: Some(other("After")),
         }],
+        storage: Default::default(),
     };
     Journal::open(&state_dir(&fx))
         .unwrap()
@@ -180,6 +181,7 @@ fn already_applied_item_drains_as_applied_without_a_second_write() {
         family: None,
         families: Vec::new(),
         writes: Vec::new(),
+        storage: Default::default(),
     };
     Journal::open(&state_dir(&fx))
         .unwrap()
