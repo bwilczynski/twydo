@@ -23,7 +23,8 @@ pub(crate) fn not_yet(op: &Op, fx: &crate::own::Effects) -> Result<(), Blocked> 
         | Op::Reorder { .. }
         | Op::Edit { .. }
         | Op::Save { to: None, .. } => true,
-        // A task without members; a parent's family operation comes later.
+        // Writes the target alone. A parent whose members the operation leaves as they are
+        // (all completed, say) qualifies too, as section 5 has it; the head guard covers it.
         Op::Delete { .. } | Op::Complete { .. } | Op::Reopen { .. } => fx.changed.len() <= 1,
         _ => false,
     };

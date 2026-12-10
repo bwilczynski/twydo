@@ -759,6 +759,21 @@ fn check_and_plan_agree() {
 
 // ---- completion ----
 
+/// The UID of the copy a completion of `live` wrote: the entry's other UID.
+fn copy_uid(store: &common::store::Store, id: &str, live: &str) -> String {
+    let entry = Journal::open(store.state_dir())
+        .unwrap()
+        .get(id)
+        .unwrap()
+        .unwrap();
+    entry
+        .uids
+        .iter()
+        .find(|u| *u != live)
+        .expect("a copy")
+        .clone()
+}
+
 fn complete(uid: &str) -> Op {
     Op::Complete { uid: uid.into() }
 }
@@ -1062,6 +1077,92 @@ fn completing_a_completed_task_is_refused() {
     assert!(edit::complete(&mut done, now()).is_err());
     let mut open = cal_of("");
     assert!(edit::reopen(&mut open, now()).is_err());
+}
+
+#[test]
+fn an_invalid_remembered_day_is_read_as_the_model_reads_it() {
+    for raw in ["0", "45"] {
+        let body = format!(
+            "DTSTART;VALUE=DATE:20270130\nDUE;VALUE=DATE:20270131\n\
+             RRULE:FREQ=MONTHLY;BYMONTHDAY=-1\nX-TWYDO-START-DAY:{raw}\n"
+        );
+        let env = OwnEnv::from_files(&[("work", "t", &ics("t", &body))]);
+        let snap = env.snap();
+        let op = complete("t");
+        let check = gate::check_at(&snap, Matrix::embedded(), WriteMode::Verified, &op, now());
+        let plan = env.store().writer.plan(&snap, &op, now());
+        assert!(check.is_ok() && plan.is_ok(), "{raw}: {check:?}");
+        // Read as no remembered day: the start keeps its own day, 30, clamped to 28 and then
+        // corrected before the due, and 30 is remembered from the start's own day.
+        let mut store = env.store();
+        store.apply(&snap, &op, now()).unwrap();
+        let t = env.file("work/t.ics");
+        assert_eq!(line(&t, "DUE").as_deref(), Some("20270228"), "{raw}");
+        assert_eq!(line(&t, "DTSTART").as_deref(), Some("20270227"), "{raw}");
+        assert_eq!(
+            line(&t, "X-TWYDO-START-DAY").as_deref(),
+            Some("30"),
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn undo_and_redo_of_a_repeating_completion() {
+    let body = "DTSTART;VALUE=DATE:20270101\nDUE;VALUE=DATE:20270131\n\
+                RRULE:FREQ=MONTHLY;BYMONTHDAY=-1\n";
+    let env = OwnEnv::from_files(&[("work", "live", &ics("live", body))]);
+    let before = env.file("work/live.ics");
+    let mut store = env.store();
+    let id = store.apply(&env.snap(), &complete("live"), now()).unwrap();
+    let after = env.file("work/live.ics");
+    let copy = copy_uid(&store, &id, "live");
+    assert_ne!(copy, "live");
+    let copy_file = format!("work/{copy}.ics");
+    assert!(env.exists(&copy_file));
+    store.undo_last(later(1)).unwrap();
+    assert!(!env.exists(&copy_file), "the copy is gone");
+    assert_eq!(env.file("work/live.ics"), before);
+    store.redo_last(later(2)).unwrap();
+    assert!(env.exists(&copy_file));
+    assert_eq!(env.file("work/live.ics"), after);
+}
+
+#[test]
+fn undo_of_a_repeating_subtask_completion_guards_its_parent() {
+    let sub = "RELATED-TO;RELTYPE=PARENT:p\nX-TWYDO-ORDER:1\nDUE;VALUE=DATE:20270105\n\
+               RRULE:FREQ=WEEKLY;BYDAY=TU\n";
+    let env = OwnEnv::from_files(&[("work", "p", &ics("p", "")), ("work", "s", &ics("s", sub))]);
+    let before = env.file("work/s.ics");
+    let mut store = env.store();
+    let id = store.apply(&env.snap(), &complete("s"), now()).unwrap();
+    let copy = copy_uid(&store, &id, "s");
+    let copy_file = format!("work/{copy}.ics");
+    assert_eq!(
+        line(&env.file(&copy_file), "RELATED-TO").as_deref(),
+        Some("p")
+    );
+    assert_eq!(
+        line(&env.file("work/s.ics"), "DUE").as_deref(),
+        Some("20270112")
+    );
+    store.undo_last(later(1)).unwrap();
+    assert!(!env.exists(&copy_file));
+    assert_eq!(env.file("work/s.ics"), before);
+    // The redo writes the copy again under the guard of the parent head.
+    store.redo_last(later(2)).unwrap();
+    assert!(env.exists(&copy_file));
+}
+
+#[test]
+fn completing_a_parent_whose_subtasks_are_all_completed_is_allowed() {
+    let done = "RELATED-TO;RELTYPE=PARENT:p\nSTATUS:COMPLETED\nX-TWYDO-ORDER:1\n";
+    let env = OwnEnv::from_files(&[("work", "p", &ics("p", "")), ("work", "s", &ics("s", done))]);
+    let snap = env.snap();
+    let op = complete("p");
+    gate::check_at(&snap, Matrix::embedded(), WriteMode::Verified, &op, now()).unwrap();
+    env.store().apply(&snap, &op, now()).unwrap();
+    assert_eq!(env.task("p").status, twydo_core::model::Status::Completed);
 }
 
 // ---- bytes ----

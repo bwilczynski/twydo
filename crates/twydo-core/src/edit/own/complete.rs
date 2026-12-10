@@ -77,7 +77,7 @@ pub fn complete_repeating(
         start: read_date(todo, "DTSTART")?,
         start_day: todo
             .prop(START_DAY)
-            .and_then(|p| p.value.trim().parse::<u32>().ok()),
+            .and_then(|p| crate::model::own::parse_start_day(&p.value)),
     };
     let basis = recur::basis_at(from_completion(todo), now, tz);
     let Some(next) = recur::occurrence(&dates, &rule, basis).map_err(recur_err)? else {

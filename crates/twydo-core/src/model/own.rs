@@ -97,12 +97,7 @@ fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
         v
     });
     let start_day = c.prop("X-TWYDO-START-DAY").and_then(|p| {
-        let v = p
-            .value
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|d| (1..=31).contains(d));
+        let v = parse_start_day(&p.value);
         if v.is_none() {
             warnings.push(format!("invalid X-TWYDO-START-DAY: {}", p.value.trim()));
         }
@@ -255,6 +250,15 @@ pub(crate) fn until_fits(anchor: &IcalDateTime, until: &IcalDateTime) -> bool {
                 IcalDateTime::Utc(_)
             )
     )
+}
+
+/// The remembered day of `X-TWYDO-START-DAY`: 1 to 31, otherwise none. The one reader, for the
+/// model and the editors.
+pub(crate) fn parse_start_day(raw: &str) -> Option<u32> {
+    raw.trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|d| (1..=31).contains(d))
 }
 
 /// Why `rule` cannot be written back, when its `UNTIL` does not take the form of the anchor.
