@@ -3,23 +3,25 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Every task write Twydo offers works on a new-format vdir: create, edit, complete
-(copies and series end), reopen, delete, move, reorder, indent/outdent and list restore, with
-§10 admission, undo/redo and the write queue. 2Do-format data behaves as today.
+(copies and series end), reopen, delete, move, reorder, indent/outdent, list retirement and
+restore, with §10 admission, undo/redo and the write queue. 2Do-format data behaves as today.
 
 **Architecture:** The roadmap's Plan 3 is split. **3a** (this plan) is the core write path;
 **3b** (written after 3a merges) is views (§6 Today predicate, Future, counts, badge, Scheduled
-hidden, protocol generation), the notifier (§8), the TUI and the phone, plus the two-desktop
-reminder regression. On the new format, the gate dispatches to a structural admission function
-(`gate::own`), and the planner dispatches to a new-format planner (`store::own_plan`) that builds
-the same `Plan`/`Entry` of whole-file writes from `edit::own` editors. Journal, queue, history
-and recovery stay format-agnostic; pending work is tagged with its storage format so the Plan 2
-fence only holds back unfinished **legacy** work.
+hidden, protocol generation), the notifier (§8), the TUI and the phone, plus the reminder side of
+the two-desktop regression. On the new format one function, `own::effects`, computes what an op
+would change; the gate (`gate::own`) admits from it and the planner (`store::own_plan`) writes
+from it, through `edit::own` editors, into the same `Plan`/`Entry` of whole-file writes. Every
+durable record (journal entry, queue item, retired archive, held conflict choice) carries the
+storage format it was made under, and nothing made under one format is applied, overlaid,
+inverted or recovered under the other.
 
-**Tech Stack:** Rust (`twydo-core`, `twydo-daemon`).
+**Tech Stack:** Rust (`twydo-core`, `twydo-daemon`, `tdo` CLI).
 
 **Spec:** `docs/superpowers/specs/2026-12-09-own-data-model-design.md` (§5, §7 completion,
 copies and reopening, §9, §10 read-only and family refusals, §12 regressions). Earlier plans:
 [roadmap and Plan 1](2026-12-10-own-data-model.md), [Plan 2](2026-12-10-own-data-model-plan2.md).
+Reviewed by Codex before work started; this version folds in that review.
 
 ## Global Constraints
 
@@ -30,279 +32,347 @@ The roadmap's and Plan 2's global constraints apply unchanged. In particular:
 - Cargo target directory is never under `/tmp`. Tests that start a daemon isolate
   `XDG_CONFIG_HOME` and `TWYDO_SOCKET`.
 - With `format = "legacy"` (the default) every existing suite (core, daemon, `tdo`, web) passes
-  unchanged and Twydo writes the same bytes for 2Do data. `schema/tdo.openrpc.json` gains
-  optional fields only (re-bless with `TWYDO_BLESS=1 cargo test -p twydo-daemon --test schema`).
-- No new-format path writes `X-2DOAPP-*`, and none calls a legacy editor (`edit::{apply_changes,
-  new_task, complete_*, reopen_*, moved_copy, reparented_copy}`, `edit::family`).
-- Format decisions read `snap.config.storage.format` (the daemon's startup format, which also
-  travels to clients in the wire config), never `LoadReport.format` (a client's `from_wire`
-  report is labelled `New` as an "already normalized" flag).
+  unchanged and Twydo writes the same bytes for 2Do data; legacy journal, queue, archive and
+  conflict files are byte-identical (new tags are omitted when `legacy`).
+  `schema/tdo.openrpc.json` gains optional fields only (re-bless with
+  `TWYDO_BLESS=1 cargo test -p twydo-daemon --test schema`).
+- New-format paths never call a legacy editor (`edit::{apply_changes, new_task, complete_*,
+  reopen_*, moved_copy, reparented_copy}`, `edit::family`), never introduce or modify an
+  `X-2DOAPP-*` property, and preserve unknown properties byte for byte (§4).
+- Format decisions use `Snapshot::storage_format()` (Task 1), never `LoadReport.format`.
 - Known pre-existing failure, out of scope: `tdo --test cli sync::sync_prints_unshown_refusals_once`.
 
 ## Calls made in this plan (for the user's review)
 
-1. Plan 3 is split into 3a (writes) and 3b (views, notifier, TUI, phone); the roadmap row is
-   updated. 3a's tests drive ops through the core `Store` wrapper and the daemon's `submit`.
-2. Indent/outdent on the new format rewrites `RELATED-TO` in place and **keeps the UID** (the
-   legacy new-UID rewrite existed for 2Do); dates are kept. Indent appends (`X-TWYDO-ORDER` =
-   last sibling + 1); outdent removes `X-TWYDO-ORDER`.
-3. New subtasks get `X-TWYDO-ORDER` = highest live sibling order + 1 (copies excluded, §5);
-   top-level tasks get none. `CreateAt`/`Reorder` renumber siblings with the same placement
-   rules as `store::order::plan_order`, written to `X-TWYDO-ORDER`.
-4. Field-edit notices (`edit::own::Notice`) reach the user through an optional
-   `notices: Vec<String>` on `Prepared` and on the daemon's `WriteResult`; 3b shows them in the
-   TUI and phone.
-5. A completed one-time task keeps its `RELATED-TO`, `X-TWYDO-ORDER` and alarms; the completion
-   writes `STATUS:COMPLETED`, `COMPLETED:<now UTC>` and `PERCENT-COMPLETE:100` only, and
-   reopening removes exactly those (as the legacy one-time pair does, minus 2Do metadata).
+1. Plan 3 is split into 3a (writes) and 3b (views, notifier, TUI, phone).
+2. Indent/outdent on the new format rewrites the parent link in place and **keeps the UID**;
+   dates are kept; other `RELATED-TO` properties (not `RELTYPE=PARENT`) are preserved.
+3. Subtask order: new subtasks get `X-TWYDO-ORDER` = highest live sibling order + 1 (copies and
+   unranked siblings ignored; first subtask = 1; overflow past `i64::MAX` refused); top-level
+   tasks carry no order. `CreateAt`/`Reorder` renumber live siblings 1..n in display order.
+4. Notices (`edit::own::Notice`) reach the user through optional `notices` on `Prepared`, on the
+   daemon's `WriteResult` and on the durable request record, so a retried request still gets
+   them. 3b shows them in the TUI and phone.
+5. Completion writes `STATUS:COMPLETED`, `COMPLETED:<now UTC>`, `PERCENT-COMPLETE:100`; reopen
+   writes `STATUS:NEEDS-ACTION`, `PERCENT-COMPLETE:0` and removes `COMPLETED` (the legacy
+   `mark_open` bytes). Links, order and alarms are kept; `touch` stamps as in Plan 2.
 6. The completion day for after-done rules is `now` in the configured `timezone` (§7).
-7. A copy (`X-TWYDO-COPY-OF`) keeps the live task's alarms (it is completed, so none fire) and
-   drops `RRULE`, `X-TWYDO-REPEAT-FROM` and `X-TWYDO-START-DAY`.
+7. A copy keeps the live task's alarms and drops `RRULE`, `X-TWYDO-REPEAT-FROM` and
+   `X-TWYDO-START-DAY`.
+8. **"Exhausted" is computed, not stored.** A completed repeating subtask is exhausted when its
+   series could not advance from its current dates (`COUNT=1`, or the next occurrence by due is
+   after `UNTIL`); otherwise it was completed by its parent and a parent reopen reopens it. No new
+   property is written. Cost if wrong: an after-done subtask that ended by `UNTIL` measured from
+   its completion day may be reopened with its parent and end again on its next completion.
+9. Records made under the other format are held, never selectively replayed: if any pending
+   record's format differs from the daemon's, all pending work (journal, queue, retirement,
+   conflict choices) stays durable and untouched, and the status says which format finishes it.
 
 ## Review Focus
 
 1. **A family operation meeting a read-only member** (a subtask with `RDATE`, a `duplicate UID`
-   child): complete/reopen/move of the parent is refused before writing, naming the member;
-   a **cancelled** subtask is the exception for move and delete (§10). Test in Task 2.
-2. **Undo after a repeating family completion** (P with S, S′1, S′2): undo removes P′ and S″
-   and restores P and S byte for byte; redo re-applies. Test in Task 5.
+   child, a cancelled child that also has another §10 defect): refused before writing, naming
+   the member; only a member whose sole defect is `CANCELLED` may be moved or deleted with its
+   parent (§10). Test in Task 3.
+2. **Undo after a repeating family completion** (P with S, S′1, S′2): undo removes P′ and S″ and
+   restores P and S byte for byte; redo re-applies. Test in Task 6.
 3. **Completing the last occurrence** (`COUNT=1`, or next due after `UNTIL`): no copy; the task
-   and its open subtasks are completed in place; reopening restores the rule. Test in Task 4.
-4. **A queued op drained after another write changed its target**: the drain re-checks admission
-   on the new format and refuses a now-read-only target instead of writing. Test in Task 7.
-5. **Legacy pending work under the new format** (journal entry or queued op created by a legacy
-   daemon): still held, still reported; new-format pending work no longer counts. Test in Task 1.
+   and its open subtasks are completed in place; reopening restores the rule. Test in Task 5.
+4. **A queued op drained after another write changed its target**: the drain recomputes
+   admission and refuses a now-read-only target instead of writing. Test in Task 8.
+5. **Switching format with work pending in either direction** (a legacy delete applied before
+   the switch, then undo under `new`; a new-format queued edit, then a legacy start): nothing is
+   applied, overlaid or inverted across formats. Test in Task 1.
 
 ## File structure
 
-- Create `crates/twydo-core/src/gate/own.rs`: `pub(crate) fn check(snap: &Snapshot, op: &Op) ->
-  Result<(), Blocked>`.
-- Create `crates/twydo-core/src/store/own_plan.rs`: the new-format planner.
-- Create `crates/twydo-core/src/edit/own/` by turning `edit/own.rs` into `edit/own/mod.rs`
-  (field edits, creation: unchanged) plus `edit/own/complete.rs` (complete, copies, reopen)
-  and `edit/own/family.rs` (family complete/reopen, member shift, move copies, reparent).
-- Modify `store/journal.rs`, `store/queue.rs`, `retired.rs` (format tags), `store/plan.rs` and
-  `gate.rs` (dispatch), `store/writer.rs`, `sync/hook.rs`, `store/retired.rs` (fences, restore),
-  `views.rs` (`compare_items` reads `Task.order` on the new format), `recur.rs` (step helper).
-- Daemon: `protocol/methods.rs` (`WriteResult.notices`), `server/writes.rs`.
-- Tests: `crates/twydo-core/tests/common/own.rs` (new-format test env), `tests/own_write.rs`
-  (single-task ops), `tests/own_family.rs` (families), `tests/own_store.rs` (queue, undo,
-  recovery, restore), daemon `tests/storage_format.rs`.
+- Create `crates/twydo-core/src/own/effects.rs` (`own::effects`), `gate/own.rs`,
+  `store/own_plan.rs`, `edit/own/` (turn `edit/own.rs` into `edit/own/mod.rs`; add
+  `complete.rs`, `family.rs`).
+- Modify `views.rs` (`Snapshot::storage_format`, `compare_items`), `store/{journal,queue,writer,
+  history,plan,retired}.rs`, `retired.rs`, `lists/backup.rs`, `sync/{hook,resolve}.rs`,
+  `conflicts.rs`, `recur.rs`; daemon `protocol/{wire,methods}.rs`, `server/writes.rs`; `tdo`
+  `cli/op.rs`.
+- Tests: `tests/common/own.rs` (`OwnEnv`), `tests/own_write.rs`, `tests/own_family.rs`,
+  `tests/own_store.rs`, `tests/new_format_fence.rs`, daemon `tests/storage_format.rs`,
+  `tests/wire.rs`, `tdo` `tests/cli`.
 
 ---
 
-### Task 1: tag pending work with its storage format
+### Task 1: one storage format per durable record
 
-**Files:** `store/journal.rs`, `store/queue.rs`, `retired.rs` (archive manifest), `store/plan.rs`
-(set the tag), `store/writer.rs`, `sync/hook.rs`, `store/retired.rs`; tests in
-`tests/writer.rs`, `tests/new_format_fence.rs`, daemon `tests/storage_format.rs`.
-
-**Interfaces:**
-- Produces: `Entry.storage: StorageFormat`, `Item.storage: StorageFormat` and the retired
-  archive's `storage: StorageFormat`, each `#[serde(default)]` (absent = `Legacy`) and omitted
-  when `Legacy` (`skip_serializing_if`), so legacy files are byte-identical.
-  `journal::has_legacy_pending_work(state: &Path) -> io::Result<bool>` replaces
-  `has_pending_work` at every caller: counts only `Legacy`-tagged prepared/unreadable entries,
-  queued/claimed/unreadable items and unfinished retirements (unreadable counts, fail closed).
-
-- [ ] **Step 1: Tests**
-  - `legacy_pending_work_is_still_held_on_the_new_format`: the existing journal, queue and
-    retirement cases from Plan 2 keep passing unchanged (files untouched, drain refused,
-    message names `format = "legacy"`).
-  - `new_format_entries_do_not_block`: a `Prepared` entry and a queued item tagged `New` in the
-    state dir → `has_legacy_pending_work` is false; under `New`, `recover_locked_as` rolls the
-    `New` entry forward (applies its writes) and leaves a `Legacy` one alone.
-  - `the_tag_round_trips`: an `Entry`/`Item` with `storage: New` serializes `"storage":"new"`
-    and reads back; one with `Legacy` serializes without the key (bytes equal to today's).
-- [ ] **Step 2: Implement.** The planner tags each `Entry` with `snap.config.storage.format`;
-  `Writer::enqueue` tags each `Item` with `self.format`; `retire` tags the archive. Recovery
-  under `New` rolls forward `New` entries and refuses only while legacy work is pending.
-  `refuse_new_format` (writer `push`/`run`, `recover_list`) and the hook fence refuse only while
-  `has_legacy_pending_work` is true; `plan_in` keeps its unconditional refusal until Task 3.
-- [ ] **Step 3: Verify** `cargo test -p twydo-core` and `cargo test -p twydo-daemon --test
-  storage_format`, then the workspace once and clippy.
-- [ ] **Step 4: Commit** — `feat(core): tag pending work with its storage format`
-
-### Task 2: admission on the new format
-
-**Files:** create `gate/own.rs`; modify `gate.rs` (`check_with` dispatch); tests
-`tests/own_gate.rs`.
-
-**Interfaces:**
-- Consumes: `Task.blocked`, `Task.parent`, `Task.copy_of`, `Task.status`, `Snapshot::children`.
-- Produces: `gate::own::check(snap, op) -> Result<(), Blocked>`; `check_with` calls it first when
-  `snap.config.storage.format == New` (replacing the Plan 2 refusal), so the planner, the drain,
-  `tdo op check`, probes and reports all use it. Plan 2's ruling ("check returns the temporary
-  refusal") is replaced: check returns these reasons.
-
-Rules, in order (the first failing one is the reason):
-1. Unknown target UID or list → the existing "no task with UID" / unknown-list texts.
-2. Target `blocked: Some(r)` → `Blocked(r)` (the §10 reason, verbatim).
-3. `Change::Kind` in an edit or save → "the new format has no task types".
-4. Family ops (complete or reopen of a parent, move or delete of a parent, a repeating parent's
-   completion): any member they would change that is read-only → "subtask \"<summary>\" is
-   read-only: <reason>". Members a §5 row leaves untouched (copies; cancelled for
-   complete/reopen) are not checked; a **cancelled** member of a move or delete is allowed
-   (§10).
-5. Structure: creating under, or indenting under, a task that has a parent → "subtasks cannot
-   have subtasks"; indenting a task that has subtasks → "a task with subtasks cannot become a
-   subtask"; a parent in another list → "a subtask must be in its parent's list".
-6. Reorder/CreateAt anchors: anchor and target must be siblings (same parent, both live, not
-   copies) → "can only reorder among siblings".
-7. Everything else is allowed.
-
-- [ ] **Step 1: Tests** (fixture vdirs under `tests/data/own/classify/` and a new
-  `tests/data/own/gate/` built from synthetic tasks): one test per rule, each asserting the
-  exact reason string; legacy `gate.rs` tests unchanged. (Check/plan agreement is asserted in
-  Task 3, once `plan_in` stops refusing.)
-- [ ] **Step 2: Implement**; no `Matrix`, contract or 2Do-metadata lookup on the new path.
-- [ ] **Step 3: Verify, commit** — `feat(core): admit writes on the new format`
-
-### Task 3: new-format planner, creation, field edits and leaf delete
-
-**Files:** create `store/own_plan.rs`, `tests/common/own.rs`, `tests/own_write.rs`; modify
-`store/plan.rs` (dispatch), `store/queue.rs` (`Prepared.notices`), `views.rs`
-(`compare_items`), daemon `protocol/methods.rs`, `server/writes.rs`; re-bless the schema.
-
-**Interfaces:**
-- Consumes: `gate::own::check`, `edit::own::{new_task, apply_changes, Notice}`,
-  `edit::new_uid`, `Plan`, `Target`, `create`.
-- Produces: `own_plan::plan(snap: &Snapshot, op: &Op, now: DateTime<Utc>) -> Result<OwnPlan,
-  WriteError>` where `OwnPlan { plan: Plan, notices: Vec<String> }`; `plan_in` dispatches on
-  `snap.config.storage.format` and copies `notices` into `Prepared.notices`
-  (`#[serde(default, skip_serializing_if = "Vec::is_empty")]`). `WriteResult.notices` (same
-  attributes) is filled from it by `run_submit` for applied and queued writes.
-  Test env: `OwnEnv::new()` copies `tests/data/own/vdir/` into a temp vdir, config
-  `storage.format = New`, `timezone = Europe/Warsaw`; `snap()`, `store()` (the common `Store`
-  wrapper), `file(rel)`, `task(uid)`.
-
-- [ ] **Step 1: Tests** (`tests/own_write.rs`, all through `Store::apply`):
-  - `create_top_level` and `create_subtask_appends`: file `<list>/<uid>.ics`, no
-    `X-TWYDO-ORDER` at top level; a subtask's order = highest live sibling + 1, copies ignored.
-  - `create_at_and_reorder_renumber_siblings`: placement before/after as in the legacy
-    `store_order.rs` cases, asserted on `X-TWYDO-ORDER` values; `views::build_view` lists
-    subtasks in that order (`compare_items` uses `Task.order`, then creation time, then UID).
-  - `edit_returns_notices`: a timed start with a date due → `Prepared.notices ==
-    ["…time dropped…"]` (the `Notice` display text); the daemon `WriteResult` carries it.
-  - `edit_refusal_writes_nothing`, `delete_leaf`, `save_without_move` (edit-only `Save`).
-  - `check_and_plan_agree`: for every Task 2 refusal case, `Store::apply` refuses with the same
-    reason and writes nothing.
-  - `no_legacy_bytes`: no written file contains `X-2DOAPP`.
-- [ ] **Step 2: Implement** the `Create`, `CreateAt`, `Reorder`, `Edit`, `Save` (with `to:
-  None`) and leaf `Delete` arms; other ops return `Blocked("not yet supported on the new
-  format")` until Tasks 4–6. Remove the `plan_in` refusal.
-- [ ] **Step 3: Verify** core, daemon (`writes`, `schema`), web check; **commit** —
-  `feat(core): create, edit and reorder tasks on the new format`
-
-### Task 4: completing and reopening a task
-
-**Files:** create `edit/own/complete.rs`; modify `recur.rs`, `store/own_plan.rs`; tests
-`tests/own_write.rs`, `tests/recur.rs`.
-
-**Interfaces:**
-- Produces in `recur`: `pub fn step(dates: &Dates, from: NaiveDate, to: NaiveDate, freq:
-  Freq) -> Result<Dates, RecurError>`, the start-moving rule of §7 ("How the start moves")
-  extracted from `advance` (which now calls it): monthly/yearly by the signed month/year
-  difference of `from`→`to` applied to each date's own day with clamp and `start_day`; daily and
-  weekly by the day difference; times kept. Used by Task 5 for members.
-- Produces in `edit::own`:
-  - `complete(cal: &mut Calendar, now: DateTime<Utc>)` and `reopen(cal: &mut Calendar, now)`
-    for one-time tasks and copies (`reopen` also removes `X-TWYDO-COPY-OF`, §7 Reopening).
-  - `complete_repeating(cal: &Calendar, now, tz: Tz, copy_uid: &str) -> Result<Repeated,
-    EditError>`, `enum Repeated { Advanced { live: Calendar, copy: Calendar }, Ended(Calendar) }`:
-    `count_exhausted` → `Ended`; else `advance` with `Basis::Due` or
-    `Basis::Completion(now in tz)`; `until_passed` → `Ended`; else `decrement_count`, write the
-    new `DUE`/`DTSTART`/`X-TWYDO-START-DAY` (in each value's own form), and build the copy
-    (call 7). `Ended` completes in place keeping `RRULE`.
-  - `reopen_ended(cal, now)`: reopens an `Ended` series with its rule.
-
-- [ ] **Step 1: Tests**
-  - `recur::step`: the five §7 "start moves" table rows, through `step` directly.
-  - `complete_one_time_and_reopen`: exact bytes (call 5).
-  - `complete_repeating_copies_and_advances`: last-day monthly, start 1 Jan / due 31 Jan →
-    live start 1 Feb / due 28 Feb; copy has new UID, `X-TWYDO-COPY-OF:<live>`, completed, no
-    `RRULE`/`X-TWYDO-REPEAT-FROM`/`X-TWYDO-START-DAY`; `uids == [live, copy]`.
-  - `after_done_uses_the_local_completion_day`: `FREQ=MONTHLY` from completion, completed
-    2027-01-31T23:30Z under Warsaw (1 Feb local) → due 1 Mar.
-  - `count_and_until_end_in_place` (Review Focus 3) and `reopen_ended_keeps_the_rule`.
-  - `reopening_a_copy_makes_it_ordinary`: `X-TWYDO-COPY-OF` removed, no `RRULE`, stays where it
-    is (top level, or under its parent).
-- [ ] **Step 2: Implement** the leaf `Complete`/`Reopen` arms in `own_plan` (kind "complete" /
-  "reopen", writes `[create(copy), update(live)]`).
-- [ ] **Step 3: Verify, commit** — `feat(core): complete and reopen tasks on the new format`
-
-### Task 5: family operations
-
-**Files:** create `edit/own/family.rs`; modify `store/own_plan.rs`; test
-`tests/own_family.rs`, fixtures `tests/data/own/family/`.
-
-**Interfaces:**
-- Consumes: Task 4's `complete_repeating`, `complete`, `reopen`, `recur::step`.
-- Produces: the §5 table rows for **complete parent**, **reopen parent**, **parent repeats**
-  and **delete parent**, and a repeating subtask's own completion (§7 "A repeating subtask").
-  Members = live children of the parent (tasks whose `parent` is it), split into open,
-  completed, exhausted repeating (completed with `RRULE`), cancelled and copies
-  (`copy_of.is_some()`). All writes of one op are one entry with a family guard
-  (`Plan::with_family_guard`), as legacy family ops are.
-
-- [ ] **Step 1: Tests**
-  - One test per §5 table cell for complete, reopen, repeats and delete (exact member states
-    afterwards).
-  - `repeating_parent_copies_every_live_subtask`: copies parented to the parent's copy, each
-    `X-TWYDO-COPY-OF:<live subtask UID>`, keeping its completion time if done, else the
-    parent's; dated subtasks shift by the parent's calendar step (`recur::step`).
-  - `the_worked_example`: the §7 P/S steps 1–5 in order, asserting every file after each step,
-    including undo of step 3 and of step 2 restoring P and S byte for byte (Review Focus 2) and
-    step 5's delete leaving P′1, P′2 and their children.
-  - `parent_series_end_completes_open_subtasks_in_place`.
-  - `read_only_member_refuses_the_whole_op` (Review Focus 1), with the cancelled exceptions.
-- [ ] **Step 2: Implement**; **Step 3: Verify, commit** — `feat(core): family operations on
-  the new format`
-
-### Task 6: move, indent/outdent, save with move, list restore
-
-**Files:** modify `edit/own/family.rs`, `store/own_plan.rs`, `store/retired.rs`; tests
-`tests/own_family.rs`, `tests/own_store.rs`.
+**Files:** `store/{journal,queue,writer,history}.rs`, `retired.rs`, `conflicts.rs`,
+`sync/{hook,resolve}.rs`, `views.rs`, daemon `protocol/wire.rs`; tests in `tests/writer.rs`,
+`tests/new_format_fence.rs`, `tests/common/store.rs`, daemon `tests/storage_format.rs`,
+`tests/wire.rs`.
 
 **Interfaces:**
 - Produces:
-  - `Move` of a top-level task (§9): every member (live subtasks, their copies, cancelled)
-    gets a new UID in the destination; within the moved set every `RELATED-TO` and
-    `X-TWYDO-COPY-OF` naming a moved UID is rewritten; links from outside are kept; sources
-    removed; one entry.
-  - `Move` of a subtask alone: top-level in the destination, new UID, `RELATED-TO` and
+  - `storage: StorageFormat` on `journal::Entry`, `queue::Item`, the retired archive manifest
+    and the held conflict choice record; `#[serde(default, skip_serializing_if =
+    "StorageFormat::is_legacy")]` (absent = `Legacy`).
+  - `journal::foreign_pending(state: &Path, bound: StorageFormat) -> io::Result<Option<String>>`
+    replacing `has_pending_work`: `Some(message)` when any prepared or unreadable entry, queued
+    or claimed or unreadable item, unfinished retirement or held conflict choice has a format
+    other than `bound` (unreadable counts as foreign, fail closed). The message names the format
+    that finishes it (`set [storage] format = "<other>", start the daemon once, then switch
+    back`).
+  - Every entry creator tags with the bound format: the planner, `Writer::enqueue`, inverses
+    (`revert_item`/`revert_inner` copy the **source entry's** tag and refuse when it differs
+    from the bound format: "made under the <format> format; undo it there"), conflict restore,
+    archive restore, retirement.
+  - `Snapshot::storage_format(&self) -> StorageFormat`, from `WireSnapshot.storage` on clients
+    (an optional top-level field, omitted when legacy, like `unit_warning`) and from
+    `config.storage.format` in the daemon.
+- Rules: under a non-empty `foreign_pending`, recovery, drain, `queue::view` overlays, undo/redo
+  and the hook all leave every record untouched (call 9). Recovery under either format rolls
+  forward same-format entries as today. `revert_inner`'s `CompleteUndo` matrix check runs only
+  for `Legacy`. `plan_in` keeps its unconditional new-format refusal until Task 4. The test
+  `Store` opens with `try_recover_as(cfg.storage.format)`.
+
+- [ ] **Step 1: Tests**
+  - Plan 2's fence tests keep passing (legacy pending work held under `new`).
+  - `the_tag_round_trips`: each record with `New` serializes `"storage":"new"`; with `Legacy` the
+    bytes equal today's.
+  - Both switch directions (Review Focus 5): a `New` prepared entry under a legacy daemon, and a
+    `Legacy` one under a new daemon, are held with the right message; a legacy **applied** delete
+    then `undo` under `new` is refused and recreates nothing; a queued legacy item is neither
+    overlaid in `queue::view` nor drained; an inverse of a `New` entry is tagged `New`.
+  - Conflict choices: a legacy-tagged held choice with an otherwise empty state dir is not
+    applied under `new` (both temporary files and the conflict state unchanged); a `New` choice
+    under `new` resolves normally; same in reverse.
+  - Wire: `to_wire`/JSON/`from_wire` keeps `storage_format()` for both formats; legacy JSON has
+    no `storage` key.
+- [ ] **Step 2: Implement; Step 3: Verify** `cargo test -p twydo-core`, daemon `storage_format`,
+  `wire`, `schema`; workspace once; clippy. **Commit** — `feat(core): bind durable records to
+  their storage format`
+
+### Task 2: what an operation would change
+
+**Files:** create `own/effects.rs` (and `own/mod.rs`); tests `tests/own_effects.rs`, fixtures
+`tests/data/own/effects/`.
+
+**Interfaces:**
+- Produces: `own::effects(snap: &Snapshot, op: &Op, now: DateTime<Utc>) -> Result<Effects,
+  Blocked>`, used by both the gate and the planner so they cannot disagree.
+  `Effects { target: usize, changed: Vec<Member>, holds: Vec<usize>, heads: Vec<String>,
+  completion: Option<Completion> }` where `Member { idx: usize, role: Role }`, `Role` is one of
+  `Target, OpenSub, CompletedSub, ExhaustedSub, CancelledSub, Copy, Sibling (rank change)`, and
+  `Completion { Advances, EndsInPlace, OneTime }` (decided once from the target's rule and
+  `now`, so gate, plan and drain use the same answer).
+- Membership reads the **original** links from `snap.source(path)` (the `RELATED-TO;RELTYPE=
+  PARENT` of each file), not `Task.parent` after `classify`'s display repair; a member whose
+  link cannot be resolved uniquely blocks the op.
+- `changed` lists every resource whose bytes or history the op writes: the target; for family
+  ops the §5 members the table changes (untouched cells are not listed); for `CreateAt`/
+  `Reorder` every sibling whose rank is rewritten; for `Move`/`Save`-with-move every moved
+  member; for a repeating parent's completion the members copied and shifted.
+- `holds` lists unchanged resources whose state decided admission or a value (the parent of a
+  new subtask, the siblings that set the next rank). `heads` lists the family heads whose
+  membership must not change before commit, old and new (the destination head of a move, a
+  parent that is currently childless, the copy's head after completion).
+- Lifecycle and structure refusals happen here: complete only an open task, reopen only a
+  completed one; no self-link; a move to the same list; creating or indenting under a subtask
+  ("subtasks cannot have subtasks"); indenting a task that has subtasks ("a task with subtasks
+  cannot become a subtask"); a parent in another list ("a subtask must be in its parent's
+  list"); anchors must be live siblings ("can only reorder among siblings"); `Change::Kind`
+  ("the new format has no task types"). `Save` is checked on the task as it would be after its
+  edits.
+
+- [ ] **Step 1: Tests**: one per refusal (exact text); `changed` for each §5 cell and for
+  reorder (rewritten siblings only); original-link reading (a file whose `classify` repair
+  differs from its link); `Completion` for `COUNT=1`, `UNTIL` just passed, after-done.
+- [ ] **Step 2: Implement; Step 3: Verify, commit** — `feat(core): compute the effects of an op on
+  the new format`
+
+### Task 3: admission on the new format
+
+**Files:** create `gate/own.rs`; modify `gate.rs` (`check_with` dispatch on
+`snap.storage_format()`); tests `tests/own_gate.rs`.
+
+**Interfaces:**
+- Consumes: `own::effects`.
+- Produces: `gate::own::check(snap, op, now) -> Result<(), Blocked>`: run `effects`; then for
+  every `changed` member with `blocked: Some(r)` refuse — the target with `r` verbatim, another
+  member with "subtask \"<summary>\" is read-only: <r>". Exception (§10): a `CancelledSub` of a
+  parent `Move` or `Delete` passes when its **only** defect is `CANCELLED` (re-run the §10
+  checks on its source without the status reason). `check_with` calls this instead of the Plan 2
+  refusal; the daemon `check` RPC, probes and reports therefore return these reasons. The gate's
+  `today` parameter is replaced on this path by the same `now` the planner gets.
+
+- [ ] **Step 1: Tests**: each reason from Task 2 surfaces through `gate::check`; Review Focus 1
+  (overlapping defects on one member; cancelled-only allowed; cancelled plus `RDATE` refused);
+  an untouched completed read-only child does not veto a parent completion that ends in place;
+  legacy `gate.rs` tests unchanged.
+- [ ] **Step 2: Implement; Step 3: Verify, commit** — `feat(core): admit writes on the new format`
+
+### Task 4: planner, creation, field edits, order, leaf delete, notices
+
+**Files:** create `store/own_plan.rs`, `tests/common/own.rs`, `tests/own_write.rs`; modify
+`store/plan.rs`, `store/queue.rs`, `store/journal.rs` (`check_family` dispatch), `views.rs`
+(`compare_items`), daemon `protocol/methods.rs`, `server/writes.rs` (durable result);
+`tdo` `cli/op.rs`; re-bless the schema.
+
+**Interfaces:**
+- Consumes: `own::effects`, `edit::own::{new_task, apply_changes, Notice}`, `edit::new_uid`,
+  `Plan`, `Target`, `create`.
+- Produces:
+  - `own_plan::plan(snap, op, now) -> Result<OwnPlan, WriteError>`, `OwnPlan { plan: Plan,
+    notices: Vec<String> }`; `plan_in` dispatches on `snap.storage_format()` (keeping its
+    explicit `vdir` for relative paths) and copies notices into `Prepared.notices`.
+  - Guards from `Effects`: a hold on each `changed` and `holds` resource; a family guard for
+    each of `heads`. `journal::check_family` evaluates new-format membership by
+    `RELATED-TO;RELTYPE=PARENT` only (other `RELATED-TO` and 2Do aliases are not links) when the
+    entry's `storage` is `New`; legacy guards are unchanged. Guards are stored in the entry so
+    recovery and inverses re-check them.
+  - `WriteResult.notices` and the durable request record's notices (both optional, omitted when
+    empty), filled for applied and queued writes and rehydrated on a retried request,
+    including a queued item that has since drained.
+  - `compare_items` uses `Task.order` (then creation time, then UID) when the snapshot is new.
+  - `tdo op` on a new-format daemon: no date synthesis (a start-only repeat keeps its start as
+    the anchor; a repeat with neither date gets the editor's refusal); notices printed to
+    stderr; the operation ID stays on stdout.
+  - Test env `OwnEnv::new()`: temp vdir copied from `tests/data/own/vdir/`, `storage.format =
+    New`, `timezone = Europe/Warsaw`; `snap()`, `store()`, `file(rel)`, `task(uid)`.
+
+- [ ] **Step 1: Tests** (`tests/own_write.rs`, plus daemon and CLI):
+  - `create_top_level`, `create_subtask_appends` (call 3, including no ranked sibling, ties and
+    overflow), `create_at_and_reorder_renumber_siblings` and the display order through
+    `build_view`.
+  - `concurrent_appends`: two creates planned on one snapshot → the second commit fails on its
+    hold (`Stale`), never a duplicate rank.
+  - `edit_returns_notices`: assert `Prepared.notices` (via `writer.plan`) equals the `Notice`
+    display text; daemon: the socket reply carries it; after a lost reply and a daemon restart
+    the retried request returns it; legacy replies have no `notices` key.
+  - `edit_refusal_writes_nothing`, `delete_leaf`, `delete_leaf_after_a_child_arrived` (refused
+    by the head guard), `save_without_move`, `check_and_plan_agree` (every Task 3 case).
+  - `unknown_and_2do_properties_are_untouched`: edits neither add nor alter `X-2DOAPP-*` or other
+    unknown lines present in the input.
+  - CLI: `tdo op add --start … --repeat …` on a new-format daemon keeps the start and adds no
+    due; with neither date it fails with the editor's message.
+- [ ] **Step 2: Implement** `Create`, `CreateAt`, `Reorder`, `Edit`, `Save` (`to: None`) and leaf
+  `Delete`; other ops return `Blocked("not yet supported on the new format")` until Tasks 5–7.
+  Remove the `plan_in` refusal and the Plan 2 blanket-refusal expectations they replace (keep the
+  foreign-format tests).
+- [ ] **Step 3: Verify** core, daemon (`writes`, `schema`, `storage_format`), `tdo` CLI, web
+  check; **commit** — `feat(core): create, edit and reorder tasks on the new format`
+
+### Task 5: completing and reopening a task
+
+**Files:** create `edit/own/complete.rs`; modify `recur.rs`, `store/own_plan.rs`; tests
+`tests/own_write.rs`, `tests/recur.rs`, fixture `tests/data/own/write/`.
+
+**Interfaces:**
+- Produces in `recur`:
+  - `pub fn shift(value: &IcalDateTime, by: Step, clamp_day: Option<u32>) -> Result<(
+    IcalDateTime, Option<u32>), RecurError>` with `pub enum Step { Days(i64), Months(i32),
+    Years(i32) }`: moves a value by a signed calendar difference in its own frame, clamping
+    to month end and returning the remembered day when clamped. `advance` uses it for the
+    start (its anchor replacement for the due is unchanged).
+  - `pub fn step_between(from: NaiveDate, to: NaiveDate, freq: Freq) -> Step`: months or years
+    between the two dates' year-months for monthly/yearly rules, days otherwise.
+  - `pub fn series_over(dates: &Dates, rule: &RRule) -> Result<bool, RecurError>` (call 8):
+    `count_exhausted`, or the next occurrence by due (start for start-only) is after `UNTIL`
+    (inclusive equality is not over).
+- Produces in `edit::own`: `complete(cal, now)`, `reopen(cal, now)` (call 5; `reopen` also
+  removes `X-TWYDO-COPY-OF`, §7); `complete_repeating(cal, now, tz, copy_uid) ->
+  Result<Repeated, EditError>`, `enum Repeated { Advanced { live: Calendar, copy: Calendar },
+  Ended(Calendar) }` following `recur::advance`'s documented order and writing `DUE`,
+  `DTSTART`, `X-TWYDO-START-DAY` in each value's own form; `reopen_ended(cal, now)` keeps the
+  rule. The `Completion` from `own::effects` decides which path runs.
+
+- [ ] **Step 1: Tests** (dates in 2027; each on its own fixture):
+  - `shift`/`step_between`: Jan 1/31 → Feb 1/28 → Mar 1/31; Jan 1/10 → Feb 1/10; Jan 30/31 →
+    Feb 27/28 (before-due correction) → Mar 30/31 (remembered 30); Wed/Fri → +7 days.
+  - `complete_one_time_and_reopen`: exact bytes (call 5).
+  - `complete_repeating_copies_and_advances`: last-day monthly, start 1 Jan / due 31 Jan →
+    live 1 Feb / 28 Feb; the copy as call 7, `X-TWYDO-COPY-OF:<live>`; `uids == [live, copy]`.
+  - `yearly_after_done`: start 1 Mar, due 10 Mar 2027, completed 10 May 2027 → due 10 May 2028,
+    start 1 Mar 2028.
+  - `monthly_selector_changes_the_day`: 2nd Tuesday with a start 3 days before the due.
+  - `after_done_uses_the_local_completion_day`: completed 2027-01-31T23:30Z under Warsaw →
+    `FREQ=MONTHLY` after done gives due 1 Mar.
+  - `count_and_until_end_in_place` (Review Focus 3), `reopen_ended_keeps_the_rule`,
+    `reopening_a_copy_makes_it_ordinary`, `completing_a_completed_task_is_refused`.
+- [ ] **Step 2: Implement** the leaf `Complete`/`Reopen` arms (kind "complete"/"reopen").
+- [ ] **Step 3: Verify, commit** — `feat(core): complete and reopen tasks on the new format`
+
+### Task 6: family operations
+
+**Files:** create `edit/own/family.rs`; modify `store/own_plan.rs`; test `tests/own_family.rs`,
+fixtures `tests/data/own/family/`.
+
+**Interfaces:**
+- Consumes: Task 5's editors, `recur::{shift, step_between, series_over}`, `Effects`.
+- Produces: the §5 rows for complete parent, reopen parent, parent repeats and delete parent,
+  and a repeating subtask's own completion (§7). Members shift by the parent's
+  `step_between(old due, new due)`: due and start each `shift`ed (a start-only member shifts its
+  start; an undated member does not move; a shifted start not before its due takes the §7
+  before-due correction); a member's own `RRULE` and `COUNT` are not touched. A parent's
+  completion that ends in place completes its open subtasks in place. One entry per op.
+
+- [ ] **Step 1: Tests**
+  - One test per §5 table cell (exact member states afterwards).
+  - `parent_completion_distinguishes_exhausted_from_parent_completed` (call 8): a parent with a
+    `COUNT=1`-completed child and a child completed by an earlier parent completion with
+    occurrences left; reopening the parent reopens only the second.
+  - `repeating_parent_copies_every_live_subtask`: copies under the parent's copy with
+    `X-TWYDO-COPY-OF:<live subtask UID>`, completion time kept or the parent's; dated subtasks
+    shifted.
+  - `the_worked_example`: §7 P/S steps 1–4 asserting every file, including undo of step 3 then
+    step 2 restoring P and S byte for byte (Review Focus 2); then **redo both** and run step 5
+    (delete P) leaving P′1, P′2 and their children.
+  - `parent_series_end_completes_open_subtasks_in_place`; `read_only_member_refuses_the_whole_op`.
+  - `undo_after_a_child_was_added_to_the_copy_head`: refused by the head guard.
+- [ ] **Step 2: Implement; Step 3: Verify, commit** — `feat(core): family operations on the new
+  format`
+
+### Task 7: move, indent/outdent, save with move, retire and restore
+
+**Files:** modify `edit/own/family.rs`, `store/own_plan.rs`, `store/retired.rs`, `retired.rs`,
+`lists/backup.rs`; tests `tests/own_family.rs`, `tests/own_store.rs`.
+
+**Interfaces:**
+- Produces:
+  - `Move` of a top-level task (§9): each member (live subtasks, their copies, cancelled) gets a
+    new UID; within the moved set every `RELATED-TO;RELTYPE=PARENT` and `X-TWYDO-COPY-OF` naming
+    a moved UID is rewritten; links from outside are kept; sources removed; one entry.
+  - `Move` of a subtask alone: top-level in the destination, new UID, parent link and
     `X-TWYDO-ORDER` removed; its copies stay under the old parent.
-  - `Reparent` (indent/outdent) per call 2, same list only.
-  - `Save` with `to: Some(list)`: the edit, then the move, as one entry.
-  - `recover_list` on the new format: the same per-task moves into the destination, remapping
-    `UID`, `RELATED-TO` and `X-TWYDO-COPY-OF` only (no JSON keys); copies keep their series
-    (§7 Reopening, last sentence).
+  - `Reparent` per call 2; `Save` with `to: Some(list)`: edits then move, one entry.
+  - Retirement and list deletion on the new format (lifting the Plan 2 refusals in `retired.rs`
+    and `lists/backup.rs` for same-format work); the archive is loaded with its own tag; restore
+    requires archive, saved recovery entry and destination to share a format (including the
+    retry shortcut), and remaps `UID`, parent links and `X-TWYDO-COPY-OF` with **one mapping over
+    the whole archive**, all or nothing, idempotent on retry, undoable as today.
 
-- [ ] **Step 1: Tests**: `move_family_relinks_inside_the_set` (P, S, S′, cancelled C, and a
-  top-level P′ that stays); `move_subtask_alone`; `indent_and_outdent_keep_the_uid`;
-  `indent_refusals` (Task 2's structure reasons through the planner); `save_with_move`;
-  `retired_list_restore_relinks_copies` (retire a new-format list, restore it, the copy's
-  `X-TWYDO-COPY-OF` names the restored live task).
-- [ ] **Step 2: Implement**; **Step 3: Verify, commit** — `feat(core): move and restore tasks
-  on the new format`
+- [ ] **Step 1: Tests**: `move_family_relinks_inside_the_set` (P, S, S′, cancelled C, top-level
+  P′ stays); `move_subtask_alone`; `indent_and_outdent_keep_the_uid` (another `RELATED-TO` kept);
+  `same_list_move_refused`; `save_with_move`; `retire_and_restore_relinks_copies` including a
+  top-level copy whose series root is another restored family; `legacy_archive_under_new_is_
+  held`; restore retry after a crash.
+- [ ] **Step 2: Implement; Step 3: Verify, commit** — `feat(core): move, retire and restore on
+  the new format`
 
-### Task 7: write-path regressions on the new format
+### Task 8: write-path regressions on the new format
 
 **Files:** `tests/own_store.rs`, daemon `tests/storage_format.rs`.
 
 - [ ] **Step 1: Tests** (§12 regressions this plan owns; each on `OwnEnv`):
   - `queued_op_is_replayed`: with the vdir lock held, submit an edit → queued; release; drain
     applies it.
-  - `queued_op_on_a_now_read_only_task_is_refused` (Review Focus 4): queue an edit, then write
-    an `RDATE` into the file by hand, drain → refused with the §10 reason, file unchanged.
+  - `queued_op_on_a_now_read_only_task_is_refused` (Review Focus 4): queue an edit, add an
+    `RDATE` to the file by hand, drain → refused with the §10 reason, file unchanged.
   - `undo_redo_each_op_kind`: create, edit, complete (repeating and one-time), reopen, delete,
-    move, reorder, reparent; undo restores every touched file byte for byte, redo re-applies.
-  - `interrupted_family_op_rolls_forward`: a prepared family-complete entry with half its writes
+    move, reorder, reparent; undo restores every touched file byte for byte, redo re-applies;
+    untouched history files are unchanged throughout.
+  - `interrupted_family_op_rolls_forward`: a prepared family completion with half its writes
     applied (fault injection as in `tests/journal.rs`) → recovery completes it.
-  - `divergent_completion_on_two_desktops`: two copies of the vdir complete the same after-done
-    task on different days; the sync conflict hook keeps both versions in the conflict store and
-    the task shows the conflict warning (reminders from both versions are Plan 3b's test).
-  - Daemon: a new-format daemon applies `submit` for create/edit/complete and `undo` over the
-    socket; `check` returns a §10 reason for a read-only task.
-- [ ] **Step 2: Fix what fails** (in the owning module); **Step 3: Verify** the workspace once,
+  - Two desktops (two vdir copies synced through the conflict hook):
+    `identical_completion_on_two_desktops` → one advance and two distinct copies, nothing lost;
+    `divergent_completion_on_two_desktops` (after-done task completed on different days) →
+    both versions kept in the conflict store, the task shows its warning, both copies retained.
+  - Daemon over the socket: `submit` for create/edit/complete and `undo` on a new-format daemon;
+    `check` returns a §10 reason for a read-only task.
+- [ ] **Step 2: Fix what fails** in the owning module; **Step 3: Verify** the workspace once,
   clippy, web check; **commit** — `test(core): cover write regressions on the new format`
