@@ -138,3 +138,30 @@ fn a_snapshot_without_unit_warning_decodes_as_true() {
     assert!(wire.unit_warning);
     assert!(from_wire(wire).config.daemon.unit_warning);
 }
+
+#[test]
+fn a_new_format_family_survives_publication_and_the_client_rebuild() {
+    use twydo_core::config::StorageFormat;
+    use twydo_core::vdir::load_as;
+    use twydo_core::views::Snapshot;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../twydo-core/tests/data/own/classify");
+    for case in ["clean-family", "third-level"] {
+        let dir = root.join(case);
+        let report = load_as(&dir, StorageFormat::New).unwrap();
+        let config = Config::with_vdir(root.clone());
+        let classified = report.tasks.clone();
+        let snap = Snapshot::new(report, config);
+        let back = from_wire(
+            serde_json::from_str(&serde_json::to_string(&to_wire(&snap, 1)).unwrap()).unwrap(),
+        );
+        assert_eq!(back.tasks.len(), classified.len(), "{case}");
+        for (a, b) in classified.iter().zip(&back.tasks) {
+            assert_eq!(
+                (&a.uid, a.kind, &a.blocked, &a.parent, &a.warnings),
+                (&b.uid, b.kind, &b.blocked, &b.parent, &b.warnings),
+                "{case}"
+            );
+        }
+    }
+}

@@ -12,7 +12,7 @@ use chrono::{DateTime, NaiveDate};
 use chrono_tz::Tz;
 use sha2::{Digest, Sha256};
 
-use crate::config::{Config, ListPrefs, Sort, SortField};
+use crate::config::{Config, ListPrefs, Sort, SortField, StorageFormat};
 use crate::ical::value::{IcalDateTime, Resolved};
 use crate::model::repeat::{parse_rrule, rule_class};
 use crate::model::{Status, Task, TaskKind};
@@ -82,6 +82,9 @@ impl Snapshot {
         }
 
         let tz = config.tz();
+        // Only the legacy read path infers kinds and blocks; a new-format report was classified
+        // by `model::own::classify` and keeps its kind, blocked reason and warnings as they are.
+        let legacy = report.format == StorageFormat::Legacy;
         for (i, t) in tasks.iter_mut().enumerate() {
             // Record timezone fallbacks (e.g. an unknown TZID read in local time) once.
             for v in [&t.due, &t.start, &t.completed].into_iter().flatten() {
@@ -95,11 +98,12 @@ impl Snapshot {
                 t.warnings.push(BROKEN_PARENT.to_string());
             }
             // A Task kind here means no recognised `@tasktype` (an unrecognised value counts as missing).
-            if t.kind == TaskKind::Task && !children[i].is_empty() {
+            if legacy && t.kind == TaskKind::Task && !children[i].is_empty() {
                 t.kind = TaskKind::Project;
                 t.warnings.push(UNTYPED_PARENT.to_string());
             }
-            if let Some(r) = &t.rrule
+            if legacy
+                && let Some(r) = &t.rrule
                 && parse_rrule(r).is_err()
                 && t.blocked.is_none()
             {

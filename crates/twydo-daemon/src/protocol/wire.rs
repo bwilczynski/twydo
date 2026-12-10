@@ -143,7 +143,8 @@ pub fn from_wire(w: WireSnapshot) -> Snapshot {
             .map(|e| (vdir.join(e.path), e.message))
             .collect(),
         sources: HashMap::new(),
-        format: Default::default(),
+        // The published tasks are already normalized: never re-run legacy inference.
+        format: twydo_core::config::StorageFormat::New,
     };
     Snapshot::new(report, config)
         .with_pending(pending)
