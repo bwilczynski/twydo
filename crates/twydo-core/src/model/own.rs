@@ -15,15 +15,38 @@ use chrono_tz::Tz;
 /// Reads the task of one calendar resource: its master VTODO, picked as the legacy reader does.
 /// Blocking is left to [`classify`].
 pub fn tasks_from_calendar(cal: &Calendar, collection: &str, path: &Path) -> Vec<Task> {
-    let todos: Vec<&Component> = cal.root.children_named("VTODO").collect();
-    let master = todos
-        .iter()
-        .find(|t| t.prop("RECURRENCE-ID").is_none())
-        .or(todos.first());
-    match master {
+    match master_todo(cal) {
         Some(m) => vec![read_todo(m, collection, path)],
         None => Vec::new(),
     }
+}
+
+/// The master VTODO of a resource, as the reader picks it.
+pub(crate) fn master_todo(cal: &Calendar) -> Option<&Component> {
+    let mut todos = cal.root.children_named("VTODO");
+    let first = todos.next()?;
+    if first.prop("RECURRENCE-ID").is_none() {
+        return Some(first);
+    }
+    cal.root
+        .children_named("VTODO")
+        .find(|t| t.prop("RECURRENCE-ID").is_none())
+        .or(Some(first))
+}
+
+/// Whether a `RELATED-TO` property is a parent link as the reader takes it: `RELTYPE=PARENT`
+/// or no `RELTYPE`.
+pub(crate) fn is_parent_link(p: &crate::ical::Property) -> bool {
+    p.param("RELTYPE")
+        .is_none_or(|r| r.eq_ignore_ascii_case("PARENT"))
+}
+
+/// The parent links of a task component, trimmed, in file order.
+pub(crate) fn parent_links(todo: &Component) -> Vec<String> {
+    todo.props_named("RELATED-TO")
+        .filter(|p| is_parent_link(p))
+        .map(|p| p.value.trim().to_string())
+        .collect()
 }
 
 fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
@@ -45,13 +68,7 @@ fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
     let created = date_field(c, "CREATED", &mut warnings);
     let last_modified = date_field(c, "LAST-MODIFIED", &mut warnings);
     let status = read_status(c, &mut warnings);
-    let parent = c
-        .props_named("RELATED-TO")
-        .find(|p| {
-            p.param("RELTYPE")
-                .is_none_or(|r| r.eq_ignore_ascii_case("PARENT"))
-        })
-        .map(|p| p.value.trim().to_string());
+    let parent = parent_links(c).into_iter().next();
 
     let from_completion = match c.prop("X-TWYDO-REPEAT-FROM") {
         None => false,
@@ -168,18 +185,8 @@ const DATES: [&str; 5] = ["DUE", "DTSTART", "COMPLETED", "CREATED", "LAST-MODIFI
 
 fn facts(cal: &Calendar) -> Option<Facts> {
     let todos: Vec<&Component> = cal.root.children_named("VTODO").collect();
-    let master = todos
-        .iter()
-        .find(|t| t.prop("RECURRENCE-ID").is_none())
-        .or(todos.first())?;
-    let links: Vec<String> = master
-        .props_named("RELATED-TO")
-        .filter(|p| {
-            p.param("RELTYPE")
-                .is_none_or(|r| r.eq_ignore_ascii_case("PARENT"))
-        })
-        .map(|p| p.value.trim().to_string())
-        .collect();
+    let master = master_todo(cal)?;
+    let links = parent_links(master);
     let mut repeated = SINGLETONS
         .iter()
         .find(|n| master.props_named(n).nth(1).is_some())
