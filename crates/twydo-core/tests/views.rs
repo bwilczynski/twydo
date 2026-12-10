@@ -64,6 +64,9 @@ impl TaskBuilder {
             from_completion: false,
             warnings: vec![],
             blocked: None,
+            copy_of: None,
+            order: None,
+            start_day: None,
         })
     }
     fn title(mut self, s: &str) -> Self {

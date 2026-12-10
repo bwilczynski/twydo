@@ -53,6 +53,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "nominal": {
+            "description": "A relative trigger counted in nominal days (`W`/`D` units only, RFC 5545 section 3.3.6).",
+            "type": "boolean"
+          },
           "trigger": {
             "$ref": "#/components/schemas/Trigger"
           }
@@ -4948,6 +4952,13 @@
               }
             ]
           },
+          "copy_of": {
+            "description": "UID of the task this one was copied from (`X-TWYDO-COPY-OF`, new format only).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "created": {
             "anyOf": [
               {
@@ -5002,6 +5013,14 @@
           "meta": {
             "$ref": "#/components/schemas/Metadata"
           },
+          "order": {
+            "description": "Manual order key (`X-TWYDO-ORDER`, new format only).",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "parent": {
             "type": [
               "string",
@@ -5032,6 +5051,15 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "start_day": {
+            "description": "Day of month a monthly repeat started on (`X-TWYDO-START-DAY`, new format only).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
             ]
           },
           "status": {

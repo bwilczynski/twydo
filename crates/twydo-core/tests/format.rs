@@ -94,6 +94,9 @@ fn task(start: Option<IcalDateTime>) -> Task {
         from_completion: false,
         warnings: vec![],
         blocked: None,
+        copy_of: None,
+        order: None,
+        start_day: None,
     }
 }
 
@@ -104,6 +107,7 @@ fn rel(mins: i64, end: bool) -> Alarm {
             related_end: end,
         },
         index: 0,
+        nominal: false,
     }
 }
 
@@ -129,6 +133,7 @@ fn alarm_descriptions() {
     let abs = Alarm {
         trigger: Trigger::Absolute(Utc.with_ymd_and_hms(2026, 11, 6, 14, 0, 0).unwrap()),
         index: 0,
+        nominal: false,
     };
     assert_eq!(describe_alarm(&abs, &t, NY), "at 09:00 6 Nov");
 }

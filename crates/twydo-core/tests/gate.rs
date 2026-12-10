@@ -1248,6 +1248,7 @@ mod verified_recurrence_shapes {
                             related_end: true,
                         },
                         index: 0,
+                        nominal: false,
                     }),
                     "start-delay" => {
                         let mut m = MetaJson::parse(t.meta.raw.as_deref().unwrap()).unwrap();
@@ -1465,6 +1466,7 @@ mod verified_recurrence_shapes {
                         related_end: true,
                     },
                     index: 0,
+                    nominal: false,
                 }),
             }
             assert!(
@@ -1972,6 +1974,7 @@ mod recurring_checklist_writes {
                 related_end: false,
             },
             index: 0,
+            nominal: false,
         });
         check_due(&s, &due(FC, 2026, 12, 11), "current alarm");
         for rule in ["FREQ=MONTHLY;UNTIL=20270110", "FREQ=MONTHLY;COUNT=2"] {
@@ -2027,6 +2030,7 @@ mod recurring_checklist_writes {
                 related_end: false,
             },
             index: 0,
+            nominal: false,
         });
         check_due(&s, &due(FC, 2026, 12, 11), "child alarm");
         let mut s = base.clone();
@@ -2396,6 +2400,7 @@ mod individual_item_deletion {
             s.tasks[parent].alarms.push(Alarm {
                 trigger: Trigger::Absolute("2026-12-10T08:00:00Z".parse().unwrap()),
                 index: 0,
+                nominal: false,
             });
             assert_eq!(
                 check(
@@ -2619,10 +2624,12 @@ mod capability_deletion {
                 related_end: false,
             },
             index: 0,
+            nominal: false,
         });
         payload.tasks[r].alarms.push(Alarm {
             trigger: Trigger::Absolute("2026-12-10T08:00:00Z".parse().unwrap()),
             index: 1,
+            nominal: false,
         });
         assert_eq!(
             check_uid(&payload, Matrix::embedded(), R),
@@ -5322,6 +5329,7 @@ mod ending_round {
                     related_end: true,
                 },
                 index: 0,
+                nominal: false,
             }))
             .is_err(),
             "item alarm"

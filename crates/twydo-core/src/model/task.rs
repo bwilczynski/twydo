@@ -57,6 +57,9 @@ pub struct Alarm {
     pub trigger: Trigger,
     /// Position among the VTODO's VALARMs.
     pub index: usize,
+    /// A relative trigger counted in nominal days (`W`/`D` units only, RFC 5545 section 3.3.6).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nominal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -85,6 +88,15 @@ pub struct Task {
     pub warnings: Vec<String>,
     /// Reason edits must stay off for this task.
     pub blocked: Option<String>,
+    /// UID of the task this one was copied from (`X-TWYDO-COPY-OF`, new format only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_of: Option<String>,
+    /// Manual order key (`X-TWYDO-ORDER`, new format only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<i64>,
+    /// Day of month a monthly repeat started on (`X-TWYDO-START-DAY`, new format only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_day: Option<u32>,
 }
 
 const METADATA_PROP: &str = "X-2DOAPP-METADATA";
@@ -135,7 +147,11 @@ pub fn tasks_from_calendar(cal: &Calendar, collection: &str, path: &Path) -> Vec
     vec![task]
 }
 
-fn date_field(c: &Component, name: &str, warnings: &mut Vec<String>) -> Option<IcalDateTime> {
+pub(crate) fn date_field(
+    c: &Component,
+    name: &str,
+    warnings: &mut Vec<String>,
+) -> Option<IcalDateTime> {
     let p = c.prop(name)?;
     match parse_date_time(p) {
         Ok(v) => Some(v),
@@ -146,7 +162,7 @@ fn date_field(c: &Component, name: &str, warnings: &mut Vec<String>) -> Option<I
     }
 }
 
-fn text_field(c: &Component, name: &str) -> Option<String> {
+pub(crate) fn text_field(c: &Component, name: &str) -> Option<String> {
     c.prop(name).map(|p| unescape_text(&p.value))
 }
 
@@ -171,23 +187,7 @@ fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
     let created = date_field(c, "CREATED", &mut warnings);
     let last_modified = date_field(c, "LAST-MODIFIED", &mut warnings);
 
-    let status_prop = c
-        .prop("STATUS")
-        .map(|p| p.value.trim().to_ascii_uppercase());
-    // An explicit STATUS wins; COMPLETED alone implies completion only when STATUS is absent.
-    let has_completed = c.prop("COMPLETED").is_some();
-    let status = match status_prop.as_deref() {
-        Some("CANCELLED") => Status::Cancelled,
-        Some("COMPLETED") => Status::Completed,
-        Some(_) => {
-            if has_completed {
-                warnings.push("STATUS and COMPLETED disagree".to_string());
-            }
-            Status::Open
-        }
-        None if has_completed => Status::Completed,
-        None => Status::Open,
-    };
+    let status = read_status(c, &mut warnings);
 
     let parent = c
         .props_named("RELATED-TO")
@@ -264,6 +264,30 @@ fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
         meta,
         warnings,
         blocked: None,
+        copy_of: None,
+        order: None,
+        start_day: None,
+    }
+}
+
+/// STATUS and COMPLETED as a [`Status`]; a disagreement warns.
+pub(crate) fn read_status(c: &Component, warnings: &mut Vec<String>) -> Status {
+    let status_prop = c
+        .prop("STATUS")
+        .map(|p| p.value.trim().to_ascii_uppercase());
+    // An explicit STATUS wins; COMPLETED alone implies completion only when STATUS is absent.
+    let has_completed = c.prop("COMPLETED").is_some();
+    match status_prop.as_deref() {
+        Some("CANCELLED") => Status::Cancelled,
+        Some("COMPLETED") => Status::Completed,
+        Some(_) => {
+            if has_completed {
+                warnings.push("STATUS and COMPLETED disagree".to_string());
+            }
+            Status::Open
+        }
+        None if has_completed => Status::Completed,
+        None => Status::Open,
     }
 }
 
@@ -303,7 +327,7 @@ fn start_agrees(dtstart: &IcalDateTime, meta: &IcalDateTime) -> bool {
     dd == md && (dt.is_none() || mt.is_none() || dt == mt)
 }
 
-fn read_alarms(c: &Component, warnings: &mut Vec<String>) -> Vec<Alarm> {
+pub(crate) fn read_alarms(c: &Component, warnings: &mut Vec<String>) -> Vec<Alarm> {
     let mut out = Vec::new();
     for (index, a) in c.children_named("VALARM").enumerate() {
         let Some(p) = a.prop("TRIGGER") else {
@@ -313,6 +337,7 @@ fn read_alarms(c: &Component, warnings: &mut Vec<String>) -> Vec<Alarm> {
         let is_dt = p
             .param("VALUE")
             .is_some_and(|v| v.eq_ignore_ascii_case("DATE-TIME"));
+        let mut nominal = false;
         let trigger = if is_dt {
             match parse_date_time(p) {
                 Ok(IcalDateTime::Utc(u)) => Ok(Trigger::Absolute(u)),
@@ -320,6 +345,7 @@ fn read_alarms(c: &Component, warnings: &mut Vec<String>) -> Vec<Alarm> {
                 Err(e) => Err(e.to_string()),
             }
         } else {
+            nominal = !p.value.contains(['T', 't']);
             parse_duration(p.value.trim())
                 .map(|offset| Trigger::Relative {
                     offset,
@@ -330,7 +356,14 @@ fn read_alarms(c: &Component, warnings: &mut Vec<String>) -> Vec<Alarm> {
                 .map_err(|e| e.to_string())
         };
         match trigger {
-            Ok(trigger) => out.push(Alarm { trigger, index }),
+            Ok(trigger) => {
+                let nominal = nominal && matches!(trigger, Trigger::Relative { .. });
+                out.push(Alarm {
+                    trigger,
+                    index,
+                    nominal,
+                });
+            }
             Err(e) => warnings.push(format!("invalid TRIGGER: {e}")),
         }
     }
