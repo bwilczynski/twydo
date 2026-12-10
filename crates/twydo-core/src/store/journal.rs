@@ -650,10 +650,10 @@ pub fn has_pending_work(state: &Path) -> io::Result<bool> {
             }
         }
     }
-    if let Some(queue) = crate::store::queue::Queue::existing(state) {
-        if !queue.list()?.is_empty() || !queue.unreadable()?.is_empty() {
-            return Ok(true);
-        }
+    if let Some(queue) = crate::store::queue::Queue::existing(state)
+        && (!queue.list()?.is_empty() || !queue.unreadable()?.is_empty())
+    {
+        return Ok(true);
     }
     crate::retired::has_pending(state)
 }
