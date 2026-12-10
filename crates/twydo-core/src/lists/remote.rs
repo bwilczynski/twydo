@@ -204,6 +204,7 @@ impl ListService {
         self.validate_binding()?;
         let state = bind_vdir_state(&self.config.state_dir(), &self.config.vdir)?;
         let mut record = operation::read(&state, id)?;
+        operation::check_format(&record, self.config.storage.format)?;
         if record.vdir != fs::canonicalize(&self.config.vdir)? {
             return Err(ListError::Refused(
                 "collection operation belongs to another vdir".into(),
@@ -259,6 +260,7 @@ impl ListService {
         self.validate_binding()?;
         let state = bind_vdir_state(&self.config.state_dir(), &self.config.vdir)?;
         let mut record = operation::read(&state, id)?;
+        operation::check_format(&record, self.config.storage.format)?;
         if record.vdir != fs::canonicalize(&self.config.vdir)? {
             return Err(ListError::Refused(
                 "collection operation belongs to another vdir".into(),
