@@ -5,8 +5,8 @@ use twydo_core::ical::value::IcalDateTime;
 use twydo_core::ical::value::IcalDateTime::Date as D;
 use twydo_core::model::repeat::{RRule, parse_rrule};
 use twydo_core::recur::{
-    Basis, Dates, DayEdit, RecurError, advance, count_exhausted, instant, next_after, selects,
-    shape, until_passed, with_day,
+    Basis, Dates, DayEdit, RecurError, advance, count_exhausted, instant, next_after, parse_strict,
+    selects, shape, until_passed, with_day,
 };
 
 fn d(y: i32, m: u32, day: u32) -> NaiveDate {
@@ -706,4 +706,29 @@ fn due_edited_keeps_or_refuses_a_weekly_day_and_rewrites_a_yearly_one() {
         text(&with_day(&yearly, d(2028, 2, 29), false, DueEdited).unwrap()),
         "FREQ=YEARLY;BYMONTHDAY=-1;BYMONTH=2"
     );
+}
+
+#[test]
+fn strict_parsing_refuses_what_the_lenient_parser_accepts() {
+    assert!(parse_strict("FREQ=MONTHLY;BYMONTHDAY=-1").is_ok());
+    let lenient = [
+        "FREQ=MONTHLY;FREQ=WEEKLY",
+        "FREQ=MONTHLY;BYMONTHDAY=1;bymonthday=2",
+        "FREQ=DAILY;COUNT=0",
+        "FREQ=DAILY;COUNT=2;UNTIL=20270101",
+        "FREQ=WEEKLY;WKST=SU",
+    ];
+    for text in lenient {
+        assert!(parse_rrule(text).is_ok(), "{text} parses leniently");
+        assert!(
+            matches!(parse_strict(text), Err(RecurError::Unsupported(_))),
+            "{text}"
+        );
+    }
+    for text in ["FREQ=DAILY;INTERVAL=", "INTERVAL=2"] {
+        assert!(
+            matches!(parse_strict(text), Err(RecurError::Unsupported(_))),
+            "{text}"
+        );
+    }
 }

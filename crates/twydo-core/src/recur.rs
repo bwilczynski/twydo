@@ -5,7 +5,7 @@ use chrono::{DateTime, Datelike, LocalResult, NaiveDate, Offset, TimeZone, Utc, 
 use thiserror::Error;
 
 use crate::ical::value::IcalDateTime;
-use crate::model::repeat::{End, Freq, RRule};
+use crate::model::repeat::{End, Freq, RRule, parse_rrule};
 
 #[derive(Debug, PartialEq, Eq, Error)]
 pub enum RecurError {
@@ -76,6 +76,41 @@ fn min_month_len(m: u32) -> u32 {
         4 | 6 | 9 | 11 => 30,
         _ => 31,
     }
+}
+
+/// Parse a repeat rule for the new format: the lenient parser's result, minus everything it
+/// silently tolerates (repeated parts, a missing `FREQ`, `COUNT=0`, `COUNT` with `UNTIL`) and
+/// anything outside the supported shapes.
+pub fn parse_strict(raw: &str) -> Result<RRule, RecurError> {
+    let text = raw.trim();
+    let text = text.strip_prefix("RRULE:").unwrap_or(text);
+    let mut seen: Vec<String> = Vec::new();
+    for part in text.split(';').filter(|p| !p.trim().is_empty()) {
+        let name = part.split_once('=').map_or(part, |(k, _)| k);
+        let name = name.trim().to_ascii_uppercase();
+        if seen.contains(&name) {
+            return unsupported(&format!("repeated {name}"));
+        }
+        seen.push(name);
+    }
+    if seen.is_empty() {
+        return unsupported("empty repeat rule");
+    }
+    if !seen.iter().any(|n| n == "FREQ") {
+        return unsupported("missing FREQ");
+    }
+    if seen.iter().any(|n| n == "COUNT") && seen.iter().any(|n| n == "UNTIL") {
+        return unsupported("COUNT together with UNTIL");
+    }
+    let rule = parse_rrule(text).map_err(|e| RecurError::Unsupported(e.to_string()))?;
+    if rule.end == End::Count(0) {
+        return unsupported("COUNT=0");
+    }
+    if !(1..=1000).contains(&rule.interval) {
+        return unsupported("INTERVAL outside 1-1000");
+    }
+    shape(&rule)?;
+    Ok(rule)
 }
 
 /// Classify a rule into a supported shape.
