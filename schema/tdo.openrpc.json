@@ -4154,6 +4154,13 @@
             ],
             "description": "The form these values make: on `changed_since`, the rebased one."
           },
+          "notices": {
+            "description": "New format only: what the editor would write differently from what was typed.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "op": {
             "anyOf": [
               {

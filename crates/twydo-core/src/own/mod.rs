@@ -2,4 +2,7 @@
 
 mod effects;
 
-pub use effects::{Completion, Effects, Head, Member, Role, Slot, Subject, effects, family_facts};
+pub use effects::{
+    Completion, Effects, Head, Member, Role, Slot, Subject, effects, effects_with_notices,
+    family_facts,
+};

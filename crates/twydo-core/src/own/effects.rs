@@ -112,6 +112,7 @@ pub fn family_facts(snap: &Snapshot, i: usize) -> FamilyFacts {
     let cx = Cx {
         snap,
         now: DateTime::<Utc>::MIN_UTC,
+        notes: Default::default(),
     };
     let open = cx.members(i).map_or(0, |m| {
         m.into_iter()
@@ -130,7 +131,26 @@ pub fn family_facts(snap: &Snapshot, i: usize) -> FamilyFacts {
 /// What `op` would change, or why it is refused. `now` is the operation instant: a queued
 /// operation passes the instant it was planned at.
 pub fn effects(snap: &Snapshot, op: &Op, now: DateTime<Utc>) -> Result<Effects, Blocked> {
-    let cx = Cx { snap, now };
+    effects_with_notices(snap, op, now).map(|(e, _)| e)
+}
+
+/// [`effects`], with the notices the editor would give: what it would write differently from
+/// what was asked (a start time dropped, a start converted), worded as a submit reports them.
+pub fn effects_with_notices(
+    snap: &Snapshot,
+    op: &Op,
+    now: DateTime<Utc>,
+) -> Result<(Effects, Vec<String>), Blocked> {
+    let cx = Cx {
+        snap,
+        now,
+        notes: Default::default(),
+    };
+    let e = plan_effects(&cx, op)?;
+    Ok((e, cx.notes.into_inner()))
+}
+
+fn plan_effects(cx: &Cx<'_>, op: &Op) -> Result<Effects, Blocked> {
     match op {
         Op::Create(t) => cx.create(t),
         Op::CreateAt {
@@ -174,6 +194,8 @@ pub fn effects(snap: &Snapshot, op: &Op, now: DateTime<Utc>) -> Result<Effects, 
 struct Cx<'a> {
     snap: &'a Snapshot,
     now: DateTime<Utc>,
+    /// What the editor's dry runs would write differently from what was asked.
+    notes: std::cell::RefCell<Vec<String>>,
 }
 
 fn refuse<T>(why: impl Into<String>) -> Result<T, Blocked> {
@@ -386,7 +408,9 @@ impl Cx<'_> {
         else {
             return refuse("unreadable");
         };
-        edit_dry_run(&mut cal, changes, self.now, self.snap.tz())
+        let notes = edit_dry_run(&mut cal, changes, self.now, self.snap.tz())?;
+        self.notes.borrow_mut().extend(notes);
+        Ok(())
     }
 
     /// The rank a new subtask of `members`' parent takes, and the sibling that sets it.
@@ -427,9 +451,12 @@ impl Cx<'_> {
     }
 
     fn dry_create(&self, t: &NewTask, order: Option<i64>) -> Result<(), Blocked> {
-        edit::new_task(t, "pending", order, self.now, self.snap.tz())
-            .map(|_| ())
-            .map_err(|e| Blocked(e.to_string()))
+        let (_, notes) = edit::new_task(t, "pending", order, self.now, self.snap.tz())
+            .map_err(|e| Blocked(e.to_string()))?;
+        self.notes
+            .borrow_mut()
+            .extend(notes.iter().map(ToString::to_string));
+        Ok(())
     }
 
     fn create(&self, t: &NewTask) -> Result<Effects, Blocked> {
@@ -752,9 +779,9 @@ fn edit_dry_run(
     changes: &[Change],
     now: DateTime<Utc>,
     tz: chrono_tz::Tz,
-) -> Result<(), Blocked> {
+) -> Result<Vec<String>, Blocked> {
     edit::apply_changes(cal, changes, now, tz)
-        .map(|_| ())
+        .map(|n| n.iter().map(ToString::to_string).collect())
         .map_err(|e| Blocked(e.to_string()))
 }
 
@@ -791,6 +818,7 @@ mod tests {
     fn cx(snap: &Snapshot) -> Cx<'_> {
         Cx {
             snap,
+            notes: Default::default(),
             now: Utc.with_ymd_and_hms(2027, 3, 1, 10, 0, 0).unwrap(),
         }
     }

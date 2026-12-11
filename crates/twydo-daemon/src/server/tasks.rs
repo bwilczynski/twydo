@@ -202,12 +202,16 @@ pub fn form(shared: &Arc<Shared>, p: TasksFormParams) -> Result<Value, RpcError>
         }
         (cur, false, None)
     };
+    let mut notices = Vec::new();
     let (op, error) = match form.save(today, &snap.config.work_days) {
         // The new format's rules (a repeat needs a date, a start comes before its due, a
         // dependent alert needs its due) are the editor's: ask it before the client submits.
         Ok(op) if snap.storage_format() == StorageFormat::New => {
-            match twydo_core::own::effects(snap, &op, shared.clock.now()) {
-                Ok(_) => (Some(op), None),
+            match twydo_core::own::effects_with_notices(snap, &op, shared.clock.now()) {
+                Ok((_, notes)) => {
+                    notices = notes;
+                    (Some(op), None)
+                }
                 Err(why) => (None, Some(why.0)),
             }
         }
@@ -222,6 +226,7 @@ pub fn form(shared: &Arc<Shared>, p: TasksFormParams) -> Result<Value, RpcError>
         error,
         changed_since,
         rebased,
+        notices,
     })
     .map_err(internal)
 }

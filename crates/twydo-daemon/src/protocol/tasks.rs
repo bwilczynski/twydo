@@ -162,4 +162,7 @@ pub struct TasksFormResult {
     /// client sent.
     pub changed_since: bool,
     pub rebased: Option<RebasedForm>,
+    /// New format only: what the editor would write differently from what was typed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<String>,
 }

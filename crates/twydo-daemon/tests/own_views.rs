@@ -384,3 +384,35 @@ fn the_legacy_form_still_makes_a_new_repeat_due_today() {
     assert!(!r["op"]["Create"]["due"].is_null(), "{r}");
     assert_eq!(r["form"]["fields"][2], json!("type"));
 }
+
+#[test]
+fn the_form_returns_the_editors_notices() {
+    let fx = work_with(&[("anchor", "")]);
+    let td = start(&fx, StorageFormat::New);
+    let r = form_call(
+        &td,
+        new_params(values("Plan", "2027-01-25", "2027-01-20 09:00", "")),
+    );
+    assert_eq!(r["error"], Value::Null, "{r}");
+    assert_eq!(
+        r["notices"],
+        json!(["The start time was dropped: the due date has no time."]),
+        "{r}"
+    );
+    let clean = form_call(
+        &td,
+        new_params(values("Plan", "2027-01-25", "2027-01-20", "")),
+    );
+    assert!(clean.get("notices").is_none(), "{clean}");
+}
+
+#[test]
+fn the_legacy_form_has_no_notices_key() {
+    let fx = work_with(&[("anchor", "")]);
+    let td = start(&fx, StorageFormat::Legacy);
+    let r = form_call(
+        &td,
+        new_params(values("Plan", "2027-01-25", "2027-01-20 09:00", "")),
+    );
+    assert!(r.get("notices").is_none(), "{r}");
+}
