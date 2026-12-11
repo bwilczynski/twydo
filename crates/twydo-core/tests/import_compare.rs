@@ -1003,3 +1003,230 @@ fn a_projection_only_the_old_rules_refuse_is_blocking() {
             .any(|n| n.check.contains("by date only") && !n.blocking)
     );
 }
+
+// ---------- wave B: the projections ----------
+
+fn enc_meta(json: &str) -> String {
+    let enc: String = json
+        .chars()
+        .map(|c| match c {
+            '{' => "%7B".to_string(),
+            '}' => "%7D".to_string(),
+            '"' => "%22".to_string(),
+            ':' => "%3A".to_string(),
+            ',' => "%2C".to_string(),
+            c => c.to_string(),
+        })
+        .collect();
+    format!("X-2DOAPP-METADATA:<2Do Meta>{enc}</2Do Meta>")
+}
+
+fn ending_diffs<'a>(r: &'a Report, uid: &str) -> Vec<&'a Difference> {
+    r.diffs
+        .iter()
+        .filter(|d| {
+            d.uid == uid
+                && d.allowed.is_none()
+                && matches!(d.field, Field::Projection { what: "ending", .. })
+        })
+        .collect()
+}
+
+#[test]
+fn a_lost_last_occurrence_beyond_the_window_blocks() {
+    // A floating daily series ending on 6 January: the legacy rules keep the 6th (they look at
+    // the UNTIL date only); an inclusive time boundary of 09:00 loses it, after the three
+    // projected steps.
+    let body = synthetic(
+        "u1",
+        &[
+            "DUE:20270102T170000",
+            "RRULE:FREQ=DAILY;UNTIL=20270106T090000",
+        ],
+    );
+    let r = run_items(
+        &[("l", "u1.ics", body.clone())],
+        utc(2027, 1, 1, 0, 0),
+        &|_| {},
+    );
+    assert!(
+        ending_diffs(&r, "u1").is_empty(),
+        "{}",
+        show(&unexpected(&r))
+    );
+    let tamper = |out: &mut Vec<ConvertedTask>| {
+        let text = String::from_utf8(out[0].bytes.clone()).unwrap();
+        assert!(text.contains("UNTIL=20270106T235959"), "{text}");
+        out[0].bytes = text
+            .replace("UNTIL=20270106T235959", "UNTIL=20270106T090000")
+            .into_bytes();
+    };
+    let r = run_items(&[("l", "u1.ics", body)], utc(2027, 1, 1, 0, 0), &tamper);
+    assert!(
+        !ending_diffs(&r, "u1").is_empty(),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+}
+
+#[test]
+fn the_dates_only_path_consumes_count_like_the_real_rules() {
+    let body = synthetic("c2", &["DUE:20270105T090000Z", "RRULE:FREQ=DAILY;COUNT=2"]);
+    let r = run_items(&[("l", "c2.ics", body)], utc(2027, 1, 1, 0, 0), &|_| {});
+    assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
+}
+
+#[test]
+fn a_zoned_date_until_fitted_to_the_end_of_its_day_agrees() {
+    let body = synthetic(
+        "z1",
+        &[
+            "DUE;TZID=Europe/Warsaw:20270101T090000",
+            "RRULE:FREQ=DAILY;UNTIL=20270103",
+        ],
+    );
+    let r = run_items(&[("l", "z1.ics", body)], utc(2026, 12, 30, 0, 0), &|_| {});
+    assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
+}
+
+#[test]
+fn after_done_completes_on_the_local_day_of_a_late_utc_due() {
+    // 23:30 UTC is already the next day in Warsaw. Counted from that local day the series
+    // moves to the 3rd; a converted task that counts from its due moves to the 2nd.
+    let body = synthetic(
+        "ad",
+        &[
+            "DUE:20270301T233000Z",
+            "RRULE:FREQ=DAILY",
+            &enc_meta(r#"{"RecurrenceFrom":2}"#),
+        ],
+    );
+    let r = run_items(
+        &[("l", "ad.ics", body.clone())],
+        utc(2027, 2, 20, 0, 0),
+        &|_| {},
+    );
+    assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
+    let tamper = |out: &mut Vec<ConvertedTask>| {
+        let text = String::from_utf8(out[0].bytes.clone()).unwrap();
+        assert!(text.contains("X-TWYDO-REPEAT-FROM:COMPLETION"), "{text}");
+        out[0].bytes = text
+            .replace("X-TWYDO-REPEAT-FROM:COMPLETION\r\n", "")
+            .into_bytes();
+    };
+    let r = run_items(&[("l", "ad.ics", body)], utc(2027, 2, 20, 0, 0), &tamper);
+    assert!(
+        r.diffs.iter().any(|d| d.uid == "ad"
+            && d.allowed.is_none()
+            && matches!(d.field, Field::Projection { what: "due", .. })),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+}
+
+fn family(root: &[&str], kids: &[(&str, &str, Vec<&str>)]) -> Vec<(&'static str, String, Vec<u8>)> {
+    let mut v = vec![("l", "root.ics".to_string(), synthetic("root", root))];
+    for (uid, parent, lines) in kids {
+        let mut l = vec![format!("RELATED-TO:{parent}")];
+        l.extend(lines.iter().map(|s| s.to_string()));
+        let l: Vec<&str> = l.iter().map(String::as_str).collect();
+        v.push(("l", format!("{uid}.ics"), synthetic(uid, &l)));
+    }
+    v
+}
+
+fn run_family(
+    items: &[(&'static str, String, Vec<u8>)],
+    now: DateTime<Utc>,
+    tamper: &dyn Fn(&mut Vec<ConvertedTask>),
+) -> Report {
+    let refs: Vec<(&str, &str, Vec<u8>)> = items
+        .iter()
+        .map(|(l, f, b)| (*l, f.as_str(), b.clone()))
+        .collect();
+    run_items(&refs, now, tamper)
+}
+
+fn member_diffs<'a>(r: &'a Report, uid: &str, what: &str) -> Vec<&'a Difference> {
+    r.diffs
+        .iter()
+        .filter(|d| {
+            d.uid == uid && matches!(&d.field, Field::Projection { what: w, .. } if *w == what)
+        })
+        .collect()
+}
+
+#[test]
+fn a_flattened_grandchild_of_a_repeating_root_is_compared_as_a_member() {
+    let items = family(
+        &["DUE;VALUE=DATE:20270310", "RRULE:FREQ=DAILY"],
+        &[
+            ("mid", "root", vec!["DUE;VALUE=DATE:20270311"]),
+            (
+                "kid",
+                "mid",
+                vec![
+                    "DTSTART:20270312T100000",
+                    "BEGIN:VALARM\r\nTRIGGER:-PT15M\r\nACTION:AUDIO\r\nEND:VALARM",
+                ],
+            ),
+        ],
+    );
+    let r = run_family(&items, utc(2027, 3, 1, 0, 0), &|_| {});
+    let due = member_diffs(&r, "kid", "subtask start");
+    assert!(
+        due.iter().any(|d| d.allowed == Some(Allowed::MemberStep)),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+    let alerts = member_diffs(&r, "kid", "subtask delivery");
+    assert!(
+        alerts
+            .iter()
+            .any(|d| d.allowed == Some(Allowed::MemberStep)),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+    assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
+}
+
+#[test]
+fn a_member_moved_to_another_instant_with_the_same_wall_time_is_not_allowed() {
+    let items = family(
+        &["DUE;VALUE=DATE:20270310", "RRULE:FREQ=DAILY"],
+        &[("mid", "root", vec!["DUE:20270311T090000"])],
+    );
+    let tamper = |out: &mut Vec<ConvertedTask>| {
+        let t = out.iter_mut().find(|t| t.uid == "mid").unwrap();
+        let text = String::from_utf8(t.bytes.clone()).unwrap();
+        assert!(text.contains("DUE:20270311T090000"), "{text}");
+        t.bytes = text
+            .replace("DUE:20270311T090000", "DUE:20270311T090000Z")
+            .into_bytes();
+    };
+    let r = run_family(&items, utc(2027, 3, 1, 0, 0), &tamper);
+    assert!(
+        member_diffs(&r, "mid", "subtask due")
+            .iter()
+            .any(|d| d.allowed.is_none()),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+}
+
+#[test]
+fn a_completion_the_application_refuses_is_a_blocking_not_run() {
+    // An open child that keeps its own RDATE stays read-only; the application refuses to
+    // complete a family it is part of.
+    let items = family(
+        &["DUE;VALUE=DATE:20270310", "RRULE:FREQ=DAILY"],
+        &[("kid", "root", vec!["RDATE:20270312T090000"])],
+    );
+    let r = run_family(&items, utc(2027, 3, 1, 0, 0), &|_| {});
+    assert!(
+        not_run_of(&r, "root").iter().any(|n| n.blocking),
+        "{:?} {}",
+        r.not_run,
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+}

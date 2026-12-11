@@ -13,15 +13,21 @@ use super::classify::{Class, Classified};
 use super::convert::{Change, ConvertedTask, describe};
 use super::snapshot::SourceSnapshot;
 use super::{ImportError, ResourceKey};
-use crate::config::{Config, StorageFormat};
-use crate::edit::own::{Repeated, advance_member, complete_repeating, parent_step};
+use crate::compat::Matrix;
+use crate::config::{Config, StorageFormat, WriteMode};
+use crate::edit::Op;
 use crate::ical::value::{IcalDateTime, Resolved};
 use crate::ical::{self, Calendar};
 use crate::legacy;
-use crate::model::repeat::End;
+use crate::model::repeat::{End, RRule};
+use crate::model::task::Trigger;
 use crate::model::{Status, Task};
-use crate::recur;
+use crate::own;
+use crate::recur::{self, Basis, Dates};
 use crate::remind::{self, Cause, Settings, Timed, timed_in};
+use crate::store::journal::Write;
+use crate::store::plan::{Policy, plan as plan_op};
+use crate::vdir::LoadReport;
 use crate::views::{Expansion, Snapshot, View, build_view, compare_items};
 
 /// What a difference is about.
@@ -213,12 +219,6 @@ fn shape(t: &Timed) -> (bool, usize) {
 /// The completion instant of a task: noon of the local day its date falls on.
 fn completion(date: NaiveDate, tz: Tz) -> DateTime<Utc> {
     local_at(date, 12, tz).with_timezone(&Utc)
-}
-
-fn read_new(cal: &Calendar, t: &Task) -> Option<Task> {
-    crate::model::read_tasks(cal, &t.collection, &t.path, StorageFormat::New)
-        .into_iter()
-        .next()
 }
 
 fn read_old(cal: &Calendar, t: &Task) -> Option<Task> {
@@ -840,50 +840,27 @@ impl<'a> Cx<'a> {
 
     fn project(&mut self, uid: &str, ot0: &'a Task, nt0: &'a Task) {
         let tz = self.tz;
-        let (Some(old_src), Some(new_src)) =
-            (self.old.source(&ot0.path), self.new.source(&nt0.path))
-        else {
+        let Some(old_src) = self.old.source(&ot0.path) else {
             self.not_run_blocking(uid, "projections", "no bytes loaded");
             return;
         };
-        let (Ok(ocal), Ok(mut ncal)) = (ical::parse(old_src), ical::parse(new_src)) else {
+        let Ok(ocal) = ical::parse(old_src) else {
             self.not_run_blocking(uid, "projections", "the resource does not parse");
             return;
         };
+        let Some(vdir) = nt0.path.parent().and_then(Path::parent) else {
+            self.not_run_blocking(uid, "projections", "no bytes loaded");
+            return;
+        };
+        let mut world = World::of(self.new, vdir);
         let mut old_state = OldState::Cal(ocal, ot0.clone());
         let mut nt = nt0.clone();
         let mut noted = false;
-        // The direct subtasks that carry dates of their own, and their new-side files.
-        let mut members: BTreeMap<String, (Task, Calendar)> = BTreeMap::new();
-        if let Some(i) = self.old.find(uid) {
-            for &k in self.old.children(i) {
-                let ot = &self.old.tasks[k];
-                let dated = ot.due.is_some() || ot.start.is_some();
-                if !dated || !self.converted(&ot.uid) || self.item_dates_removed(&ot.uid, ot, true)
-                {
-                    continue;
-                }
-                match self
-                    .new
-                    .find(&ot.uid)
-                    .and_then(|n| self.new.source(&self.new.tasks[n].path))
-                    .and_then(|b| ical::parse(b).ok())
-                {
-                    Some(c) => {
-                        members.insert(ot.uid.clone(), (ot.clone(), c));
-                    }
-                    None => self.not_run_blocking(
-                        &ot.uid,
-                        "subtask projection",
-                        "the file is not readable",
-                    ),
-                }
-            }
-        }
         // The series end as it stands: the old live task is not tracked on the dates-only path.
         if let (Some(a), Some(b)) = (&ot0.rrule, &nt0.rrule)
             && let (Ok(a), Ok(b)) = (legacy::parse_rrule(a), recur::parse_strict(b))
-            && let Some((x, y)) = self.end_difference(uid, &a.end, &b.end)
+            && let Some((x, y)) =
+                self.end_difference(uid, &a.end, &b.end, nt0.due.as_ref().or(nt0.start.as_ref()))
         {
             self.push(
                 uid,
@@ -896,55 +873,54 @@ impl<'a> Cx<'a> {
                 None,
             );
         }
+        self.last_occurrence(uid, ot0, nt0);
         for step in 1..=3u8 {
-            // New side: the live task after completing, `None` when the series ends, or why
-            // the new rules cannot say.
-            let ndate = nt.due.as_ref().or(nt.start.as_ref()).map(own_date);
-            let nwhen = ndate.map(|d| completion(d, tz));
-            let nres: Result<Option<(Calendar, Task)>, String> = match nwhen {
+            // New side: the production completion of the live task, `None` when the series
+            // ends, or why the new rules cannot say.
+            let nwhen = nt
+                .due
+                .as_ref()
+                .or(nt.start.as_ref())
+                .map(|v| completion(local_day(v, tz), tz));
+            let nres: Result<NewStep, String> = match nwhen {
                 None => Err("the converted task has no date".to_string()),
-                Some(w) => match complete_repeating(&ncal, w, tz, "import-compare-copy") {
-                    Ok(Repeated::Advanced { live, .. }) => match read_new(&live, &nt) {
-                        Some(t) => Ok(Some((live, t))),
-                        None => Err("the live task does not read back".to_string()),
-                    },
-                    Ok(Repeated::Ended(_)) => Ok(None),
-                    Err(e) => Err(format!("new rules refuse: {e}")),
-                },
+                Some(w) => self.complete_new(&world, uid, w),
             };
             // Old side.
             let ot = old_state.task().clone();
             let mut note = None;
-            let ores: Result<Option<OldState>, String> =
-                match ot.due.as_ref().or(ot.start.as_ref()).map(own_date) {
-                    None => Err("the task has no date".to_string()),
-                    Some(odate) => {
-                        let owhen = completion(odate, tz);
-                        match &old_state {
-                            OldState::Cal(cal, t) => {
-                                match legacy::complete_recurring(
-                                    cal,
-                                    owhen,
-                                    odate,
-                                    "import-compare-copy",
-                                ) {
-                                    Ok((live, Some(_))) => match read_old(&live, t) {
-                                        Some(n) => Ok(Some(OldState::Cal(live, n))),
-                                        None => {
-                                            Err("the old live task does not read back".to_string())
-                                        }
-                                    },
-                                    Ok((_, None)) => Ok(None),
-                                    Err(e) => {
-                                        note = Some(e.to_string());
-                                        self.by_date(t, odate)
-                                    }
+            let ores: Result<Option<OldState>, String> = match ot
+                .due
+                .as_ref()
+                .or(ot.start.as_ref())
+                .map(|v| local_day(v, tz))
+            {
+                None => Err("the task has no date".to_string()),
+                Some(oday) => {
+                    let owhen = completion(oday, tz);
+                    match &old_state {
+                        OldState::Cal(cal, t) => {
+                            match legacy::complete_recurring(
+                                cal,
+                                owhen,
+                                oday,
+                                "import-compare-copy",
+                            ) {
+                                Ok((live, Some(_))) => match read_old(&live, t) {
+                                    Some(n) => Ok(Some(OldState::Cal(live, n))),
+                                    None => Err("the old live task does not read back".to_string()),
+                                },
+                                Ok((_, None)) => Ok(None),
+                                Err(e) => {
+                                    note = Some(e.to_string());
+                                    by_date(t, None, oday)
                                 }
                             }
-                            OldState::Dates(t) => self.by_date(t, odate),
                         }
+                        OldState::Dates(t, rule) => by_date(t, Some(rule), oday),
                     }
-                };
+                }
+            };
             if let Some(why) = note
                 && !noted
             {
@@ -967,120 +943,175 @@ impl<'a> Cx<'a> {
                     return;
                 }
             };
-            let nwhen = nwhen.expect("the new side ran");
-            match (ores, nres) {
+            let ending = |s: &mut Self, old: &str, new: &str| {
+                s.push(
+                    uid,
+                    Field::Projection {
+                        step,
+                        what: "ending",
+                    },
+                    old.into(),
+                    new.into(),
+                    None,
+                );
+            };
+            match (ores, nres.live) {
                 (None, None) => return,
                 (Some(_), None) => {
-                    self.push(
-                        uid,
-                        Field::Projection {
-                            step,
-                            what: "ending",
-                        },
-                        "the series continues".into(),
-                        "the series ends".into(),
-                        None,
-                    );
+                    ending(self, "the series continues", "the series ends");
                     return;
                 }
                 (None, Some(_)) => {
-                    self.push(
-                        uid,
-                        Field::Projection {
-                            step,
-                            what: "ending",
-                        },
-                        "the series ends".into(),
-                        "the series continues".into(),
-                        None,
-                    );
+                    ending(self, "the series ends", "the series continues");
                     return;
                 }
-                (Some(o), Some((live, n))) => {
-                    let dates_only = matches!(o, OldState::Dates(_));
+                (Some(o), Some(n)) => {
+                    let dates_only = matches!(o, OldState::Dates(..));
                     self.compare_step(uid, step, ot0, o.task(), &n, dates_only);
-                    // Dated subtasks follow the parent's calendar step on the new side only;
-                    // the old side leaves them as they are.
-                    let by = parent_step(&ncal, &live);
-                    if let (Err(e), false) = (&by, members.is_empty()) {
-                        self.not_run_blocking(
-                            uid,
-                            "subtask projection",
-                            format!("no parent step: {e}"),
-                        );
-                    }
-                    if let Ok(by) = by {
-                        let ids: Vec<String> = members.keys().cloned().collect();
-                        for id in ids {
-                            let (oc, mc) = members.get(&id).cloned().expect("a member");
-                            match advance_member(
-                                &mc,
-                                "import-compare-member",
-                                uid,
-                                "import-compare-copy",
-                                by,
-                                nwhen,
-                            ) {
-                                Ok(adv) => {
-                                    let cal = adv.live.unwrap_or(mc);
-                                    match read_new(&cal, &oc) {
-                                        Some(mt) => self.compare_member(
-                                            &id,
-                                            step,
-                                            &oc,
-                                            &mt,
-                                            ot0.due.as_ref(),
-                                            &n,
-                                        ),
-                                        None => self.not_run_blocking(
-                                            &id,
-                                            "subtask projection",
-                                            "the moved subtask does not read back",
-                                        ),
-                                    }
-                                    members.insert(id, (oc, cal));
-                                }
-                                Err(e) => {
-                                    self.not_run_blocking(&id, "subtask projection", e);
-                                    members.remove(&id);
-                                }
-                            }
-                        }
-                    }
+                    self.members(uid, step, ot0, &n, &nres.affected, &nres.world);
                     old_state = o;
-                    ncal = live;
+                    world = nres.world;
                     nt = n;
                 }
             }
         }
     }
 
-    /// The next occurrence by date only (`legacy::next_due`): the task with its due moved.
-    fn by_date(&mut self, t: &Task, today: NaiveDate) -> Result<Option<OldState>, String> {
-        let (Some(due), Some(raw)) = (t.due.clone(), &t.rrule) else {
-            return Err("no due date".to_string());
+    /// Completes the live task on the new side the way the application does: the production
+    /// selection and admission of its family, then the production plan, laid over the loaded
+    /// files. A refusal is the application's refusal.
+    fn complete_new(
+        &self,
+        world: &World,
+        uid: &str,
+        when: DateTime<Utc>,
+    ) -> Result<NewStep, String> {
+        let op = Op::Complete {
+            uid: uid.to_string(),
         };
-        let rule = legacy::parse_rrule(raw).map_err(|e| e.to_string())?;
-        let from = t.from_completion.then_some(today);
-        match legacy::next_due(own_date(&due), &rule, from) {
-            Ok(Some(next)) => {
-                let moved = match &due {
-                    IcalDateTime::Date(_) => IcalDateTime::Date(next),
-                    IcalDateTime::Floating(n) => IcalDateTime::Floating(next.and_time(n.time())),
-                    IcalDateTime::Utc(u) => {
-                        IcalDateTime::Utc(Utc.from_utc_datetime(&next.and_time(u.time())))
-                    }
-                    IcalDateTime::Zoned { local, tzid } => IcalDateTime::Zoned {
-                        local: next.and_time(local.time()),
-                        tzid: tzid.clone(),
-                    },
-                };
-                let mut moved_task = t.clone();
-                moved_task.due = Some(moved);
-                Ok(Some(OldState::Dates(moved_task)))
+        let fx =
+            own::effects(&world.snap, &op, when).map_err(|e| format!("new rules refuse: {e}"))?;
+        let affected: Vec<String> = fx
+            .changed
+            .iter()
+            .skip(1)
+            .map(|m| world.snap.tasks[m.idx].uid.clone())
+            .collect();
+        let policy = Policy {
+            matrix: Matrix::embedded(),
+            mode: WriteMode::Verified,
+        };
+        let prepared = plan_op(&world.snap, &op, policy, when)
+            .map_err(|e| format!("new rules refuse: {e}"))?;
+        let next = world.apply(&prepared.entry.writes);
+        let live = match next.snap.find(uid).map(|i| &next.snap.tasks[i]) {
+            None => return Err("the live task does not read back".to_string()),
+            Some(t) if t.status == Status::Open => Some(t.clone()),
+            Some(_) => None,
+        };
+        Ok(NewStep {
+            live,
+            affected,
+            world: next,
+        })
+    }
+
+    /// The legacy and the new last occurrence of the series, each walked to its end
+    /// independently of the three projected steps: the same number of occurrences and, apart from
+    /// the recorded day return, the same last date.
+    fn last_occurrence(&mut self, uid: &str, ot: &Task, nt: &Task) {
+        const CAP: usize = 20_000;
+        let tz = self.tz;
+        let (Some(a), Some(b)) = (&ot.rrule, &nt.rrule) else {
+            return;
+        };
+        let (Ok(mut legacy_rule), Ok(mut rule)) = (legacy::parse_rrule(a), recur::parse_strict(b))
+        else {
+            return;
+        };
+        if matches!(legacy_rule.end, End::Never) || matches!(rule.end, End::Never) {
+            return;
+        }
+        let (Some(first), Some(_)) = (
+            ot.due.as_ref().or(ot.start.as_ref()),
+            nt.due.as_ref().or(nt.start.as_ref()),
+        ) else {
+            return;
+        };
+        // Legacy: by date only (`next_due`), the count consumed on every advance.
+        let mut day = own_date(first);
+        let (mut old_steps, mut old_done) = (0usize, false);
+        for _ in 0..CAP {
+            let from = ot.from_completion.then_some(day);
+            match legacy::next_due(day, &legacy_rule, from) {
+                Ok(Some(next)) => {
+                    old_steps += 1;
+                    day = next;
+                    legacy_rule = recur::decrement_count(&legacy_rule);
+                }
+                _ => {
+                    old_done = true;
+                    break;
+                }
             }
-            Ok(None) => Ok(None),
-            Err(e) => Err(e.to_string()),
+        }
+        let old_last = day;
+        // New: the production occurrence rule.
+        let mut dates = Dates {
+            due: nt.due.clone(),
+            start: nt.start.clone(),
+            start_day: nt.start_day,
+        };
+        let (mut new_steps, mut new_done) = (0usize, false);
+        for _ in 0..CAP {
+            let anchor = dates.due.as_ref().or(dates.start.as_ref());
+            let basis = match (nt.from_completion, anchor) {
+                (true, Some(v)) => Basis::Completion(local_day(v, tz)),
+                _ => Basis::Due,
+            };
+            match recur::occurrence(&dates, &rule, basis) {
+                Ok(Some(next)) => {
+                    new_steps += 1;
+                    dates = next;
+                    rule = recur::decrement_count(&rule);
+                }
+                _ => {
+                    new_done = true;
+                    break;
+                }
+            }
+        }
+        if !(old_done && new_done) {
+            self.not_run(
+                uid,
+                "series ending",
+                "the series runs beyond the checked horizon",
+            );
+            return;
+        }
+        let new_last = dates
+            .due
+            .as_ref()
+            .or(dates.start.as_ref())
+            .map(own_date)
+            .unwrap_or(old_last);
+        let returned = self
+            .ch(uid)
+            .iter()
+            .any(|c| matches!(c, Change::DayWritten { .. }))
+            && (old_last.year(), old_last.month()) == (new_last.year(), new_last.month())
+            && old_last < new_last;
+        if old_steps != new_steps || (old_last != new_last && !returned) {
+            self.push(
+                uid,
+                Field::Projection {
+                    step: 0,
+                    what: "ending",
+                },
+                format!("last occurrence {old_last} after {old_steps} advances"),
+                format!("last occurrence {new_last} after {new_steps} advances"),
+                None,
+            );
         }
     }
 
@@ -1117,49 +1148,105 @@ impl<'a> Cx<'a> {
         if let (Some(a), Some(b)) = (&ot.rrule, &nt.rrule)
             && let (Ok(a), Ok(b)) = (legacy::parse_rrule(a), recur::parse_strict(b))
             && !dates_only
-            && let Some((x, y)) = self.end_difference(uid, &a.end, &b.end)
+            && let Some((x, y)) =
+                self.end_difference(uid, &a.end, &b.end, nt.due.as_ref().or(nt.start.as_ref()))
         {
             self.push(uid, proj("ending"), x, y, None);
         }
-        // Reminders of the live task.
-        let o: Vec<DateTime<Utc>> = timed_in(ot, tz, StorageFormat::Legacy)
-            .iter()
-            .map(|t| t.at)
-            .collect();
-        let n: Vec<DateTime<Utc>> = timed_in(nt, tz, StorageFormat::New)
-            .iter()
-            .map(|t| t.at)
-            .collect();
-        let old_only: Vec<DateTime<Utc>> = o.iter().filter(|t| !n.contains(t)).copied().collect();
-        let new_only: Vec<DateTime<Utc>> = n.iter().filter(|t| !o.contains(t)).copied().collect();
-        if old_only.is_empty() && new_only.is_empty() {
-            return;
+        // Reminders of the live task, matched by what they are and what they count from.
+        self.compare_deliveries(uid, proj("delivery"), ot, nt, due_allowed, start_allowed);
+    }
+
+    /// Whether the delivery is an alert the conversion removed as a zero-offset automatic alarm.
+    fn auto_alarm_removed(&self, uid: &str, d: &Del) -> bool {
+        matches!(d.id, Id::Relative { seconds: 0, .. })
+            && d.index.is_some_and(|i| {
+                self.ch(uid)
+                    .iter()
+                    .any(|c| matches!(c, Change::AutoAlarmRemoved { index } if *index == i))
+            })
+    }
+
+    /// The reminders of two states of one task, matched by identity (the due, an absolute
+    /// instant, or a relative alert by its anchor and offset). A pair that differs is allowed
+    /// only when its anchor's change is allowed and both instants are that anchor and the
+    /// same offset; a reminder on one side only is never allowed.
+    fn compare_deliveries(
+        &mut self,
+        uid: &str,
+        field: Field,
+        old: &Task,
+        new: &Task,
+        due_allowed: Option<Allowed>,
+        start_allowed: Option<Allowed>,
+    ) {
+        let tz = self.tz;
+        let mut groups: BTreeMap<Id, (Vec<Del>, Vec<Del>)> = BTreeMap::new();
+        for d in deliveries(old, tz, StorageFormat::Legacy) {
+            groups.entry(d.id.clone()).or_default().0.push(d);
         }
-        let inherited = [(due_allowed, true), (start_allowed, false)]
+        for d in deliveries(new, tz, StorageFormat::New) {
+            groups.entry(d.id.clone()).or_default().1.push(d);
+        }
+        let anchor_at = |t: &Task, a: Anchor| {
+            let v = match a {
+                Anchor::Due => &t.due,
+                Anchor::Start => &t.start,
+            };
+            v.as_ref().map(|v| remind::instant(v, tz))
+        };
+        let due_at: BTreeSet<DateTime<Utc>> = deliveries(new, tz, StorageFormat::New)
             .into_iter()
-            .find_map(|(allowed, via_due)| {
-                let base = |t: &Task| {
-                    let v = if via_due { &t.due } else { &t.start };
-                    v.as_ref().map(|v| remind::instant(v, tz))
-                };
-                let (bo, bn) = (base(ot)?, base(nt)?);
-                let mut a: Vec<i64> = old_only.iter().map(|t| (*t - bo).num_seconds()).collect();
-                let mut b: Vec<i64> = new_only.iter().map(|t| (*t - bn).num_seconds()).collect();
-                a.sort_unstable();
-                b.sort_unstable();
-                (a == b).then_some(allowed).flatten()
-            });
-        for t in old_only {
-            self.push(uid, proj("delivery"), when(t, tz), "none".into(), inherited);
-        }
-        for t in new_only {
-            self.push(uid, proj("delivery"), "none".into(), when(t, tz), inherited);
+            .filter(|d| d.id == Id::Due)
+            .map(|d| d.at)
+            .collect();
+        for (_, (mut o, mut n)) in groups {
+            o.sort_by_key(|d| d.at);
+            n.sort_by_key(|d| d.at);
+            for k in 0..o.len().max(n.len()) {
+                match (o.get(k), n.get(k)) {
+                    (Some(a), Some(b)) if a.at != b.at => {
+                        let allowed = match a.anchor {
+                            Some(anchor) => {
+                                let ok = match anchor {
+                                    Anchor::Due => due_allowed,
+                                    Anchor::Start => start_allowed,
+                                };
+                                match (anchor_at(old, anchor), anchor_at(new, anchor)) {
+                                    (Some(x), Some(y)) if x != y && (a.at - x) == (b.at - y) => ok,
+                                    _ => None,
+                                }
+                            }
+                            None => None,
+                        };
+                        self.push(uid, field.clone(), when(a.at, tz), when(b.at, tz), allowed);
+                    }
+                    // A zero-offset automatic alarm the due still delivers: listed once, with the
+                    // delivery comparison itself.
+                    (Some(a), None)
+                        if self.auto_alarm_removed(uid, a) && due_at.contains(&a.at) => {}
+                    (Some(a), None) => {
+                        self.push(uid, field.clone(), when(a.at, tz), "none".into(), None)
+                    }
+                    (None, Some(b)) => {
+                        self.push(uid, field.clone(), "none".into(), when(b.at, tz), None)
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 
     /// How the two series ends differ, if they do. An `UNTIL` in another form passes only when
-    /// the conversion recorded fitting it and it names the same day, at its end.
-    fn end_difference(&self, uid: &str, o: &End, n: &End) -> Option<(String, String)> {
+    /// the conversion recorded fitting it and it is the end of the old `UNTIL`'s day in the
+    /// anchor's own frame (the zone offset of that day included).
+    fn end_difference(
+        &self,
+        uid: &str,
+        o: &End,
+        n: &End,
+        anchor: Option<&IcalDateTime>,
+    ) -> Option<(String, String)> {
         let text = |e: &End| match e {
             End::Never => "no end".to_string(),
             End::Count(c) => format!("COUNT {c}"),
@@ -1170,10 +1257,10 @@ impl<'a> Cx<'a> {
             (End::Count(x), End::Count(y)) => x == y,
             (End::Until(a), End::Until(b)) => {
                 resolved(&Some(a.clone()), self.tz) == resolved(&Some(b.clone()), self.tz)
-                    || (own_date(a) == own_date(b)
-                        && self.ch(uid).contains(&Change::UntilFitted)
-                        && time_of(b).is_none_or(|t| {
-                            t >= NaiveTime::from_hms_opt(23, 59, 59).expect("a time")
+                    || (self.ch(uid).contains(&Change::UntilFitted)
+                        && anchor.is_some_and(|f| {
+                            let end = end_of_day_in(f, own_date(a));
+                            resolved(&Some(end), self.tz) == resolved(&Some(b.clone()), self.tz)
                         }))
             }
             _ => false,
@@ -1238,31 +1325,64 @@ impl<'a> Cx<'a> {
         let by = recur::step_between(old_due, new_due, freq);
         let expect = recur::shift(old_start, by, None).ok()?;
         // The whole value: date, time and, where conversion rewrote the frame, the instant.
-        self.same_start(&expect, new_start)
-            .then_some(Allowed::StartStep)
+        same_start(self.tz, &expect, new_start).then_some(Allowed::StartStep)
     }
 
-    /// Whether `new` is `expect` as conversion may have rewritten it: the same value, or the
-    /// midnight instant of a date-only start written in a timed due's form.
-    fn same_start(&self, expect: &IcalDateTime, new: &IcalDateTime) -> bool {
-        match (expect.resolve(self.tz).0, new.resolve(self.tz).0) {
-            (Resolved::Date(d), Resolved::Instant(t)) => {
-                t.date_naive() == d && t.time() == NaiveTime::MIN
+    /// The subtasks after the parent's completion `step`: every member of the union of the
+    /// old direct children and the members the new application selects (a flattened
+    /// grandchild is one), each against its original legacy values. History copies are never
+    /// compared as members.
+    fn members(
+        &mut self,
+        uid: &str,
+        step: u8,
+        parent_old: &Task,
+        parent_new: &Task,
+        affected: &[String],
+        world: &World,
+    ) {
+        let mut set: BTreeSet<String> = affected.iter().cloned().collect();
+        if let Some(i) = self.old.find(uid) {
+            for &k in self.old.children(i) {
+                set.insert(self.old.tasks[k].uid.clone());
             }
-            (a, b) => a == b,
+        }
+        for id in set {
+            let (Some(old), Some(j)) = (self.old_task(&id), world.snap.find(&id)) else {
+                continue;
+            };
+            let new = &world.snap.tasks[j];
+            if new.copy_of.is_some()
+                || !self.converted(&id)
+                || self.item_dates_removed(&id, old, true)
+            {
+                continue;
+            }
+            self.compare_member(
+                &id,
+                step,
+                old,
+                new,
+                affected.contains(&id),
+                parent_old,
+                parent_new,
+            );
         }
     }
 
-    /// A dated subtask after the parent's completion `step`. Its dates are expected to be the
-    /// original ones moved by the calendar step between the parent's original and current due
-    /// (design sections 5 and 7); its reminders only when they follow the moved date.
+    /// A dated subtask after the parent's completion `step`. When the application selects it,
+    /// its dates are expected to be the original ones moved by the calendar step between the
+    /// parent's original and current dates (design sections 5 and 7), compared as whole values
+    /// or instants; its reminders only when they count from a date that moved so.
+    #[allow(clippy::too_many_arguments)]
     fn compare_member(
         &mut self,
         uid: &str,
         step: u8,
         old: &Task,
         new: &Task,
-        parent_old_due: Option<&IcalDateTime>,
+        selected: bool,
+        parent_old: &Task,
         parent_new: &Task,
     ) {
         let tz = self.tz;
@@ -1271,86 +1391,270 @@ impl<'a> Cx<'a> {
             .as_deref()
             .and_then(|r| recur::parse_strict(r).ok())
             .map(|r| r.freq);
+        let by = match (
+            parent_old.due.as_ref().or(parent_old.start.as_ref()),
+            parent_new.due.as_ref().or(parent_new.start.as_ref()),
+            freq,
+        ) {
+            (Some(a), Some(b), Some(f)) => Some(recur::step_between(a, b, f)),
+            _ => None,
+        };
         let follows = |was: &Option<IcalDateTime>, now: &Option<IcalDateTime>| -> bool {
-            let (Some(was), Some(now), Some(pd), Some(pn), Some(freq)) = (
-                was.as_ref(),
-                now.as_ref(),
-                parent_old_due,
-                parent_new.due.as_ref(),
-                freq,
-            ) else {
+            let (Some(was), Some(now), Some(by)) = (was.as_ref(), now.as_ref(), by) else {
                 return false;
             };
-            let by = recur::step_between(pd, pn, freq);
-            recur::shift(was, by, None)
-                .is_ok_and(|v| own_date(&v) == own_date(now) && time_of(&v) == time_of(now))
+            selected && recur::shift(was, by, None).is_ok_and(|v| same_start(tz, &v, now))
         };
-        let mut due_ok = false;
-        for (what, o, n) in [
+        let mut oks = [None, None];
+        for (n, (what, o, nw)) in [
             ("subtask due", &old.due, &new.due),
             ("subtask start", &old.start, &new.start),
-        ] {
-            if !same(o, n, tz) {
-                let ok = follows(o, n);
-                due_ok |= ok && what == "subtask due";
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if !same(o, nw, tz) {
+                let allowed = follows(o, nw).then_some(Allowed::MemberStep);
+                oks[n] = allowed;
                 self.push(
                     uid,
                     Field::Projection { step, what },
                     show(o),
-                    show(n),
-                    ok.then_some(Allowed::MemberStep),
+                    show(nw),
+                    allowed,
                 );
             }
         }
-        // Reminders: the offsets from the due must be the same on both sides.
-        let at = |t: &Task, f: StorageFormat| -> Vec<DateTime<Utc>> {
-            timed_in(t, tz, f).iter().map(|x| x.at).collect()
-        };
-        let (o, n) = (at(old, StorageFormat::Legacy), at(new, StorageFormat::New));
-        let old_only: Vec<DateTime<Utc>> = o.iter().filter(|t| !n.contains(t)).copied().collect();
-        let new_only: Vec<DateTime<Utc>> = n.iter().filter(|t| !o.contains(t)).copied().collect();
-        if old_only.is_empty() && new_only.is_empty() {
-            return;
-        }
-        let base = |t: &Task| t.due.as_ref().map(|v| remind::instant(v, tz));
-        let inherited = due_ok
-            && match (base(old), base(new)) {
-                (Some(bo), Some(bn)) => {
-                    let mut a: Vec<i64> =
-                        old_only.iter().map(|t| (*t - bo).num_seconds()).collect();
-                    let mut b: Vec<i64> =
-                        new_only.iter().map(|t| (*t - bn).num_seconds()).collect();
-                    a.sort_unstable();
-                    b.sort_unstable();
-                    a == b
-                }
-                _ => false,
-            };
-        let allowed = inherited.then_some(Allowed::MemberStep);
-        let field = Field::Projection {
-            step,
-            what: "subtask delivery",
-        };
-        for t in old_only {
-            self.push(uid, field.clone(), when(t, tz), "none".into(), allowed);
-        }
-        for t in new_only {
-            self.push(uid, field.clone(), "none".into(), when(t, tz), allowed);
-        }
+        self.compare_deliveries(
+            uid,
+            Field::Projection {
+                step,
+                what: "subtask delivery",
+            },
+            old,
+            new,
+            oks[0],
+            oks[1],
+        );
     }
 }
 
+/// What the production completion of the live task on the new side produced.
+struct NewStep {
+    /// The live task after it, `None` when the series ended in place.
+    live: Option<Task>,
+    /// The members the application selects for the completion.
+    affected: Vec<String>,
+    world: World,
+}
+
+/// The loaded new-format account, with the production plan's writes laid over it.
+struct World {
+    report: LoadReport,
+    snap: Snapshot,
+}
+
+impl World {
+    fn of(snap: &Snapshot, vdir: &Path) -> World {
+        let report = LoadReport {
+            collections: snap.collections.clone(),
+            tasks: snap.tasks.clone(),
+            errors: snap.errors.clone(),
+            sources: snap.sources().clone(),
+            format: StorageFormat::New,
+            tz: snap.tz(),
+        };
+        World::build(report, snap.config.clone(), vdir)
+    }
+
+    fn build(report: LoadReport, mut cfg: Config, vdir: &Path) -> World {
+        cfg.storage.format = StorageFormat::New;
+        cfg.vdir = vdir.to_path_buf();
+        World {
+            snap: Snapshot::new(report.clone(), cfg),
+            report,
+        }
+    }
+
+    fn apply(&self, writes: &[Write]) -> World {
+        let mut report = self.report.clone();
+        report.overlay_writes(&self.snap.config.vdir, writes);
+        World::build(report, self.snap.config.clone(), &self.snap.config.vdir)
+    }
+}
+
+/// Whether `new` is `expect` as conversion may have rewritten it: the same value, or the
+/// midnight instant of a date-only start written in a timed due's form.
+fn same_start(tz: Tz, expect: &IcalDateTime, new: &IcalDateTime) -> bool {
+    match (expect.resolve(tz).0, new.resolve(tz).0) {
+        (Resolved::Date(d), Resolved::Instant(t)) => {
+            t.date_naive() == d && t.time() == NaiveTime::MIN
+        }
+        (a, b) => a == b,
+    }
+}
+
+/// The last second of `day` in the form of `anchor`: a date stays a date, a floating or zoned
+/// value is the end of the local day there, a UTC one the end of the UTC day.
+fn end_of_day_in(anchor: &IcalDateTime, day: NaiveDate) -> IcalDateTime {
+    let end = day.and_hms_opt(23, 59, 59).expect("a time");
+    match anchor {
+        IcalDateTime::Date(_) => IcalDateTime::Date(day),
+        IcalDateTime::Floating(_) => IcalDateTime::Floating(end),
+        IcalDateTime::Utc(_) => IcalDateTime::Utc(Utc.from_utc_datetime(&end)),
+        IcalDateTime::Zoned { tzid, .. } => IcalDateTime::Zoned {
+            local: end,
+            tzid: tzid.clone(),
+        },
+    }
+}
+
+/// The local civil day of a value in the configured zone: a date is its own day, an instant
+/// the day it falls on there.
+fn local_day(v: &IcalDateTime, tz: Tz) -> NaiveDate {
+    match v.resolve(tz).0 {
+        Resolved::Date(d) => d,
+        Resolved::Instant(t) => t.with_timezone(&tz).date_naive(),
+    }
+}
+
+/// The next occurrence by date only (`legacy::next_due`): the task with its due moved and the
+/// rule with its count consumed, so the series ends where the real rules end it.
+fn by_date(t: &Task, rule: Option<&RRule>, today: NaiveDate) -> Result<Option<OldState>, String> {
+    let (Some(due), Some(raw)) = (t.due.clone(), &t.rrule) else {
+        return Err("no due date".to_string());
+    };
+    let rule = match rule {
+        Some(r) => r.clone(),
+        None => legacy::parse_rrule(raw).map_err(|e| e.to_string())?,
+    };
+    let from = t.from_completion.then_some(today);
+    match legacy::next_due(own_date(&due), &rule, from) {
+        Ok(Some(next)) => {
+            let moved = match &due {
+                IcalDateTime::Date(_) => IcalDateTime::Date(next),
+                IcalDateTime::Floating(n) => IcalDateTime::Floating(next.and_time(n.time())),
+                IcalDateTime::Utc(u) => {
+                    IcalDateTime::Utc(Utc.from_utc_datetime(&next.and_time(u.time())))
+                }
+                IcalDateTime::Zoned { local, tzid } => IcalDateTime::Zoned {
+                    local: next.and_time(local.time()),
+                    tzid: tzid.clone(),
+                },
+            };
+            let mut moved_task = t.clone();
+            moved_task.due = Some(moved);
+            Ok(Some(OldState::Dates(
+                moved_task,
+                recur::decrement_count(&rule),
+            )))
+        }
+        Ok(None) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// What a reminder is, apart from when it fires.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Id {
+    Due,
+    Absolute(i64),
+    Relative { start: bool, seconds: i64 },
+}
+
+/// The date a reminder counts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Anchor {
+    Due,
+    Start,
+}
+
+#[derive(Debug, Clone)]
+struct Del {
+    id: Id,
+    anchor: Option<Anchor>,
+    /// The alert's position among the alarms.
+    index: Option<usize>,
+    at: DateTime<Utc>,
+}
+
+/// Every reminder of a task with its identity and anchor, by the rules of `format`.
+fn deliveries(t: &Task, tz: Tz, format: StorageFormat) -> Vec<Del> {
+    let mut out = Vec::new();
+    for timed in timed_in(t, tz, format) {
+        for cause in &timed.causes {
+            let index = match cause {
+                Cause::Due => None,
+                Cause::Alert { index } => Some(*index),
+            };
+            let (id, anchor) = match cause {
+                Cause::Due => (Id::Due, Some(Anchor::Due)),
+                Cause::Alert { index } => {
+                    let Some(alarm) = t.alarms.iter().find(|a| a.index == *index) else {
+                        continue;
+                    };
+                    match &alarm.trigger {
+                        Trigger::Absolute(at) => (Id::Absolute(at.timestamp()), None),
+                        Trigger::Relative {
+                            offset,
+                            related_end,
+                        } => {
+                            let anchor = match format {
+                                StorageFormat::Legacy => {
+                                    if legacy::alert_counts_from_start(t, *related_end) {
+                                        Anchor::Start
+                                    } else {
+                                        Anchor::Due
+                                    }
+                                }
+                                StorageFormat::New => {
+                                    if *related_end {
+                                        if t.due.is_some() {
+                                            Anchor::Due
+                                        } else {
+                                            Anchor::Start
+                                        }
+                                    } else if t.start.is_some() {
+                                        Anchor::Start
+                                    } else {
+                                        Anchor::Due
+                                    }
+                                }
+                            };
+                            (
+                                Id::Relative {
+                                    start: anchor == Anchor::Start,
+                                    seconds: offset.num_seconds(),
+                                },
+                                Some(anchor),
+                            )
+                        }
+                    }
+                }
+            };
+            out.push(Del {
+                id,
+                anchor,
+                index,
+                at: timed.at,
+            });
+        }
+    }
+    out
+}
+
 /// The old side of a projection: the whole resource while the legacy completion works, the
-/// task with only its due moved once it fell back to dates.
+/// task with only its due moved (and the rule with its count consumed) once it fell back to
+/// dates.
 enum OldState {
     Cal(Calendar, Task),
-    Dates(Task),
+    Dates(Task, RRule),
 }
 
 impl OldState {
     fn task(&self) -> &Task {
         match self {
-            OldState::Cal(_, t) | OldState::Dates(t) => t,
+            OldState::Cal(_, t) | OldState::Dates(t, _) => t,
         }
     }
 }
