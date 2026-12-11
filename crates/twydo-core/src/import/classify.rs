@@ -280,6 +280,16 @@ pub fn classify(
             let outcome = start_outcome(t, first_dtstart(f).as_ref(), tz);
             match &outcome {
                 StartOutcome::Unrepresentable(why) => return Some(why.clone()),
+                StartOutcome::Write(v, _)
+                    if counted_from_start(t)
+                        && t.start.as_ref().is_some_and(|old| {
+                            crate::remind::instant(old, tz) != crate::remind::instant(v, tz)
+                        }) =>
+                {
+                    return Some(
+                        "converting the start would move a start-relative alert".to_string(),
+                    );
+                }
                 StartOutcome::Drop { .. } if counted_from_start(t) => {
                     return Some(
                         "a start at or after the due with an alert counted from the start"

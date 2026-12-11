@@ -53,7 +53,7 @@ fn local_midnight(date: NaiveDate, tz: Tz) -> DateTime<Utc> {
     local_instant(date.and_hms_opt(0, 0, 0).expect("midnight exists"), tz)
 }
 
-fn instant(value: &IcalDateTime, tz: Tz) -> DateTime<Utc> {
+pub(crate) fn instant(value: &IcalDateTime, tz: Tz) -> DateTime<Utc> {
     match value.resolve(tz).0 {
         Resolved::Instant(t) => t.with_timezone(&Utc),
         Resolved::Date(d) => local_midnight(d, tz),

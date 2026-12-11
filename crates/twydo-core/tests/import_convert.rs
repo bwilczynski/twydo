@@ -907,3 +907,33 @@ fn byte_check_passes_for_every_fixture_and_fails_on_an_unrecorded_change() {
         .into_bytes();
     assert!(verify::check(&src, &bad).is_err());
 }
+
+#[test]
+fn a_start_conversion_that_moves_a_start_relative_alert_is_read_only() {
+    let a = alarm_lines("-PT30M");
+    let r = run(&[
+        (
+            "a",
+            "moves.ics",
+            with_alarms(
+                "moves",
+                &["DTSTART:20270119T090000", "DUE;VALUE=DATE:20270120"],
+                &[&refs(&a)],
+            ),
+        ),
+        (
+            "a",
+            "same.ics",
+            with_alarms(
+                "same",
+                &["DTSTART:20270120T090000Z", "DUE:20270120T170000Z"],
+                &[&refs(&a)],
+            ),
+        ),
+    ]);
+    match r.class("a/moves.ics") {
+        Class::ReadOnly(why) => assert!(why.contains("start-relative alert"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(r.class("a/same.ics"), &Class::Converted);
+}
