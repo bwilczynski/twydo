@@ -280,8 +280,10 @@ fn a_saved_recovery_of_the_other_format_is_refused_before_any_write() {
 #[test]
 fn restore_is_all_or_nothing() {
     let env = env();
-    fs::write(env.vdir.join("old/broken.ics"), "not a calendar").unwrap();
     let backup = retire(&env);
+    // An archive made before unreadable resources were refused.
+    let data = retired::data_dir(&env.cfg, &backup.id).unwrap();
+    fs::write(data.join("old/broken.ics"), "not a calendar").unwrap();
     let mut store = env.store();
     assert!(
         store
@@ -360,4 +362,43 @@ fn retire_allows_a_cancelled_only_subtask_of_a_writable_parent() {
     let backup = retire(&env);
     assert!(backup.retired);
     assert_eq!(env.files(), ["work/w.ics"]);
+}
+
+#[test]
+fn retire_refused_with_an_unreadable_resource() {
+    let env = OwnEnv::from_files(&[
+        ("old", "a", &ics("a", "")),
+        ("old", "bad", "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\n"),
+        ("work", "w", &ics("w", "")),
+    ]);
+    let preview = retired::preview(&env.cfg, "old").unwrap();
+    let before = env.files();
+    let err = retired::forget(&env.cfg, &preview, now())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("bad.ics"), "{err}");
+    assert!(err.contains("unreadable"), "{err}");
+    assert_eq!(env.files(), before);
+    assert!(retired::list(&env.cfg).unwrap().is_empty());
+}
+
+#[test]
+fn retire_refused_with_a_resource_that_has_no_task() {
+    let env = OwnEnv::from_files(&[
+        ("old", "a", &ics("a", "")),
+        (
+            "old",
+            "event",
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Synthetic//EN\r\nBEGIN:VEVENT\r\n\
+             UID:e\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        ),
+        ("work", "w", &ics("w", "")),
+    ]);
+    let preview = retired::preview(&env.cfg, "old").unwrap();
+    let before = env.files();
+    let err = retired::forget(&env.cfg, &preview, now())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("event.ics"), "{err}");
+    assert_eq!(env.files(), before);
 }

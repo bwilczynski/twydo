@@ -278,6 +278,22 @@ pub fn check_deletable(cfg: &Config, collection: &str) -> io::Result<()> {
     }
     let report = vdir::load_as(&cfg.vdir, cfg.storage.format, cfg.tz())?;
     let dir = cfg.vdir.join(collection);
+    // A resource Twydo cannot read is one it cannot write: it is never retired or deleted.
+    for (path, why) in &report.errors {
+        if path == &dir || path.parent() == Some(dir.as_path()) {
+            return Err(unreadable(path, why));
+        }
+    }
+    let mut sources: Vec<&PathBuf> = report
+        .sources
+        .keys()
+        .filter(|p| p.parent() == Some(dir.as_path()))
+        .filter(|p| !report.tasks.iter().any(|t| &t.path == *p))
+        .collect();
+    sources.sort();
+    if let Some(path) = sources.first() {
+        return Err(unreadable(path, "it holds no task"));
+    }
     let mut lone: Option<Vec<Option<String>>> = None;
     for (i, t) in report.tasks.iter().enumerate() {
         let Some(why) = &t.blocked else { continue };
@@ -302,6 +318,17 @@ pub fn check_deletable(cfg: &Config, collection: &str) -> io::Result<()> {
         return Err(read_only(&t.summary, why));
     }
     Ok(())
+}
+
+fn unreadable(path: &Path, why: &str) -> io::Error {
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("{name} is unreadable: {why}; fix or delete it first"),
+    )
 }
 
 fn read_only(summary: &str, why: &str) -> io::Error {
