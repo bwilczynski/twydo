@@ -1,0 +1,517 @@
+//! `plan_import`: the outcome, the report and the printed list config. Synthetic content and
+//! fixtures only.
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+use chrono::{DateTime, TimeZone, Utc};
+use common::import::{fixture, new_config, old_config, snapshot_from, synthetic};
+use twydo_core::config::{Config, Group, ListPrefs};
+use twydo_core::import::report::{Entry, Report};
+use twydo_core::import::snapshot::SourceSnapshot;
+use twydo_core::import::{ImportError, Options, Outcome, ResourceKey, plan_import};
+
+fn now() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2027, 3, 1, 0, 0, 0).unwrap()
+}
+
+fn opts(accept: &[&str]) -> Options {
+    Options {
+        accept: accept
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<BTreeSet<_>>(),
+        now: now(),
+    }
+}
+
+type Change = Box<dyn Fn(&mut Config)>;
+type Items<'a> = [(&'a str, &'a str, Vec<u8>)];
+
+fn plan_with(
+    items: &Items,
+    old: &Config,
+    new: &Config,
+    o: &Options,
+) -> (Result<Outcome, ImportError>, tempfile::TempDir) {
+    let mut lists: BTreeMap<&str, Vec<(&str, &Vec<u8>)>> = BTreeMap::new();
+    for (l, f, b) in items {
+        lists.entry(l).or_default().push((f, b));
+    }
+    let tmps: Vec<(&str, tempfile::TempDir)> = lists
+        .iter()
+        .map(|(l, files)| {
+            let t = tempfile::tempdir().unwrap();
+            for (f, b) in files {
+                fs::write(t.path().join(f), b).unwrap();
+            }
+            (*l, t)
+        })
+        .collect();
+    let pairs: Vec<(&str, &Path)> = tmps.iter().map(|(l, t)| (*l, t.path())).collect();
+    let dir = snapshot_from(&pairs);
+    let (snap, _) = SourceSnapshot::load(dir.path()).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let r = plan_import(&snap, dir.path(), old, new, scratch.path(), o);
+    (r, scratch)
+}
+
+fn plan(items: &Items, accept: &[&str]) -> Outcome {
+    let ids: BTreeSet<&str> = items.iter().map(|i| i.0).collect();
+    let ids: Vec<&str> = ids.into_iter().collect();
+    let (r, _s) = plan_with(items, &old_config(&ids), &new_config(), &opts(accept));
+    r.unwrap()
+}
+
+#[test]
+fn settings_mismatch_is_refused_before_classifying() {
+    let body = synthetic("a", &["DUE:20270310T090000"]);
+    let items = [("l", "a.ics", body)];
+    let old = old_config(&["l"]);
+    let cases: [(&str, Change); 3] = [
+        ("timezone", Box::new(|c| c.timezone = Some("UTC".into()))),
+        (
+            "morning_time",
+            Box::new(|c| c.morning_time = chrono::NaiveTime::from_hms_opt(7, 0, 0).unwrap()),
+        ),
+        (
+            "catch_up_hours",
+            Box::new(|c| c.notifications.catch_up_hours += 1),
+        ),
+    ];
+    for (field, change) in cases {
+        let mut new = new_config();
+        change(&mut new);
+        let (r, _s) = plan_with(&items, &old, &new, &opts(&[]));
+        match r {
+            Err(ImportError::Refused(m)) => assert!(m.contains(field), "{field}: {m}"),
+            other => panic!("{field}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn quarantined_resource_with_obligations_blocks_until_accepted_by_key_or_uid() {
+    let items = [
+        ("l", "a.ics", synthetic("dup", &["DUE:20270310T090000"])),
+        ("l", "b.ics", synthetic("dup", &["DUE:20270311T090000"])),
+        ("l", "c.ics", synthetic("solo", &["DUE:20270312T090000"])),
+        ("l", "d.ics", synthetic("solo", &["DUE:20270313T090000"])),
+    ];
+    let o = plan(&items, &[]);
+    assert_eq!(o.quarantined.len(), 4);
+    assert!(o.quarantined.iter().all(|q| !q.obligations.is_empty()));
+    assert_eq!(
+        o.blocking(&opts(&[])).len(),
+        4,
+        "{:?}",
+        o.blocking(&opts(&[]))
+    );
+    // by key
+    let keys: Vec<String> = o.quarantined.iter().map(|q| q.key.to_string()).collect();
+    let all: Vec<&str> = keys.iter().map(String::as_str).collect();
+    assert!(o.blocking(&opts(&all)).is_empty());
+    assert_eq!(o.blocking(&opts(&all[..3])).len(), 1);
+    // a UID shared by two resources is not a valid acceptance
+    assert_eq!(o.blocking(&opts(&["dup"])).len(), 4);
+}
+
+#[test]
+fn single_vtodo_with_unique_uid_is_accepted_by_uid() {
+    // a mixed-UID resource carries two UIDs: quarantined, accepted by key only
+    let two = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:x\r\nDUE:20270310T090000\r\n\
+END:VTODO\r\nBEGIN:VTODO\r\nUID:y\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+        .to_vec();
+    let items = [("l", "m.ics", two)];
+    let o = plan(&items, &[]);
+    assert_eq!(o.quarantined.len(), 1);
+    assert_eq!(o.quarantined[0].uid, None);
+    assert_eq!(o.blocking(&opts(&["x"])).len(), 1);
+    assert!(o.blocking(&opts(&["l/m.ics"])).is_empty());
+}
+
+#[test]
+fn unparseable_quarantine_is_accepted_by_its_key() {
+    let items = [("l", "junk.ics", b"not a calendar at all".to_vec())];
+    let o = plan(&items, &[]);
+    assert_eq!(o.quarantined.len(), 1);
+    assert_eq!(o.quarantined[0].obligations, vec!["unparseable: unknown"]);
+    assert_eq!(o.blocking(&opts(&[])).len(), 1);
+    assert!(o.blocking(&opts(&["l/junk.ics"])).is_empty());
+}
+
+#[test]
+fn quarantined_resource_without_obligations_does_not_block() {
+    let items = [
+        ("l", "a.ics", synthetic("dup", &[])),
+        ("l", "b.ics", synthetic("dup", &[])),
+    ];
+    let o = plan(&items, &[]);
+    assert_eq!(o.quarantined.len(), 2);
+    assert!(o.quarantined.iter().all(|q| q.obligations.is_empty()));
+    assert!(o.blocking(&opts(&[])).is_empty());
+}
+
+#[test]
+fn read_only_resource_whose_deliveries_change_blocks() {
+    // under the old rules an end-relative alert on a task without a due fires nothing; the new
+    // reader counts it from the start
+    let body = synthetic(
+        "ro",
+        &[
+            "DTSTART:20270310T090000",
+            "RDATE:20270311T090000",
+            "BEGIN:VALARM",
+            "ACTION:DISPLAY",
+            "DESCRIPTION:x",
+            "TRIGGER;RELATED=END:-PT1H",
+            "END:VALARM",
+        ],
+    );
+    let o = plan(&[("l", "ro.ics", body)], &[]);
+    assert_eq!(o.read_only.len(), 1);
+    assert!(
+        o.differences.iter().any(|d| d.allowed.is_none()),
+        "{:?}",
+        o.differences
+    );
+    assert!(!o.blocking(&opts(&[])).is_empty());
+}
+
+#[test]
+fn every_resource_has_one_outcome() {
+    let items = [
+        ("l", "ok.ics", synthetic("ok", &["DUE:20270310T090000"])),
+        ("l", "ro.ics", synthetic("ro", &["RDATE:20270311T090000"])),
+        ("l", "d1.ics", synthetic("dup", &[])),
+        ("l", "d2.ics", synthetic("dup", &[])),
+        ("m", "j.ics", b"junk".to_vec()),
+    ];
+    let o = plan(&items, &[]);
+    assert_eq!(o.converted.len(), 1);
+    assert_eq!(o.read_only.len(), 1);
+    assert_eq!(o.quarantined.len(), 3);
+    assert_eq!(o.payloads.len(), 2);
+}
+
+#[test]
+fn converted_resources_read_writable_and_preserved_ones_read_only() {
+    let state = fixture("complete/mixed-families/seed");
+    let lists: Vec<(String, std::path::PathBuf)> = fs::read_dir(&state)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_dir())
+        .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), p))
+        .collect();
+    let pairs: Vec<(&str, &Path)> = lists
+        .iter()
+        .map(|(n, p)| (n.as_str(), p.as_path()))
+        .collect();
+    let dir = snapshot_from(&pairs);
+    let (snap, _) = SourceSnapshot::load(dir.path()).unwrap();
+    let ids: Vec<&str> = lists.iter().map(|(n, _)| n.as_str()).collect();
+    let scratch = tempfile::tempdir().unwrap();
+    let o = plan_import(
+        &snap,
+        dir.path(),
+        &old_config(&ids),
+        &new_config(),
+        scratch.path(),
+        &opts(&[]),
+    )
+    .unwrap();
+    assert!(!o.converted.is_empty());
+    assert!(
+        o.blocking(&opts(&[])).is_empty(),
+        "{:?}",
+        o.blocking(&opts(&[]))
+    );
+    // a read-only one is preserved byte for byte
+    let items = [("l", "ro.ics", synthetic("ro", &["RDATE:20270311T090000"]))];
+    let o = plan(&items, &[]);
+    assert_eq!(o.read_only.len(), 1);
+    assert_eq!(o.payloads[0].1, items[0].2);
+}
+
+#[test]
+fn byte_check_failure_blocks() {
+    let items = [("l", "a.ics", synthetic("a", &["DUE:20270310T090000"]))];
+    let o = plan(&items, &[]);
+    assert!(o.blocking(&opts(&[])).is_empty());
+    let mut bad = o;
+    bad.byte_failures
+        .push((bad.converted[0].key.clone(), "changed".into()));
+    assert_eq!(bad.blocking(&opts(&[])).len(), 1);
+}
+
+fn mapping_config() -> Config {
+    let mut c = old_config(&[]);
+    c.lists.insert(
+        "a".into(),
+        ListPrefs {
+            archived: true,
+            ..ListPrefs::default()
+        },
+    );
+    c.lists.insert(
+        "b".into(),
+        ListPrefs {
+            hidden: true,
+            ..ListPrefs::default()
+        },
+    );
+    c.groups.push(Group {
+        name: "G".into(),
+        lists: vec!["a".into(), "b".into()],
+    });
+    c.default_list = Some("b".into());
+    c
+}
+
+fn outcome_for(old: &Config, items: &Items) -> Outcome {
+    let (r, _s) = plan_with(items, old, &new_config(), &opts(&[]));
+    r.unwrap()
+}
+
+fn two_lists() -> Vec<(&'static str, &'static str, Vec<u8>)> {
+    vec![
+        ("a", "1.ics", synthetic("t1", &[])),
+        ("b", "2.ics", synthetic("t2", &[])),
+    ]
+}
+
+#[test]
+fn printed_config_maps_ids_with_archived_hidden_groups_and_default() {
+    let o = outcome_for(&mapping_config(), &two_lists());
+    let ids: BTreeMap<String, String> = [("a", "X"), ("b", "Y")]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let text = o.config.render(&ids, false);
+    let v: toml::Table = toml::from_str(&text).unwrap();
+    assert_eq!(v["lists"]["X"]["archived"].as_bool(), Some(true));
+    assert_eq!(v["lists"]["Y"]["hidden"].as_bool(), Some(true));
+    assert_eq!(v["groups"][0]["name"].as_str(), Some("G"));
+    let g: Vec<&str> = v["groups"][0]["lists"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    assert_eq!(g, ["X", "Y"]);
+    assert_eq!(v["default_list"].as_str(), Some("Y"));
+    assert!(text.contains("# a") || text.contains("# "), "{text}");
+}
+
+#[test]
+fn printed_config_escapes_names_and_drops_missing_lists() {
+    let mut old = mapping_config();
+    old.lists.insert("gone".into(), ListPrefs::default());
+    old.groups[0].lists.push("gone".into());
+    let o = outcome_for(&old, &two_lists());
+    assert_eq!(o.report.missing_lists, vec!["gone".to_string()]);
+    let ids: BTreeMap<String, String> = [("a", "X\"\n[evil]"), ("b", "Y")]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let text = o.config.render(&ids, false);
+    let v: toml::Table = toml::from_str(&text).unwrap();
+    assert!(v["lists"].as_table().unwrap().contains_key("X\"\n[evil]"));
+    assert!(!v["lists"].as_table().unwrap().contains_key("gone"));
+    assert_eq!(v["groups"][0]["lists"].as_array().unwrap().len(), 2);
+    assert!(!text.contains("gone"));
+}
+
+#[test]
+fn dry_run_config_names_lists_and_disambiguates_duplicates() {
+    let dir = tempfile::tempdir().unwrap();
+    for (id, name) in [("a", "Work"), ("b", "Work"), ("c", "Home")] {
+        let p = dir.path().join(id);
+        fs::create_dir(&p).unwrap();
+        fs::write(p.join("displayname"), name).unwrap();
+        fs::write(
+            p.join(format!("{id}.ics")),
+            synthetic(&format!("t{id}"), &[]),
+        )
+        .unwrap();
+    }
+    let pairs: Vec<(&str, &Path)> = ["a", "b", "c"]
+        .iter()
+        .map(|i| (*i, dir.path().join(i)))
+        .map(|(i, p)| (i, Box::leak(Box::new(p)) as &Path))
+        .collect();
+    let snapdir = snapshot_from(&pairs);
+    let (snap, _) = SourceSnapshot::load(snapdir.path()).unwrap();
+    let mut old = old_config(&["a", "b", "c"]);
+    old.default_list = Some("c".into());
+    let scratch = tempfile::tempdir().unwrap();
+    let o = plan_import(
+        &snap,
+        snapdir.path(),
+        &old,
+        &new_config(),
+        scratch.path(),
+        &opts(&[]),
+    )
+    .unwrap();
+    let text = o.config.render(&BTreeMap::new(), true);
+    let v: toml::Table = toml::from_str(&text).unwrap();
+    let names: BTreeSet<&str> = v["lists"]
+        .as_table()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        names,
+        BTreeSet::from(["Work (1)", "Work (2)", "Home"]),
+        "{text}"
+    );
+    assert_eq!(v["default_list"].as_str(), Some("Home"));
+}
+
+#[test]
+fn plan_import_leaves_nothing_in_scratch() {
+    let items = [("l", "a.ics", synthetic("a", &["DUE:20270310T090000"]))];
+    let (r, scratch) = plan_with(&items, &old_config(&["l"]), &new_config(), &opts(&[]));
+    r.unwrap();
+    assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn report_lists_every_section() {
+    let items = [
+        ("l", "ok.ics", synthetic("ok", &["DUE:20270310T090000"])),
+        ("l", "ro.ics", synthetic("ro", &["RDATE:20270311T090000"])),
+        ("l", "d1.ics", synthetic("dup", &["DUE:20270312T090000"])),
+        ("l", "d2.ics", synthetic("dup", &[])),
+        (
+            "l",
+            "fut.ics",
+            synthetic(
+                "fut",
+                &["DUE;VALUE=DATE:20270301", "DTSTART;VALUE=DATE:20270305"],
+            ),
+        ),
+        (
+            "l",
+            "elapsed.ics",
+            synthetic(
+                "elapsed",
+                &[
+                    "DUE:20270320T090000",
+                    "BEGIN:VALARM",
+                    "ACTION:DISPLAY",
+                    "DESCRIPTION:x",
+                    "TRIGGER:-P1D",
+                    "END:VALARM",
+                ],
+            ),
+        ),
+        (
+            "l",
+            "top.ics",
+            synthetic("top", &["DUE;VALUE=DATE:20270320"]),
+        ),
+        (
+            "l",
+            "mid.ics",
+            synthetic("mid", &["RELATED-TO:top", "DUE;VALUE=DATE:20270321"]),
+        ),
+        (
+            "l",
+            "kid.ics",
+            synthetic("kid", &["RELATED-TO:mid", "DUE;VALUE=DATE:20270322"]),
+        ),
+    ];
+    let old = old_config(&["l", "ghost"]);
+    let (r, _s) = plan_with(&items, &old, &new_config(), &opts(&[]));
+    let o = r.unwrap();
+    let text = o.report.to_string();
+    for needle in [
+        "Lists",
+        "Quarantined",
+        "Read-only",
+        "Flattened to the top task",
+        "Alerts made elapsed",
+        "Starts dropped",
+        "Allowed differences",
+        "Checks not run",
+        "Lists missing from the account",
+        "ghost",
+    ] {
+        assert!(text.contains(needle), "missing {needle:?}:\n{text}");
+    }
+    assert!(!o.report.elapsed_alerts.is_empty(), "{text}");
+    assert!(!o.report.flattened.is_empty(), "{text}");
+    // the sections no small account reaches
+    let entry = |text: &str| Entry {
+        key: ResourceKey {
+            collection: "l".into(),
+            href: "h/x.ics".into(),
+        },
+        title: "Title".into(),
+        text: text.into(),
+    };
+    let full = Report {
+        items_cleared: vec![entry("a")],
+        drifted_28: vec![entry("b")],
+        history_orphans: vec![entry("c")],
+        future_start_overdue: vec![entry("d")],
+        unexpected: vec![entry("e")],
+        ..Report::default()
+    };
+    let text = full.to_string();
+    for needle in [
+        "Checklist items without dates or alerts",
+        "Drifted to the 28th",
+        "History without a live series",
+        "Overdue or due today with a future start",
+        "Unexpected differences",
+        "Title (l/x.ics): e",
+    ] {
+        assert!(text.contains(needle), "missing {needle:?}:\n{text}");
+    }
+}
+
+#[test]
+fn every_fixture_state_plans_without_refusal() {
+    let root = fixture("complete");
+    let mut n = 0;
+    for case in fs::read_dir(&root).unwrap() {
+        for state in fs::read_dir(case.unwrap().path()).unwrap() {
+            let state = state.unwrap().path();
+            if !state.is_dir() {
+                continue;
+            }
+            let lists: Vec<(String, std::path::PathBuf)> = fs::read_dir(&state)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.is_dir())
+                .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), p))
+                .collect();
+            let pairs: Vec<(&str, &Path)> = lists
+                .iter()
+                .map(|(n, p)| (n.as_str(), p.as_path()))
+                .collect();
+            let dir = snapshot_from(&pairs);
+            let (snap, _) = SourceSnapshot::load(dir.path()).unwrap();
+            let ids: Vec<&str> = lists.iter().map(|(n, _)| n.as_str()).collect();
+            let scratch = tempfile::tempdir().unwrap();
+            plan_import(
+                &snap,
+                dir.path(),
+                &old_config(&ids),
+                &new_config(),
+                scratch.path(),
+                &opts(&[]),
+            )
+            .unwrap_or_else(|e| panic!("{}: {e}", state.display()));
+            n += 1;
+        }
+    }
+    assert!(n > 10);
+}
