@@ -502,7 +502,14 @@ impl Server {
         for (id, c) in state["collections"].as_object().into_iter().flatten() {
             rows.push_str(&format!(
                 "<d:response><d:href>{HOME}{id}/</d:href>{}</d:response>",
-                propstat("200 OK", &collection_props(c, self.vevent_only(id)))
+                propstat(
+                    if flag_get(&self.root, "home_row_failed").is_some() {
+                        "403 Forbidden"
+                    } else {
+                        "200 OK"
+                    },
+                    &collection_props(c, self.vevent_only(id))
+                )
             ));
         }
         // A calendar the listing places on another origin, as a hostile or broken server
