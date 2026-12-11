@@ -369,8 +369,21 @@ fn conflict_versions(shared: &Shared, snap: &Snapshot, logged: &mut BTreeSet<Str
     for e in errors {
         note(e);
     }
+    // A retired list keeps its conflict records, but their ids sit in the backup: the conflict
+    // listing hides them, so reminders must not read them as an edit/delete conflict.
+    let archived = match twydo_core::retired::list(&snap.config) {
+        Ok(list) => list,
+        Err(e) => {
+            note(format!("cannot read the retired lists: {e}"));
+            return Vec::new();
+        }
+    };
     let mut out = Vec::new();
-    for c in conflicts.into_iter().filter(|c| c.storage == format) {
+    for c in conflicts
+        .into_iter()
+        .filter(|c| c.storage == format)
+        .filter(|c| !archived.iter().any(|b| b.conflicts.contains(&c.id)))
+    {
         let path = snap.config.vdir.join(&c.path);
         let current = snap.source(&path);
         for (side, text) in [("local", &c.local), ("remote", &c.remote)] {

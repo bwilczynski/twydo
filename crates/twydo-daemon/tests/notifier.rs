@@ -971,6 +971,55 @@ fn the_side_equal_to_the_current_file_is_not_planned_twice() {
 }
 
 #[test]
+fn a_retired_lists_conflict_does_not_notify_beside_an_active_one() {
+    let fx = fx();
+    // An edit/delete conflict in an active list: the file is gone, one version remains.
+    fx.remove("inbox/u1.ics");
+    ConflictStore::open_as(&fx.state(), StorageFormat::New)
+        .unwrap()
+        .record(
+            NewConflict {
+                uid: "u1".into(),
+                collection: "inbox".into(),
+                path: "inbox/u1.ics".into(),
+                kind: ConflictKind::RemoteDeleteLocalEdit,
+                held: true,
+                vdir_holds: Side::Remote,
+                local: Some(version("20300110T043000")),
+                remote: None,
+            },
+            Utc::now(),
+        )
+        .unwrap();
+    // The same shape in a list that is retired afterwards.
+    let gone = version("20300110T044500").replace("UID:u1", "UID:g1");
+    fx.write("gone/g1.ics", &gone);
+    fx.write("gone/displayname", "Gone");
+    ConflictStore::open_as(&fx.state(), StorageFormat::New)
+        .unwrap()
+        .record(
+            NewConflict {
+                uid: "g1".into(),
+                collection: "gone".into(),
+                path: "gone/g1.ics".into(),
+                kind: ConflictKind::RemoteDeleteLocalEdit,
+                held: true,
+                vdir_holds: Side::Remote,
+                local: Some(gone.clone()),
+                remote: None,
+            },
+            Utc::now(),
+        )
+        .unwrap();
+    let cfg = new_cfg(&fx);
+    let preview = twydo_core::retired::preview(&cfg, "gone").unwrap();
+    twydo_core::retired::forget(&cfg, &preview, Utc::now()).unwrap();
+    assert!(!fx.vdir().join("gone").exists());
+    let sink = run_to_five(&fx);
+    assert_eq!(keys(&sink), [KEY_EARLY]);
+}
+
+#[test]
 fn a_legacy_tagged_record_is_ignored() {
     let fx = fx();
     seed(
