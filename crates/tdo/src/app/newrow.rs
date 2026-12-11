@@ -214,7 +214,8 @@ impl App {
             return Outcome::Continue;
         }
         let mut form =
-            EditForm::new_task(row.target.clone(), row.title.clone(), self.snapshot.tz());
+            EditForm::new_task(row.target.clone(), row.title.clone(), self.snapshot.tz())
+                .with_format(self.snapshot.storage_format());
         form.insertion = row.insertion.clone();
         let saved = form.save(self.now.date_naive(), &self.snapshot.config.work_days);
         let row = self.new_row.as_mut().expect("row is open");
@@ -236,7 +237,8 @@ impl App {
         let Some(row) = self.new_row.take() else {
             return;
         };
-        let mut form = EditForm::new_task(row.target, row.title, self.snapshot.tz());
+        let mut form = EditForm::new_task(row.target, row.title, self.snapshot.tz())
+            .with_format(self.snapshot.storage_format());
         form.insertion = row.insertion;
         if let Some(next) = form.fields().get(1) {
             form.focus = *next;

@@ -604,6 +604,7 @@ mod sync {
                 client: "test".into(),
                 version: "0".into(),
                 protocol: twydo_daemon::PROTOCOL,
+                accepts: vec![twydo_daemon::PROTOCOL_NEW],
                 session: None,
                 instance: twydo_daemon::paths::instance_for(&fx.config_path(), None).unwrap(),
             };

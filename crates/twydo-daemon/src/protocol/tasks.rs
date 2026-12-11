@@ -8,7 +8,8 @@ use twydo_core::edit::Op;
 use twydo_core::form::{Field, FormBasis, FormValues};
 use twydo_core::model::TaskKind;
 
-use super::views::RowList;
+use super::views::{RowList, SubtaskCount};
+use twydo_core::views::FamilyFacts;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TasksGetParams {
@@ -77,6 +78,12 @@ pub struct TaskDetail {
     /// A queued edit is laid over this task.
     pub pending: bool,
     pub parent: Option<TaskParent>,
+    /// New format only: subtasks done, of all that count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtasks: Option<SubtaskCount>,
+    /// New format only: what the file's own parent links say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<FamilyFacts>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -99,6 +106,9 @@ pub struct ChildRow {
     pub has_note: bool,
     /// How many children this child has.
     pub child_count: u32,
+    /// New format only: why edits are off for this child.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
 }
 
 /// Where a new task goes.

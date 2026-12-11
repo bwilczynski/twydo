@@ -987,7 +987,7 @@ impl App {
     fn card_for(&self, idx: usize) -> EditForm {
         let s = &self.snapshot;
         let item_of = s.parent(idx).map(|p| s.tasks[p].kind);
-        EditForm::open(&s.tasks[idx], item_of, s.tz())
+        EditForm::open(&s.tasks[idx], item_of, s.tz()).with_format(s.storage_format())
     }
 
     /// Open the edit card on the selected task with `focus`.

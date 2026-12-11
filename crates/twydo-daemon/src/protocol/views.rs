@@ -5,7 +5,7 @@ use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use twydo_core::model::TaskKind;
-use twydo_core::views::DateGroup;
+use twydo_core::views::{DateGroup, FamilyFacts};
 
 /// The views a thin client can ask for. `List` names one list in `ViewsGetParams::list`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -233,4 +233,23 @@ pub struct ViewRow {
     pub pending: bool,
     /// The task has an unresolved sync conflict.
     pub conflict: bool,
+    /// New format only: how many of its subtasks are done, of all that count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtasks: Option<SubtaskCount>,
+    /// New format only: a start still ahead of a task that has a due, relative to daemon time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts: Option<String>,
+    /// New format only: what the file's own parent links say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<FamilyFacts>,
+    /// New format only: why edits are off for this task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+}
+
+/// Subtasks done and in all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SubtaskCount {
+    pub done: u32,
+    pub total: u32,
 }

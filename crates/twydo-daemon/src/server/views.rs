@@ -7,6 +7,8 @@ use std::sync::Arc;
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use chrono_tz::Tz;
 use serde_json::Value;
+use twydo_core::config::StorageFormat;
+use twydo_core::details;
 use twydo_core::ical::value::{IcalDateTime, Resolved as IcalResolved};
 use twydo_core::model::{Status, Task};
 use twydo_core::views::{
@@ -19,8 +21,8 @@ use super::admin::unresolved_conflict_uids;
 use super::syncsummary::summary;
 use crate::protocol::rpc::{ErrorKind, RpcError};
 use crate::protocol::views::{
-    CaptureTarget, RemindersSummary, RowList, RowParent, SectionKey, SyncSummary, ViewName,
-    ViewRow, ViewSection, ViewsEntry, ViewsGetParams, ViewsGetResult, ViewsListItem,
+    CaptureTarget, RemindersSummary, RowList, RowParent, SectionKey, SubtaskCount, SyncSummary,
+    ViewName, ViewRow, ViewSection, ViewsEntry, ViewsGetParams, ViewsGetResult, ViewsListItem,
     ViewsListResult,
 };
 
@@ -40,6 +42,9 @@ pub(crate) fn resolve(snap: &Snapshot, p: &ViewsGetParams) -> Result<Resolved, R
         ViewName::Inbox => View::List(inbox_list(snap).unwrap_or_else(|| default_list(snap))),
         ViewName::Today => View::Today,
         ViewName::All => View::All,
+        ViewName::Scheduled if snap.storage_format() == StorageFormat::New => {
+            return Err(invalid("unknown view"));
+        }
         ViewName::Scheduled => View::Scheduled,
         ViewName::Done => View::Done,
         ViewName::Next3Days => View::Next3Days,
@@ -195,9 +200,23 @@ fn dashboard_parts(
     let next = groups(&View::Next3Days);
     let done = groups(&View::Done);
     let all = groups(&View::All);
+    // On the new format Today's own groups feed the dashboard, so every Today-eligible root
+    // shows once in a Today-related section; the day sections still come from Next 3 Days.
+    let new_format = snap.storage_format() == StorageFormat::New;
     DashboardParts {
         overdue: take(&today_view, DateGroup::Overdue),
-        today: take(&next, DateGroup::Today),
+        today: if new_format {
+            [
+                DateGroup::InProgress,
+                DateGroup::LaterToday,
+                DateGroup::Today,
+            ]
+            .into_iter()
+            .flat_map(|g| take(&today_view, g))
+            .collect()
+        } else {
+            take(&next, DateGroup::Today)
+        },
         completed_today: take(&done, DateGroup::CompletedOn(today)),
         tomorrow: take(&next, DateGroup::Tomorrow),
         day_after: take(&next, DateGroup::DayAfterTomorrow),
@@ -450,6 +469,7 @@ fn row(
     let now = at.with_timezone(&snap.tz());
     let (overdue, due_today) = due_flags(snap, r.task, now);
     let color = list_color(snap, &t.collection);
+    let new_format = snap.storage_format() == StorageFormat::New;
     ViewRow {
         uid: t.uid.clone(),
         title: t.summary.clone(),
@@ -481,6 +501,20 @@ fn row(
         },
         pending: snap.is_pending(r.task),
         conflict: conflicts.contains(&t.uid),
+        subtasks: new_format
+            .then(|| details::subtask_count(snap, r.task))
+            .flatten()
+            .map(|(done, total)| SubtaskCount {
+                done: done as u32,
+                total: total as u32,
+            }),
+        starts: t
+            .start
+            .as_ref()
+            .filter(|s| new_format && t.due.is_some() && start_ahead(s, now))
+            .map(|s| twydo_core::format::relative_date(s, now)),
+        family: snap.family(r.task),
+        blocked: t.blocked.clone().filter(|_| new_format),
     }
 }
 
@@ -515,6 +549,10 @@ mod tests {
             },
             pending: false,
             conflict: false,
+            subtasks: None,
+            starts: None,
+            family: None,
+            blocked: None,
         }
     }
 

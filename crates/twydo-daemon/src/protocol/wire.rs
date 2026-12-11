@@ -44,6 +44,9 @@ pub struct WireTask {
     pub task: Task,
     pub rev: String,
     pub pending: bool,
+    /// New format only: what the file's own parent links say (see `Snapshot::family`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<twydo_core::views::FamilyFacts>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -81,6 +84,7 @@ pub fn to_wire(snap: &Snapshot, revision: u64) -> WireSnapshot {
                 task,
                 rev: snap.rev(i).unwrap_or_default().to_string(),
                 pending: snap.is_pending(i),
+                family: snap.family(i),
             }
         })
         .collect();
@@ -121,7 +125,10 @@ pub fn from_wire(w: WireSnapshot) -> Snapshot {
     let mut revs = HashMap::new();
     let mut pending = HashSet::new();
     let mut tasks = Vec::with_capacity(w.tasks.len());
+    let mut family = Vec::with_capacity(w.tasks.len());
+    let has_family = w.tasks.iter().any(|t| t.family.is_some());
     for wt in w.tasks {
+        family.push(wt.family);
         let mut t = wt.task;
         t.path = vdir.join(&t.path);
         // An empty `rev` is how the wire says "bytes unknown": keep that as no revision.
@@ -158,7 +165,12 @@ pub fn from_wire(w: WireSnapshot) -> Snapshot {
         // format (the client does not know it yet).
         format: twydo_core::config::StorageFormat::New,
     };
-    Snapshot::new(report, config)
+    let snap = Snapshot::new(report, config)
         .with_pending(pending)
-        .with_revs(revs)
+        .with_revs(revs);
+    if has_family {
+        snap.with_family(family)
+    } else {
+        snap
+    }
 }

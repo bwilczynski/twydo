@@ -1,6 +1,11 @@
+mod common;
+
+use common::{Fixture, TestDaemon, empty, err_data, kind};
+use twydo_core::config::StorageFormat;
 use twydo_daemon::protocol::events::{Cause, Event, EventEnvelope};
-use twydo_daemon::protocol::methods::{Instance, OpState};
+use twydo_daemon::protocol::methods::{DaemonInfo, HelloParams, HelloResult, Instance, OpState};
 use twydo_daemon::protocol::rpc::{ErrorKind, LineError, MAX_LINE, RpcError, read_line};
+use twydo_daemon::protocol::views::SettingsGetResult;
 
 #[test]
 fn refusal_carries_a_stable_kind() {
@@ -79,4 +84,58 @@ fn read_line_strips_cr_and_returns_a_final_unterminated_line() {
 fn read_line_rejects_invalid_utf8() {
     let mut r = std::io::BufReader::new(&b"\xff\xfe\n"[..]);
     assert!(matches!(read_line(&mut r), Err(LineError::InvalidUtf8)));
+}
+
+fn daemon_on(format: StorageFormat) -> (Fixture, TestDaemon) {
+    let fx = Fixture::new(&[("inbox", "a", "Alpha", None)]);
+    let mut cfg = fx.config();
+    cfg.storage.format = format;
+    let td = TestDaemon::start_cfg(&fx, cfg, |_| {});
+    (fx, td)
+}
+
+fn hello(
+    td: &TestDaemon,
+    accepts: &[u32],
+) -> Result<HelloResult, twydo_daemon::client::ClientError> {
+    let p = HelloParams {
+        protocol: twydo_daemon::PROTOCOL,
+        accepts: accepts.to_vec(),
+        ..td.hello_params()
+    };
+    td.raw().call("hello", p)
+}
+
+#[test]
+fn a_legacy_daemon_speaks_5_whatever_the_client_also_accepts() {
+    let (_fx, td) = daemon_on(StorageFormat::Legacy);
+    assert_eq!(hello(&td, &[]).unwrap().protocol, 5);
+    assert_eq!(
+        hello(&td, &[twydo_daemon::PROTOCOL_NEW]).unwrap().protocol,
+        5
+    );
+}
+
+#[test]
+fn a_new_format_daemon_refuses_an_older_client_and_reports_6() {
+    let (_fx, td) = daemon_on(StorageFormat::New);
+    let err = hello(&td, &[]).unwrap_err();
+    assert_eq!(kind(&err), ErrorKind::Protocol);
+    assert_eq!(err_data(&err).protocol, Some(6));
+    assert_eq!(hello(&td, &[6]).unwrap().protocol, 6);
+    let c = td.client();
+    let info: DaemonInfo = c.call("daemon.info", empty()).unwrap();
+    assert_eq!(info.protocol, 6);
+    let settings: SettingsGetResult = c.call("settings.get", empty()).unwrap();
+    assert_eq!(settings.protocol, 6);
+}
+
+#[test]
+fn hello_params_without_accepts_keep_their_bytes() {
+    let (_fx, td) = daemon_on(StorageFormat::Legacy);
+    let p = HelloParams {
+        accepts: vec![],
+        ..td.hello_params()
+    };
+    assert!(!serde_json::to_string(&p).unwrap().contains("accepts"));
 }

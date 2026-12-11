@@ -53,6 +53,7 @@ fn serve(cfg: &Config, path: &std::path::Path) -> Served {
             client: "lists-test".into(),
             version: "0".into(),
             protocol: twydo_daemon::PROTOCOL,
+            accepts: vec![twydo_daemon::PROTOCOL_NEW],
             session,
             instance: instance.clone(),
         };

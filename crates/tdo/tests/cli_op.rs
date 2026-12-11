@@ -1010,6 +1010,7 @@ fn op_wait_survives_a_daemon_restart() {
         client: "test".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         protocol: twydo_daemon::PROTOCOL,
+        accepts: vec![twydo_daemon::PROTOCOL_NEW],
         session: None,
         instance: twydo_daemon::paths::instance_for(&cfg_path, None).unwrap(),
     };
@@ -1524,6 +1525,7 @@ fn op_status_reports_a_sync_job() {
         client: "test".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         protocol: twydo_daemon::PROTOCOL,
+        accepts: vec![twydo_daemon::PROTOCOL_NEW],
         session: None,
         instance: twydo_daemon::paths::instance_for(&cfg_path, None).unwrap(),
     };

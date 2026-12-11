@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::Shared;
-use crate::PROTOCOL;
+use crate::generation;
 use crate::protocol::methods::{DaemonInfo, HelloParams, HelloResult, ShutdownParams};
 use crate::protocol::rpc::{ErrorData, ErrorKind, INVALID_PARAMS, METHOD_NOT_FOUND, RpcError};
 use crate::schema;
@@ -74,7 +74,7 @@ pub fn dispatch(
             "rpc.discover" => Ok(schema::document()),
             "daemon.info" => to_result(DaemonInfo {
                 version: shared.version.clone(),
-                protocol: PROTOCOL,
+                protocol: generation(shared.cfg.storage.format),
                 pid: std::process::id(),
                 uptime_secs: shared.started.elapsed().as_secs(),
                 vdir: shared.vdir.clone(),
@@ -195,14 +195,15 @@ fn hello(shared: &Arc<Shared>, conn: &ConnState, p: HelloParams) -> Result<Value
             ),
         ));
     }
-    if p.protocol != PROTOCOL {
+    let ours = generation(shared.cfg.storage.format);
+    if p.protocol != ours && !p.accepts.contains(&ours) {
         let mut data = ErrorData::new(ErrorKind::Protocol);
         data.daemon = Some(shared.version.clone());
-        data.protocol = Some(PROTOCOL);
+        data.protocol = Some(ours);
         return Err(RpcError {
             code: crate::protocol::rpc::REFUSED,
             message: format!(
-                "protocol {} is not supported; this daemon speaks protocol {PROTOCOL}",
+                "protocol {} is not supported; this daemon speaks protocol {ours}",
                 p.protocol
             ),
             data: Some(data),
@@ -216,7 +217,7 @@ fn hello(shared: &Arc<Shared>, conn: &ConnState, p: HelloParams) -> Result<Value
     }
     to_result(HelloResult {
         daemon: shared.version.clone(),
-        protocol: PROTOCOL,
+        protocol: ours,
         epoch: shared.epoch.clone(),
         session,
         vdir: shared.vdir.clone(),

@@ -150,6 +150,7 @@ impl TestEnv {
             client: "test".into(),
             version: "0".into(),
             protocol: twydo_daemon::PROTOCOL,
+            accepts: vec![twydo_daemon::PROTOCOL_NEW],
             session: None,
             instance: self.instance(),
         }
@@ -399,6 +400,7 @@ impl WriteDaemon {
             client: "test".into(),
             version: "0".into(),
             protocol: twydo_daemon::PROTOCOL,
+            accepts: vec![twydo_daemon::PROTOCOL_NEW],
             session: None,
             instance: Instance {
                 config: dir.path().join("config.toml"),
@@ -605,6 +607,7 @@ pub fn link_to(socket: PathBuf, instance: Instance) -> tdo::term::link::Link {
             client: "link-test".into(),
             version: "0".into(),
             protocol: twydo_daemon::PROTOCOL,
+            accepts: vec![twydo_daemon::PROTOCOL_NEW],
             session,
             instance: instance.clone(),
         };

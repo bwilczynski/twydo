@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use chrono::{NaiveDate, Weekday};
 use serde_json::Value;
+use twydo_core::config::StorageFormat;
 use twydo_core::details;
 use twydo_core::form::{Form, NewTarget};
 use twydo_core::format::relative_date;
@@ -19,7 +20,7 @@ use crate::protocol::tasks::{
     ChildRow, FieldPreview, FormState, RebasedForm, TaskDetail, TaskParent, TasksFormParams,
     TasksFormResult, TasksGetParams, TasksGetResult,
 };
-use crate::protocol::views::RowList;
+use crate::protocol::views::{RowList, SubtaskCount};
 
 fn internal(e: impl std::fmt::Display) -> RpcError {
     RpcError::refused(ErrorKind::Internal, e.to_string())
@@ -33,7 +34,7 @@ fn note_of(d: &Option<String>) -> Option<String> {
 /// The edit form for the task at `idx`; an item's kind comes from its parent, as in `tdo`.
 pub(crate) fn open_form(snap: &Snapshot, idx: usize) -> Form {
     let item_of = snap.parent(idx).map(|p| snap.tasks[p].kind);
-    Form::open(&snap.tasks[idx], item_of, snap.tz())
+    Form::open(&snap.tasks[idx], item_of, snap.tz()).with_format(snap.storage_format())
 }
 
 pub(crate) fn form_state(f: &Form, today: NaiveDate, work_days: &[Weekday]) -> FormState {
@@ -63,6 +64,7 @@ pub fn get(shared: &Arc<Shared>, p: TasksGetParams) -> Result<Value, RpcError> {
         .ok_or_else(|| RpcError::refused(ErrorKind::Invalid, "no such task".to_string()))?;
     let t = &snap.tasks[idx];
     let (overdue, due_today) = due_flags(snap, idx, now);
+    let new_format = snap.storage_format() == StorageFormat::New;
     let list_name = list_name(snap, &t.collection);
     let task = TaskDetail {
         uid: t.uid.clone(),
@@ -90,6 +92,14 @@ pub fn get(shared: &Arc<Shared>, p: TasksGetParams) -> Result<Value, RpcError> {
             title: snap.tasks[p].summary.clone(),
             kind: details::shown_kind(snap, p),
         }),
+        subtasks: new_format
+            .then(|| details::subtask_count(snap, idx))
+            .flatten()
+            .map(|(done, total)| SubtaskCount {
+                done: done as u32,
+                total: total as u32,
+            }),
+        family: snap.family(idx),
     };
     let children = details::child_order(snap, tz, idx)
         .into_iter()
@@ -107,6 +117,7 @@ pub fn get(shared: &Arc<Shared>, p: TasksGetParams) -> Result<Value, RpcError> {
                 pending: snap.is_pending(c),
                 has_note: note_of(&ct.description).is_some(),
                 child_count: snap.children(c).len() as u32,
+                blocked: ct.blocked.clone().filter(|_| new_format),
             }
         })
         .collect();
@@ -158,6 +169,7 @@ pub fn form(shared: &Arc<Shared>, p: TasksFormParams) -> Result<Value, RpcError>
                 String::new(),
                 tz,
             )
+            .with_format(snap.storage_format())
         }
         _ => return Err(invalid("give uid or new")),
     };
@@ -191,6 +203,14 @@ pub fn form(shared: &Arc<Shared>, p: TasksFormParams) -> Result<Value, RpcError>
         (cur, false, None)
     };
     let (op, error) = match form.save(today, &snap.config.work_days) {
+        // The new format's rules (a repeat needs a date, a start comes before its due, a
+        // dependent alert needs its due) are the editor's: ask it before the client submits.
+        Ok(op) if snap.storage_format() == StorageFormat::New => {
+            match twydo_core::own::effects(snap, &op, shared.clock.now()) {
+                Ok(_) => (Some(op), None),
+                Err(why) => (None, Some(why.0)),
+            }
+        }
         Ok(op) => (Some(op), None),
         Err(e) => (None, Some(e)),
     };
