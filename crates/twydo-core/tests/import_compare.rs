@@ -1,0 +1,685 @@
+//! Comparing the legacy and the new semantics of an imported account. Synthetic content and
+//! fixtures only; each test pins its own `now`.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Duration, TimeZone, Utc};
+use common::import::{fixture, new_config, old_config, snapshot_from, synthetic};
+use twydo_core::config::Config;
+use twydo_core::import::classify::{Classified, classify};
+use twydo_core::import::compare::{
+    Allowed, Difference, Field, NotRun, compare, keys_of, new_snapshot,
+};
+use twydo_core::import::convert::{Change, ConvertedTask, convert};
+use twydo_core::import::snapshot::SourceSnapshot;
+use twydo_core::remind::{self, Settings, timed_in};
+use twydo_core::views::Snapshot;
+
+struct Report {
+    c: Classified,
+    new: Snapshot,
+    diffs: Vec<Difference>,
+    not_run: Vec<NotRun>,
+}
+
+fn utc(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(y, mo, d, h, mi, 0).unwrap()
+}
+
+fn cfg(ids: &[&str]) -> Config {
+    let mut c = new_config();
+    for id in ids {
+        c.lists.insert(id.to_string(), Default::default());
+    }
+    c
+}
+
+/// Snapshots, classifies, converts and compares the lists, after `tamper` changed the
+/// converted tasks.
+fn run_lists(
+    lists: &[(&str, &Path)],
+    now: DateTime<Utc>,
+    tamper: &dyn Fn(&mut Vec<ConvertedTask>),
+) -> Report {
+    let dir = snapshot_from(lists);
+    let (snap, _) = SourceSnapshot::load(dir.path()).unwrap();
+    let ids: Vec<&str> = lists.iter().map(|(n, _)| *n).collect();
+    let old_cfg = old_config(&ids);
+    let c = classify(&snap, dir.path(), &old_cfg).unwrap();
+    let mut out = convert(&c, &snap, dir.path(), old_cfg.tz()).unwrap();
+    tamper(&mut out);
+    let scratch = tempfile::tempdir().unwrap();
+    let mut new_cfg = cfg(&ids);
+    new_cfg.storage.format = twydo_core::config::StorageFormat::New;
+    let new = new_snapshot(&c, &out, &snap, dir.path(), &new_cfg, scratch.path()).unwrap();
+    let keys = keys_of(&c);
+    let s = Settings::from_config(&old_cfg);
+    let (diffs, not_run) = compare(&c.legacy, &new, &out, &keys, now, &s);
+    Report {
+        c,
+        new,
+        diffs,
+        not_run,
+    }
+}
+
+fn run_items(
+    items: &[(&str, &str, Vec<u8>)],
+    now: DateTime<Utc>,
+    tamper: &dyn Fn(&mut Vec<ConvertedTask>),
+) -> Report {
+    let mut lists: BTreeMap<&str, Vec<(&str, &Vec<u8>)>> = BTreeMap::new();
+    for (l, f, b) in items {
+        lists.entry(l).or_default().push((f, b));
+    }
+    let tmps: Vec<(&str, tempfile::TempDir)> = lists
+        .iter()
+        .map(|(l, files)| {
+            let t = tempfile::tempdir().unwrap();
+            for (f, b) in files {
+                fs::write(t.path().join(f), b).unwrap();
+            }
+            (*l, t)
+        })
+        .collect();
+    let pairs: Vec<(&str, &Path)> = tmps.iter().map(|(l, t)| (*l, t.path())).collect();
+    run_lists(&pairs, now, tamper)
+}
+
+fn state_lists(state: &Path) -> Vec<(String, PathBuf)> {
+    let mut lists = Vec::new();
+    for l in fs::read_dir(state).unwrap() {
+        let p = l.unwrap().path();
+        if p.is_dir() {
+            lists.push((p.file_name().unwrap().to_string_lossy().into_owned(), p));
+        }
+    }
+    lists.sort();
+    lists
+}
+
+fn run_state(state: &Path, now: DateTime<Utc>) -> Report {
+    let lists = state_lists(state);
+    let pairs: Vec<(&str, &Path)> = lists
+        .iter()
+        .map(|(n, p)| (n.as_str(), p.as_path()))
+        .collect();
+    run_lists(&pairs, now, &|_| {})
+}
+
+fn unexpected(r: &Report) -> Vec<&Difference> {
+    r.diffs.iter().filter(|d| d.allowed.is_none()).collect()
+}
+
+fn named<'a>(r: &'a Report, title: &str) -> &'a twydo_core::model::Task {
+    r.c.legacy
+        .tasks
+        .iter()
+        .find(|t| t.summary == title)
+        .unwrap_or_else(|| panic!("no task {title}"))
+}
+
+fn instants(
+    snap: &Snapshot,
+    uid: &str,
+    from: twydo_core::config::StorageFormat,
+) -> Vec<DateTime<Utc>> {
+    let t = &snap.tasks[snap.find(uid).unwrap()];
+    timed_in(t, snap.tz(), from)
+        .into_iter()
+        .map(|x| x.at)
+        .collect()
+}
+
+fn with_alarms(uid: &str, lines: &[&str], alarms: &[&[&str]]) -> Vec<u8> {
+    let mut s = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\nBEGIN:VTODO\r\nUID:{uid}\r\n\
+         SUMMARY:{uid}\r\n"
+    );
+    for l in lines {
+        s.push_str(l);
+        s.push_str("\r\n");
+    }
+    for a in alarms {
+        s.push_str("BEGIN:VALARM\r\n");
+        for l in *a {
+            s.push_str(l);
+            s.push_str("\r\n");
+        }
+        s.push_str("END:VALARM\r\n");
+    }
+    s.push_str("END:VTODO\r\nEND:VCALENDAR\r\n");
+    s.into_bytes()
+}
+
+fn show(diffs: &[&Difference]) -> String {
+    diffs
+        .iter()
+        .map(|d| format!("{} {} {:?}: {} -> {}", d.key, d.uid, d.field, d.old, d.new))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Every state directory (a directory of list folders) under `fixtures/<case>/<case>/`.
+fn states(op: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for case in fs::read_dir(fixture(op)).unwrap() {
+        let case = case.unwrap().path();
+        if !case.is_dir() {
+            continue;
+        }
+        for state in fs::read_dir(&case).unwrap() {
+            let state = state.unwrap().path();
+            let has_ics = state.is_dir()
+                && state_lists(&state).iter().any(|(_, l)| {
+                    fs::read_dir(l)
+                        .unwrap()
+                        .any(|e| e.unwrap().path().extension().is_some_and(|x| x == "ics"))
+                });
+            if has_ics {
+                out.push(state);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The earliest due of the state's tasks.
+fn first_due(r: &Report) -> DateTime<Utc> {
+    let tz = r.c.legacy.tz();
+    r.c.legacy
+        .tasks
+        .iter()
+        .filter_map(|t| t.due.as_ref())
+        .map(|d| match d.resolve(tz).0 {
+            twydo_core::ical::value::Resolved::Date(d) => tz
+                .from_local_datetime(&d.and_hms_opt(0, 0, 0).unwrap())
+                .earliest()
+                .unwrap()
+                .with_timezone(&Utc),
+            twydo_core::ical::value::Resolved::Instant(t) => t.with_timezone(&Utc),
+        })
+        .min()
+        .unwrap_or_else(|| utc(2026, 11, 1, 0, 0))
+}
+
+/// The unexpected differences of every state of the complete and set-alert fixtures, with
+/// `now` a day before the state's first due, and how many deliveries were compared.
+fn sweep(skip: &dyn Fn(&Difference) -> bool) -> (Vec<String>, usize) {
+    let mut compared = 0;
+    let mut bad = Vec::new();
+    for op in ["complete", "set-alert"] {
+        for state in states(op) {
+            // The first pass finds the state's first due; the comparison pins `now` a day before.
+            let probe = run_state(&state, utc(2026, 11, 1, 0, 0));
+            let now = first_due(&probe) - Duration::days(1);
+            let r = run_state(&state, now);
+            for t in &r.c.legacy.tasks {
+                let i = r.c.legacy.find(&t.uid).unwrap();
+                if remind::eligible(&r.c.legacy, i) {
+                    let tz = r.c.legacy.tz();
+                    compared += timed_in(t, tz, twydo_core::config::StorageFormat::Legacy).len();
+                }
+            }
+            let u: Vec<&Difference> = unexpected(&r).into_iter().filter(|d| !skip(d)).collect();
+            if !u.is_empty() {
+                bad.push(format!("{}:\n{}", state.display(), show(&u)));
+            }
+        }
+    }
+    (bad, compared)
+}
+
+/// Fails today: the new rules move a dated subtask of a repeating parent by the parent's
+/// calendar step (design section 7), the legacy completion leaves it where it is (captured in
+/// `complete/mixed-families/phone-complete`, task r1), and the closed list of section 11 has no
+/// reason for it. Needs a decision before it can pass; see the Task 4 report.
+#[test]
+#[ignore = "dated subtasks of repeating parents differ and no Allowed reason covers them"]
+fn identical_semantics_give_no_unexpected_difference() {
+    let (bad, compared) = sweep(&|_| false);
+    assert!(compared > 0, "no delivery was compared");
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The same sweep without the one known unexplained class, so everything else stays checked.
+#[test]
+fn every_fixture_state_is_explained_apart_from_dated_subtasks() {
+    let (bad, compared) = sweep(&|d| {
+        matches!(
+            d.field,
+            Field::Projection {
+                what: "subtask due" | "subtask start",
+                ..
+            }
+        )
+    });
+    assert!(compared > 0, "no delivery was compared");
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+#[test]
+fn a_monthly_task_already_on_the_28th_is_listed_as_drifted() {
+    let body = synthetic("m28", &["DUE;VALUE=DATE:20270128", "RRULE:FREQ=MONTHLY"]);
+    let r = run_items(&[("l", "m28.ics", body)], utc(2027, 1, 1, 0, 0), &|_| {});
+    assert!(
+        r.diffs
+            .iter()
+            .any(|d| d.uid == "m28" && d.allowed == Some(Allowed::Drifted28)),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+    assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
+}
+
+#[test]
+fn a1_alert_instant_is_unchanged() {
+    let state = fixture("set-alert/phone-encodings/phone-a-batch2");
+    let r = run_state(&state, utc(2026, 11, 19, 0, 0));
+    assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
+    let uid = named(&r, "A1 alert").uid.clone();
+    let at = utc(2026, 11, 20, 9, 0) - Duration::minutes(30);
+    let old = instants(&r.c.legacy, &uid, twydo_core::config::StorageFormat::Legacy);
+    let new = instants(&r.new, &uid, twydo_core::config::StorageFormat::New);
+    assert!(old.contains(&at), "{old:?}");
+    assert!(new.contains(&at), "{new:?}");
+}
+
+#[test]
+fn nominal_alert_across_the_spring_change_keeps_its_instant() {
+    let body = with_alarms(
+        "n1",
+        &["DUE:20270328T090000"],
+        &[&["TRIGGER:-P1D", "ACTION:AUDIO"]],
+    );
+    let r = run_items(&[("l", "n1.ics", body)], utc(2027, 3, 20, 0, 0), &|_| {});
+    assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
+    let at = utc(2027, 3, 27, 7, 0);
+    let uid = "n1";
+    let old = instants(&r.c.legacy, uid, twydo_core::config::StorageFormat::Legacy);
+    let new = instants(&r.new, uid, twydo_core::config::StorageFormat::New);
+    assert!(old.contains(&at), "{old:?}");
+    assert!(new.contains(&at), "{new:?}");
+}
+
+fn projection_diffs<'a>(r: &'a Report, uid: &str) -> Vec<&'a Difference> {
+    r.diffs
+        .iter()
+        .filter(|d| d.uid == uid && matches!(d.field, Field::Projection { .. }))
+        .collect()
+}
+
+#[test]
+fn m31_projection_returns_to_the_31st_as_allowed() {
+    let r = run_state(
+        &fixture("complete/recurrence-profiles/seed"),
+        utc(2027, 1, 20, 0, 0),
+    );
+    assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
+    let uid = named(&r, "M31a").uid.clone();
+    let p = projection_diffs(&r, &uid);
+    assert!(
+        p.iter().any(|d| d.allowed == Some(Allowed::DayReturns)),
+        "{}",
+        show(&p)
+    );
+}
+
+#[test]
+fn yearly_feb_29_returns_in_the_next_leap_year_as_allowed() {
+    let body = synthetic("y1", &["DUE;VALUE=DATE:20310228", "RRULE:FREQ=YEARLY"]);
+    let tamper = |out: &mut Vec<ConvertedTask>| {
+        let t = &mut out[0];
+        let text = String::from_utf8(t.bytes.clone()).unwrap();
+        let text = text.replace(
+            "RRULE:FREQ=YEARLY;BYMONTHDAY=28;BYMONTH=2",
+            "RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=-1",
+        );
+        t.bytes = text.into_bytes();
+        t.changes.push(Change::DayWritten {
+            from: "FREQ=YEARLY".to_string(),
+            to: "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=-1".to_string(),
+        });
+    };
+    let r = run_items(&[("l", "y1.ics", body)], utc(2031, 2, 1, 0, 0), &tamper);
+    assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
+    let p = projection_diffs(&r, "y1");
+    assert!(
+        p.iter()
+            .any(|d| d.allowed == Some(Allowed::DayReturns) && d.new.contains("2032-02-29")),
+        "{}",
+        show(&p)
+    );
+}
+
+/// The yearly 1 March task of the captured fixture, due 2027-03-01 with a 13 February start.
+fn calendar_step_body() -> Vec<u8> {
+    let path =
+        fixture("complete/mixed-families/seed").join("list1/6f510e7fceb9423585a74beee2d2c108.ics");
+    let text = fs::read_to_string(path).unwrap();
+    text.replace("20270228T090000", "20270301T090000")
+        .into_bytes()
+}
+
+#[test]
+fn calendar_step_start_is_allowed_and_checked() {
+    let body = calendar_step_body();
+    let r = run_items(
+        &[("list1", "6f.ics", body.clone())],
+        utc(2027, 2, 1, 0, 0),
+        &|_| {},
+    );
+    let uid = "6f510e7fceb9423585a74beee2d2c108";
+    let p = projection_diffs(&r, uid);
+    assert!(
+        p.iter().any(|d| d.allowed == Some(Allowed::StartStep)),
+        "{}",
+        show(&p)
+    );
+    assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
+
+    // A new start that is not the calendar step of the old one is not allowed.
+    let tamper = |out: &mut Vec<ConvertedTask>| {
+        let text = String::from_utf8(out[0].bytes.clone()).unwrap();
+        assert!(text.contains("DTSTART:20270213T000000"), "{text}");
+        out[0].bytes = text
+            .replace("DTSTART:20270213T000000", "DTSTART:20270212T000000")
+            .into_bytes();
+    };
+    let r = run_items(&[("list1", "6f.ics", body)], utc(2027, 2, 1, 0, 0), &tamper);
+    assert!(
+        projection_diffs(&r, uid)
+            .iter()
+            .any(|d| d.allowed.is_none()
+                && matches!(d.field, Field::Projection { what: "start", .. })),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+}
+
+#[test]
+fn overdue_task_with_future_start_in_today_is_allowed() {
+    let body = synthetic("f1", &["DTSTART:20270312T150000", "DUE:20270312T180000"]);
+    let r = run_items(&[("l", "f1.ics", body)], utc(2027, 3, 10, 0, 0), &|_| {});
+    let today: Vec<&Difference> = r
+        .diffs
+        .iter()
+        .filter(|d| d.uid == "f1" && d.field == Field::Today)
+        .collect();
+    assert!(
+        today
+            .iter()
+            .any(|d| d.allowed == Some(Allowed::FutureStart)),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+    assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
+}
+
+#[test]
+fn checklist_item_dates_removed_are_allowed() {
+    // A checklist due on 12 March whose item starts on the 20th: under legacy rules the item
+    // is hidden under its parent in Today until then; without dates it is shown.
+    let parent = synthetic(
+        "cl",
+        &[
+            "DUE;VALUE=DATE:20270312",
+            "X-2DOAPP-METADATA:<2Do Meta>%7B%22TaskType%22%3A1%7D</2Do Meta>",
+        ],
+    );
+    let item = synthetic(
+        "it",
+        &[
+            "RELATED-TO:cl",
+            "DTSTART;VALUE=DATE:20270320",
+            "DUE;VALUE=DATE:20270325",
+        ],
+    );
+    let r = run_items(
+        &[("l", "cl.ics", parent), ("l", "it.ics", item)],
+        utc(2027, 3, 10, 0, 0),
+        &|_| {},
+    );
+    let all = r.diffs.iter().collect::<Vec<_>>();
+    assert!(
+        r.diffs.iter().any(|d| d.uid == "it"
+            && d.field == Field::Today
+            && d.allowed == Some(Allowed::ItemDates)),
+        "{}",
+        show(&all)
+    );
+    assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
+}
+
+#[test]
+fn removed_zero_offset_auto_alarm_is_allowed_only_when_the_due_fires_then() {
+    let auto = [
+        "TRIGGER:PT0S",
+        "ACTION:AUDIO",
+        "X-2DOAPP-SOUND:Basso",
+        "X-2DOAPP-ISAUTO:1",
+    ];
+    // A timed due delivers at the same instant: the alarm goes and nothing is lost.
+    let timed = with_alarms("a1", &["DUE:20270310T090000"], &[&auto]);
+    let r = run_items(&[("l", "a1.ics", timed)], utc(2027, 3, 1, 0, 0), &|_| {});
+    assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
+    let removed = r
+        .diffs
+        .iter()
+        .any(|d| d.allowed == Some(Allowed::AutoAlarm));
+    assert!(removed, "{}", show(&r.diffs.iter().collect::<Vec<_>>()));
+
+    // A date-only due delivers nothing: dropping its alarm loses the reminder.
+    let dated = with_alarms("a2", &["DUE;VALUE=DATE:20270310"], &[&auto]);
+    let tamper = |out: &mut Vec<ConvertedTask>| {
+        let text = String::from_utf8(out[0].bytes.clone()).unwrap();
+        let start = text.find("BEGIN:VALARM").unwrap();
+        let end = text.find("END:VALARM\r\n").unwrap() + "END:VALARM\r\n".len();
+        out[0].bytes = format!("{}{}", &text[..start], &text[end..]).into_bytes();
+        out[0].changes.push(Change::AutoAlarmRemoved { index: 0 });
+    };
+    let r = run_items(&[("l", "a2.ics", dated)], utc(2027, 3, 1, 0, 0), &tamper);
+    assert!(
+        r.diffs
+            .iter()
+            .any(|d| d.field == Field::Delivery && d.allowed.is_none()),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+}
+
+#[test]
+fn related_end_without_a_due_is_an_unexpected_gained_delivery() {
+    let body = with_alarms(
+        "e1",
+        &["DTSTART:20270310T090000"],
+        &[&["TRIGGER;RELATED=END:-PT15M", "ACTION:AUDIO"]],
+    );
+    let r = run_items(&[("l", "e1.ics", body)], utc(2027, 3, 1, 0, 0), &|_| {});
+    let d: Vec<&Difference> = r
+        .diffs
+        .iter()
+        .filter(|d| d.uid == "e1" && d.field == Field::Delivery && d.allowed.is_none())
+        .collect();
+    assert_eq!(d.len(), 1, "{}", show(&r.diffs.iter().collect::<Vec<_>>()));
+    assert_eq!(d[0].old, "none");
+}
+
+#[test]
+fn an_unexplained_missing_instant_is_unexpected() {
+    let body = with_alarms(
+        "u1",
+        &["DUE:20270310T090000"],
+        &[&["TRIGGER:-PT15M", "ACTION:AUDIO"]],
+    );
+    let tamper = |out: &mut Vec<ConvertedTask>| {
+        let text = String::from_utf8(out[0].bytes.clone()).unwrap();
+        let start = text.find("BEGIN:VALARM").unwrap();
+        let end = text.find("END:VALARM\r\n").unwrap() + "END:VALARM\r\n".len();
+        out[0].bytes = format!("{}{}", &text[..start], &text[end..]).into_bytes();
+    };
+    let r = run_items(&[("l", "u1.ics", body)], utc(2027, 3, 1, 0, 0), &tamper);
+    let d: Vec<&Difference> = r
+        .diffs
+        .iter()
+        .filter(|d| d.field == Field::Delivery && d.allowed.is_none())
+        .collect();
+    assert_eq!(d.len(), 1, "{}", show(&r.diffs.iter().collect::<Vec<_>>()));
+    assert_eq!(d[0].new, "none");
+}
+
+#[test]
+fn hidden_list_tasks_produce_no_deliveries_on_either_side() {
+    let body = with_alarms(
+        "h1",
+        &["DUE:20270310T090000"],
+        &[&["TRIGGER:-PT15M", "ACTION:AUDIO"]],
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let list = dir.path().join("l");
+    fs::create_dir(&list).unwrap();
+    fs::write(list.join("h1.ics"), &body).unwrap();
+    let snap_dir = snapshot_from(&[("l", &list)]);
+    let (snap, _) = SourceSnapshot::load(snap_dir.path()).unwrap();
+    let mut old_cfg = old_config(&["l"]);
+    old_cfg.lists.get_mut("l").unwrap().hidden = true;
+    let c = classify(&snap, snap_dir.path(), &old_cfg).unwrap();
+    let out = convert(&c, &snap, snap_dir.path(), old_cfg.tz()).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let mut new_cfg = cfg(&["l"]);
+    new_cfg.lists.get_mut("l").unwrap().hidden = true;
+    let new = new_snapshot(&c, &out, &snap, snap_dir.path(), &new_cfg, scratch.path()).unwrap();
+    let s = Settings::from_config(&old_cfg);
+    let (diffs, _) = compare(
+        &c.legacy,
+        &new,
+        &out,
+        &keys_of(&c),
+        utc(2027, 3, 1, 0, 0),
+        &s,
+    );
+    assert!(
+        diffs.iter().all(|d| d.field != Field::Delivery),
+        "{diffs:?}"
+    );
+    assert!(!remind::eligible(&c.legacy, 0));
+}
+
+#[test]
+fn catch_up_window_alert_before_now_is_compared() {
+    // The alert fired 30 minutes before `now`: within catch_up_hours, so it is compared; a
+    // tampered new side that loses it is reported.
+    let body = with_alarms(
+        "c1",
+        &["DUE:20270310T090000"],
+        &[&["TRIGGER:-PT90M", "ACTION:AUDIO"]],
+    );
+    let drop_alarm = |out: &mut Vec<ConvertedTask>| {
+        let text = String::from_utf8(out[0].bytes.clone()).unwrap();
+        let start = text.find("BEGIN:VALARM").unwrap();
+        let end = text.find("END:VALARM\r\n").unwrap() + "END:VALARM\r\n".len();
+        out[0].bytes = format!("{}{}", &text[..start], &text[end..]).into_bytes();
+    };
+    // Due 09:00 Warsaw = 08:00Z, alert 06:30Z; now 07:00Z.
+    let r = run_items(
+        &[("l", "c1.ics", body.clone())],
+        utc(2027, 3, 10, 7, 0),
+        &drop_alarm,
+    );
+    assert!(
+        r.diffs
+            .iter()
+            .any(|d| d.field == Field::Delivery && d.old.contains("2027-03-10T07:30:00+01:00")),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+    // Long past (beyond the catch-up window): not compared.
+    let r = run_items(
+        &[("l", "c1.ics", body)],
+        utc(2027, 3, 11, 7, 0),
+        &drop_alarm,
+    );
+    assert!(
+        r.diffs.iter().all(|d| d.field != Field::Delivery),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+}
+
+#[test]
+fn legacy_refusal_falls_back_to_dates_only_and_is_reported() {
+    // A repeat without 2Do metadata is refused by the legacy completion: only the due is
+    // projected, and the report says so.
+    let body = synthetic(
+        "d1",
+        &["DUE;VALUE=DATE:20270105", "RRULE:FREQ=DAILY;INTERVAL=3"],
+    );
+    let r = run_items(&[("l", "d1.ics", body)], utc(2027, 1, 1, 0, 0), &|_| {});
+    assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
+    assert!(
+        r.not_run
+            .iter()
+            .any(|n| n.check.contains("projections by date only")),
+        "{:?}",
+        r.not_run
+    );
+}
+
+#[test]
+fn read_only_resources_are_compared_for_deliveries_only() {
+    let body = synthetic("ro", &["DUE:20270310T090000", "RDATE:20270311T090000"]);
+    let r = run_items(&[("l", "ro.ics", body)], utc(2027, 3, 1, 0, 0), &|_| {});
+    assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
+    assert!(
+        r.not_run
+            .iter()
+            .any(|n| n.why.contains("read-only: not converted")),
+        "{:?}",
+        r.not_run
+    );
+}
+
+#[test]
+fn flattened_grandchild_parent_is_allowed_and_a_wrong_one_is_not() {
+    let top = synthetic("top", &["DUE;VALUE=DATE:20270320"]);
+    let mid = synthetic("mid", &["RELATED-TO:top", "DUE;VALUE=DATE:20270321"]);
+    let kid = synthetic("kid", &["RELATED-TO:mid", "DUE;VALUE=DATE:20270322"]);
+    let items = [
+        ("l", "top.ics", top),
+        ("l", "mid.ics", mid),
+        ("l", "kid.ics", kid),
+    ];
+    let r = run_items(&items, utc(2027, 3, 1, 0, 0), &|_| {});
+    let p: Vec<&Difference> = r
+        .diffs
+        .iter()
+        .filter(|d| d.field == Field::Parent)
+        .collect();
+    assert!(
+        p.iter()
+            .any(|d| d.uid == "kid" && d.allowed == Some(Allowed::Flattened)),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+    assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
+    let tamper = |out: &mut Vec<ConvertedTask>| {
+        let k = out.iter_mut().find(|t| t.uid == "kid").unwrap();
+        let text = String::from_utf8(k.bytes.clone()).unwrap();
+        k.bytes = text.replace("RELATED-TO", "RELATED-TO;X=1").into_bytes();
+        let text = String::from_utf8(k.bytes.clone()).unwrap();
+        k.bytes = text.replace(":top", ":zzz").into_bytes();
+    };
+    let r = run_items(&items, utc(2027, 3, 1, 0, 0), &tamper);
+    assert!(
+        r.diffs
+            .iter()
+            .any(|d| d.uid == "kid" && d.field == Field::Parent && d.allowed.is_none()),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+}

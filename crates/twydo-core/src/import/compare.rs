@@ -1,0 +1,1067 @@
+//! Compares the old (2Do-format, legacy rules) and the new (converted, new-format rules)
+//! semantics of an account: scheduled deliveries, the digest, repeat projections, Today and
+//! Next 3 Days membership and families (design section 11, step 4). Every difference is either
+//! allowed by a closed list of reasons, each verified from the values, or unexpected.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
+
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono_tz::Tz;
+
+use super::classify::{Class, Classified};
+use super::convert::{Change, ConvertedTask, describe};
+use super::snapshot::SourceSnapshot;
+use super::{ImportError, ResourceKey};
+use crate::config::{Config, StorageFormat};
+use crate::edit::own::{Repeated, advance_member, complete_repeating, parent_step};
+use crate::ical::value::{IcalDateTime, Resolved};
+use crate::ical::{self, Calendar};
+use crate::legacy;
+use crate::model::repeat::End;
+use crate::model::{Status, Task};
+use crate::recur;
+use crate::remind::{self, Cause, Settings, Timed, timed_in};
+use crate::views::{Expansion, Snapshot, View, build_view, compare_items};
+
+/// What a difference is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Field {
+    /// A scheduled reminder instant.
+    Delivery,
+    /// Membership of the morning digest.
+    Digest,
+    /// A repeat projection: the completion `step` (1 to 3) and what differs.
+    Projection {
+        step: u8,
+        what: &'static str,
+    },
+    Today,
+    Next3,
+    Parent,
+    Order,
+}
+
+/// The closed list of reasons a difference is expected (design section 11, step 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Allowed {
+    /// A checklist item lost its dates and alerts.
+    ItemDates,
+    /// A start that was dropped.
+    DroppedStart,
+    /// A task on day 29 to 31 or 29 February returns to that day.
+    DayReturns,
+    /// The start moves by the calendar step of the due, not by its elapsed days.
+    StartStep,
+    /// An overdue or due-today task with a future start is in Today.
+    FutureStart,
+    /// A grandchild became a child of the top task.
+    Flattened,
+    /// A monthly task already drifted to the 28th: listed, nothing changed.
+    Drifted28,
+    /// A zero-offset automatic alarm the due still delivers.
+    AutoAlarm,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Difference {
+    pub key: ResourceKey,
+    pub uid: String,
+    pub field: Field,
+    pub old: String,
+    pub new: String,
+    /// The reason it is expected, `None` when nothing explains it.
+    pub allowed: Option<Allowed>,
+}
+
+/// A check that could not run, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotRun {
+    pub key: ResourceKey,
+    pub check: String,
+    pub why: String,
+}
+
+/// The resource of every task of the legacy snapshot, by UID.
+pub fn keys_of(c: &Classified) -> BTreeMap<String, ResourceKey> {
+    c.task_of
+        .iter()
+        .map(|(k, &i)| (c.legacy.tasks[i].uid.clone(), k.clone()))
+        .collect()
+}
+
+/// The new-format snapshot of the account as the import would write it: converted bytes for a
+/// converted resource, the source bytes for a read-only one, nothing for a quarantined one.
+/// Staged and read back from `scratch` (only written under it), keyed by the old collection
+/// ids.
+pub fn new_snapshot(
+    c: &Classified,
+    converted: &[ConvertedTask],
+    snap: &SourceSnapshot,
+    dir: &Path,
+    cfg: &Config,
+    scratch: &Path,
+) -> Result<Snapshot, ImportError> {
+    let by_key: BTreeMap<&ResourceKey, &ConvertedTask> =
+        converted.iter().map(|t| (&t.key, t)).collect();
+    let mut bodies: BTreeMap<ResourceKey, Vec<u8>> = BTreeMap::new();
+    for (key, class) in &c.classes {
+        match class {
+            Class::Converted => {
+                let t = by_key
+                    .get(key)
+                    .ok_or_else(|| ImportError::Refused(format!("{key}: not converted")))?;
+                bodies.insert(key.clone(), t.bytes.clone());
+            }
+            Class::ReadOnly(_) => {
+                bodies.insert(key.clone(), snap.body(dir, key)?);
+            }
+            Class::Quarantined(_) => {}
+        }
+    }
+    snap.stage(dir, scratch, |k| bodies.get(k).cloned())?;
+    let mut cfg = cfg.clone();
+    cfg.storage.format = StorageFormat::New;
+    let report = crate::vdir::load_as(scratch, StorageFormat::New, cfg.tz())?;
+    Ok(Snapshot::new(report, cfg))
+}
+
+// ---------- small helpers ----------
+
+/// The date of a value in its own frame (no zone conversion).
+fn own_date(v: &IcalDateTime) -> NaiveDate {
+    match v {
+        IcalDateTime::Date(d) => *d,
+        IcalDateTime::Floating(n) => n.date(),
+        IcalDateTime::Utc(t) => t.date_naive(),
+        IcalDateTime::Zoned { local, .. } => local.date(),
+    }
+}
+
+fn time_of(v: &IcalDateTime) -> Option<NaiveTime> {
+    match v {
+        IcalDateTime::Date(_) => None,
+        IcalDateTime::Floating(n) => Some(n.time()),
+        IcalDateTime::Utc(t) => Some(t.time()),
+        IcalDateTime::Zoned { local, .. } => Some(local.time()),
+    }
+}
+
+fn local_at(date: NaiveDate, hour: u32, tz: Tz) -> DateTime<Tz> {
+    let naive = date.and_hms_opt(hour, 0, 0).expect("a valid hour");
+    tz.from_local_datetime(&naive)
+        .earliest()
+        .or_else(|| {
+            tz.from_local_datetime(&(naive + Duration::hours(1)))
+                .earliest()
+        })
+        .unwrap_or_else(|| tz.from_utc_datetime(&naive))
+}
+
+fn resolved(v: &Option<IcalDateTime>, tz: Tz) -> Option<Resolved> {
+    v.as_ref().map(|v| v.resolve(tz).0)
+}
+
+fn same(a: &Option<IcalDateTime>, b: &Option<IcalDateTime>, tz: Tz) -> bool {
+    resolved(a, tz) == resolved(b, tz)
+}
+
+fn show(v: &Option<IcalDateTime>) -> String {
+    v.as_ref().map_or_else(|| "none".to_string(), describe)
+}
+
+fn when(t: DateTime<Utc>, tz: Tz) -> String {
+    t.with_timezone(&tz).to_rfc3339()
+}
+
+fn causes_text(t: &Timed) -> String {
+    t.causes
+        .iter()
+        .map(|c| match c {
+            Cause::Due => "due".to_string(),
+            Cause::Alert { index } => format!("alert {index}"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn timed_text(t: &Timed, tz: Tz) -> String {
+    format!("{} ({})", when(t.at, tz), causes_text(t))
+}
+
+/// Whether the cause sets agree in shape: a due, and a number of alerts.
+fn shape(t: &Timed) -> (bool, usize) {
+    (
+        t.causes.contains(&Cause::Due),
+        t.causes
+            .iter()
+            .filter(|c| matches!(c, Cause::Alert { .. }))
+            .count(),
+    )
+}
+
+/// The completion instant of a task: noon of the local day its date falls on.
+fn completion(date: NaiveDate, tz: Tz) -> DateTime<Utc> {
+    local_at(date, 12, tz).with_timezone(&Utc)
+}
+
+fn read_new(cal: &Calendar, t: &Task) -> Option<Task> {
+    crate::model::read_tasks(cal, &t.collection, &t.path, StorageFormat::New)
+        .into_iter()
+        .next()
+}
+
+fn read_old(cal: &Calendar, t: &Task) -> Option<Task> {
+    crate::legacy::tasks_from_calendar(cal, &t.collection, &t.path)
+        .into_iter()
+        .next()
+}
+
+// ---------- the comparison ----------
+
+/// A view difference: the UID, 0 for Today and 1 for Next 3 Days, whether it is the old side
+/// that has the task, and the reason it is allowed.
+type ViewKey = (String, u8, bool, Option<Allowed>);
+
+struct Cx<'a> {
+    old: &'a Snapshot,
+    new: &'a Snapshot,
+    /// The changes of each converted task, by UID.
+    changes: HashMap<&'a str, &'a [Change]>,
+    keys: &'a BTreeMap<String, ResourceKey>,
+    now: DateTime<Utc>,
+    s: &'a Settings,
+    tz: Tz,
+    diffs: Vec<Difference>,
+    not_run: Vec<NotRun>,
+}
+
+/// Compares what the old and the new snapshot say, over the windows of design call 9.
+/// `keys` names the resource of each UID; a UID of `old` that is not in `converted` is
+/// read-only (deliveries and digest only).
+pub fn compare(
+    old: &Snapshot,
+    new: &Snapshot,
+    converted: &[ConvertedTask],
+    keys: &BTreeMap<String, ResourceKey>,
+    now: DateTime<Utc>,
+    s: &Settings,
+) -> (Vec<Difference>, Vec<NotRun>) {
+    let mut cx = Cx {
+        old,
+        new,
+        changes: converted
+            .iter()
+            .map(|t| (t.uid.as_str(), t.changes.as_slice()))
+            .collect(),
+        keys,
+        now,
+        s,
+        tz: s.tz,
+        diffs: Vec::new(),
+        not_run: Vec::new(),
+    };
+    cx.deliveries();
+    cx.digest();
+    cx.read_only_not_run();
+    cx.views();
+    cx.families();
+    cx.projections();
+    cx.drifted28();
+    (cx.diffs, cx.not_run)
+}
+
+impl<'a> Cx<'a> {
+    fn key(&self, uid: &str) -> ResourceKey {
+        self.keys.get(uid).cloned().unwrap_or(ResourceKey {
+            collection: String::new(),
+            href: String::new(),
+        })
+    }
+
+    fn ch(&self, uid: &str) -> &'a [Change] {
+        self.changes.get(uid).copied().unwrap_or(&[])
+    }
+
+    fn converted(&self, uid: &str) -> bool {
+        self.changes.contains_key(uid)
+    }
+
+    fn push(
+        &mut self,
+        uid: &str,
+        field: Field,
+        old: String,
+        new: String,
+        allowed: Option<Allowed>,
+    ) {
+        let key = self.key(uid);
+        self.diffs.push(Difference {
+            key,
+            uid: uid.to_string(),
+            field,
+            old,
+            new,
+            allowed,
+        });
+    }
+
+    fn old_task(&self, uid: &str) -> Option<&'a Task> {
+        self.old.find(uid).map(|i| &self.old.tasks[i])
+    }
+
+    fn new_task(&self, uid: &str) -> Option<&'a Task> {
+        self.new.find(uid).map(|i| &self.new.tasks[i])
+    }
+
+    fn uids(&self) -> BTreeSet<String> {
+        self.old
+            .tasks
+            .iter()
+            .chain(self.new.tasks.iter())
+            .map(|t| t.uid.clone())
+            .collect()
+    }
+
+    /// Whether the task's checklist-item dates were removed and the value `old_has` is one of
+    /// them.
+    fn item_dates_removed(&self, uid: &str, old: &Task, alerts_count: bool) -> bool {
+        self.ch(uid).iter().any(|c| match c {
+            Change::ItemDatesRemoved { due, start, alerts } => {
+                let due_hit = due.is_some() && old.due.as_ref().map(describe) == *due;
+                let start_hit = start.is_some() && old.start.as_ref().map(describe) == *start;
+                due_hit || start_hit || (alerts_count && !alerts.is_empty())
+            }
+            _ => false,
+        })
+    }
+
+    /// A dropped start (not 2Do's copy of the due) that the old task really had.
+    fn start_dropped(&self, uid: &str, old: &Task, new: &Task) -> bool {
+        new.start.is_none()
+            && self.ch(uid).iter().any(|c| match c {
+                Change::StartDropped { was } => {
+                    !was.is_empty() && old.start.as_ref().map(describe).as_deref() == Some(was)
+                }
+                _ => false,
+            })
+    }
+
+    // ---------- deliveries ----------
+
+    fn timed_window(&self, snap: &Snapshot, uid: &str) -> Vec<Timed> {
+        let from = self.now - self.s.catch_up;
+        let to = self.now + Duration::days(730);
+        match snap.find(uid) {
+            Some(i) if remind::eligible(snap, i) => {
+                timed_in(&snap.tasks[i], self.tz, snap.storage_format())
+                    .into_iter()
+                    .filter(|t| t.at >= from && t.at <= to)
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn deliveries(&mut self) {
+        for uid in self.uids() {
+            let old = self.timed_window(self.old, &uid);
+            let new = self.timed_window(self.new, &uid);
+            let mut merged: BTreeMap<DateTime<Utc>, (Option<&Timed>, Option<&Timed>)> =
+                BTreeMap::new();
+            for t in &old {
+                merged.entry(t.at).or_default().0 = Some(t);
+            }
+            for t in &new {
+                merged.entry(t.at).or_default().1 = Some(t);
+            }
+            for (_, (o, n)) in merged {
+                let tz = self.tz;
+                match (o, n) {
+                    (Some(o), None) => {
+                        let allowed = self.old_delivery_allowed(&uid);
+                        self.push(
+                            &uid,
+                            Field::Delivery,
+                            timed_text(o, tz),
+                            "none".into(),
+                            allowed,
+                        );
+                    }
+                    (None, Some(n)) => self.push(
+                        &uid,
+                        Field::Delivery,
+                        "none".into(),
+                        timed_text(n, tz),
+                        None,
+                    ),
+                    (Some(o), Some(n)) if shape(o) != shape(n) => {
+                        let allowed = self.auto_alarm_allowed(&uid, o, n);
+                        self.push(
+                            &uid,
+                            Field::Delivery,
+                            timed_text(o, tz),
+                            timed_text(n, tz),
+                            allowed,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// A missing delivery of a checklist item whose dates or alerts were removed.
+    fn old_delivery_allowed(&self, uid: &str) -> Option<Allowed> {
+        let old = self.old_task(uid)?;
+        self.item_dates_removed(uid, old, true)
+            .then_some(Allowed::ItemDates)
+    }
+
+    /// Fewer alerts at an instant the due still delivers, by exactly the zero-offset automatic
+    /// alarms that were removed.
+    fn auto_alarm_allowed(&self, uid: &str, old: &Timed, new: &Timed) -> Option<Allowed> {
+        let removed: BTreeSet<usize> = self
+            .ch(uid)
+            .iter()
+            .filter_map(|c| match c {
+                Change::AutoAlarmRemoved { index } => Some(*index),
+                _ => None,
+            })
+            .collect();
+        let gone = old
+            .causes
+            .iter()
+            .filter(|c| matches!(c, Cause::Alert { index } if removed.contains(index)))
+            .count();
+        let (old_due, old_alerts) = shape(old);
+        let (new_due, new_alerts) = shape(new);
+        (gone > 0 && new_due && old_due && new_alerts + gone == old_alerts)
+            .then_some(Allowed::AutoAlarm)
+    }
+
+    // ---------- digest ----------
+
+    fn digest(&mut self) {
+        let tz = self.tz;
+        let first = (self.now - self.s.catch_up).with_timezone(&tz).date_naive();
+        let last = (self.now + Duration::days(730))
+            .with_timezone(&tz)
+            .date_naive();
+        let mut old_only: BTreeMap<String, Vec<NaiveDate>> = BTreeMap::new();
+        let mut new_only: BTreeMap<String, Vec<NaiveDate>> = BTreeMap::new();
+        let mut day = first;
+        while day <= last {
+            let o: HashSet<String> = remind::digest_members(self.old, day, tz)
+                .into_iter()
+                .collect();
+            let n: HashSet<String> = remind::digest_members(self.new, day, tz)
+                .into_iter()
+                .collect();
+            for u in o.difference(&n) {
+                old_only.entry(u.clone()).or_default().push(day);
+            }
+            for u in n.difference(&o) {
+                new_only.entry(u.clone()).or_default().push(day);
+            }
+            day = day.succ_opt().expect("a date");
+        }
+        let text = |days: &[NaiveDate]| {
+            format!(
+                "in the digest on {} days from {}",
+                days.len(),
+                days[0].format("%Y-%m-%d")
+            )
+        };
+        for (uid, days) in old_only {
+            let allowed = self.old_delivery_allowed(&uid);
+            self.push(&uid, Field::Digest, text(&days), "none".into(), allowed);
+        }
+        for (uid, days) in new_only {
+            self.push(&uid, Field::Digest, "none".into(), text(&days), None);
+        }
+    }
+
+    fn read_only_not_run(&mut self) {
+        let uids: Vec<String> = self
+            .keys
+            .keys()
+            .filter(|u| !self.converted(u))
+            .cloned()
+            .collect();
+        for uid in uids {
+            self.not_run.push(NotRun {
+                key: self.key(&uid),
+                check: "projections, Today, Next 3 Days and families".into(),
+                why: "read-only: not converted".into(),
+            });
+        }
+    }
+
+    // ---------- views ----------
+
+    fn view_members(snap: &Snapshot, view: &View, at: DateTime<Tz>) -> HashSet<String> {
+        let exp: Expansion = snap.tasks.iter().map(|t| t.uid.clone()).collect();
+        build_view(snap, view, at, &exp)
+            .groups
+            .iter()
+            .flat_map(|(_, rows)| rows.iter())
+            .map(|r| snap.tasks[r.task].uid.clone())
+            .collect()
+    }
+
+    fn sample_instants(&self) -> BTreeSet<DateTime<Utc>> {
+        let tz = self.tz;
+        let today = self.now.with_timezone(&tz).date_naive();
+        let end = self.now + Duration::days(60);
+        let mut out = BTreeSet::new();
+        for d in 0..60 {
+            let day = today + Duration::days(d);
+            for h in [0, 12] {
+                out.insert(local_at(day, h, tz).with_timezone(&Utc));
+            }
+        }
+        for snap in [self.old, self.new] {
+            for t in &snap.tasks {
+                for v in [&t.due, &t.start].into_iter().flatten() {
+                    if matches!(v, IcalDateTime::Date(_)) {
+                        continue;
+                    }
+                    let at = remind::instant(v, tz);
+                    if at >= self.now && at <= end {
+                        out.insert(at);
+                        out.insert(at - Duration::seconds(1));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn views(&mut self) {
+        let tz = self.tz;
+        let samples = self.sample_instants();
+        let mut found: BTreeMap<ViewKey, Vec<DateTime<Utc>>> = BTreeMap::new();
+        for at in samples {
+            let local = at.with_timezone(&tz);
+            for (n, view) in [View::Today, View::Next3Days].iter().enumerate() {
+                let o = Self::view_members(self.old, view, local);
+                let nw = Self::view_members(self.new, view, local);
+                for uid in o.symmetric_difference(&nw) {
+                    if !self.converted(uid) {
+                        continue;
+                    }
+                    let old_only = o.contains(uid);
+                    let allowed = self.view_allowed(uid, n == 0, old_only, local);
+                    found
+                        .entry((uid.clone(), n as u8, old_only, allowed))
+                        .or_default()
+                        .push(at);
+                }
+            }
+        }
+        for ((uid, n, old_only, allowed), at) in found {
+            let (field, name) = if n == 0 {
+                (Field::Today, "Today")
+            } else {
+                (Field::Next3, "Next 3 Days")
+            };
+            let inn = format!("in {name} at {} ({} samples)", when(at[0], tz), at.len());
+            let out = format!("not in {name}");
+            let (old, new) = if old_only { (inn, out) } else { (out, inn) };
+            self.push(&uid, field, old, new, allowed);
+        }
+    }
+
+    fn view_allowed(
+        &self,
+        uid: &str,
+        today: bool,
+        old_only: bool,
+        at: DateTime<Tz>,
+    ) -> Option<Allowed> {
+        let (old, new) = (self.old_task(uid)?, self.new_task(uid)?);
+        if self.item_dates_removed(uid, old, false) {
+            return Some(Allowed::ItemDates);
+        }
+        if self.start_dropped(uid, old, new) {
+            return Some(Allowed::DroppedStart);
+        }
+        if today && !old_only && self.future_start_in_today(uid, new, at) {
+            return Some(Allowed::FutureStart);
+        }
+        None
+    }
+
+    /// The call 5 predicate: at the sample the task is open, eligible, overdue or due today,
+    /// and its start is still ahead.
+    fn future_start_in_today(&self, uid: &str, new: &Task, at: DateTime<Tz>) -> bool {
+        let Some(j) = self.new.find(uid) else {
+            return false;
+        };
+        if new.status != Status::Open || !remind::eligible(self.new, j) {
+            return false;
+        }
+        let tz = self.tz;
+        let today = at.date_naive();
+        let due_ok = match resolved(&new.due, tz) {
+            Some(Resolved::Date(d)) => d <= today,
+            Some(Resolved::Instant(t)) => t.date_naive() <= today,
+            None => false,
+        };
+        let start_ahead = match resolved(&new.start, tz) {
+            Some(Resolved::Date(d)) => d > today,
+            Some(Resolved::Instant(t)) => t > at,
+            None => false,
+        };
+        due_ok && start_ahead
+    }
+
+    // ---------- families ----------
+
+    fn sorted_children(snap: &Snapshot, tz: Tz, idx: usize) -> Vec<String> {
+        let mut kids: Vec<usize> = snap.children(idx).to_vec();
+        kids.sort_by(|&a, &b| compare_items(snap, tz, a, b));
+        kids.into_iter()
+            .map(|k| snap.tasks[k].uid.clone())
+            .collect()
+    }
+
+    fn families(&mut self) {
+        let tz = self.tz;
+        let mut uids: Vec<&str> = self.changes.keys().copied().collect();
+        uids.sort_unstable();
+        for uid in uids {
+            let (Some(i), Some(j)) = (self.old.find(uid), self.new.find(uid)) else {
+                continue;
+            };
+            let parent_of = |s: &Snapshot, k: usize| s.parent(k).map(|p| s.tasks[p].uid.clone());
+            let (op, np) = (parent_of(self.old, i), parent_of(self.new, j));
+            if op != np {
+                let allowed = self.flattened(uid, i, op.as_deref(), np.as_deref());
+                self.push(
+                    uid,
+                    Field::Parent,
+                    op.unwrap_or_else(|| "none".into()),
+                    np.unwrap_or_else(|| "none".into()),
+                    allowed,
+                );
+            }
+            // Order, as a subsequence relation: the children both sides have keep their order.
+            let ok = Self::sorted_children(self.old, tz, i);
+            let nk = Self::sorted_children(self.new, tz, j);
+            let common = |a: &[String], b: &[String]| -> Vec<String> {
+                a.iter().filter(|u| b.contains(u)).cloned().collect()
+            };
+            let (co, cn) = (common(&ok, &nk), common(&nk, &ok));
+            if co != cn {
+                self.push(uid, Field::Order, co.join(", "), cn.join(", "), None);
+            }
+        }
+    }
+
+    fn flattened(
+        &self,
+        uid: &str,
+        i: usize,
+        old_parent: Option<&str>,
+        new_parent: Option<&str>,
+    ) -> Option<Allowed> {
+        let was = self.ch(uid).iter().find_map(|c| match c {
+            Change::Flattened { was } => Some(was.as_str()),
+            _ => None,
+        })?;
+        if old_parent != Some(was) {
+            return None;
+        }
+        let mut top = self.old.parent(i)?;
+        for _ in 0..64 {
+            match self.old.parent(top) {
+                Some(p) => top = p,
+                None => break,
+            }
+        }
+        (new_parent == Some(self.old.tasks[top].uid.as_str())).then_some(Allowed::Flattened)
+    }
+
+    fn drifted28(&mut self) {
+        let mut uids: Vec<&str> = self.changes.keys().copied().collect();
+        uids.sort_unstable();
+        for uid in uids {
+            if self.ch(uid).contains(&Change::Drifted28) {
+                self.push(
+                    uid,
+                    Field::Projection {
+                        step: 0,
+                        what: "monthly day",
+                    },
+                    "drifted to the 28th".into(),
+                    "kept on the 28th".into(),
+                    Some(Allowed::Drifted28),
+                );
+            }
+        }
+    }
+
+    // ---------- projections ----------
+
+    fn projections(&mut self) {
+        let mut uids: Vec<&str> = self.changes.keys().copied().collect();
+        uids.sort_unstable();
+        for uid in uids {
+            let (Some(ot), Some(nt)) = (self.old_task(uid), self.new_task(uid)) else {
+                continue;
+            };
+            if ot.rrule.is_none() || nt.rrule.is_none() || ot.status != Status::Open {
+                continue;
+            }
+            self.project(uid, ot, nt);
+        }
+    }
+
+    fn not_run(&mut self, uid: &str, check: &str, why: impl std::fmt::Display) {
+        let key = self.key(uid);
+        self.not_run.push(NotRun {
+            key,
+            check: check.to_string(),
+            why: why.to_string(),
+        });
+    }
+
+    fn project(&mut self, uid: &str, ot0: &'a Task, nt0: &'a Task) {
+        let tz = self.tz;
+        let (Some(old_src), Some(new_src)) =
+            (self.old.source(&ot0.path), self.new.source(&nt0.path))
+        else {
+            self.not_run(uid, "projections", "no bytes loaded");
+            return;
+        };
+        let (Ok(ocal), Ok(mut ncal)) = (ical::parse(old_src), ical::parse(new_src)) else {
+            self.not_run(uid, "projections", "the resource does not parse");
+            return;
+        };
+        let mut old_state = OldState::Cal(ocal, ot0.clone());
+        let mut nt = nt0.clone();
+        let mut noted = false;
+        // The direct subtasks that carry dates of their own, and their new-side files.
+        let mut members: BTreeMap<String, (Task, Calendar)> = BTreeMap::new();
+        if let Some(i) = self.old.find(uid) {
+            for &k in self.old.children(i) {
+                let ot = &self.old.tasks[k];
+                let dated = ot.due.is_some() || ot.start.is_some();
+                if !dated || !self.converted(&ot.uid) || self.item_dates_removed(&ot.uid, ot, true)
+                {
+                    continue;
+                }
+                if let Some(c) = self
+                    .new
+                    .find(&ot.uid)
+                    .and_then(|n| self.new.source(&self.new.tasks[n].path))
+                    .and_then(|b| ical::parse(b).ok())
+                {
+                    members.insert(ot.uid.clone(), (ot.clone(), c));
+                }
+            }
+        }
+        for step in 1..=3u8 {
+            // New side.
+            let Some(ndate) = nt.due.as_ref().or(nt.start.as_ref()).map(own_date) else {
+                self.not_run(uid, "projections", "the converted task has no date");
+                return;
+            };
+            let nwhen = completion(ndate, tz);
+            let nres = match complete_repeating(&ncal, nwhen, tz, "import-compare-copy") {
+                Ok(Repeated::Advanced { live, .. }) => match read_new(&live, &nt) {
+                    Some(t) => Some((live, t)),
+                    None => {
+                        self.not_run(uid, "projections", "the live task does not read back");
+                        return;
+                    }
+                },
+                Ok(Repeated::Ended(_)) => None,
+                Err(e) => {
+                    self.not_run(uid, "projections", format!("new rules refuse: {e}"));
+                    return;
+                }
+            };
+            // Old side.
+            let ot = old_state.task().clone();
+            let Some(odate) = ot.due.as_ref().or(ot.start.as_ref()).map(own_date) else {
+                self.not_run(uid, "projections", "the task has no date");
+                return;
+            };
+            let owhen = completion(odate, tz);
+            let mut note = None;
+            let ores: Result<Option<OldState>, ()> = match &old_state {
+                OldState::Cal(cal, t) => {
+                    match legacy::complete_recurring(cal, owhen, odate, "import-compare-copy") {
+                        Ok((live, Some(_))) => {
+                            Ok(read_old(&live, t).map(|n| OldState::Cal(live, n)))
+                        }
+                        Ok((_, None)) => Ok(None),
+                        Err(e) => {
+                            note = Some(e.to_string());
+                            self.by_date(t, odate)
+                        }
+                    }
+                }
+                OldState::Dates(t) => self.by_date(t, odate),
+            };
+            if let Some(why) = note
+                && !noted
+            {
+                noted = true;
+                self.not_run(uid, "projections by date only", why);
+            }
+            let Ok(ores) = ores else {
+                return;
+            };
+            match (ores, nres) {
+                (None, None) => return,
+                (Some(_), None) => {
+                    self.push(
+                        uid,
+                        Field::Projection {
+                            step,
+                            what: "ending",
+                        },
+                        "the series continues".into(),
+                        "the series ends".into(),
+                        None,
+                    );
+                    return;
+                }
+                (None, Some(_)) => {
+                    self.push(
+                        uid,
+                        Field::Projection {
+                            step,
+                            what: "ending",
+                        },
+                        "the series ends".into(),
+                        "the series continues".into(),
+                        None,
+                    );
+                    return;
+                }
+                (Some(o), Some((live, n))) => {
+                    self.compare_step(uid, step, ot0, o.task(), &n);
+                    // Dated subtasks follow the parent's calendar step on the new side only;
+                    // the old side leaves them as they are.
+                    if let Ok(by) = parent_step(&ncal, &live) {
+                        let ids: Vec<String> = members.keys().cloned().collect();
+                        for id in ids {
+                            let (oc, mc) = members.get(&id).cloned().expect("a member");
+                            match advance_member(
+                                &mc,
+                                "import-compare-member",
+                                uid,
+                                "import-compare-copy",
+                                by,
+                                nwhen,
+                            ) {
+                                Ok(adv) => {
+                                    let cal = adv.live.unwrap_or(mc);
+                                    if let Some(mt) = read_new(&cal, &oc) {
+                                        self.compare_member(&id, step, &oc, &mt);
+                                    }
+                                    members.insert(id, (oc, cal));
+                                }
+                                Err(e) => {
+                                    self.not_run(&id, "subtask projection", e);
+                                    members.remove(&id);
+                                }
+                            }
+                        }
+                    }
+                    old_state = o;
+                    ncal = live;
+                    nt = n;
+                }
+            }
+        }
+    }
+
+    /// The next occurrence by date only (`legacy::next_due`): the task with its due moved.
+    fn by_date(&mut self, t: &Task, today: NaiveDate) -> Result<Option<OldState>, ()> {
+        let uid = t.uid.clone();
+        let (Some(due), Some(raw)) = (t.due.clone(), &t.rrule) else {
+            self.not_run(&uid, "projection", "both refuse: no due date");
+            return Err(());
+        };
+        let rule = match legacy::parse_rrule(raw) {
+            Ok(r) => r,
+            Err(e) => {
+                self.not_run(&uid, "projection", format!("both refuse: {e}"));
+                return Err(());
+            }
+        };
+        let from = t.from_completion.then_some(today);
+        match legacy::next_due(own_date(&due), &rule, from) {
+            Ok(Some(next)) => {
+                let moved = match &due {
+                    IcalDateTime::Date(_) => IcalDateTime::Date(next),
+                    IcalDateTime::Floating(n) => IcalDateTime::Floating(next.and_time(n.time())),
+                    IcalDateTime::Utc(u) => {
+                        IcalDateTime::Utc(Utc.from_utc_datetime(&next.and_time(u.time())))
+                    }
+                    IcalDateTime::Zoned { local, tzid } => IcalDateTime::Zoned {
+                        local: next.and_time(local.time()),
+                        tzid: tzid.clone(),
+                    },
+                };
+                let mut moved_task = t.clone();
+                moved_task.due = Some(moved);
+                Ok(Some(OldState::Dates(moved_task)))
+            }
+            Ok(None) => Ok(None),
+            Err(e) => {
+                self.not_run(&uid, "projection", format!("both refuse: {e}"));
+                Err(())
+            }
+        }
+    }
+
+    fn compare_step(&mut self, uid: &str, step: u8, ot0: &Task, ot: &Task, nt: &Task) {
+        let tz = self.tz;
+        let proj = |what| Field::Projection { step, what };
+        // Due.
+        let mut due_allowed = None;
+        if !same(&ot.due, &nt.due, tz) {
+            due_allowed = self.due_allowed(uid, ot, nt);
+            self.push(uid, proj("due"), show(&ot.due), show(&nt.due), due_allowed);
+        }
+        // Start.
+        let mut start_allowed = None;
+        if !same(&ot.start, &nt.start, tz) {
+            start_allowed = self.start_allowed(uid, ot0, ot, nt);
+            self.push(
+                uid,
+                proj("start"),
+                show(&ot.start),
+                show(&nt.start),
+                start_allowed,
+            );
+        }
+        // Ending: a remaining COUNT.
+        if let (Some(a), Some(b)) = (&ot.rrule, &nt.rrule)
+            && let (Ok(a), Ok(b)) = (legacy::parse_rrule(a), recur::parse_strict(b))
+            && let (End::Count(x), End::Count(y)) = (&a.end, &b.end)
+            && x != y
+        {
+            self.push(
+                uid,
+                proj("ending"),
+                format!("COUNT {x}"),
+                format!("COUNT {y}"),
+                None,
+            );
+        }
+        // Reminders of the live task.
+        let o: Vec<DateTime<Utc>> = timed_in(ot, tz, StorageFormat::Legacy)
+            .iter()
+            .map(|t| t.at)
+            .collect();
+        let n: Vec<DateTime<Utc>> = timed_in(nt, tz, StorageFormat::New)
+            .iter()
+            .map(|t| t.at)
+            .collect();
+        let old_only: Vec<DateTime<Utc>> = o.iter().filter(|t| !n.contains(t)).copied().collect();
+        let new_only: Vec<DateTime<Utc>> = n.iter().filter(|t| !o.contains(t)).copied().collect();
+        if old_only.is_empty() && new_only.is_empty() {
+            return;
+        }
+        let inherited = [(due_allowed, true), (start_allowed, false)]
+            .into_iter()
+            .find_map(|(allowed, via_due)| {
+                let base = |t: &Task| {
+                    let v = if via_due { &t.due } else { &t.start };
+                    v.as_ref().map(|v| remind::instant(v, tz))
+                };
+                let (bo, bn) = (base(ot)?, base(nt)?);
+                let mut a: Vec<i64> = old_only.iter().map(|t| (*t - bo).num_seconds()).collect();
+                let mut b: Vec<i64> = new_only.iter().map(|t| (*t - bn).num_seconds()).collect();
+                a.sort_unstable();
+                b.sort_unstable();
+                (a == b).then_some(allowed).flatten()
+            });
+        for t in old_only {
+            self.push(uid, proj("delivery"), when(t, tz), "none".into(), inherited);
+        }
+        for t in new_only {
+            self.push(uid, proj("delivery"), "none".into(), when(t, tz), inherited);
+        }
+    }
+
+    /// The call 4 shape of a due that returns to its day: the new due is the rule's day in the
+    /// month the old one was clamped in.
+    fn due_allowed(&self, uid: &str, old: &Task, new: &Task) -> Option<Allowed> {
+        let (a, b) = (own_date(old.due.as_ref()?), own_date(new.due.as_ref()?));
+        if (a.year(), a.month()) != (b.year(), b.month())
+            || a >= b
+            || time_of(old.due.as_ref()?) != time_of(new.due.as_ref()?)
+        {
+            return None;
+        }
+        // The rule the conversion wrote: a clamp or last-day rule that selects the new day and
+        // not the clamped one.
+        let returns = |rule: &crate::model::repeat::RRule| {
+            let clamp = rule.by_month_day.contains(&-1) || !rule.by_set_pos.is_empty();
+            clamp
+                && recur::selects(rule, b).unwrap_or(false)
+                && !recur::selects(rule, a).unwrap_or(true)
+        };
+        self.ch(uid)
+            .iter()
+            .any(|c| match c {
+                Change::DayWritten { to, .. } => recur::parse_strict(to).is_ok_and(|r| returns(&r)),
+                _ => false,
+            })
+            .then_some(Allowed::DayReturns)
+    }
+
+    fn start_allowed(&self, uid: &str, ot0: &Task, ot: &Task, nt: &Task) -> Option<Allowed> {
+        if ot.start.is_some() && self.start_dropped(uid, ot0, nt) {
+            return Some(Allowed::DroppedStart);
+        }
+        let (old_start, old_due) = (ot0.start.as_ref()?, ot0.due.as_ref()?);
+        let (new_start, new_due) = (nt.start.as_ref()?, nt.due.as_ref()?);
+        let freq = recur::parse_strict(nt.rrule.as_deref()?).ok()?.freq;
+        let by = recur::step_between(old_due, new_due, freq);
+        let expect = recur::shift(old_start, by, None).ok()?;
+        (own_date(&expect) == own_date(new_start)).then_some(Allowed::StartStep)
+    }
+
+    fn compare_member(&mut self, uid: &str, step: u8, old: &Task, new: &Task) {
+        let tz = self.tz;
+        for (what, o, n) in [
+            ("subtask due", &old.due, &new.due),
+            ("subtask start", &old.start, &new.start),
+        ] {
+            if !same(o, n, tz) {
+                self.push(
+                    uid,
+                    Field::Projection { step, what },
+                    show(o),
+                    show(n),
+                    None,
+                );
+            }
+        }
+    }
+}
+
+/// The old side of a projection: the whole resource while the legacy completion works, the
+/// task with only its due moved once it fell back to dates.
+enum OldState {
+    Cal(Calendar, Task),
+    Dates(Task),
+}
+
+impl OldState {
+    fn task(&self) -> &Task {
+        match self {
+            OldState::Cal(_, t) | OldState::Dates(t) => t,
+        }
+    }
+}

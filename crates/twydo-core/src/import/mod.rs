@@ -6,6 +6,7 @@ use std::io;
 use thiserror::Error;
 
 pub mod classify;
+pub mod compare;
 pub mod convert;
 pub mod inspect;
 pub mod snapshot;

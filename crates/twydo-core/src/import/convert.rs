@@ -37,7 +37,7 @@ pub enum StartOutcome {
 }
 
 /// A date value as the report shows it.
-fn describe(v: &IcalDateTime) -> String {
+pub(crate) fn describe(v: &IcalDateTime) -> String {
     match v {
         IcalDateTime::Date(d) => d.format("%Y-%m-%d").to_string(),
         IcalDateTime::Floating(n) => n.format("%Y-%m-%d %H:%M").to_string(),
