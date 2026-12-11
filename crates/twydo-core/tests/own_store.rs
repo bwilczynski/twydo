@@ -625,3 +625,140 @@ fn divergent_completion_on_two_desktops() {
         "{again:?}"
     );
 }
+
+// ---- undo after another device added a sibling ----
+
+fn par_family() -> OwnEnv {
+    OwnEnv::from_files(&[
+        ("work", "par", &ics("par", "")),
+        (
+            "work",
+            "m1",
+            &ics("m1", "RELATED-TO;RELTYPE=PARENT:par\nX-TWYDO-ORDER:1\n"),
+        ),
+        (
+            "work",
+            "m2",
+            &ics("m2", "RELATED-TO;RELTYPE=PARENT:par\nX-TWYDO-ORDER:2\n"),
+        ),
+        (
+            "work",
+            "m3",
+            &ics("m3", "RELATED-TO;RELTYPE=PARENT:par\nX-TWYDO-ORDER:3\n"),
+        ),
+    ])
+}
+
+/// Another device adds a subtask to `par`.
+fn sibling_arrives(env: &OwnEnv) {
+    fs::write(
+        env.vdir.join("work/late.ics"),
+        ics("late", "RELATED-TO;RELTYPE=PARENT:par\nX-TWYDO-ORDER:9\n"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn undo_subtask_edit_reorder_and_plain_completion_after_a_sibling_arrived() {
+    let ops = [
+        retitle("m2", "Renamed"),
+        Op::Reorder {
+            uid: "m3".into(),
+            anchor: "m1".into(),
+            placement: Placement::Before,
+        },
+        complete("m2"),
+    ];
+    for op in ops {
+        let env = par_family();
+        let before = every_file(&env);
+        let mut store = env.store();
+        store.apply(&env.snap(), &op, later(1)).unwrap();
+        sibling_arrives(&env);
+        store
+            .undo_last(later(2))
+            .unwrap_or_else(|e| panic!("{op:?}: {e:?}"));
+        fs::remove_file(env.vdir.join("work/late.ics")).unwrap();
+        assert_eq!(every_file(&env), before, "{op:?}");
+    }
+}
+
+#[test]
+fn undo_subtask_create_after_a_sibling_arrived_is_refused() {
+    let env = par_family();
+    let mut store = env.store();
+    let mut task = NewTask::plain("work", "Made");
+    task.parent = Some("par".into());
+    store
+        .apply(&env.snap(), &Op::Create(task), later(1))
+        .unwrap();
+    sibling_arrives(&env);
+    let files = every_file(&env);
+    let err = store.undo_last(later(2)).unwrap_err();
+    assert!(
+        matches!(err, twydo_core::store::WriteError::Stale(_)),
+        "{err:?}"
+    );
+    assert_eq!(every_file(&env), files, "a refused undo writes nothing");
+}
+
+#[test]
+fn a_roll_forward_of_a_family_op_still_checks_its_guards() {
+    let env = par_family();
+    let mut task = NewTask::plain("work", "Made");
+    task.parent = Some("par".into());
+    let planned = env
+        .store()
+        .writer
+        .plan(&env.snap(), &Op::Create(task), now())
+        .unwrap()
+        .entry;
+    assert!(!planned.families.is_empty() || planned.family.is_some());
+    let id = env.crash_during(&planned, 0, now());
+    sibling_arrives(&env);
+    let (_store, report) = common::store::Store::open(&env.cfg).unwrap();
+    assert!(report.resumed.is_empty(), "{:?}", report.resumed);
+    assert_eq!(report.stuck.len(), 1);
+    assert_eq!(report.stuck[0].0, id);
+}
+
+// ---- the clock of a drained completion ----
+
+#[test]
+fn drain_after_midnight_keeps_the_planned_completion() {
+    let env = OwnEnv::from_files(&[(
+        "work",
+        "r",
+        &ics(
+            "r",
+            "DUE;VALUE=DATE:20270110\nRRULE:FREQ=DAILY;UNTIL=20270116\n\
+             X-TWYDO-REPEAT-FROM:COMPLETION\n",
+        ),
+    )]);
+    // 23:59 on Jan 15 in Warsaw, then 00:01 on Jan 16.
+    let submitted_at = Utc.with_ymd_and_hms(2027, 1, 15, 22, 59, 0).unwrap();
+    let drained_at = Utc.with_ymd_and_hms(2027, 1, 15, 23, 1, 0).unwrap();
+    let mut store = env.store();
+    let held = VdirLock::exclusive(&env.state).unwrap();
+    let submitted = store
+        .submit(
+            &env.snap(),
+            &complete("r"),
+            "complete",
+            "test",
+            submitted_at,
+        )
+        .unwrap();
+    drop(held);
+    assert!(matches!(submitted, Submitted::Queued(_)), "{submitted:?}");
+    let drained = store.drain(drained_at).unwrap();
+    let [step] = &drained[..] else {
+        panic!("{drained:?}")
+    };
+    assert!(matches!(step.outcome, DrainOutcome::Applied(_)), "{step:?}");
+    let text = env.file("work/r.ics");
+    assert_eq!(line(&text, "DUE").as_deref(), Some("20270116"), "{text}");
+    assert!(text.contains("DUE;VALUE=DATE:20270116"), "{text}");
+    assert!(!text.contains("STATUS:COMPLETED"), "still open: {text}");
+    assert_eq!(copies_of(&env, "r").len(), 1, "one history copy");
+}

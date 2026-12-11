@@ -269,6 +269,48 @@ pub fn preview(cfg: &Config, name: &str) -> io::Result<Preview> {
     })
 }
 
+/// Call 12: a list holding a read-only task is neither retired nor deleted on the new format
+/// (design section 10: Twydo never deletes a resource it cannot write). A cancelled subtask
+/// whose only defect is its status travels with its parent and does not count.
+pub fn check_deletable(cfg: &Config, collection: &str) -> io::Result<()> {
+    if cfg.storage.format != crate::config::StorageFormat::New {
+        return Ok(());
+    }
+    let report = vdir::load_as(&cfg.vdir, cfg.storage.format, cfg.tz())?;
+    let dir = cfg.vdir.join(collection);
+    let mut lone: Option<Vec<Option<String>>> = None;
+    for (i, t) in report.tasks.iter().enumerate() {
+        let Some(why) = &t.blocked else { continue };
+        if t.path.parent() != Some(dir.as_path()) {
+            continue;
+        }
+        if why == "cancelled" && t.parent.is_some() {
+            let rest = lone.get_or_insert_with(|| {
+                let mut tasks = report.tasks.clone();
+                crate::model::own::classify_ignoring_cancelled(
+                    &mut tasks,
+                    &report.sources,
+                    cfg.tz(),
+                );
+                tasks.into_iter().map(|t| t.blocked).collect()
+            });
+            match &rest[i] {
+                None => continue,
+                Some(other) => return Err(read_only(&t.summary, other)),
+            }
+        }
+        return Err(read_only(&t.summary, why));
+    }
+    Ok(())
+}
+
+fn read_only(summary: &str, why: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("\"{summary}\" is read-only: {why}; fix or delete it first"),
+    )
+}
+
 pub(crate) fn in_collection(path: &str, collection: &str) -> bool {
     Path::new(path).parent() == Some(Path::new(collection))
 }
@@ -298,6 +340,9 @@ fn retire(cfg: &Config, p: &Preview, now: DateTime<Utc>, recover: bool) -> io::R
     // Work made under the other format is held: nothing is retired beside it.
     if let Some(why) = crate::store::journal::held_message(&state, cfg.storage.format)? {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
+    }
+    if recover {
+        check_deletable(cfg, &p.collection)?;
     }
     let journal = Journal::open(&state)?;
     let live;

@@ -324,3 +324,40 @@ fn legacy_archive_under_new_is_held() {
     assert!(held.contains("legacy"), "{held}");
     assert!(env.vdir.join("other/t.ics").exists());
 }
+
+#[test]
+fn retire_refused_with_a_read_only_task() {
+    let env = OwnEnv::from_files(&[
+        ("old", "a", &ics("a", "")),
+        ("old", "p", &ics("p", "STATUS:IN-PROCESS\n")),
+        ("work", "w", &ics("w", "")),
+    ]);
+    let preview = retired::preview(&env.cfg, "old").unwrap();
+    let before = env.files();
+    let err = retired::forget(&env.cfg, &preview, now())
+        .unwrap_err()
+        .to_string();
+    assert!(err.starts_with("\"p\" is read-only: "), "{err}");
+    assert!(err.ends_with("; fix or delete it first"), "{err}");
+    assert_eq!(env.files(), before);
+    assert!(retired::list(&env.cfg).unwrap().is_empty());
+}
+
+#[test]
+fn retire_allows_a_cancelled_only_subtask_of_a_writable_parent() {
+    let env = OwnEnv::from_files(&[
+        ("old", "a", &ics("a", "")),
+        (
+            "old",
+            "a1",
+            &ics(
+                "a1",
+                "RELATED-TO;RELTYPE=PARENT:a\nX-TWYDO-ORDER:1\nSTATUS:CANCELLED\n",
+            ),
+        ),
+        ("work", "w", &ics("w", "")),
+    ]);
+    let backup = retire(&env);
+    assert!(backup.retired);
+    assert_eq!(env.files(), ["work/w.ics"]);
+}

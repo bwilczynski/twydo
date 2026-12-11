@@ -754,3 +754,45 @@ fn a_foreign_queued_item_is_not_withdrawn_and_an_unreadable_manifest_is_listed()
         "{scan:?}"
     );
 }
+
+#[test]
+fn held_messages_name_their_remedy() {
+    // An erroring collection: its held manifest evidence.
+    let env = env();
+    let new = writer_in(&env, StorageFormat::New);
+    let mut m = Manifest::default();
+    m.lists.insert("c1".into(), vec!["c1/a.ics".into()]);
+    m.held.insert("c1".into());
+    m.save(new.state_dir()).unwrap();
+    let message = held_message(new.state_dir(), StorageFormat::New)
+        .unwrap()
+        .unwrap();
+    assert!(
+        message.contains(
+            "start with `[storage] format = \"legacy\"`, fix the reported list or sync error, \
+             and let one sync succeed before switching back"
+        ),
+        "{message}"
+    );
+    assert!(!message.contains("switching back before that"), "{message}");
+
+    // A recovered collection: an entry applied, not yet confirmed by a sync.
+    let env = self::env();
+    let id = leave_prepared(&env, StorageFormat::Legacy, "Planned");
+    let new = writer_in(&env, StorageFormat::New);
+    Journal::open(new.state_dir())
+        .unwrap()
+        .set_stage(&id, Stage::Applied)
+        .unwrap();
+    let message = held_message(new.state_dir(), StorageFormat::New)
+        .unwrap()
+        .unwrap();
+    assert!(
+        message.contains(
+            "they are confirmed only by a successful sync under legacy; switching back before \
+             that keeps them held"
+        ),
+        "{message}"
+    );
+    assert!(!message.contains("fix the reported list"), "{message}");
+}

@@ -681,6 +681,17 @@
           "state": {
             "$ref": "#/components/schemas/WireConflictState"
           },
+          "storage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StorageFormat"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The storage format the conflict was detected under; omitted for the legacy format."
+          },
           "title": {
             "description": "The task's `SUMMARY` from either version (local first); absent when neither has one.",
             "type": [

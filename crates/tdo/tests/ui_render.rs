@@ -739,6 +739,25 @@ fn details_show_conflict_line() {
 }
 
 #[test]
+fn conflicts_overlay_labels_the_new_format() {
+    let mut a = app();
+    let uid = select(&mut a, "Pay water bill");
+    let mut c2 = conflict_on("other");
+    c2.id = "c2".into();
+    c2.storage = twydo_core::config::StorageFormat::New;
+    a.set_sync(Some(summary(
+        Default::default(),
+        0,
+        vec![conflict_on(&uid), c2],
+    )));
+    a.show_conflicts = true;
+    let t = text(&render(&mut a, 120, 30));
+    assert!(t.contains("Pay water bill"), "{t}");
+    assert!(!t.contains("Pay water bill (new format)"), "{t}");
+    assert_eq!(t.matches("(new format)").count(), 1, "{t}");
+}
+
+#[test]
 fn conflicts_overlay_lists_kind_in_words() {
     let mut a = app();
     let uid = select(&mut a, "Pay water bill");

@@ -424,7 +424,16 @@ impl Locked<'_> {
         for write in &e.writes {
             w.check_holds(&write.path, write.after.as_deref())?;
         }
-        for family in e.family.iter().chain(&e.families) {
+        // Call 13: on the new format a family head's member set is guarded only when the
+        // original op changed that membership; a sibling another device added meanwhile does
+        // not block undoing an edit, a reorder or a plain completion.
+        let (family, families) =
+            if e.storage == crate::config::StorageFormat::New && !changes_membership(&e) {
+                (None, Vec::new())
+            } else {
+                (e.family.clone(), e.families.clone())
+            };
+        for family in family.iter().chain(&families) {
             w.check_family(family)?;
         }
         for (rel, content) in &e.holds {
@@ -453,8 +462,8 @@ impl Locked<'_> {
             request,
             synced: None,
             holds: e.holds,
-            family: e.family,
-            families: e.families,
+            family,
+            families,
             writes,
             storage: e.storage,
         })
@@ -706,4 +715,14 @@ impl Locked<'_> {
             .collect();
         Err(WriteError::Stuck(list.join("; ")))
     }
+}
+
+/// Whether an entry made under the new format changed a family's member set: it created or
+/// deleted a resource (a create, a delete, a move, a completion that made copies) or relinked
+/// a task to another parent.
+fn changes_membership(e: &Entry) -> bool {
+    e.kind == "reparent"
+        || e.writes
+            .iter()
+            .any(|w| w.before.is_none() || w.after.is_none())
 }
