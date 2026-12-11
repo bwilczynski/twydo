@@ -262,7 +262,16 @@ fn digest(
             continue;
         }
         if let Some((at, today_)) = classify(due) {
-            found.push((task.uid.as_str(), at, title_of(task), today_));
+            // The new format lists a UID once, whichever file qualifies (duplicate UIDs are
+            // read-only, not absent).
+            match found.iter_mut().find(|f| f.0 == task.uid) {
+                Some(f) if snap.storage_format() == StorageFormat::New => {
+                    if at < f.1 {
+                        *f = (f.0, at, title_of(task), today_);
+                    }
+                }
+                _ => found.push((task.uid.as_str(), at, title_of(task), today_)),
+            }
         }
     }
     if snap.storage_format() == StorageFormat::New {
@@ -336,17 +345,20 @@ pub fn plan_with(
 ) -> Plan {
     let format = snap.storage_format();
     let mut triggers: Vec<(DateTime<Utc>, &str, &Task, Timed)> = Vec::new();
+    let mut seen: HashSet<(DateTime<Utc>, &str)> = HashSet::new();
     for (idx, task) in snap.tasks.iter().enumerate() {
         if !eligible(snap, idx) {
             continue;
         }
         for entry in timed_in(task, s.tz, format) {
+            // The new format fires one instant of one UID once, whichever file holds it.
+            if format == StorageFormat::New && !seen.insert((entry.at, task.uid.as_str())) {
+                continue;
+            }
             triggers.push((entry.at, task.uid.as_str(), task, entry));
         }
     }
     if format == StorageFormat::New {
-        let mut seen: HashSet<(DateTime<Utc>, &str)> =
-            triggers.iter().map(|t| (t.0, t.1)).collect();
         for task in others.iter().filter(|t| other_eligible(snap, t)) {
             for entry in timed_in(task, s.tz, format) {
                 if seen.insert((entry.at, task.uid.as_str())) {

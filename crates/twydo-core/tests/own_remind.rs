@@ -531,3 +531,37 @@ fn a_queued_recurring_completion_silences_the_stored_versions_but_not_the_next_o
     );
     assert_eq!(p.skip, ["d:2027-01-15"]);
 }
+
+#[test]
+fn same_uid_files_notify_once_per_instant_and_once_in_the_digest() {
+    let now = utc("20270115T120000Z");
+    // Two files of one UID with the same timed due: one delivery.
+    let s = snap_of(
+        &[("work", "u", &due_alarm(9)), ("home", "u", &due_alarm(9))],
+        &[],
+    );
+    let p = plan_with(&s, &[], &Sent::new(), now, &settings(23));
+    assert_eq!(keys(&p), ["t:u@2027-01-15T08:00:00Z"]);
+    // Different dues: each instant once.
+    let s = snap_of(
+        &[("work", "u", &due_alarm(9)), ("home", "u", &due_alarm(10))],
+        &[],
+    );
+    let p = plan_with(&s, &[], &Sent::new(), now, &settings(23));
+    assert_eq!(
+        keys(&p),
+        ["t:u@2027-01-15T08:00:00Z", "t:u@2027-01-15T09:00:00Z"]
+    );
+    // The digest lists the UID once, under its earliest qualifying due.
+    let s = snap_of(
+        &[
+            ("work", "u", "DUE;VALUE=DATE:20270115\r\n"),
+            ("home", "u", "DUE;VALUE=DATE:20270110\r\n"),
+        ],
+        &[],
+    );
+    let p = plan_with(&s, &[], &Sent::new(), utc("20270115T080500Z"), &settings(8));
+    let d = p.due.iter().find(|d| d.key.starts_with("d:")).unwrap();
+    assert_eq!(d.title, "1 overdue");
+    assert_eq!(d.body, "u");
+}
