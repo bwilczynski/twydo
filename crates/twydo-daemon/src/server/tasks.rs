@@ -78,7 +78,7 @@ pub fn get(shared: &Arc<Shared>, p: TasksGetParams) -> Result<Value, RpcError> {
         due_today,
         start: t.start.as_ref().map(|s| relative_date(s, now)),
         repeat: details::repeat_text(t, tz),
-        alerts: details::alert_lines(t, tz),
+        alerts: details::alert_lines(t, tz, snap.storage_format()),
         warnings: t.warnings.clone(),
         blocked: t.blocked.clone(),
         conflict: conflicts.contains(&t.uid),

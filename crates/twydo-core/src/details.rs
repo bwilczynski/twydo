@@ -4,7 +4,7 @@ use chrono::TimeZone;
 use chrono_tz::Tz;
 
 use crate::config::StorageFormat;
-use crate::format::describe_alarm;
+use crate::format::describe_alarm_in;
 use crate::ical::value::Resolved;
 use crate::model::repeat::{describe, parse_rrule};
 use crate::model::{Status, Task, TaskKind};
@@ -53,8 +53,11 @@ pub fn repeat_text(t: &Task, tz: Tz) -> Option<String> {
 }
 
 /// One line per alarm, in order.
-pub fn alert_lines(t: &Task, tz: Tz) -> Vec<String> {
-    t.alarms.iter().map(|a| describe_alarm(a, t, tz)).collect()
+pub fn alert_lines(t: &Task, tz: Tz, format: StorageFormat) -> Vec<String> {
+    t.alarms
+        .iter()
+        .map(|a| describe_alarm_in(a, t, tz, format))
+        .collect()
 }
 
 /// A parent's children: the open ones in sibling order, then the finished ones, newest

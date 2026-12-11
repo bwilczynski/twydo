@@ -124,7 +124,10 @@ fn repeat_and_alerts_worded_like_the_tui() {
     let t = &snap.tasks[idx];
     assert!(details::repeat_text(t, snap.tz()).is_some());
     assert_eq!(r.task.repeat, details::repeat_text(t, snap.tz()));
-    assert_eq!(r.task.alerts, details::alert_lines(t, snap.tz()));
+    assert_eq!(
+        r.task.alerts,
+        details::alert_lines(t, snap.tz(), snap.storage_format())
+    );
     assert_eq!(r.task.alerts.len(), 1);
 }
 

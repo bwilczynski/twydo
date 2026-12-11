@@ -59,7 +59,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     if let Some(text) = repeat_text(t, tz) {
         lines.push(field("Repeat", text));
     }
-    for (i, a) in alert_lines(t, tz).into_iter().enumerate() {
+    for (i, a) in alert_lines(t, tz, app.snapshot.storage_format())
+        .into_iter()
+        .enumerate()
+    {
         lines.push(field(if i == 0 { "Alert" } else { "" }, a));
     }
     if let Some(s) = &t.start {

@@ -448,3 +448,43 @@ fn other_versions_share_the_digest() {
     let d = p.due.iter().find(|d| d.key.starts_with("d:")).unwrap();
     assert_eq!(d.title, "1 overdue");
 }
+
+#[test]
+fn alert_lines_name_the_anchor_used() {
+    use twydo_core::details::alert_lines;
+    // RELATED=END with no due counts from the start, and the detail says so.
+    let t = new_task(&format!(
+        "DTSTART;TZID=Europe/Warsaw:20270115T080000\r\n{}",
+        alarm("TRIGGER;RELATED=END:-PT30M")
+    ));
+    assert_eq!(
+        alert_lines(&t, WARSAW, StorageFormat::New),
+        ["30 min before start"]
+    );
+    // An unqualified trigger with no start counts from the due.
+    let t = new_task(&format!(
+        "DUE;TZID=Europe/Warsaw:20270115T100000\r\n{}",
+        alarm("TRIGGER:-PT30M")
+    ));
+    assert_eq!(
+        alert_lines(&t, WARSAW, StorageFormat::New),
+        ["30 min before due"]
+    );
+    // Legacy wording is unchanged: RELATED=END reads as due.
+    let cal = parse(
+        ics(
+            "t",
+            &format!(
+                "DTSTART;TZID=Europe/Warsaw:20270115T080000\r\n{}",
+                alarm("TRIGGER;RELATED=END:-PT30M")
+            ),
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let l = legacy_tasks(&cal, "l", Path::new("l/t.ics")).pop().unwrap();
+    assert_eq!(
+        alert_lines(&l, WARSAW, StorageFormat::Legacy),
+        [describe_alarm(&l.alarms[0], &l, WARSAW)]
+    );
+}
