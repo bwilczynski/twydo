@@ -59,9 +59,24 @@ The roadmap's and earlier plans' constraints apply unchanged. In particular:
 6. A converted start-only repeating task whose projection only the legacy oracle refuses (the
    unsupported-anchor refusal) is listed, not blocking; any other one-sided refusal still blocks
    (carried from 4a).
-7. Exit codes of `tdo import`: 0 done or clean dry run; 1 blocked (freeze, differences,
+7. **Fresh inputs only.** A fresh import always downloads into a snapshot directory that does not
+   exist yet; an existing snapshot directory is accepted only to resume the record that names it.
+   The old config must be `format = "legacy"`, the new one `format = "new"`, and the new vdir and
+   its state must be unused (no collection directory, journal entry, queue item, conflict, sync
+   or vdirsyncer status). A rerun refuses when the formats, the reminder settings, the old list
+   preferences (a digest recorded in the plan) or either account binding changed.
+8. **Exact account listing.** Each account is listed at exactly its bound calendar home (from the
+   principal's `calendar-home-set`); a failed or ambiguous row, or an href outside the home,
+   refuses. The new config's `[sync].url` must be that home (so the first normal sync discovers
+   the imported calendars). Reconcile requires exactly the planned collections plus the recorded
+   existing ones.
+9. **The rollout must finish before the next daily digest** and within `catch_up_hours`
+   (a digest is only considered for the current local day); otherwise roll back while the old
+   notifier can still deliver it. This is an operational rule for the Plan 5 rollout docs.
+10. Exit codes of `tdo import`: 0 done or clean dry run; 1 blocked (freeze, differences,
    unaccepted quarantine, server state not as planned, reconcile mismatch); 2 usage or I/O error.
-   A normal `tdo daemon` start with an unfinished import exits 11.
+   A normal `tdo daemon` start with an unfinished import exits 11. `--dry-run` with an
+   unfinished record refuses (exit 2) and prints the plain rerun command.
 
 ## Review Focus
 
@@ -117,11 +132,16 @@ The roadmap's and earlier plans' constraints apply unchanged. In particular:
 #[test] fn fail_put_once_stores_the_body_and_answers_500() {}
 #[test] fn normalize_put_rewrites_prodid() {}
 #[test] fn vevent_only_reports_vevent_components() {}
+#[test] fn export_dir_writes_a_filesystem_layout() {}
 ```
 
 - [ ] **Step 2:** `cargo test -p twydo-testdav --test put` — FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** `cargo test -p twydo-testdav && cargo test -p tdo --test lists` — PASS.
+- Produces: `pub fn export_dir(root: &Path, into: &Path)` writing each collection as
+  `<into>/<id>/<name>` plus `displayname`, the layout vdirsyncer's filesystem storage reads, so a
+  test can run the first normal sync against what the import uploaded (Task 5).
+
 - [ ] **Step 5: Commit** — `test(testdav): accept create-only uploads in the fake server`
 
 ---
@@ -137,26 +157,34 @@ The roadmap's and earlier plans' constraints apply unchanged. In particular:
 - Produces: `pub struct FreezeFacts { pub queued: usize, pub unfinished: usize /* journal entries
   Prepared, or Applied and not synced */, pub conflicts: usize, pub list_operation: bool, pub
   collections_not_ok: Vec<String>, pub last_write: Option<DateTime<Utc>>, pub last_success:
-  Option<DateTime<Utc>>, pub last_attempt_failed: bool }` and `pub fn problems(&self) ->
-  Vec<String>`: one line for each of anything queued, unfinished, conflicting, an unfinished
-  list operation, a collection not `Ok`, no successful sync, `last_success < last_write`, a
-  failed last attempt. Empty means frozen.
-- `last_write` = the newest journal entry `created` and the newest file mtime under the vdir.
+  Option<DateTime<Utc>>, pub last_attempt_failed: bool, pub sync_errors: Vec<String> /*
+  discovery or metadata */, pub sync_running: bool /* a recorded vdirsyncer child still alive */,
+  pub unreadable: Vec<String> }` and `pub fn problems(&self) -> Vec<String>`: one line for each
+  of anything queued or unreadable, unfinished, conflicting, an unfinished list operation, a
+  local collection whose sync state is missing or not `Ok`, a discovery or metadata error, a
+  running sync, no successful sync, `last_success < last_write`, a failed last attempt. Empty
+  means frozen.
+- `last_write` = the newest journal entry `created` (every Twydo write goes through the
+  journal; file mtimes are not used, because a clean sync that downloads also touches files).
+  Reads never create anything: use the non-creating journal and queue scans.
 - Produces: `pub fn facts(cfg: &Config, state: &Path) -> io::Result<FreezeFacts>` (reads only)
   and `pub fn offline(cfg: &Config) -> io::Result<FreezeFacts>`: finds the existing per-vdir state
   (`existing_vdir_state`; none → error "no state for <vdir>; was a daemon ever run?"), opens the
   existing `daemon.lock` without creating it and takes it non-blocking (held → error "the daemon
   for <vdir> is still running; stop it first"), computes `facts`, releases.
 - Produces: `StatusView.freeze: Option<FreezeView>` (the facts plus `running_job: bool`, which is
-  a problem) and `tdo status --freeze-check`: prints each problem, or `frozen: the last sync
-  covers every write`; exit 0 frozen, 1 not, 2 daemon unreachable.
+  a problem) and `tdo status --freeze-check`: connects without starting a daemon (absent → exit
+  2), prints each problem, or `frozen: the last sync covers every write`; exit 0 frozen, 1 not.
+  Plain `tdo status` is unchanged.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```rust
 #[test] fn a_synced_idle_state_is_frozen() {}
 #[test] fn an_unsynced_or_prepared_entry_is_not_frozen() {}
-#[test] fn a_vdir_file_newer_than_the_last_success_is_not_frozen() {}
+#[test] fn a_journal_entry_newer_than_the_last_success_is_not_frozen() {}
+#[test] fn a_local_collection_missing_from_the_sync_states_is_not_frozen() {}
+#[test] fn discovery_errors_and_unreadable_queue_items_are_named() {}
 #[test] fn queue_conflicts_list_operation_and_failed_attempt_are_each_named() {}
 #[test] fn offline_refuses_while_the_daemon_runs_and_creates_no_lock_file() {}
 // tdo/tests/cli.rs
@@ -177,6 +205,9 @@ Create `import/{account,download,destination}.rs`; Test `crates/twydo-core/tests
 
 **Interfaces:**
 - Produces in `dav.rs`: `Dav::principal(&self) -> Result<String, Refused>`;
+  `Dav::list_home_exact(&self) -> Result<(String /*home*/, Vec<Listed>), Refused>`: the home from
+  the principal's `calendar-home-set` (exactly one, successful), a depth-1 PROPFIND of it, every
+  row with a 2xx propstat, unique, directly under the home, else `Refused`;
   `Collection::components(&self) -> Result<Option<Vec<String>>, Refused>` (`None` = no
   restriction); `Collection::properties_any(&self) -> Result<Properties, Refused>` (name and
   colour without requiring VTODO).
@@ -189,15 +220,17 @@ Create `import/{account,download,destination}.rs`; Test `crates/twydo-core/tests
   `symlink_metadata` for every directory and file it visits and refuses any symlink.
 - Produces in `download.rs`: `pub fn download(sync: &SyncConfig, dir: &Path) -> Result<String
   /*snapshot hash*/, ImportError>`: refuses an existing `dir`; downloads into a sibling
-  `.<name>.partial` (removed first if a previous run left it) and renames it to `dir` at the end.
-  Steps: `bind`; `list_home_raw`; keep collections whose `components` include VTODO or are
+  `.<name>.partial` created exclusively (`create_dir`, an existing one refuses) and renames it to
+  `dir` at the end, then fsyncs the parent; every directory created inside is fsynced with its
+  parent. On failure it removes only the staging directory it created.
+  Steps: `bind`; `list_home_exact`; keep collections whose `components` include VTODO or are
   `None`; refuse when none is left ("the old account lists no task calendars"); per collection
   `properties_any` and `capture`; build and `save` the snapshot; list again and refuse "the old
   account changed during the download" if the collection set or any href/etag differs.
 - Produces in `destination.rs`: `pub struct Destination { pub binding: Binding, pub existing:
   Vec<(String /*id*/, String /*href*/)> }`, `pub fn inspect(sync: &SyncConfig) ->
-  Result<Destination, ImportError>`: refuses when any VTODO-capable collection holds a resource;
-  records every collection.
+  Result<Destination, ImportError>`: lists with `list_home_exact`; refuses when `[sync].url` is
+  not the home, or any VTODO-capable collection holds a resource; records every collection.
 
 - [ ] **Step 1: Write the failing tests** (two FakeDav servers; the old one filled from
   `fixtures/` synthetic lists)
@@ -208,6 +241,8 @@ Create `import/{account,download,destination}.rs`; Test `crates/twydo-core/tests
 #[test] fn download_refuses_an_existing_directory_and_leaves_none_after_a_failure() {}
 #[test] fn download_refuses_when_an_etag_changes_during_the_download() {}
 #[test] fn download_sends_only_propfind_and_get() {} // FakeDav calls log
+#[test] fn a_failed_row_or_an_href_outside_the_home_refuses() {}
+#[test] fn a_new_account_whose_url_is_not_its_home_is_refused() {}
 #[test] fn snapshot_load_refuses_a_symlinked_collection_directory() {}
 #[test] fn the_same_or_a_nested_account_is_refused() {}
 #[test] fn a_new_account_with_a_task_is_refused_and_empty_calendars_are_recorded() {}
@@ -240,6 +275,7 @@ pub struct ImportRecord {
     pub format: u32, pub snapshot_dir: PathBuf, pub snapshot_hash: String,
     pub old: Binding, pub new: Binding, pub existing: Vec<(String, String)>,
     pub now: DateTime<Utc>, pub accept: BTreeSet<String>,
+    pub inputs_digest: String,           // formats, reminder settings, old list preferences
     pub lists: Vec<PlannedList>,          // old id, new id, href, name, colour, alpha_dropped
     pub resources: Vec<PlannedResource>,  // key, new list id, file name, sha256 of the payload
     pub report: String, pub config: String, // printed config with the new ids
@@ -251,42 +287,52 @@ pub fn payload(dir: &Path, sha256: &str) -> Result<String, ImportError>;
 pub fn mark_done(dir: &Path) -> io::Result<()>;
 ```
 
-  Payloads are stored as `payloads/<sha256>.ics`; every file is written temp, `fsync`, rename,
-  then `fsync` of its directory; `record.json` is written last, so a record that exists is
-  complete. A payload that is not UTF-8 is refused (4a quarantines such bodies).
+  Payloads are stored as `payloads/<sha256>.ics` and quarantined originals as
+  `quarantine/<collection>/<file>`; every file is written temp, `fsync`, rename, then `fsync` of
+  its directory, and every newly created directory is fsynced into its parent up to an existing
+  ancestor; `record.json` is written last and `mark_done` replaces it atomically, so a record that
+  exists is complete. An unreadable record or a missing payload is an error, never "no record". A
+  payload that is not UTF-8 is refused (4a quarantines such bodies).
 - Produces in `run.rs`: `pub struct RunInputs<'a> { pub old: &'a Config, pub new: &'a Config,
   pub snapshot: &'a Path, pub accept: BTreeSet<String>, pub dry_run: bool }`, `pub enum RunResult
   { Done { report: String, config: String }, Blocked { report: String, reasons: Vec<String> },
   DryRun { report: String, config: String } }` and `pub fn run(inputs: RunInputs) ->
   Result<RunResult, ImportError>`:
-  1. Take the new vdir's daemon lock (bind the new state; held → "a daemon is running for the
-     new vdir; stop it first"); hold it until return. Refuse when the new vdir holds any
-     collection directory.
-  2. If a record exists: it must match the snapshot hash and both bindings (else refuse "the
-     import inputs changed"); if `done`, return `Done` with its report and config; else go to
-     step 4.
-  3. Plan: `Destination::inspect(new)`, `different(snapshot.binding, dest.binding)`,
+  The caller (Task 5) passes the new vdir's daemon lock, already held; `run` keeps it until
+  return.
+  1. If a record exists: `--dry-run` refuses; the snapshot hash, both live bindings and the
+     inputs digest must match (else refuse "the import inputs changed"); if `done`, return
+     `Done` with its report and config; else go to step 3.
+  2. Plan (decision 7 checks first: formats, unused new vdir and state):
+     `Destination::inspect(new)`, `different(snapshot.binding, dest.binding)`,
      `plan_import` (scratch `<dir>/scratch`), choose new list ids with `edit::new_uid()`, render
      the config. Blockers → `Blocked` (nothing saved). Dry run → `DryRun` with the config rendered
-     by name (nothing saved). Else `save`.
-  4. Lists, in record order: classify `href` on the server — absent → `MKCALENDAR` with name
+     by name (nothing saved). Else copy the quarantined originals and `save`.
+  3. Lists, in record order: classify `href` on the server — absent → `MKCALENDAR` with name
      and colour; present with the planned name → done; else refuse "collection <href> exists
-     and is not the one this import created".
-  5. Resources, in record order: `put_new`; `Exists` → `get` and compare with the payload: equal
+     and is not the one this import created". Each recorded href must equal
+     `create_target(live home, new id)`.
+  4. Resources, in record order: `put_new`; `Exists` → `get` and compare with the payload: equal
      → done, different → refuse "<href> on the server differs from the import's". A transport
      error stops the run (rerun resumes).
-  6. Reconcile: `capture` every collection of the new account; each planned resource present
+  5. Reconcile: `list_home_exact` must show exactly the planned and existing collections;
+     `capture` each; each planned resource present
      once at its href with exactly the payload bytes; planned collections hold nothing else;
      `existing` collections hold no VTODO resource; names equal. Mismatch → `Blocked` with the
      first differing line per resource.
-  7. `mark_done`; return `Done`.
+  6. `mark_done`; return `Done`.
 - Test hook: env `TWYDO_TEST_IMPORT_ABORT=<n>` aborts the process after the n-th server write
-  (`std::process::abort`), read only in `debug_assertions` builds.
+  (`std::process::abort`), read only in `debug_assertions` builds; exercised by Task 5 through
+  the `tdo` binary.
 - Daemon: right after taking its daemon lock, `Daemon::start` loads `import::record::load` for
   its vdir state; a record that is not `done` → `StartError::Import("an import into this vdir is
   unfinished; rerun tdo import")`, which `tdo daemon` maps to exit 11 (`EXIT_IMPORT_UNFINISHED`).
-- Decision 6 in `compare.rs`: the `Err(old), Ok(new)` projection branch is non-blocking only when
-  the old error is the legacy unsupported-anchor refusal for a start-only repeating task.
+- Decision 6 in `compare.rs`: today the legacy refusal (`completing a repeat without a due date
+  is not verified`, `edit/complete.rs`) is replaced by the dates-only fallback's "no due date"
+  before the decision. Carry the original legacy refusal to the `Err(old), Ok(new)` branch;
+  non-blocking only for that refusal on a converted start-only repeating task. Update the
+  existing assertion in `tests/import_compare.rs` (the start-only case) and keep a case where a
+  different one-sided refusal still blocks.
 
 - [ ] **Step 1: Write the failing tests** (two FakeDav servers, a snapshot downloaded in Task 3's
   way, new config `format = "new"` pointing at the second server)
@@ -297,14 +343,15 @@ pub fn mark_done(dir: &Path) -> io::Result<()>;
     // record done; the new vdir is still empty
 }
 #[test] fn a_blocked_plan_or_a_dry_run_writes_nothing() {} // no record, no server calls but PROPFIND/GET
-#[test] fn a_rerun_after_each_server_write_finishes_without_duplicates() {
-    // for n in 1..=writes: a child process with TWYDO_TEST_IMPORT_ABORT=n, then a plain rerun;
-    // the server ends with exactly the planned collections and resources
-}
 #[test] fn a_lost_put_reply_is_found_equal_on_the_rerun() {} // fail_put_once
 #[test] fn a_different_body_at_a_planned_href_stops_the_import() {}
 #[test] fn a_rewritten_body_fails_the_reconcile_with_the_line() {} // normalize_put
-#[test] fn changed_inputs_on_a_rerun_are_refused() {}
+#[test] fn changed_inputs_on_a_rerun_are_refused() {} // snapshot, binding, format, settings
+#[test] fn a_dry_run_with_an_unfinished_record_refuses_and_writes_nothing() {}
+#[test] fn a_used_new_state_or_a_legacy_new_config_is_refused() {}
+#[test] fn an_unexpected_collection_fails_the_reconcile() {}
+#[test] fn quarantined_originals_are_archived_and_never_uploaded() {}
+#[test] fn an_unreadable_record_is_an_error_not_a_fresh_import() {}
 #[test] fn a_running_daemon_for_the_new_vdir_refuses_the_import() {}
 #[test] fn a_start_only_repeat_refused_only_by_legacy_is_listed_not_blocking() {}
 // tdo/tests/daemon_process.rs
@@ -326,14 +373,21 @@ pub fn mark_done(dir: &Path) -> io::Result<()>;
 **Interfaces:**
 - Produces: `tdo import --snapshot <dir> --old-config <path> [--accept-quarantine <key>…]
   [--dry-run]`:
-  1. Make paths absolute; load the old config and the new one (`resolve_config`); refuse (exit 2)
-     when any two of the snapshot dir, the old vdir, the new vdir, the old state dir and the new
-     state dir are equal or nested.
-  2. Unless a record exists for the new vdir: `freeze::offline(old)` (problems → print, exit 1);
-     if the snapshot dir is missing, `download(old [sync], dir)`.
-  3. `import::run::run`; print the report, then the blockers or the config. Exit per decision 7.
-- The printed config ends with a line telling the user to add it to the new config and start
-  the daemon.
+  1. Make paths absolute and canonical (a missing path through its nearest existing ancestor);
+     load the old config and the new one; refuse (exit 2) when any two of the snapshot dir and its
+     staging dir, the old vdir, the new vdir, the old per-vdir state, the new per-vdir state and
+     the old config file are equal or nested.
+  2. Take the new vdir's daemon lock (bind the new state; held → "a daemon is running for the
+     new vdir; stop it first", exit 2) and hold it to the end.
+  3. If no record exists: the snapshot dir must not exist (decision 7); `freeze::offline(old)`
+     (problems → print, exit 1), keeping the old daemon lock until the download ends;
+     `download(old [sync], dir)`. A dry run does the same (the snapshot is its only artifact).
+  4. `import::run::run`; print the report, then the blockers or the config. Exit per decision 10.
+- The config and state work lives in core (`import::run`, `freeze`); `cli/import.rs` gets the
+  same narrow exception in `tests/no_direct_reads.rs` that other offline commands have, and is
+  declared in `cli/mod.rs`.
+- The printed config says where it goes: `default_list` at the top level of the new config, the
+  `[lists."…"]` and `[[groups]]` tables after it; then start the daemon.
 
 - [ ] **Step 1: Write the failing tests** (real `tdo` binary, two FakeDav servers)
 
@@ -342,9 +396,18 @@ pub fn mark_done(dir: &Path) -> io::Result<()>;
 #[test] fn dry_run_exits_one_on_an_unaccepted_quarantine_and_the_printed_key_accepts_it() {}
 #[test] fn a_running_old_daemon_fails_the_freeze_check() {}
 #[test] fn relative_paths_work_and_a_snapshot_inside_a_vdir_is_refused() {}
-#[test] fn import_then_normal_start_downloads_the_tasks() {
-    // after tdo import: append the printed config to the new config; tdo daemon starts (not 11);
-    // the old config, vdir and state trees hash the same as before the import
+#[test] fn a_kill_after_each_server_write_resumes_without_duplicates() {
+    // for n in 1..=writes: tdo import with TWYDO_TEST_IMPORT_ABORT=n, then a plain rerun;
+    // the new server ends with exactly the planned collections and resources
+}
+#[test] fn import_leaves_the_old_side_untouched_and_a_normal_start_is_allowed() {
+    // old config, vdir and state trees hash the same as before; FakeDav log of the old server
+    // holds only PROPFIND and GET; tdo daemon starts (not 11) after the printed config is merged
+}
+#[test] fn the_first_normal_sync_reads_the_imported_tasks_and_reminders() {
+    // require_vdirsyncer!(); export_dir of the new server, TWYDO_TEST_REMOTE_DIR at it, printed
+    // config merged and loaded; tdo sync fills the empty vdir; views.get shows a fixture task in
+    // its list and the notifier plan holds its reminder
 }
 ```
 
@@ -362,3 +425,4 @@ pub fn mark_done(dir: &Path) -> io::Result<()>;
 - The §13 server check and any run against the real server: needs the user's approval.
 - Checking that the user applied the printed config before the first normal start; handling a
   server that rewrites uploaded bytes (decision 3).
+- The digest/catch-up timing (decision 9) is an operational rule written into the Plan 5 rollout.

@@ -485,7 +485,8 @@ to the server; the local vdir stays empty and is filled by the first normal sync
 applied the printed list config and started the daemon. Reminders due while every daemon was stopped are delivered by
 the normal catch-up (`catch_up_hours`) after that restart; the rollout keeps the whole switch
 well inside that window, and a migration that fails and would outlast it is rolled back (below)
-so the old notifier resumes.
+so the old notifier resumes. The switch must also finish before the next daily digest is due
+(the digest is considered only for the current local day).
 
 1. **Check** (new import): this desktop's old daemon is stopped and frozen; the snapshot is
    complete (every collection and resource the server lists is present, and the listing did not
