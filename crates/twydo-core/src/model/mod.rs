@@ -9,7 +9,7 @@ pub mod task;
 
 pub use alert::{AlertOffset, CustomAlert, custom_alert};
 pub use meta::{MetaFormat, Metadata, parse_metadata};
-pub use task::{Alarm, Status, Task, TaskKind, Trigger, tasks_from_calendar};
+pub use task::{Alarm, Fallback, Status, Task, TaskKind, Trigger, tasks_from_calendar};
 
 /// Reads the tasks of one calendar resource in the given storage format.
 pub fn read_tasks(

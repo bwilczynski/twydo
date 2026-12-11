@@ -129,7 +129,52 @@ pub struct Task {
 
 const METADATA_PROP: &str = "X-2DOAPP-METADATA";
 
+/// Whether a relative alert was counted from the date it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fallback {
+    /// The named date, or the legacy rule.
+    Named,
+    /// The task has no start: counted from the due.
+    ToDue,
+    /// The task has no due: counted from the start.
+    ToStart,
+}
+
+impl Fallback {
+    /// The warning a task carries for this fallback (new format).
+    pub fn warning(self) -> Option<&'static str> {
+        match self {
+            Fallback::Named => None,
+            Fallback::ToDue => Some("alert counted from the due: no start"),
+            Fallback::ToStart => Some("alert counted from the start: no due"),
+        }
+    }
+}
+
 impl Task {
+    /// The value a relative alert counts from, by the rules of `format`. The new format counts
+    /// `RELATED=END` from the due and any other trigger from the start (RFC 5545 section
+    /// 3.8.6.3); when the named date is absent the other one is used and the fallback says so,
+    /// so data from elsewhere never loses a reminder. Legacy is [`Task::alert_anchor`].
+    pub fn alert_anchor_in(
+        &self,
+        related_end: bool,
+        format: crate::config::StorageFormat,
+    ) -> Option<(&IcalDateTime, Fallback)> {
+        if format == crate::config::StorageFormat::Legacy {
+            return self.alert_anchor(related_end).map(|a| (a, Fallback::Named));
+        }
+        let (named, other, fallback) = if related_end {
+            (self.due.as_ref(), self.start.as_ref(), Fallback::ToStart)
+        } else {
+            (self.start.as_ref(), self.due.as_ref(), Fallback::ToDue)
+        };
+        match named {
+            Some(a) => Some((a, Fallback::Named)),
+            None => other.map(|a| (a, fallback)),
+        }
+    }
+
     /// The value a relative alert counts from. `RELATED=END` means the due value. Otherwise
     /// RFC 5545 counts from `DTSTART`: a task's own start, except for a task with 2Do JSON
     /// metadata, whose `DTSTART` mirrors `DUE` while the real start lives only in the JSON

@@ -1,14 +1,14 @@
 //! Reminder trigger instants and eligibility. Pure: no clock, file or process access.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use chrono::{
     DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, TimeZone, Utc,
 };
 use chrono_tz::Tz;
 
-use crate::config::Config;
-use crate::format::{describe_alarm, relative_date};
+use crate::config::{Config, StorageFormat};
+use crate::format::{describe_alarm_in, relative_date};
 use crate::ical::value::{IcalDateTime, Resolved};
 use crate::model::{Status, Task, Trigger};
 use crate::views::Snapshot;
@@ -60,8 +60,39 @@ fn instant(value: &IcalDateTime, tz: Tz) -> DateTime<Utc> {
     }
 }
 
-/// The task's timed triggers, coalesced by instant, ascending.
+/// The instant of `anchor` moved by `days` nominal days (RFC 5545 section 3.3.6): calendar days
+/// in the anchor's own frame, a `Zoned` value in its `TZID`, a `Floating` or `Date` value in
+/// `tz`, a `Utc` value by 24 h per day. Gaps and folds resolve as [`local_instant`] does.
+fn shifted_instant(anchor: &IcalDateTime, days: i64, tz: Tz) -> DateTime<Utc> {
+    if days == 0 {
+        return instant(anchor, tz);
+    }
+    let shift = |n: NaiveDateTime| Duration::try_days(days).and_then(|d| n.checked_add_signed(d));
+    let moved = match anchor {
+        IcalDateTime::Utc(t) => Duration::try_days(days)
+            .and_then(|d| t.checked_add_signed(d))
+            .map(|t| t.with_timezone(&Utc)),
+        IcalDateTime::Floating(n) => shift(*n).map(|n| local_instant(n, tz)),
+        IcalDateTime::Zoned { local, tzid } => {
+            let zone = tzid.parse::<Tz>().unwrap_or(tz);
+            shift(*local).map(|n| local_instant(n, zone))
+        }
+        IcalDateTime::Date(d) => {
+            shift(d.and_hms_opt(0, 0, 0).expect("midnight exists")).map(|n| local_instant(n, tz))
+        }
+    };
+    moved.unwrap_or_else(|| instant(anchor, tz))
+}
+
+/// The task's timed triggers, coalesced by instant, ascending (legacy rules).
 pub fn timed(task: &Task, tz: Tz) -> Vec<Timed> {
+    timed_in(task, tz, StorageFormat::Legacy)
+}
+
+/// [`timed`] by the rules of `format`. The new format counts a relative alert from the anchor
+/// [`Task::alert_anchor_in`] names and moves it by the trigger's nominal days before adding the
+/// elapsed remainder.
+pub fn timed_in(task: &Task, tz: Tz, format: StorageFormat) -> Vec<Timed> {
     let mut found: Vec<(DateTime<Utc>, Cause)> = Vec::new();
     if let Some(
         due @ (IcalDateTime::Floating(_) | IcalDateTime::Utc(_) | IcalDateTime::Zoned { .. }),
@@ -75,9 +106,20 @@ pub fn timed(task: &Task, tz: Tz) -> Vec<Timed> {
             Trigger::Relative {
                 offset,
                 related_end,
-            } => task
-                .alert_anchor(*related_end)
-                .and_then(|a| instant(a, tz).checked_add_signed(*offset)),
+            } => match format {
+                StorageFormat::Legacy => task
+                    .alert_anchor(*related_end)
+                    .and_then(|a| instant(a, tz).checked_add_signed(*offset)),
+                StorageFormat::New => {
+                    task.alert_anchor_in(*related_end, format)
+                        .and_then(|(a, _)| {
+                            let elapsed = Duration::try_days(alarm.days)
+                                .and_then(|d| offset.checked_sub(&d))
+                                .unwrap_or(*offset);
+                            shifted_instant(a, alarm.days, tz).checked_add_signed(elapsed)
+                        })
+                }
+            },
         };
         if let Some(at) = at {
             found.push((at, Cause::Alert { index: alarm.index }));
@@ -156,7 +198,7 @@ fn timed_body(snap: &Snapshot, task: &Task, entry: &Timed, now: DateTime<Utc>, t
             Cause::Due => None,
         });
         if let Some(alarm) = first {
-            parts.push(describe_alarm(alarm, task, tz));
+            parts.push(describe_alarm_in(alarm, task, tz, snap.storage_format()));
         }
     }
     if let Some(due) = &task.due {
@@ -175,24 +217,74 @@ fn timed_body(snap: &Snapshot, task: &Task, entry: &Timed, now: DateTime<Utc>, t
     parts.join(" · ")
 }
 
+/// A task of another version of a conflict that can fire: open, its list neither hidden nor
+/// archived, and not completed by a queued edit of the same UID. The same eligibility as
+/// [`eligible`] for a snapshot task.
+fn other_eligible(snap: &Snapshot, other: &Task) -> bool {
+    let prefs = snap.config.list_prefs(&other.collection);
+    if other.status != Status::Open || prefs.hidden || prefs.archived {
+        return false;
+    }
+    match snap.find(&other.uid) {
+        Some(idx) => !(snap.is_pending(idx) && snap.tasks[idx].status != Status::Open),
+        None => true,
+    }
+}
+
 /// The digest for `today`: due today, and overdue (a due date before today, or a due time
-/// before `morning`, today's morning instant).
-fn digest(snap: &Snapshot, morning: DateTime<Utc>, today: NaiveDate, tz: Tz) -> Option<Delivery> {
-    let mut due_today: Vec<(DateTime<Utc>, String)> = Vec::new();
-    let mut overdue: Vec<(DateTime<Utc>, String)> = Vec::new();
+/// before `morning`, today's morning instant). A UID of `others` counts once, under its
+/// earliest qualifying due, whichever version qualifies.
+fn digest(
+    snap: &Snapshot,
+    others: &[Task],
+    morning: DateTime<Utc>,
+    today: NaiveDate,
+    tz: Tz,
+) -> Option<Delivery> {
+    // (uid, due instant, title, due today)
+    let mut found: Vec<(&str, DateTime<Utc>, String, bool)> = Vec::new();
+    let classify = |due: &IcalDateTime| -> Option<(DateTime<Utc>, bool)> {
+        let at = instant(due, tz);
+        match due {
+            IcalDateTime::Date(d) if *d == today => Some((at, true)),
+            IcalDateTime::Date(d) if *d < today => Some((at, false)),
+            IcalDateTime::Date(_) => None,
+            _ if at < morning => Some((at, false)),
+            _ => None,
+        }
+    };
     for (idx, task) in snap.tasks.iter().enumerate() {
         let Some(due) = &task.due else { continue };
         if !eligible(snap, idx) {
             continue;
         }
-        let at = instant(due, tz);
-        let entry = (at, title_of(task));
-        match due {
-            IcalDateTime::Date(d) if *d == today => due_today.push(entry),
-            IcalDateTime::Date(d) if *d < today => overdue.push(entry),
-            IcalDateTime::Date(_) => {}
-            _ if at < morning => overdue.push(entry),
-            _ => {}
+        if let Some((at, today_)) = classify(due) {
+            found.push((task.uid.as_str(), at, title_of(task), today_));
+        }
+    }
+    if snap.storage_format() == StorageFormat::New {
+        for task in others {
+            let Some(due) = &task.due else { continue };
+            if !other_eligible(snap, task) {
+                continue;
+            }
+            let Some((at, today_)) = classify(due) else {
+                continue;
+            };
+            match found.iter_mut().find(|f| f.0 == task.uid) {
+                Some(f) if at < f.1 => *f = (f.0, at, title_of(task), today_),
+                Some(_) => {}
+                None => found.push((task.uid.as_str(), at, title_of(task), today_)),
+            }
+        }
+    }
+    let mut due_today: Vec<(DateTime<Utc>, String)> = Vec::new();
+    let mut overdue: Vec<(DateTime<Utc>, String)> = Vec::new();
+    for (_, at, title, is_today) in found {
+        if is_today {
+            due_today.push((at, title));
+        } else {
+            overdue.push((at, title));
         }
     }
     if due_today.is_empty() && overdue.is_empty() {
@@ -226,20 +318,45 @@ fn digest(snap: &Snapshot, morning: DateTime<Utc>, today: NaiveDate, tz: Tz) -> 
 
 /// What to deliver now and when to wake next. Pure: `now` and `sent` are inputs.
 pub fn plan(snap: &Snapshot, sent: &Sent, now: DateTime<Utc>, s: &Settings) -> Plan {
-    let mut triggers: Vec<(DateTime<Utc>, &str, usize, Timed)> = Vec::new();
+    plan_with(snap, &[], sent, now, s)
+}
+
+/// [`plan`] with the other versions of conflicted tasks, new format only (a legacy snapshot
+/// ignores them). Each one that can fire is planned beside the snapshot; an identical timed
+/// trigger (same `t:<uid>@<instant>` key) fires once, and the digest lists a UID once.
+pub fn plan_with(
+    snap: &Snapshot,
+    others: &[Task],
+    sent: &Sent,
+    now: DateTime<Utc>,
+    s: &Settings,
+) -> Plan {
+    let format = snap.storage_format();
+    let mut triggers: Vec<(DateTime<Utc>, &str, &Task, Timed)> = Vec::new();
     for (idx, task) in snap.tasks.iter().enumerate() {
         if !eligible(snap, idx) {
             continue;
         }
-        for entry in timed(task, s.tz) {
-            triggers.push((entry.at, task.uid.as_str(), idx, entry));
+        for entry in timed_in(task, s.tz, format) {
+            triggers.push((entry.at, task.uid.as_str(), task, entry));
+        }
+    }
+    if format == StorageFormat::New {
+        let mut seen: HashSet<(DateTime<Utc>, &str)> =
+            triggers.iter().map(|t| (t.0, t.1)).collect();
+        for task in others.iter().filter(|t| other_eligible(snap, t)) {
+            for entry in timed_in(task, s.tz, format) {
+                if seen.insert((entry.at, task.uid.as_str())) {
+                    triggers.push((entry.at, task.uid.as_str(), task, entry));
+                }
+            }
         }
     }
     triggers.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
 
     let mut due = Vec::new();
     let mut next_wake: Option<DateTime<Utc>> = None;
-    for (at, uid, idx, entry) in &triggers {
+    for (at, uid, task, entry) in &triggers {
         if *at > now {
             next_wake = Some(next_wake.map_or(*at, |n| n.min(*at)));
             continue;
@@ -255,7 +372,6 @@ pub fn plan(snap: &Snapshot, sent: &Sent, now: DateTime<Utc>, s: &Settings) -> P
         if sent.contains_key(&key) {
             continue;
         }
-        let task = &snap.tasks[*idx];
         due.push(Delivery {
             key,
             uid: Some((*uid).to_string()),
@@ -273,7 +389,7 @@ pub fn plan(snap: &Snapshot, sent: &Sent, now: DateTime<Utc>, s: &Settings) -> P
     let mut skip = Vec::new();
     let digest_key = format!("d:{today}");
     if now >= morning && !sent.contains_key(&digest_key) {
-        match digest(snap, morning, today, s.tz) {
+        match digest(snap, others, morning, today, s.tz) {
             Some(d) => due.push(d),
             None => skip.push(digest_key),
         }

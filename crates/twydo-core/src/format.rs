@@ -3,8 +3,9 @@
 use chrono::{DateTime, Datelike, Duration};
 use chrono_tz::Tz;
 
+use crate::config::StorageFormat;
 use crate::ical::value::{IcalDateTime, Resolved};
-use crate::model::{Alarm, Task, Trigger};
+use crate::model::{Alarm, Fallback, Task, Trigger};
 
 /// A due/start value relative to `now`: `7 days ago`, `Yesterday`, `Today`, `Tomorrow`, a weekday
 /// abbreviation for 2-6 days ahead, `6 Nov` within `now`'s year, else `6 Nov 2027`. Timed values
@@ -38,17 +39,31 @@ pub fn relative_date(d: &IcalDateTime, now: DateTime<Tz>) -> String {
 /// A relative alert is anchored to the end (due) when marked so, or when the task has no start;
 /// otherwise to the start.
 pub fn describe_alarm(a: &Alarm, task: &Task, tz: Tz) -> String {
+    describe_alarm_in(a, task, tz, StorageFormat::Legacy)
+}
+
+/// [`describe_alarm`] for a task in `format`; the new format names the anchor it actually
+/// counts from (see [`Task::alert_anchor_in`]).
+pub fn describe_alarm_in(a: &Alarm, task: &Task, tz: Tz, format: StorageFormat) -> String {
     match &a.trigger {
         Trigger::Absolute(t) => t.with_timezone(&tz).format("at %H:%M %-d %b").to_string(),
         Trigger::Relative {
             offset,
             related_end,
         } => {
-            let anchor = if task.alert_anchor(*related_end) == task.due.as_ref() {
-                "due"
-            } else {
-                "start"
+            let due = match format {
+                StorageFormat::Legacy => task.alert_anchor(*related_end) == task.due.as_ref(),
+                StorageFormat::New => {
+                    matches!(
+                        (*related_end, task.alert_anchor_in(true, format)),
+                        (true, Some((_, Fallback::Named)))
+                    ) || matches!(
+                        (*related_end, task.alert_anchor_in(false, format)),
+                        (false, Some((_, Fallback::ToDue)))
+                    )
+                }
             };
+            let anchor = if due { "due" } else { "start" };
             if offset.is_zero() {
                 return format!("at {anchor}");
             }

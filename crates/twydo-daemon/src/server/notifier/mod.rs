@@ -30,7 +30,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use twydo_core::config::Config;
+use twydo_core::config::{Config, StorageFormat};
+use twydo_core::conflicts::ConflictStore;
+use twydo_core::ical;
+use twydo_core::model::{Task, own};
 use twydo_core::remind::{self, Settings};
 use twydo_core::views::{self, Snapshot, View};
 
@@ -264,6 +267,8 @@ struct Memory {
     panic_error: Option<String>,
     /// What the status last said.
     reported: Option<String>,
+    /// Unreadable conflict records and versions already logged, so each is logged once.
+    logged: BTreeSet<String>,
 }
 
 impl Memory {
@@ -337,6 +342,51 @@ fn held(shared: &Shared, mem: &mut Memory, now: DateTime<Utc>, syncs: u64) -> Op
     wait
 }
 
+/// The versions of conflicted tasks that reminders also plan (new format only): every stored
+/// version, local and remote, of an unresolved conflict made under the bound format whose bytes
+/// differ from the current file of the UID (absent when that file was deleted). A record or
+/// version that cannot be read is skipped and logged once per process; the snapshot's own
+/// reminders go on.
+fn conflict_versions(shared: &Shared, snap: &Snapshot, logged: &mut BTreeSet<String>) -> Vec<Task> {
+    let format = snap.storage_format();
+    if format != StorageFormat::New {
+        return Vec::new();
+    }
+    let mut note = |what: String| {
+        if logged.insert(what.clone()) {
+            eprintln!("tdo daemon: reminders skip a conflict version: {what}");
+        }
+    };
+    let store = match ConflictStore::existing_as(&shared.state_dir, format) {
+        Ok(Some(store)) => store,
+        Ok(None) => return Vec::new(),
+        Err(e) => {
+            note(format!("cannot open the conflict store: {e}"));
+            return Vec::new();
+        }
+    };
+    let (conflicts, errors) = store.unresolved_lenient();
+    for e in errors {
+        note(e);
+    }
+    let mut out = Vec::new();
+    for c in conflicts.into_iter().filter(|c| c.storage == format) {
+        let path = snap.config.vdir.join(&c.path);
+        let current = snap.source(&path);
+        for (side, text) in [("local", &c.local), ("remote", &c.remote)] {
+            let Some(text) = text else { continue };
+            if current == Some(text.as_bytes()) {
+                continue;
+            }
+            match ical::parse(text.as_bytes()) {
+                Ok(cal) => out.extend(own::tasks_from_calendar(&cal, &c.collection, &path)),
+                Err(e) => note(format!("{} ({side}): {e}", c.id)),
+            }
+        }
+    }
+    out
+}
+
 /// One wake: plans and delivers. Returns how long to wait.
 fn pass(core: &Core, shared: &Shared, mem: &mut Memory, now: DateTime<Utc>) -> Duration {
     let cfg = shared.publisher.config();
@@ -363,7 +413,8 @@ fn pass(core: &Core, shared: &Shared, mem: &mut Memory, now: DateTime<Utc>) -> D
     }
     let settings = Settings::from_config(&cfg);
     let (_, snap) = shared.publisher.current();
-    let plan = remind::plan(&snap.snap, mem.sent.sent(), now, &settings);
+    let others = conflict_versions(shared, &snap.snap, &mut mem.logged);
+    let plan = remind::plan_with(&snap.snap, &others, mem.sent.sent(), now, &settings);
     let keys: BTreeSet<&str> = plan.due.iter().map(|d| d.key.as_str()).collect();
     mem.retries.retain(|k, _| keys.contains(k.as_str()));
     let mut failure: Option<String> = None;
@@ -454,6 +505,7 @@ fn run(core: &Core, shared: &Weak<Shared>) {
         save_error: None,
         panic_error: None,
         reported: None,
+        logged: BTreeSet::new(),
     };
     loop {
         let (wait, now, started) = {
