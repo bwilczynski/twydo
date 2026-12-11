@@ -1338,3 +1338,21 @@ fn a_family_move_remaps_a_copy_of_naming_an_escaped_uid() {
         );
     }
 }
+
+#[test]
+fn a_member_copy_of_a_uid_with_escapes_reads_back_as_that_uid() {
+    let cal = uid_cal(
+        r"m\,1",
+        "DUE:20270310T090000\nRELATED-TO:parent\nRRULE:FREQ=DAILY\n",
+    );
+    let step = twydo_core::recur::Step::Days(1);
+    let adv = edit::advance_member(&cal, "copy-m", "parent", "parent-copy", step, now()).unwrap();
+    let todo = adv.copy.root.children_named("VTODO").next().unwrap();
+    let p = todo.prop("X-TWYDO-COPY-OF").unwrap();
+    assert_eq!(
+        twydo_core::ical::value::unescape_text(&p.value).trim(),
+        r"m\,1",
+        "{}",
+        p.value
+    );
+}

@@ -113,7 +113,8 @@ pub fn advance_member(
     let after = ["X-TWYDO-ORDER", "RELATED-TO", "STATUS"]
         .into_iter()
         .find(|n| c.prop(n).is_some());
-    c.insert_prop(Property::new(COPY_OF, Vec::new(), &uid), after);
+    let link = crate::ical::value::escape_text(uid.trim());
+    c.insert_prop(Property::new(COPY_OF, Vec::new(), &link), after);
     if !done {
         mark_completed(c, now);
     }

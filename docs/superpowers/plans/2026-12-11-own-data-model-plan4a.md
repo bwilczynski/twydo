@@ -67,13 +67,14 @@ The roadmap's and earlier plans' constraints apply unchanged. In particular:
    draft's automatic quarantine is withdrawn.)
 7. **Unrepresentable data is preserved read-only rather than guessed**: a start that cannot be
    written in the due's form (unknown zone, nonexistent local time), a dangling parent link, a
-   task on a cycle (a child hanging from it converts and keeps its link), a parent in another
-   list, a parent that is quarantined or missing, ambiguous series identity (a child of a
-   merely read-only parent converts: the new reader leaves it writable), a resource with
+   task on a cycle, a parent in another list, a parent that is quarantined or missing, ambiguous
+   series identity, a resource with
    VTODOs of more than one UID, an invalid date, a duplicate singleton property, unreadable 2Do
    metadata. Each of these stays read-only in the new account (§10 already marks them: they
    carry 2Do metadata or a structural defect); Task 5 proves every preserved resource reads as
-   read-only under the new reader.
+   read-only under the new reader. A child of a merely read-only parent, or hanging from a
+   cycle, is not preserved: the new reader leaves it writable, so it converts (a child of a
+   cycle keeps its link).
 8. **A dropped start must not orphan an alert**: a start at or after the due is dropped
    (§11), except when the task has a start-relative alert under legacy rules; then the
    resource is preserved read-only.

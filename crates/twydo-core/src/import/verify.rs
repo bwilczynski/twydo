@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use super::convert::{Change, ConvertedTask, Expect, StartExpect};
-use crate::ical::value::parse_date_time;
+use crate::ical::value::{IcalDateTime, parse_date_time};
 use crate::ical::{Param, Property};
 
 /// One logical content line.
@@ -189,6 +189,9 @@ struct Allowed {
     elapsed: BTreeSet<usize>,
     /// Derived from the source alone: the relative alarms legacy counts from the due.
     due_anchored: BTreeSet<usize>,
+    /// The source task's due and start as the old reader reads them.
+    source_due: Option<IcalDateTime>,
+    source_start: Option<IcalDateTime>,
     /// The source's `RRULE`, parsed.
     source_rule: Option<crate::legacy::RRule>,
 }
@@ -204,6 +207,8 @@ impl Allowed {
             let tasks = crate::legacy::tasks_from_calendar(&cal, "", std::path::Path::new(""));
             // The rule the source's own task is to carry (the day written for a plain monthly
             // or yearly rule), derived here from the source alone.
+            a.source_due = tasks.first().and_then(|t| t.due.clone());
+            a.source_start = tasks.first().and_then(|t| t.start.clone());
             a.source_rule = tasks.first().and_then(|t| {
                 super::classify::rule_for(t, t.from_completion)
                     .ok()
@@ -504,10 +509,42 @@ fn check_values(
                 // The source rule with only the permitted edits.
                 let mut want = src.clone();
                 if a.until_fitted
-                    && matches!(src.end, crate::legacy::End::Until(_))
-                    && matches!(out.end, crate::legacy::End::Until(_))
+                    && let crate::legacy::End::Until(u) = &src.end
                 {
-                    want.end = out.end.clone();
+                    // The end of the source UNTIL's named day, in the form of the anchor the
+                    // converted task has: its due, else its start as written.
+                    let written = named(o, "DTSTART")
+                        .first()
+                        .and_then(|l| parse_date_time(&property(l)).ok());
+                    let anchor = a
+                        .source_due
+                        .clone()
+                        .or(written)
+                        .or_else(|| a.source_start.clone());
+                    let Some(anchor) = anchor else {
+                        return Err(format!("{path}: UNTIL fitted on a task with no date"));
+                    };
+                    let day = match (u, &a.source_due.as_ref().or(a.source_start.as_ref())) {
+                        // A UTC end read as a day of the old anchor's zone (a zone-less form).
+                        (IcalDateTime::Utc(t), Some(IcalDateTime::Zoned { tzid, .. }))
+                            if !matches!(
+                                anchor,
+                                IcalDateTime::Utc(_) | IcalDateTime::Zoned { .. }
+                            ) =>
+                        {
+                            tzid.parse::<chrono_tz::Tz>().map_or_else(
+                                |_| t.date_naive(),
+                                |z| t.with_timezone(&z).date_naive(),
+                            )
+                        }
+                        (IcalDateTime::Date(d), _) => *d,
+                        (IcalDateTime::Floating(n), _) => n.date(),
+                        (IcalDateTime::Utc(t), _) => t.date_naive(),
+                        (IcalDateTime::Zoned { local, .. }, _) => local.date(),
+                    };
+                    let end = super::convert::end_of_day_in(&anchor, day)
+                        .map_err(|e| format!("{path}: {e}"))?;
+                    want.end = crate::legacy::End::Until(end);
                 }
                 if out != want {
                     return Err(format!(
@@ -572,6 +609,12 @@ fn check_values(
             }
         }
         "VCALENDAR/VTODO/VALARM" => {
+            if let Some(i) = alarm.filter(|i| a.due_anchored.contains(i) && !a.trigger.contains(i))
+            {
+                return Err(format!(
+                    "{path}: alarm {i} counts from the due but kept its anchor"
+                ));
+            }
             if let Some(i) = alarm.filter(|i| a.trigger.contains(i)) {
                 let src = only(path, &named(s, "TRIGGER"), "TRIGGER")?;
                 let out = only(path, &named(o, "TRIGGER"), "TRIGGER")?;

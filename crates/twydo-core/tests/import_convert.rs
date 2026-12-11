@@ -1428,3 +1428,67 @@ fn a_rewritten_dtstart_keeps_the_sources_other_parameters() {
     let bad = tampered(&src, t, ";X-KEEP=sentinel", "");
     assert!(verify::check(&src, &bad).is_err());
 }
+
+#[test]
+fn a_grandchild_of_a_cycle_member_is_flattened_to_the_cycle_member() {
+    let r = run(&[
+        ("a", "c1.ics", synthetic("c1", &["RELATED-TO:c2"])),
+        ("a", "c2.ics", synthetic("c2", &["RELATED-TO:c1"])),
+        ("a", "c3.ics", synthetic("c3", &["RELATED-TO:c1"])),
+        ("a", "c4.ics", synthetic("c4", &["RELATED-TO:c3"])),
+    ]);
+    let text = r.text("a/c4.ics");
+    assert!(has_line(&text, "RELATED-TO;RELTYPE=PARENT:c1"), "{text}");
+    assert!(r.get("a/c4.ics").changes.contains(&Change::Flattened {
+        was: "c3".to_string()
+    }));
+    // The cycle member's own child keeps its bytes.
+    assert!(has_line(&r.text("a/c3.ics"), "RELATED-TO:c1"));
+    r.check_all();
+}
+
+#[test]
+fn a_wrong_fitted_until_fails_the_byte_check_even_when_the_record_agrees() {
+    let r = run(&[(
+        "a",
+        "1.ics",
+        synthetic(
+            "t",
+            &[
+                "DUE:20270102T170000",
+                "RRULE:FREQ=DAILY;UNTIL=20270106T090000",
+            ],
+        ),
+    )]);
+    let t = r.get("a/1.ics");
+    let src = r.source(&t.key);
+    verify::check(&src, t).unwrap();
+    for to in ["UNTIL=20270107T235959", "UNTIL=20270106T000000"] {
+        let mut bad = tampered(&src, t, "UNTIL=20270106T235959", to);
+        let text = rule_text_of(t).replace("UNTIL=20270106T235959", to);
+        bad.expect.rule = Some(twydo_core::recur::parse_strict(&text).unwrap());
+        assert!(verify::check(&src, &bad).is_err(), "{to}");
+    }
+}
+
+#[test]
+fn a_missing_related_end_flip_fails_the_byte_check() {
+    let r = run(&[(
+        "a",
+        "1.ics",
+        with_alarms(
+            "t",
+            &["DUE:20300310T090000"],
+            &[&refs(&alarm_lines("-PT15M"))],
+        ),
+    )]);
+    let t = r.get("a/1.ics");
+    let src = r.source(&t.key);
+    verify::check(&src, t).unwrap();
+    // The converter forgot the flip and its record.
+    let mut bad = tampered(&src, t, "TRIGGER;RELATED=END:-PT15M", "TRIGGER:-PT15M");
+    bad.changes
+        .retain(|c| !matches!(c, Change::AlertRelatedEnd { .. }));
+    bad.expect.alerts.clear();
+    assert!(verify::check(&src, &bad).is_err());
+}

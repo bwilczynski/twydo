@@ -183,7 +183,10 @@ pub(crate) fn repeat_plan(t: &Task, outcome: &StartOutcome) -> Result<Option<Rep
 }
 
 /// The end of `day` (23:59:59) in the form of `anchor`.
-fn end_of_day_in(anchor: &IcalDateTime, day: NaiveDate) -> Result<IcalDateTime, recur::RecurError> {
+pub(crate) fn end_of_day_in(
+    anchor: &IcalDateTime,
+    day: NaiveDate,
+) -> Result<IcalDateTime, recur::RecurError> {
     let end = day.and_hms_opt(23, 59, 59).unwrap_or_default();
     Ok(match anchor {
         IcalDateTime::Date(_) => IcalDateTime::Date(day),
@@ -702,7 +705,6 @@ fn convert_one(
         while !on_cycle_uid(top)
             && let Some(pp) = parent_idx(top)
             && tasks[pp].collection == task.collection
-            && !on_cycle_uid(pp)
             && seen.insert(pp)
         {
             top = pp;
