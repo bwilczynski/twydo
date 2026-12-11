@@ -7,6 +7,7 @@ use std::io;
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::lock::LockFile;
@@ -19,7 +20,7 @@ use crate::store::queue::Queue;
 use crate::store::{DAEMON_LOCK_FILE, existing_vdir_state};
 
 /// What the state says about whether the last sync covers every write.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FreezeFacts {
     /// Queued edits not yet written to the vdir.
     pub queued: usize,
@@ -39,7 +40,8 @@ pub struct FreezeFacts {
     pub sync_errors: Vec<String>,
     /// A recorded vdirsyncer runner or child is still alive.
     pub sync_running: bool,
-    /// Queue item files that do not parse.
+    /// Queue item files that do not parse. (Refused items, `queue/refused/`, are not counted:
+    /// they are shown as refusals and reach neither the vdir nor the server.)
     pub unreadable: Vec<String>,
 }
 

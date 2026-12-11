@@ -477,19 +477,10 @@ mod sync {
             .unwrap()
             .prepare(&entry)
             .unwrap();
-        // Any status change makes the daemon publish again.
-        let _ = fx.tdo(&["sync", "off"]);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let o = fx.tdo(&["status", "--freeze-check"]);
-            assert_ne!(o.status.code(), Some(2), "{}", stderr(&o));
-            if stdout(&o).contains("1 journal entr") {
-                assert_eq!(o.status.code(), Some(1));
-                break;
-            }
-            assert!(Instant::now() < deadline, "{}{}", stdout(&o), stderr(&o));
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        // Nothing republishes the status: the answer must come from the state now.
+        let o = fx.tdo(&["status", "--freeze-check"]);
+        assert_eq!(o.status.code(), Some(1), "{}{}", stdout(&o), stderr(&o));
+        assert!(stdout(&o).contains("1 journal entr"), "{}", stdout(&o));
     }
 
     #[test]

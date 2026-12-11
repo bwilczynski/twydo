@@ -214,3 +214,12 @@ fn offline_without_state_says_so() {
     assert!(err.contains("was a daemon ever run"), "{err}");
     assert!(!d.path().join("state").exists());
 }
+
+#[test]
+fn an_abandoned_entry_is_not_a_problem_but_counts_as_a_write() {
+    let e = env();
+    journal(&e, "20261201T080000Z-00000005", Stage::Abandoned, None, 8);
+    assert_eq!(problems(&e), Vec::<String>::new());
+    journal(&e, "20261201T150000Z-00000006", Stage::Abandoned, None, 15);
+    assert!(problems(&e)[0].contains("older than the newest write"));
+}
