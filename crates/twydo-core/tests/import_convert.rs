@@ -288,21 +288,53 @@ fn auto_alarm_with_an_offset_or_on_a_date_due_is_kept() {
 
 #[test]
 fn json_metadata_without_startdate_drops_the_dtstart_copy() {
-    let r = run(&[(
-        "a",
-        "1.ics",
-        synthetic(
-            "t",
-            &[
-                "DTSTART:20270120T080000",
-                "DUE:20270120T170000",
-                &meta(r#"{"DisplayOrder":0}"#),
-            ],
+    let a = alarm_lines("-PT30M");
+    let r = run(&[
+        (
+            "a",
+            "1.ics",
+            with_alarms(
+                "t",
+                &[
+                    "DTSTART:20270120T080000",
+                    "DUE:20270120T170000",
+                    &meta(r#"{"DisplayOrder":0}"#),
+                ],
+                &[&refs(&a)],
+            ),
         ),
-    )]);
+        (
+            "a",
+            "copy.ics",
+            synthetic(
+                "copy",
+                &[
+                    "DTSTART:20270120T170000",
+                    "DUE:20270120T170000",
+                    &meta(r#"{"DisplayOrder":0}"#),
+                ],
+            ),
+        ),
+    ]);
     let text = r.text("a/1.ics");
     assert!(!text.contains("DTSTART"), "{text}");
     assert!(has_line(&text, "DUE:20270120T170000"));
+    // The alert still counts from the due.
+    assert!(has_line(&text, "TRIGGER;RELATED=END:-PT30M"), "{text}");
+    // A DTSTART that is not 2Do's copy of the due is reported with its value.
+    assert!(
+        r.get("a/1.ics").changes.contains(&Change::StartDropped {
+            was: "2027-01-20 08:00".to_string()
+        }),
+        "{:?}",
+        r.get("a/1.ics").changes
+    );
+    // An exact copy of the due is reported with no value.
+    assert!(
+        r.get("a/copy.ics")
+            .changes
+            .contains(&Change::StartDropped { was: String::new() })
+    );
     r.check_all();
 }
 
@@ -389,7 +421,12 @@ fn dropping_a_start_with_a_start_relative_alert_keeps_the_task_read_only() {
             &[&refs(&a)],
         ),
     )]);
-    assert!(matches!(r.class("a/1.ics"), Class::ReadOnly(_)));
+    assert_eq!(
+        r.class("a/1.ics"),
+        &Class::ReadOnly(
+            "a start at or after the due with an alert counted from the start".to_string()
+        )
+    );
     assert!(r.out.is_empty());
 }
 
@@ -419,8 +456,15 @@ fn start_in_a_nonexistent_local_time_is_read_only() {
             ),
         ),
     ]);
-    assert!(matches!(r.class("a/gap.ics"), Class::ReadOnly(_)));
-    assert!(matches!(r.class("a/zone.ics"), Class::ReadOnly(_)));
+    let reason = |n: &str| match r.class(n) {
+        Class::ReadOnly(why) => why.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        reason("a/gap.ics"),
+        "2018-11-04 00:00 does not exist in the time zone it is read in"
+    );
+    assert_eq!(reason("a/zone.ics"), "unknown time zone Nowhere/Land");
     assert!(r.out.is_empty());
 }
 
@@ -473,8 +517,62 @@ fn checklist_items_lose_dates_and_alerts_with_values_reported() {
         }),
         "{ch:?}"
     );
-    assert!(r.get("a/cl.ics").changes.is_empty() || !text.is_empty());
     r.check_all();
+
+    // A grandchild under a checklist middle parent is an item too: flattened, it loses its dates.
+    let r = run(&[
+        ("a", "top.ics", synthetic("top", &[])),
+        (
+            "a",
+            "cl.ics",
+            synthetic("cl", &["RELATED-TO:top", &meta(r#"{"TaskType":1}"#)]),
+        ),
+        (
+            "a",
+            "gc.ics",
+            with_alarms(
+                "gc",
+                &["RELATED-TO:cl", "DUE:20270120T170000"],
+                &[&refs(&a)],
+            ),
+        ),
+    ]);
+    let text = r.text("a/gc.ics");
+    assert!(!text.contains("DUE") && !text.contains("VALARM"), "{text}");
+    assert!(text.contains("RELATED-TO;RELTYPE=PARENT:top"), "{text}");
+    let ch = &r.get("a/gc.ics").changes;
+    assert!(
+        ch.iter()
+            .any(|c| matches!(c, Change::ItemDatesRemoved { .. }))
+    );
+    assert!(ch.contains(&Change::Flattened {
+        was: "cl".to_string()
+    }));
+    r.check_all();
+}
+
+#[test]
+fn a_source_that_already_carries_a_twydo_property_is_read_only() {
+    let r = run(&[
+        ("a", "o.ics", synthetic("o", &["X-TWYDO-ORDER:3"])),
+        ("a", "c.ics", synthetic("c", &["X-TWYDO-COPY-OF:x"])),
+        (
+            "a",
+            "r.ics",
+            synthetic("r", &["X-TWYDO-REPEAT-FROM:COMPLETION"]),
+        ),
+    ]);
+    for (n, p) in [
+        ("o", "X-TWYDO-ORDER"),
+        ("c", "X-TWYDO-COPY-OF"),
+        ("r", "X-TWYDO-REPEAT-FROM"),
+    ] {
+        assert_eq!(
+            r.class(&format!("a/{n}.ics")),
+            &Class::ReadOnly(format!("already carries {p}"))
+        );
+    }
+    assert!(r.out.is_empty());
 }
 
 #[test]

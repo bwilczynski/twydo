@@ -255,6 +255,19 @@ pub fn classify(
             if let Some(r) = fact_reason(f) {
                 return Some(r);
             }
+            if let Some(todo) = f
+                .parsed
+                .as_ref()
+                .and_then(|c| c.root.children_named("VTODO").next())
+                && let Some(p) = todo.props.iter().find(|p| {
+                    matches!(
+                        p.name.as_str(),
+                        "X-TWYDO-REPEAT-FROM" | "X-TWYDO-COPY-OF" | "X-TWYDO-ORDER"
+                    )
+                })
+            {
+                return Some(format!("already carries {}", p.name));
+            }
             let parent = t.parent.as_deref().and_then(|p| by_uid.get(p).copied());
             if t.rrule.is_some() && parent.is_some_and(|p| legacy::is_checklist(&tasks[p])) {
                 return Some("a checklist item with its own repeat rule".to_string());

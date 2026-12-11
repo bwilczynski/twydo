@@ -58,8 +58,10 @@ pub(crate) fn raw_dtstart(todo: &Component) -> Option<IcalDateTime> {
 pub(crate) fn start_outcome(t: &Task, raw_dtstart: Option<&IcalDateTime>, tz: Tz) -> StartOutcome {
     let Some(start) = t.start.as_ref() else {
         // No start in the 2Do reading: a `DTSTART` is 2Do's copy of the due.
+        // Empty `was`: exactly 2Do's copy of the due. Any other value is reported.
         return match raw_dtstart {
-            Some(_) => StartOutcome::Drop { was: String::new() },
+            Some(r) if t.due.as_ref() == Some(r) => StartOutcome::Drop { was: String::new() },
+            Some(r) => StartOutcome::Drop { was: describe(r) },
             None => StartOutcome::Keep,
         };
     };
