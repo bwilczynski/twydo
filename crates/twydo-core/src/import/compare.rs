@@ -1206,23 +1206,29 @@ impl<'a> Cx<'a> {
             return;
         };
         // Legacy: by date only (`next_due`), the count consumed on every advance.
-        let mut day = own_date(first);
+        // After-done counts from the local day of the current value, as the projection does.
+        let mut cur = first.clone();
         let (mut old_steps, mut old_done) = (0usize, false);
+        let mut old_err: Option<String> = None;
         for _ in 0..CAP {
-            let from = ot.from_completion.then_some(day);
-            match legacy::next_due(day, &legacy_rule, from) {
+            let from = ot.from_completion.then(|| local_day(&cur, tz));
+            match legacy::next_due(own_date(&cur), &legacy_rule, from) {
                 Ok(Some(next)) => {
                     old_steps += 1;
-                    day = next;
+                    cur = with_date(&cur, next);
                     legacy_rule = recur::decrement_count(&legacy_rule);
                 }
-                _ => {
+                Ok(None) => {
                     old_done = true;
+                    break;
+                }
+                Err(e) => {
+                    old_err = Some(e.to_string());
                     break;
                 }
             }
         }
-        let old_last = day;
+        let old_last = own_date(&cur);
         // New: the production occurrence rule.
         let mut dates = Dates {
             due: nt.due.clone(),
@@ -1230,6 +1236,7 @@ impl<'a> Cx<'a> {
             start_day: nt.start_day,
         };
         let (mut new_steps, mut new_done) = (0usize, false);
+        let mut new_err: Option<String> = None;
         for _ in 0..CAP {
             let anchor = dates.due.as_ref().or(dates.start.as_ref());
             let basis = match (nt.from_completion, anchor) {
@@ -1242,10 +1249,30 @@ impl<'a> Cx<'a> {
                     dates = next;
                     rule = recur::decrement_count(&rule);
                 }
-                _ => {
+                Ok(None) => {
                     new_done = true;
                     break;
                 }
+                Err(e) => {
+                    new_err = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        match (&old_err, &new_err) {
+            (None, None) => {}
+            (Some(o), Some(n)) => {
+                self.not_run(uid, "series ending", format!("both refuse: {o}; {n}"));
+                return;
+            }
+            (o, n) => {
+                let why = match (o, n) {
+                    (Some(e), _) => format!("the old rules refuse: {e}"),
+                    (_, Some(e)) => format!("new rules refuse: {}", e),
+                    _ => unreachable!(),
+                };
+                self.not_run_blocking(uid, "series ending", why);
+                return;
             }
         }
         if !(old_done && new_done) {
@@ -1692,6 +1719,19 @@ fn local_day(v: &IcalDateTime, tz: Tz) -> NaiveDate {
     }
 }
 
+/// `v` on another date, its time and frame kept.
+fn with_date(v: &IcalDateTime, next: NaiveDate) -> IcalDateTime {
+    match v {
+        IcalDateTime::Date(_) => IcalDateTime::Date(next),
+        IcalDateTime::Floating(n) => IcalDateTime::Floating(next.and_time(n.time())),
+        IcalDateTime::Utc(u) => IcalDateTime::Utc(Utc.from_utc_datetime(&next.and_time(u.time()))),
+        IcalDateTime::Zoned { local, tzid } => IcalDateTime::Zoned {
+            local: next.and_time(local.time()),
+            tzid: tzid.clone(),
+        },
+    }
+}
+
 /// The next occurrence by date only (`legacy::next_due`): the task with its due moved and the
 /// rule with its count consumed, so the series ends where the real rules end it.
 fn by_date(t: &Task, rule: Option<&RRule>, today: NaiveDate) -> Result<Option<OldState>, String> {
@@ -1705,17 +1745,7 @@ fn by_date(t: &Task, rule: Option<&RRule>, today: NaiveDate) -> Result<Option<Ol
     let from = t.from_completion.then_some(today);
     match legacy::next_due(own_date(&due), &rule, from) {
         Ok(Some(next)) => {
-            let moved = match &due {
-                IcalDateTime::Date(_) => IcalDateTime::Date(next),
-                IcalDateTime::Floating(n) => IcalDateTime::Floating(next.and_time(n.time())),
-                IcalDateTime::Utc(u) => {
-                    IcalDateTime::Utc(Utc.from_utc_datetime(&next.and_time(u.time())))
-                }
-                IcalDateTime::Zoned { local, tzid } => IcalDateTime::Zoned {
-                    local: next.and_time(local.time()),
-                    tzid: tzid.clone(),
-                },
-            };
+            let moved = with_date(&due, next);
             let mut moved_task = t.clone();
             moved_task.due = Some(moved);
             Ok(Some(OldState::Dates(

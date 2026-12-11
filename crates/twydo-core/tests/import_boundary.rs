@@ -19,34 +19,52 @@ fn src() -> PathBuf {
 }
 
 /// The paths a source file names, as segments: every leaf of every `use` tree (groups
-/// flattened, aliases ignored) and every path in the code, plus the string literals.
+/// flattened), the aliases and globs they introduce, every path in the code and in the
+/// arguments of macro invocations (parsed as expressions, best effort), and the strings.
 #[derive(Default)]
 struct Names {
+    /// Every leaf of a use tree, full path.
+    uses: Vec<Vec<String>>,
+    /// `alias -> full path` for `use a::b as c` and plain `use a::b` (`b -> a::b`).
+    aliases: Vec<(String, Vec<String>)>,
+    /// The prefixes of `use a::b::*`.
+    globs: Vec<Vec<String>>,
     paths: Vec<Vec<String>>,
     strings: Vec<String>,
 }
 
-fn flatten(tree: &syn::UseTree, prefix: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+fn flatten(tree: &syn::UseTree, prefix: &mut Vec<String>, names: &mut Names) {
     match tree {
         syn::UseTree::Path(p) => {
             prefix.push(p.ident.to_string());
-            flatten(&p.tree, prefix, out);
+            flatten(&p.tree, prefix, names);
             prefix.pop();
         }
         syn::UseTree::Name(n) => {
             let mut v = prefix.clone();
-            v.push(n.ident.to_string());
-            out.push(v);
+            if n.ident != "self" {
+                v.push(n.ident.to_string());
+            }
+            if let Some(last) = v.last().cloned() {
+                names.aliases.push((last, v.clone()));
+            }
+            names.uses.push(v);
         }
         syn::UseTree::Rename(r) => {
             let mut v = prefix.clone();
-            v.push(r.ident.to_string());
-            out.push(v);
+            if r.ident != "self" {
+                v.push(r.ident.to_string());
+            }
+            names.aliases.push((r.rename.to_string(), v.clone()));
+            names.uses.push(v);
         }
-        syn::UseTree::Glob(_) => out.push(prefix.clone()),
+        syn::UseTree::Glob(_) => {
+            names.globs.push(prefix.clone());
+            names.uses.push(prefix.clone());
+        }
         syn::UseTree::Group(g) => {
             for t in &g.items {
-                flatten(t, prefix, out);
+                flatten(t, prefix, names);
             }
         }
     }
@@ -54,13 +72,29 @@ fn flatten(tree: &syn::UseTree, prefix: &mut Vec<String>, out: &mut Vec<Vec<Stri
 
 impl<'ast> syn::visit::Visit<'ast> for Names {
     fn visit_item_use(&mut self, i: &'ast syn::ItemUse) {
-        flatten(&i.tree, &mut Vec::new(), &mut self.paths);
+        let mut names = Names::default();
+        flatten(&i.tree, &mut Vec::new(), &mut names);
+        self.uses.extend(names.uses);
+        self.aliases.extend(names.aliases);
+        self.globs.extend(names.globs);
     }
 
     fn visit_path(&mut self, p: &'ast syn::Path) {
         self.paths
             .push(p.segments.iter().map(|s| s.ident.to_string()).collect());
         syn::visit::visit_path(self, p);
+    }
+
+    fn visit_macro(&mut self, m: &'ast syn::Macro) {
+        self.visit_path(&m.path);
+        let args = m.parse_body_with(
+            syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated,
+        );
+        if let Ok(args) = args {
+            for e in &args {
+                self.visit_expr(e);
+            }
+        }
     }
 
     fn visit_lit_str(&mut self, l: &'ast syn::LitStr) {
@@ -86,7 +120,21 @@ fn violations(src: &str, strings: bool) -> Vec<String> {
     let mut names = Names::default();
     names.visit_file(&file);
     let mut out = Vec::new();
+    // Every path as written and as an alias or a glob makes it: `m::repeat::X` after
+    // `use crate::model as m`, `repeat::X` after `use crate::model::*`.
+    let mut all: Vec<Vec<String>> = names.uses.clone();
     for p in &names.paths {
+        all.push(p.clone());
+        for (alias, target) in &names.aliases {
+            if p.first() == Some(alias) {
+                all.push(target.iter().chain(p[1..].iter()).cloned().collect());
+            }
+        }
+        for g in &names.globs {
+            all.push(g.iter().chain(p.iter()).cloned().collect());
+        }
+    }
+    for p in &all {
         let rooted = matches!(p.as_slice(), [a, b, ..] if a == "crate" && b == "legacy")
             || matches!(p.as_slice(), [a, ..] if a == "legacy");
         if rooted {
@@ -101,7 +149,10 @@ fn violations(src: &str, strings: bool) -> Vec<String> {
             && p.iter()
                 .any(|s| BANNED_NAMES.contains(&s.as_str()) || s == "meta");
         if bad_seq || bad_name {
-            out.push(p.join("::"));
+            let text = p.join("::");
+            if !out.contains(&text) {
+                out.push(text);
+            }
         }
     }
     if strings {
@@ -161,6 +212,27 @@ fn the_boundary_check_sees_grouped_mixed_and_aliased_imports() {
     assert!(bad(
         "fn f() { crate::legacy::next_due(crate::model::meta::x()); }"
     ));
+    // A parent module aliased, globbed or reached through a macro argument.
+    assert!(bad("use crate::model as m; fn f() { m::repeat::parse(); }"));
+    assert!(bad(
+        "use crate::edit as e; fn f() { e::complete::next_due(); }"
+    ));
+    assert!(bad("use crate::model::*; fn f() { repeat::parse(); }"));
+    assert!(bad("use crate::edit::*; fn f() { complete::next_due(); }"));
+    assert!(bad(
+        "use crate::model::{self as m}; fn f() { m::task::tasks_from_calendar(); }"
+    ));
+    assert!(bad(
+        "fn f() { let _ = format!(\"{:?}\", crate::model::repeat::parse(1)); }"
+    ));
+    assert!(bad(
+        "fn f() { assert!(crate::edit::complete::next_due(), \"x\"); }"
+    ));
+    assert!(bad(
+        "fn f(x: u8) { assert!(matches!(x, crate::model::repeat::Freq::Daily)); }"
+    ));
+    assert!(!bad("use crate::model as m; fn f() { m::Task::new(); }"));
+    assert!(!bad("use crate::model::*; fn f() { let _ = Task::new(); }"));
     // Comments and unrelated model paths are not code that reaches the format.
     assert!(!bad(
         "// use crate::model::meta::Metadata;\nuse crate::model::{Status, Task};"

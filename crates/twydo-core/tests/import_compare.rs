@@ -1395,3 +1395,67 @@ fn a_start_before_the_due_is_not_a_droppable_start() {
         show(&r.diffs.iter().collect::<Vec<_>>())
     );
 }
+
+// ---------- wave B round 2 ----------
+
+fn after_done(rule: &str) -> Vec<u8> {
+    synthetic(
+        "ad2",
+        &[
+            "DUE:20270301T233000Z",
+            rule,
+            &enc_meta(r#"{"RecurrenceFrom":2}"#),
+        ],
+    )
+}
+
+#[test]
+fn an_after_done_series_with_an_end_and_a_late_utc_due_has_no_ending_difference() {
+    // 23:30 UTC is already the next day in Warsaw; both walks count from the local day.
+    for rule in [
+        "RRULE:FREQ=DAILY;COUNT=5",
+        "RRULE:FREQ=DAILY;UNTIL=20270310T235959Z",
+        "RRULE:FREQ=WEEKLY;COUNT=3",
+    ] {
+        let r = run_items(
+            &[("l", "ad2.ics", after_done(rule))],
+            utc(2027, 2, 20, 0, 0),
+            &|_| {},
+        );
+        assert!(
+            ending_diffs(&r, "ad2").is_empty(),
+            "{rule}: {}",
+            show(&unexpected(&r))
+        );
+        assert!(
+            unexpected(&r).is_empty(),
+            "{rule}: {}",
+            show(&unexpected(&r))
+        );
+    }
+}
+
+#[test]
+fn a_walk_error_is_a_blocking_not_run_not_an_ending() {
+    // The legacy rules refuse this shape where the new ones run: not the end of the series.
+    let body = synthetic(
+        "far",
+        &[
+            "DUE;VALUE=DATE:20270309",
+            "RRULE:FREQ=MONTHLY;BYMONTHDAY=15;COUNT=3",
+        ],
+    );
+    let r = run_items(&[("l", "far.ics", body)], utc(2027, 1, 1, 0, 0), &|_| {});
+    let n = not_run_of(&r, "far");
+    assert!(
+        n.iter().any(|n| n.check == "series ending"
+            && n.blocking
+            && n.why.contains("old rules refuse")),
+        "{n:?}"
+    );
+    assert!(
+        ending_diffs(&r, "far").is_empty(),
+        "{}",
+        show(&unexpected(&r))
+    );
+}
