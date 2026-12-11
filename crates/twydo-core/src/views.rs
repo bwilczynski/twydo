@@ -457,6 +457,7 @@ pub fn sidebar(snap: &Snapshot) -> Vec<SidebarEntry> {
         .iter()
         .map(|id| View::List(id.clone()))
         .chain([View::Today, View::All, View::Scheduled, View::Done])
+        .filter(|v| *v != View::Scheduled || s.storage_format() == StorageFormat::Legacy)
         .map(SidebarEntry::Item)
         .collect();
 
@@ -657,7 +658,14 @@ fn eligible(s: &Snapshot, idx: usize, v: &View, c: &Clock) -> bool {
     let visible = !p.archived && !p.hidden;
     let open = t.status == Status::Open;
     let current = open && !c.future_start(t);
+    let new = s.storage_format() == StorageFormat::New;
     match v {
+        // One predicate: a task still waiting for its start is in Today when it is overdue or
+        // due today.
+        View::Today if new => {
+            open && visible && p.show_in_today && (c.due_today(t) || c.overdue(t) || c.started(t))
+        }
+        View::Scheduled if new => false,
         View::Today => {
             current
                 && visible
@@ -723,10 +731,22 @@ fn group_by(s: &Snapshot, idx: usize, c: &Clock, in_today: bool, field: SortFiel
     if c.overdue(t) {
         return DateGroup::Overdue;
     }
-    if in_today && c.started(t) {
+    if in_today && s.storage_format() == StorageFormat::New {
+        match c.when(t.due.as_ref()) {
+            Some(When::At(due)) if due.date_naive() == c.today && due >= c.now => {
+                return DateGroup::LaterToday;
+            }
+            Some(w) if w.date() == c.today => return DateGroup::Today,
+            _ => {}
+        }
+        if c.started(t) {
+            return DateGroup::InProgress;
+        }
+    } else if in_today && c.started(t) {
         return DateGroup::InProgress;
     }
     if in_today
+        && s.storage_format() == StorageFormat::Legacy
         && let Some(When::At(due)) = c.when(t.due.as_ref())
         && due.date_naive() == c.today
         && due >= c.now
@@ -891,6 +911,17 @@ impl FromIterator<String> for Expansion {
 
 impl Expansion {
     fn opens_by_default(s: &Snapshot, v: &View, idx: usize) -> bool {
+        if s.storage_format() == StorageFormat::New {
+            // A parent with a step (an open subtask with neither due nor start) starts open.
+            return plan(s, v).items
+                && s.children(idx).iter().any(|&k| {
+                    let t = &s.tasks[k];
+                    t.status == Status::Open
+                        && t.due.is_none()
+                        && t.start.is_none()
+                        && t.copy_of.is_none()
+                });
+        }
         plan(s, v).items && s.tasks[idx].kind == TaskKind::Checklist
     }
 
@@ -949,7 +980,7 @@ fn tree_section(s: &Snapshot, c: &Clock, in_view: &[bool], idx: usize) -> TreeSe
     if t.status == Status::Completed {
         return TreeSection::Completed;
     }
-    if c.future_start(t) {
+    if s.storage_format() == StorageFormat::Legacy && c.future_start(t) {
         return TreeSection::Future;
     }
     match s.parent(idx) {

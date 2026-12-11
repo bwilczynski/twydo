@@ -3,6 +3,7 @@
 use chrono::TimeZone;
 use chrono_tz::Tz;
 
+use crate::config::StorageFormat;
 use crate::format::describe_alarm;
 use crate::ical::value::Resolved;
 use crate::model::repeat::{describe, parse_rrule};
@@ -11,10 +12,31 @@ use crate::views::{Snapshot, compare_items};
 
 /// The type a task shows: its own, except that a plain task with items shows as a project.
 pub fn shown_kind(snap: &Snapshot, idx: usize) -> TaskKind {
+    if snap.storage_format() == StorageFormat::New {
+        return TaskKind::Task;
+    }
     match snap.tasks[idx].kind {
         TaskKind::Task if !snap.children(idx).is_empty() => TaskKind::Project,
         k => k,
     }
+}
+
+/// `(done, total)` of a parent's live subtasks on the new format: those neither completed
+/// copies nor cancelled, and how many of them are completed. `None` on the legacy format or
+/// without any.
+pub fn subtask_count(snap: &Snapshot, idx: usize) -> Option<(usize, usize)> {
+    if snap.storage_format() != StorageFormat::New {
+        return None;
+    }
+    let live = || {
+        snap.children(idx)
+            .iter()
+            .map(|&k| &snap.tasks[k])
+            .filter(|t| t.copy_of.is_none() && !matches!(t.status, Status::Cancelled))
+    };
+    let total = live().count();
+    let done = live().filter(|t| t.status == Status::Completed).count();
+    (total > 0).then_some((done, total))
 }
 
 /// The repeat rule in words; `None` without a rule, `"unsupported rule"` when it does not parse.
