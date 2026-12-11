@@ -4,7 +4,7 @@ import { committed, navigate } from "./navigate";
 import type { Push } from "./push";
 import { TODAY_HASH } from "./route";
 import { useTaskStack } from "./taskStack";
-import type { FormValues, ViewRow, ViewsGetResult, ViewsListItem, ViewsListResult } from "./gen/protocol";
+import type { BasedOn, FamilyFacts, FormValues, ViewRow, ViewsGetResult, ViewsListItem, ViewsListResult } from "./gen/protocol";
 import { Banner, type BannerState } from "./components/Banner";
 import { ConfirmSheet } from "./components/ConfirmSheet";
 import { CalendarDayIcon, ChevronLeftIcon, GearIcon, ListIcon, MailboxIcon, PlusIcon, SpinnerIcon } from "./components/Icons";
@@ -77,6 +77,9 @@ function titleOf(ref: ViewRef | undefined, view: ViewsGetResult | undefined, lis
   return entry?.name ?? "\u00a0";
 }
 
+/** Banners of a save: the save's own, then what the editor changed. */
+type Then = Omit<BannerState, "id">;
+
 type Tick = { target: boolean; rev: number | null };
 const without = (m: Map<string, Tick>, uid: string) => {
   if (!m.has(uid)) return m;
@@ -133,6 +136,8 @@ export function App({ ds, push }: { ds: DataSource; push?: Push }) {
   const editingRef = useRef(editing);
   editingRef.current = editing;
   // A delete awaiting its confirmation.
+  // A completion of a task with open subtasks awaiting its confirmation, with the revision it saw.
+  const [completing, setCompleting] = useState<{ uid: string; title: string; open: number; basis: BasedOn }>();
   const [deleting, setDeleting] = useState<{ uid: string; title: string; items: number }>();
 
   // Re-register the browser's subscription with the server on every start.
@@ -183,11 +188,13 @@ export function App({ ds, push }: { ds: DataSource; push?: Push }) {
       ds.onGone((gone) => {
         const o = openRef.current;
         if (!o || o === "settings" || viewKey(o) !== viewKey(gone)) return;
-        openRef.current = undefined;
-        wantOpen.current = undefined;
-        setOpen(undefined);
-        saveOpen(undefined);
-        setBanner({ id: ++bannerSeq, text: "That list is gone", undo: false });
+        // The new format has no Scheduled view: Today takes its place, and the choice is kept.
+        const next = gone.view === "scheduled" ? ({ view: "today" } as const) : undefined;
+        openRef.current = next;
+        wantOpen.current = next;
+        setOpen(next);
+        saveOpen(next);
+        if (!next) setBanner({ id: ++bannerSeq, text: "That list is gone", undo: false });
       }),
     [ds],
   );
@@ -255,8 +262,20 @@ export function App({ ds, push }: { ds: DataSource; push?: Push }) {
   );
 
   if (connection === "unpaired") return <Pairing />;
+  if (connection === "updated") {
+    return (
+      <div class="app">
+        <main class="screen">
+          <p role="alert">Twydo was updated. Reload.</p>
+          <button type="button" onClick={() => location.reload()}>
+            Reload
+          </button>
+        </main>
+      </div>
+    );
+  }
 
-  const show = (text: string, undo: boolean) => setBanner({ id: ++bannerSeq, text, undo });
+  const show = (text: string, undo: boolean, then?: Then) => setBanner({ id: ++bannerSeq, text, undo, then });
   const track = async <T,>(f: () => Promise<T>): Promise<T> => {
     setWrites((n) => n + 1);
     try {
@@ -289,11 +308,11 @@ export function App({ ds, push }: { ds: DataSource; push?: Push }) {
   };
 
   /** Tick or untick: complete when `target` is true, else reopen. */
-  async function toggle(uid: string, title: string, target: boolean) {
+  async function toggle(uid: string, title: string, target: boolean, basis?: BasedOn) {
     setTicks((m) => new Map(m).set(uid, { target, rev: null }));
     setBusy((b) => new Set(b).add(uid));
     try {
-      const r = await track(() => (target ? ds.complete(uid) : ds.reopen(uid)));
+      const r = await track(() => (target ? (basis ? ds.complete(uid, basis) : ds.complete(uid)) : ds.reopen(uid)));
       const t = tasks.current().at(-1);
       const now = t ? ds.task(t).value : ref ? ds.view(ref).value : undefined;
       setTicks((m) => {
@@ -315,6 +334,14 @@ export function App({ ds, push }: { ds: DataSource; push?: Push }) {
     }
   }
 
+  /** Complete asks first when it would also complete open subtasks (new format). */
+  function request(uid: string, title: string, target: boolean, family?: FamilyFacts | null) {
+    const open = family?.open_subtasks ?? 0;
+    const seen = top ? shown : view;
+    if (!target || open === 0 || !seen) return toggle(uid, title, target);
+    setCompleting({ uid, title, open, basis: { epoch: seen.epoch, revision: seen.revision } });
+  }
+
   /** Open the form; the list picker needs the views list, which a task tab may not have fetched. */
   function openForm(e: Omit<Editing, "id">) {
     setEditing({ ...e, id: ++formSeq });
@@ -323,10 +350,11 @@ export function App({ ds, push }: { ds: DataSource; push?: Push }) {
 
   const refetch = () => ds.refresh(top ? { task: top } : rootRef.current).catch(() => {});
 
-  function saved(e: Editing, title: string, values: FormValues) {
+  function saved(e: Editing, title: string, values: FormValues, notices: string[] = []) {
     // Only this form closes: another may have been opened while its save was out.
     setEditing((cur) => (cur === e ? undefined : cur));
-    show(e.saved(title, values), true);
+    // The notices follow the save's banner as their own, which still undoes the save.
+    show(e.saved(title, values), true, notices.length ? { text: notices.join(" "), undo: true } : undefined);
     refetch();
   }
 
@@ -386,7 +414,9 @@ export function App({ ds, push }: { ds: DataSource; push?: Push }) {
             disabled={offline}
             backLabel={backLabel}
             onBack={tasks.pop}
-            onToggle={toggle}
+            onToggle={(uid, title, done) =>
+              request(uid, title, done, uid === top ? shown.task.family : undefined)
+            }
             onOpen={openTask}
             onEdit={() =>
               openForm({
@@ -448,7 +478,7 @@ export function App({ ds, push }: { ds: DataSource; push?: Push }) {
             busy={busy}
             disabled={offline}
             empty={<EmptyList kind={empty} day={dayOf(today)} canAdd={canAdd} />}
-            onToggle={(row) => toggle(row.uid, row.title, true)}
+            onToggle={(row) => request(row.uid, row.title, true, row.family)}
             onOpen={(row) => openTask(row.uid)}
           />
         )}
@@ -458,7 +488,9 @@ export function App({ ds, push }: { ds: DataSource; push?: Push }) {
           banner={banner}
           undoDisabled={writes > 0}
           onUndo={undo}
-          onDismiss={() => setBanner((b) => (b?.id === banner.id ? undefined : b))}
+          onDismiss={() =>
+            setBanner((b) => (b?.id !== banner.id ? b : b.then ? { ...b.then, id: ++bannerSeq } : undefined))
+          }
         />
       )}
       {!offline && !onList && !onSettings && !top && (
@@ -488,8 +520,20 @@ export function App({ ds, push }: { ds: DataSource; push?: Push }) {
           lists={viewsList}
           heading={editing.heading}
           saveLabel={editing.saveLabel}
-          onSaved={(t, v) => saved(editing, t, v)}
+          onSaved={(t, v, n) => saved(editing, t, v, n)}
           onCancel={() => setEditing(undefined)}
+        />
+      )}
+      {completing && (
+        <ConfirmSheet
+          title={`Complete "${completing.title}" and its ${completing.open} open subtasks?`}
+          confirmLabel="Complete"
+          onConfirm={() => {
+            const c = completing;
+            setCompleting(undefined);
+            void toggle(c.uid, c.title, true, c.basis);
+          }}
+          onCancel={() => setCompleting(undefined)}
         />
       )}
       {deleting && (

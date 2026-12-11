@@ -6,6 +6,8 @@ export interface BannerState {
   undo: boolean;
   /** A second button, e.g. to reopen a refused capture. */
   action?: { label: string; run: () => void };
+  /** Replaces this banner when it times out, e.g. what a save changed after the save itself. */
+  then?: Omit<BannerState, "id">;
 }
 
 export const BANNER_MS = 4000;

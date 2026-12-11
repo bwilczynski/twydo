@@ -89,7 +89,10 @@ export function TaskScreen({
   const finished = (uid: string, completed: boolean) => ticked.get(uid) ?? completed;
   const done = finished(task.uid, task.completed);
   const open = children.filter((c) => !finished(c.uid, c.completed)).length;
-  const addable = task.kind === "Project" || task.kind === "Checklist";
+  // New format: the daemon says (family facts); legacy: only a project or checklist takes items.
+  const addable = task.family?.addable ?? (task.kind === "Project" || task.kind === "Checklist");
+  // New format only (it has `family`): a blocked task is read-only; legacy keeps its warning line.
+  const readOnly = !!task.blocked && !!task.family;
   const kind = task.kind === "Task" ? "" : `${task.kind} · `;
   return (
     <>
@@ -98,7 +101,7 @@ export function TaskScreen({
           <ChevronLeftIcon />
           {backLabel}
         </button>
-        <button type="button" class="edit" disabled={disabled} onClick={onEdit}>
+        <button type="button" class="edit" disabled={disabled || readOnly} onClick={onEdit}>
           Edit
         </button>
       </div>
@@ -106,7 +109,7 @@ export function TaskScreen({
         <Check
           title={task.title}
           done={done}
-          disabled={disabled || busy.has(task.uid)}
+          disabled={disabled || readOnly || busy.has(task.uid)}
           onClick={() => onToggle(task.uid, task.title, !done)}
         />
         <h1>{task.title}</h1>
@@ -116,6 +119,7 @@ export function TaskScreen({
         {kind}
         {task.list.color && <span class="list-dot" style={{ background: task.list.color }} />}
         {task.list.name}
+        {task.subtasks && ` \u00b7 ${task.subtasks.done} of ${task.subtasks.total} done`}
       </p>
       <dl class="facts">
         {task.due && (
@@ -158,7 +162,9 @@ export function TaskScreen({
           ! {w}
         </p>
       ))}
-      {task.blocked && <p class="urgent">! {task.blocked}</p>}
+      {task.blocked && (
+        <p class="urgent">{readOnly ? `Read-only: ${task.blocked}` : `! ${task.blocked}`}</p>
+      )}
       {task.conflict && <p class="urgent">This task has a sync conflict. Resolve it in tdo.</p>}
       {(children.length > 0 || addable) && (
         <section class="group">
@@ -195,7 +201,7 @@ export function TaskScreen({
           </div>
         </section>
       )}
-      <button type="button" class="delete-task" disabled={disabled} onClick={onDelete}>
+      <button type="button" class="delete-task" disabled={disabled || readOnly} onClick={onDelete}>
         Delete task
       </button>
     </>
@@ -220,7 +226,7 @@ function ItemRow({
   const urgent = child.overdue || child.due_today;
   return (
     <li class={done ? "row done" : "row"}>
-      <Check title={child.title} done={done} disabled={disabled || busy} onClick={() => onToggle(!done)} />
+      <Check title={child.title} done={done} disabled={disabled || busy || !!child.blocked} onClick={() => onToggle(!done)} />
       <button type="button" class="body" onClick={onOpen}>
         <span class="title">{child.title}</span>
         {child.due && <span class={urgent ? "sub urgent" : "sub"}>{child.due}</span>}

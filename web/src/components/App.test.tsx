@@ -1271,3 +1271,196 @@ describe("settings", () => {
     expect(screen.queryByRole("button", { name: "New task" })).toBeNull();
   });
 });
+
+describe("the new format", () => {
+  const withView = (rows: ViewRow[]) => ({ view: () => signal<ViewsGetResult | undefined>(mkView("Inbox", rows)) });
+  const family = (open_subtasks: number, addable = true) => ({ open_subtasks, addable });
+  const parentRow = (extra: Partial<ViewRow> = {}) =>
+    row("p1", "Plan trip", { kind: "Project", subtasks: { done: 2, total: 5 }, family: family(3), ...extra });
+
+  it("the updated state asks for a reload", () => {
+    const { ds, connection } = fake();
+    connection.value = "updated";
+    render(<App ds={ds} />);
+    expect(screen.getByText("Twydo was updated. Reload.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
+  });
+
+  it("a Scheduled view that is refused lands on Today and is remembered", async () => {
+    localStorage.setItem("twydo.tab", "views");
+    localStorage.setItem("twydo.open", JSON.stringify({ view: "scheduled" }));
+    const { ds } = fake({
+      refresh: vi.fn(async (v: unknown) => {
+        if (typeof v === "object" && (v as { view?: string }).view === "scheduled") gone({ view: "scheduled" });
+      }),
+    });
+    render(<App ds={ds} />);
+    await waitFor(() => expect(localStorage.getItem("twydo.open")).toBe(JSON.stringify({ view: "today" })));
+    expect(ds.refresh).toHaveBeenCalledWith({ view: "today" });
+    expect(screen.queryByText("That list is gone")).toBeNull();
+  });
+
+  it("a refusal for a view that is no longer open changes nothing", () => {
+    localStorage.setItem("twydo.tab", "views");
+    localStorage.setItem("twydo.open", JSON.stringify({ view: "all" }));
+    const { ds } = fake();
+    render(<App ds={ds} />);
+    gone({ view: "scheduled" });
+    expect(localStorage.getItem("twydo.open")).toBe(JSON.stringify({ view: "all" }));
+  });
+
+  it("a row shows d/n instead of the project icon, and starts after the due", () => {
+    const { ds } = fake(withView([parentRow({ due: "Today 17:00", starts: "Tomorrow" })]));
+    render(<App ds={ds} />);
+    const marker = screen.getByLabelText("2 of 5 subtasks done");
+    expect(marker.textContent).toBe("2/5");
+    expect(screen.queryByLabelText("Project")).toBeNull();
+    expect(screen.getByText("Today 17:00 · starts Tomorrow")).toBeTruthy();
+  });
+
+  it("a legacy row keeps its icon and its text", () => {
+    const { ds } = fake(withView([row("p1", "Plan trip", { kind: "Project", due: "Today 17:00" })]));
+    render(<App ds={ds} />);
+    expect(screen.getByLabelText("Project")).toBeTruthy();
+    expect(screen.getByText("Today 17:00")).toBeTruthy();
+    expect(screen.queryByText(/starts/i)).toBeNull();
+  });
+
+  it("a blocked row cannot be ticked", () => {
+    const { ds } = fake(withView([row("o1", "Orphan", { blocked: "its parent is missing" })]));
+    render(<App ds={ds} />);
+    expect((screen.getByRole("checkbox", { name: "Complete Orphan" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("completing from the row asks first and cancel writes nothing", async () => {
+    const { ds } = fake(withView([parentRow()]));
+    render(<App ds={ds} />);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Complete Plan trip" }));
+    expect(screen.getByText('Complete "Plan trip" and its 3 open subtasks?')).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(ds.complete).not.toHaveBeenCalled();
+    expect(screen.queryByText(/open subtasks/)).toBeNull();
+  });
+
+  it("confirming completes once, on the revision the row came from", async () => {
+    const { ds } = fake(withView([parentRow()]));
+    render(<App ds={ds} />);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Complete Plan trip" }));
+    fireEvent.click(screen.getByRole("button", { name: "Complete" }));
+    await waitFor(() => expect(ds.complete).toHaveBeenCalledTimes(1));
+    expect(ds.complete).toHaveBeenCalledWith("p1", { epoch: "e", revision: 1 });
+    expect(await screen.findByText('Completed "Plan trip"')).toBeTruthy();
+  });
+
+  it("a stale refusal after confirming is shown as for any write", async () => {
+    const { ds } = fake({
+      ...withView([parentRow()]),
+      complete: vi.fn(async () => {
+        throw new Error("the list changed; try again");
+      }),
+    });
+    render(<App ds={ds} />);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Complete Plan trip" }));
+    fireEvent.click(screen.getByRole("button", { name: "Complete" }));
+    expect(await screen.findByText("the list changed; try again")).toBeTruthy();
+    expect((screen.getByRole("checkbox", { name: "Complete Plan trip" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("no open subtasks completes without asking", async () => {
+    const { ds } = fake(withView([parentRow({ family: family(0) })]));
+    render(<App ds={ds} />);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Complete Plan trip" }));
+    await waitFor(() => expect(ds.complete).toHaveBeenCalledWith("p1"));
+    expect(screen.queryByText(/open subtasks/)).toBeNull();
+  });
+
+  it("the task screen asks first too, and confirms on its own revision", async () => {
+    const { ds, taskSignal } = fake();
+    taskSignal("u1").value = taskResult("u1", "Buy milk", { kind: "Project", family: family(2), subtasks: { done: 1, total: 3 } });
+    render(<App ds={ds} />);
+    fireEvent.click(screen.getByText("Buy milk"));
+    expect(screen.getByText("Project · Inbox · 1 of 3 done")).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Complete Buy milk" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(ds.complete).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Complete Buy milk" }));
+    expect(screen.getByText('Complete "Buy milk" and its 2 open subtasks?')).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Complete" }));
+    await waitFor(() => expect(ds.complete).toHaveBeenCalledWith("u1", { epoch: "e", revision: 1 }));
+    expect(ds.complete).toHaveBeenCalledTimes(1);
+  });
+
+  it("add item follows the family facts, with a legacy fallback", () => {
+    const a = fake();
+    a.taskSignal("u1").value = taskResult("u1", "Buy milk", { kind: "Task", family: family(0, true) });
+    const first = render(<App ds={a.ds} />);
+    fireEvent.click(screen.getByText("Buy milk"));
+    expect(screen.getByRole("button", { name: "+ Add item" })).toBeTruthy();
+    first.unmount();
+    const b = fake();
+    b.taskSignal("u1").value = taskResult("u1", "Buy milk", { kind: "Project", family: family(0, false) });
+    render(<App ds={b.ds} />);
+    fireEvent.click(screen.getByText("Buy milk"));
+    expect(screen.queryByRole("button", { name: "+ Add item" })).toBeNull();
+  });
+
+  it("a legacy project still takes items without family facts", () => {
+    const { ds, taskSignal } = fake();
+    taskSignal("u1").value = taskResult("u1", "Buy milk", { kind: "Project" });
+    render(<App ds={ds} />);
+    fireEvent.click(screen.getByText("Buy milk"));
+    expect(screen.getByRole("button", { name: "+ Add item" })).toBeTruthy();
+  });
+
+  it("an orphan task screen is read-only with its reason", () => {
+    const { ds, taskSignal } = fake();
+    taskSignal("u1").value = taskResult(
+      "u1",
+      "Buy milk",
+      { blocked: "its parent is missing", family: family(0, false) },
+      [child("c1", "Skim", { blocked: "read-only" })],
+    );
+    render(<App ds={ds} />);
+    fireEvent.click(screen.getByText("Buy milk"));
+    expect(screen.getByText("Read-only: its parent is missing")).toBeTruthy();
+    const off = (name: string) => (screen.getByRole(name === "Complete Buy milk" || name === "Complete Skim" ? "checkbox" : "button", { name }) as HTMLButtonElement).disabled;
+    expect(off("Complete Buy milk")).toBe(true);
+    expect(off("Edit")).toBe(true);
+    expect(off("Delete task")).toBe(true);
+    expect(off("Complete Skim")).toBe(true);
+    expect(screen.queryByRole("button", { name: "+ Add item" })).toBeNull();
+    expect((screen.getByRole("button", { name: /Inbox/ }) as HTMLButtonElement).disabled).toBe(false); // back
+  });
+
+  const notice = "Due moved to the start";
+  const saveWith = async (ds: any, result: unknown) => {
+    ds.save.mockImplementation(async () => result);
+    fireEvent.click(screen.getByText("Buy milk"));
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const b = (await screen.findByRole("button", { name: "Save" })) as HTMLButtonElement;
+    await waitFor(() => expect(b.disabled).toBe(false));
+    fireEvent.click(b);
+  };
+
+  it.each(["applied", "queued"])("a %s save with a notice shows it after the save banner, with Undo", async (outcome) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { ds } = fake();
+    render(<App ds={ds} />);
+    await saveWith(ds, { outcome, op_id: "o", revision: 2, message: "ok", notices: [notice] });
+    expect(await screen.findByText('Saved "Buy milk"')).toBeTruthy();
+    expect(screen.queryByText(notice)).toBeNull();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(4100)));
+    expect(screen.getByText(notice)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+  });
+
+  it("a save without a notice shows no second banner", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { ds } = fake();
+    render(<App ds={ds} />);
+    await saveWith(ds, { outcome: "applied", op_id: "o", revision: 2, message: "ok" });
+    expect(await screen.findByText('Saved "Buy milk"')).toBeTruthy();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(4100)));
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+});

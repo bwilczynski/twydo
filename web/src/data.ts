@@ -15,7 +15,7 @@ import type {
   ViewsListResult,
   WriteResult,
 } from "./gen/protocol";
-import { RpcSocket } from "./rpc";
+import { PAGE_OUTDATED, RpcSocket } from "./rpc";
 
 // JSON-RPC: the daemon does not have the method.
 const METHOD_NOT_FOUND = -32601;
@@ -28,7 +28,10 @@ export type TaskRef = { task: string };
 export type Visible = ViewRef | "views" | "settings" | TaskRef;
 export const isTask = (v: Visible): v is TaskRef => typeof v === "object" && "task" in v;
 export const viewKey = (ref: ViewRef): string => (ref.view === "list" ? `list:${ref.list}` : ref.view);
-export type Connection = "connecting" | "open" | "closed" | "unpaired";
+/** `updated`: the server is newer than this page, which can only be reloaded. */
+export type Connection = "connecting" | "open" | "closed" | "unpaired" | "updated";
+/** The protocol generation this page speaks; a newer daemon closes an older page. */
+export const PAGE_GENERATION = 6;
 
 const sameTarget = (a: Visible, b: Visible): boolean => {
   if (isTask(a) || isTask(b)) return isTask(a) && isTask(b) && a.task === b.task;
@@ -59,7 +62,9 @@ export interface DataSource {
   loadViewsList(): Promise<void>;
   /**
    * The shown list view was refused as invalid (the list is gone). Its cached entry is dropped
-   * and the visible target becomes "views", so this fires once. Fires for quiet refetches too. Returns an unsubscribe function.
+   * and the visible target becomes "views", so this fires once. Fires for quiet refetches too.
+   * A refused Scheduled view (the new format has none) is handled alike, but the target becomes
+   * Today and is fetched at once. Returns an unsubscribe function.
    */
   onGone(cb: (ref: ViewRef) => void): () => void;
   /**
@@ -69,7 +74,7 @@ export interface DataSource {
    */
   onTaskGone(cb: (uid: string) => void): () => void;
   /** based_on is the epoch/revision of the view displayed when called, never a newer fetch. */
-  complete(uid: string): Promise<WriteResult>;
+  complete(uid: string, basedOn?: BasedOn): Promise<WriteResult>;
   reopen(uid: string): Promise<WriteResult>;
   undo(): Promise<WriteResult>;
   /** A plain `tasks.form` call: check the values and get the form's previews and fields. */
@@ -140,10 +145,18 @@ function defaultUrl(): string {
   return `${proto}//${location.host}/ws`;
 }
 
+/** The socket address with the page's generation, which the gateway checks before forwarding. */
+function withGeneration(url: string): string {
+  const u = new URL(url);
+  u.searchParams.set("generation", String(PAGE_GENERATION));
+  return u.toString();
+}
+
 export function createDataSource(opts: DataSourceOptions = {}): DataSource {
-  const url = opts.url ?? defaultUrl();
+  const base = opts.url ?? defaultUrl();
+  const url = withGeneration(base);
   const fetchFn = opts.fetch ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
-  const sessionUrl = new URL("/session", url.replace(/^ws/, "http")).toString();
+  const sessionUrl = new URL("/session", base.replace(/^ws/, "http")).toString();
 
   const views = new Map<string, ReturnType<typeof signal<ViewsGetResult | undefined>>>();
   const viewSignal = (ref: ViewRef) => {
@@ -257,12 +270,20 @@ export function createDataSource(opts: DataSourceOptions = {}): DataSource {
             try {
               v = await sock.call<ViewsGetResult>("views.get", params);
             } catch (e) {
-              if (target.view !== "list" || (e as { data?: { kind?: string } }).data?.kind !== "invalid") throw e;
+              const invalid = (e as { data?: { kind?: string } }).data?.kind === "invalid";
+              if (!invalid || (target.view !== "list" && target.view !== "scheduled")) throw e;
               viewSignal(target).value = undefined;
               if (!sameTarget(target, visible)) {
                 // Navigated away meanwhile: nothing to report; serve the coalesced fetch if any.
                 if (again) continue;
                 return;
+              }
+              if (target.view === "scheduled") {
+                // The new format has no Scheduled view: Today replaces it, fetched now.
+                visible = { view: "today" };
+                for (const cb of goneCbs) cb(target);
+                again = true;
+                continue;
               }
               // Report once: later refetches fetch the views list instead of the gone list.
               visible = "views";
@@ -291,8 +312,13 @@ export function createDataSource(opts: DataSourceOptions = {}): DataSource {
     fetchVisible().catch(() => {});
   };
 
-  sock.onState((s, reason) => {
+  sock.onState((s, reason, code) => {
     if (unpaired) return;
+    if (code === PAGE_OUTDATED) {
+      connection.value = "updated";
+      fresh.value = false;
+      return;
+    }
     connection.value = s;
     if (s !== "open") fresh.value = false;
     if (s === "open") {
@@ -424,9 +450,9 @@ export function createDataSource(opts: DataSourceOptions = {}): DataSource {
       const op: Op = { Reopen: { uid } };
       return submit(`reopen:${uid}`, "op.submit", { op }, { kind: "reopen", uid });
     },
-    complete(uid) {
+    complete(uid, basedOn) {
       const op: Op = { Complete: { uid } };
-      return submit(`complete:${uid}`, "op.submit", { op }, { kind: "complete", uid });
+      return submit(`complete:${uid}`, "op.submit", { op }, { kind: "complete", uid }, basedOn);
     },
     undo() {
       return submit("undo", "op.undo", {}, { kind: "undo" });

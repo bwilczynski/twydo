@@ -22,7 +22,9 @@ export function TaskRow({
 }) {
   const finished = done || row.completed;
   const urgent = row.overdue || row.due_today;
-  const sub = row.due ? row.due : row.start ? `Starts ${row.start}` : "";
+  const base = row.due ? row.due : row.start ? `Starts ${row.start}` : "";
+  // New format only: a task still ahead of its start says so after its due.
+  const sub = row.starts ? (base ? `${base} \u00b7 starts ${row.starts}` : `Starts ${row.starts}`) : base;
   const li = useRef<HTMLLIElement>(null);
   // The height animations run between zero and the row's own height.
   useLayoutEffect(() => {
@@ -38,7 +40,7 @@ export function TaskRow({
         class="check"
         aria-checked={finished}
         aria-label={`Complete ${row.title}`}
-        disabled={finished || busy || disabled || leaving}
+        disabled={finished || busy || disabled || leaving || !!row.blocked}
         onClick={onToggle}
       />
       <button type="button" class="body" disabled={leaving} onClick={onOpen}>
@@ -56,12 +58,17 @@ export function TaskRow({
             <RepeatIcon />
           </span>
         )}
-        {row.kind === "Project" && (
+        {row.subtasks && (
+          <span class="marker" aria-label={`${row.subtasks.done} of ${row.subtasks.total} subtasks done`}>
+            {row.subtasks.done}/{row.subtasks.total}
+          </span>
+        )}
+        {!row.subtasks && row.kind === "Project" && (
           <span class="marker" aria-label="Project">
             <ProjectIcon />
           </span>
         )}
-        {row.kind === "Checklist" && (
+        {!row.subtasks && row.kind === "Checklist" && (
           <span class="marker" aria-label="Checklist">
             <ChecklistIcon />
           </span>

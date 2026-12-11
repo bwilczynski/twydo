@@ -705,6 +705,97 @@ describe("all views", () => {
     expect(gone).toHaveBeenCalledTimes(1);
   });
 
+  it("opens the socket with the page generation", async () => {
+    setup();
+    await opened();
+    expect(FakeWebSocket.last.url).toBe("ws://x/ws?generation=6");
+  });
+
+  it("close code 4006 is a terminal updated state without a reconnect", async () => {
+    const ds = setup();
+    await opened();
+    FakeWebSocket.last.drop(4006, "reload: Twydo was updated");
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(ds.connection.value).toBe("updated");
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(fetchFn).toHaveBeenCalledTimes(1); // only the first session check
+  });
+
+  const refuseScheduled = () => {
+    const base = FakeWebSocket.handlers["views.get"]!;
+    FakeWebSocket.handlers["views.get"] = (p) => {
+      if (p.view === "scheduled") throw new FakeRpcError(-32602, "unknown view", "invalid");
+      return base(p);
+    };
+  };
+
+  it("a refused scheduled view retargets to today once", async () => {
+    const ds = setup();
+    await opened();
+    refuseScheduled();
+    const gone = vi.fn();
+    ds.onGone(gone);
+    await ds.refresh({ view: "scheduled" });
+    expect(gone).toHaveBeenCalledTimes(1);
+    expect(gone).toHaveBeenCalledWith({ view: "scheduled" });
+    expect(ds.view({ view: "scheduled" }).value).toBeUndefined();
+    expect(ds.view({ view: "today" }).value?.title).toBe("Today");
+    expect(ds.fresh.value).toBe(true);
+    FakeWebSocket.last.notify("event", { type: "data.changed", seq: 1 });
+    await flush();
+    expect(gone).toHaveBeenCalledTimes(1);
+    expect(viewsGets().at(-1)!.params).toEqual({ view: "today" });
+  });
+
+  it("a refused scheduled view found on reconnect retargets to today", async () => {
+    const ds = setup();
+    await opened();
+    await ds.refresh({ view: "scheduled" });
+    expect(ds.view({ view: "scheduled" }).value).toBeDefined();
+    refuseScheduled();
+    const gone = vi.fn();
+    ds.onGone(gone);
+    FakeWebSocket.last.drop(1006);
+    await vi.advanceTimersByTimeAsync(1000);
+    FakeWebSocket.last.open();
+    await flush();
+    expect(gone).toHaveBeenCalledWith({ view: "scheduled" });
+    expect(ds.view({ view: "scheduled" }).value).toBeUndefined();
+    expect(ds.view({ view: "today" }).value?.title).toBe("Today");
+  });
+
+  it("a late scheduled refusal after navigating away changes nothing", async () => {
+    const ds = setup();
+    await opened();
+    const gone = vi.fn();
+    ds.onGone(gone);
+    const orig = FakeWebSocket.last.send.bind(FakeWebSocket.last);
+    const held: string[] = [];
+    FakeWebSocket.last.send = (d: string) => {
+      if (JSON.parse(d).method === "views.get") held.push(d);
+      else orig(d);
+    };
+    const first = ds.refresh({ view: "scheduled" });
+    await flush();
+    const second = ds.refresh({ view: "inbox" }); // navigated away; coalesced
+    FakeWebSocket.last.fail(JSON.parse(held[0]!).id, -32602, "unknown view", "invalid");
+    await flush();
+    orig(held[1]!);
+    await Promise.all([first, second]);
+    expect(gone).not.toHaveBeenCalled();
+    expect(JSON.parse(held[1]!).params).toEqual({ view: "inbox" });
+    expect(ds.view({ view: "inbox" }).value?.title).toBe("Inbox");
+    expect(held).toHaveLength(2);
+  });
+
+  it("completes on a given basis", async () => {
+    const ds = setup();
+    await opened();
+    await ds.refresh({ view: "inbox" });
+    await ds.complete("u1", { epoch: "e1", revision: 7 });
+    expect(FakeWebSocket.last.calls("op.submit")[0]!.params.based_on).toEqual({ epoch: "e1", revision: 7 });
+  });
+
   it("gone_list_not_shown_is_not_reported_and_keeps_the_coalesced_fetch", async () => {
     const ds = setup();
     await opened();
