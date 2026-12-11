@@ -245,7 +245,11 @@ impl Snapshot {
         if let Some(f) = &self.family {
             return f.get(idx).copied().flatten();
         }
-        (self.storage_format() == StorageFormat::New).then(|| crate::own::family_facts(self, idx))
+        // Without the files' bytes there is nothing to derive them from: a client that was sent
+        // no facts has none, rather than guessing a childless, closed family.
+        (self.storage_format() == StorageFormat::New
+            && self.source(&self.tasks[idx].path).is_some())
+        .then(|| crate::own::family_facts(self, idx))
     }
 
     /// The storage format of the vdir this snapshot describes: the daemon's bound format, or

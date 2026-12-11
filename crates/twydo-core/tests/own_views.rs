@@ -268,3 +268,28 @@ fn family_facts_come_from_the_files_own_links() {
     let l = snap_in("views", StorageFormat::Legacy);
     assert!(l.family(0).is_none());
 }
+
+#[test]
+fn family_facts_are_none_without_the_files_bytes_or_sent_facts() {
+    use twydo_core::views::FamilyFacts;
+    let s = snap();
+    let p = s.find("parent").unwrap();
+    assert!(s.family(p).is_some());
+    let root = format!("{}/tests/data/own/views", env!("CARGO_MANIFEST_DIR"));
+    let mut report = load_as(Path::new(&root), StorageFormat::New, WARSAW).unwrap();
+    report.sources.clear();
+    let bare = Snapshot::new(report, s.config.clone());
+    let p = bare.find("parent").unwrap();
+    assert!(bare.family(p).is_none());
+    let sent = vec![
+        Some(FamilyFacts {
+            open_subtasks: 2,
+            addable: true
+        });
+        bare.tasks.len()
+    ];
+    assert_eq!(
+        bare.with_family(sent).family(p).map(|f| f.open_subtasks),
+        Some(2)
+    );
+}
