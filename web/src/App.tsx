@@ -77,9 +77,6 @@ function titleOf(ref: ViewRef | undefined, view: ViewsGetResult | undefined, lis
   return entry?.name ?? "\u00a0";
 }
 
-/** Banners of a save: the save's own, then what the editor changed. */
-type Then = Omit<BannerState, "id">;
-
 type Tick = { target: boolean; rev: number | null };
 const without = (m: Map<string, Tick>, uid: string) => {
   if (!m.has(uid)) return m;
@@ -275,7 +272,7 @@ export function App({ ds, push }: { ds: DataSource; push?: Push }) {
     );
   }
 
-  const show = (text: string, undo: boolean, then?: Then) => setBanner({ id: ++bannerSeq, text, undo, then });
+  const show = (text: string, undo: boolean) => setBanner({ id: ++bannerSeq, text, undo });
   const track = async <T,>(f: () => Promise<T>): Promise<T> => {
     setWrites((n) => n + 1);
     try {
@@ -353,8 +350,8 @@ export function App({ ds, push }: { ds: DataSource; push?: Push }) {
   function saved(e: Editing, title: string, values: FormValues, notices: string[] = []) {
     // Only this form closes: another may have been opened while its save was out.
     setEditing((cur) => (cur === e ? undefined : cur));
-    // The notices follow the save's banner as their own, which still undoes the save.
-    show(e.saved(title, values), true, notices.length ? { text: notices.join(" "), undo: true } : undefined);
+    // What the editor changed rides in the save's own banner, which still undoes the save.
+    show([e.saved(title, values), ...notices].join(" "), true);
     refetch();
   }
 
@@ -488,9 +485,7 @@ export function App({ ds, push }: { ds: DataSource; push?: Push }) {
           banner={banner}
           undoDisabled={writes > 0}
           onUndo={undo}
-          onDismiss={() =>
-            setBanner((b) => (b?.id !== banner.id ? b : b.then ? { ...b.then, id: ++bannerSeq } : undefined))
-          }
+          onDismiss={() => setBanner((b) => (b?.id !== banner.id ? b : undefined))}
         />
       )}
       {!offline && !onList && !onSettings && !top && (
@@ -526,7 +521,7 @@ export function App({ ds, push }: { ds: DataSource; push?: Push }) {
       )}
       {completing && (
         <ConfirmSheet
-          title={`Complete "${completing.title}" and its ${completing.open} open subtasks?`}
+          title={`Complete "${completing.title}" and its ${completing.open} open ${completing.open === 1 ? "subtask" : "subtasks"}?`}
           confirmLabel="Complete"
           onConfirm={() => {
             const c = completing;

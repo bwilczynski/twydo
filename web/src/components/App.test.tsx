@@ -1366,6 +1366,13 @@ describe("the new format", () => {
     expect((screen.getByRole("checkbox", { name: "Complete Plan trip" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("one open subtask is worded in the singular", () => {
+    const { ds } = fake(withView([parentRow({ family: family(1) })]));
+    render(<App ds={ds} />);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Complete Plan trip" }));
+    expect(screen.getByText('Complete "Plan trip" and its 1 open subtask?')).toBeTruthy();
+  });
+
   it("no open subtasks completes without asking", async () => {
     const { ds } = fake(withView([parentRow({ family: family(0) })]));
     render(<App ds={ds} />);
@@ -1442,19 +1449,17 @@ describe("the new format", () => {
     fireEvent.click(b);
   };
 
-  it.each(["applied", "queued"])("a %s save with a notice shows it after the save banner, with Undo", async (outcome) => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+  it.each(["applied", "queued"])("a %s save with a notice shows it in the save banner, with Undo", async (outcome) => {
     const { ds } = fake();
     render(<App ds={ds} />);
     await saveWith(ds, { outcome, op_id: "o", revision: 2, message: "ok", notices: [notice] });
-    expect(await screen.findByText('Saved "Buy milk"')).toBeTruthy();
-    expect(screen.queryByText(notice)).toBeNull();
-    await act(async () => void (await vi.advanceTimersByTimeAsync(4100)));
-    expect(screen.getByText(notice)).toBeTruthy();
+    const banner = await screen.findByRole("status");
+    expect(banner.textContent).toContain('Saved "Buy milk"');
+    expect(banner.textContent).toContain(notice);
     expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
   });
 
-  it("a save without a notice shows no second banner", async () => {
+  it("a save without a notice shows just the save", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { ds } = fake();
     render(<App ds={ds} />);
