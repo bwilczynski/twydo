@@ -10,9 +10,13 @@ use std::path::Path;
 use chrono::{DateTime, TimeZone, Utc};
 use common::import::{fixture, new_config, old_config, snapshot_from, synthetic};
 use twydo_core::config::{Config, Group, ListPrefs};
+use twydo_core::import::classify::Class;
+use twydo_core::import::compare::NotRun;
 use twydo_core::import::report::{Entry, Report};
 use twydo_core::import::snapshot::SourceSnapshot;
-use twydo_core::import::{ImportError, Options, Outcome, ResourceKey, plan_import};
+use twydo_core::import::{
+    ImportError, Options, Outcome, ResourceKey, plan_import, plan_import_with,
+};
 
 fn now() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2027, 3, 1, 0, 0, 0).unwrap()
@@ -130,7 +134,8 @@ END:VTODO\r\nBEGIN:VTODO\r\nUID:y\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
     assert_eq!(o.quarantined.len(), 1);
     assert_eq!(o.quarantined[0].uid, None);
     assert_eq!(o.blocking(&opts(&["x"])).len(), 1);
-    assert!(o.blocking(&opts(&["l/m.ics"])).is_empty());
+    let key = o.quarantined[0].key.to_string();
+    assert!(o.blocking(&opts(&[&key])).is_empty());
 }
 
 #[test]
@@ -140,7 +145,8 @@ fn unparseable_quarantine_is_accepted_by_its_key() {
     assert_eq!(o.quarantined.len(), 1);
     assert_eq!(o.quarantined[0].obligations, vec!["unparseable: unknown"]);
     assert_eq!(o.blocking(&opts(&[])).len(), 1);
-    assert!(o.blocking(&opts(&["l/junk.ics"])).is_empty());
+    let key = o.quarantined[0].key.to_string();
+    assert!(o.blocking(&opts(&[&key])).is_empty());
 }
 
 #[test]
@@ -471,7 +477,7 @@ fn report_lists_every_section() {
         "History without a live series",
         "Overdue or due today with a future start",
         "Unexpected differences",
-        "Title (l/x.ics): e",
+        "Title (l/h/x.ics): e",
     ] {
         assert!(text.contains(needle), "missing {needle:?}:\n{text}");
     }
@@ -501,17 +507,215 @@ fn every_fixture_state_plans_without_refusal() {
             let (snap, _) = SourceSnapshot::load(dir.path()).unwrap();
             let ids: Vec<&str> = lists.iter().map(|(n, _)| n.as_str()).collect();
             let scratch = tempfile::tempdir().unwrap();
-            plan_import(
+            let o = plan_import(
                 &snap,
                 dir.path(),
                 &old_config(&ids),
                 &new_config(),
                 scratch.path(),
-                &opts(&[]),
+                &Options {
+                    accept: BTreeSet::new(),
+                    now: first_due(&snap, dir.path(), &old_config(&ids))
+                        - chrono::Duration::days(1),
+                },
             )
             .unwrap_or_else(|e| panic!("{}: {e}", state.display()));
+            let blocking = o.blocking(&opts(&[]));
+            assert!(blocking.is_empty(), "{}: {blocking:?}", state.display());
             n += 1;
         }
     }
     assert!(n > 10);
+}
+
+/// The earliest due of the snapshot's tasks, as the old rules read them.
+fn first_due(snap: &SourceSnapshot, dir: &Path, old: &Config) -> DateTime<Utc> {
+    use twydo_core::ical::value::Resolved;
+    let c = twydo_core::import::classify::classify(snap, dir, old).unwrap();
+    let tz = old.tz();
+    c.legacy
+        .tasks
+        .iter()
+        .filter_map(|t| t.due.as_ref())
+        .map(|d| match d.resolve(tz).0 {
+            Resolved::Date(d) => tz
+                .from_local_datetime(&d.and_hms_opt(0, 0, 0).unwrap())
+                .earliest()
+                .unwrap()
+                .with_timezone(&Utc),
+            Resolved::Instant(t) => t.with_timezone(&Utc),
+        })
+        .min()
+        .unwrap_or_else(|| Utc.with_ymd_and_hms(2026, 11, 1, 0, 0, 0).unwrap())
+}
+
+#[test]
+fn blocking_not_runs_block_with_their_reason_and_informational_ones_do_not() {
+    let items = [("l", "a.ics", synthetic("a", &["DUE:20270310T090000"]))];
+    let mut o = plan(&items, &[]);
+    assert!(o.blocking(&opts(&[])).is_empty());
+    let key = o.converted[0].key.clone();
+    o.not_run.push(NotRun {
+        key: key.clone(),
+        check: "projections".into(),
+        why: "both refuse: x".into(),
+        blocking: false,
+    });
+    assert!(o.blocking(&opts(&[])).is_empty());
+    o.not_run.push(NotRun {
+        key,
+        check: "projections".into(),
+        why: "new rules refuse: boom".into(),
+        blocking: true,
+    });
+    let b = o.blocking(&opts(&[]));
+    assert_eq!(b.len(), 1);
+    assert!(b[0].contains("new rules refuse: boom"), "{b:?}");
+}
+
+#[test]
+fn a_hidden_or_archived_old_list_does_not_block_its_alerts() {
+    let alarm = [
+        "BEGIN:VALARM",
+        "ACTION:DISPLAY",
+        "DESCRIPTION:x",
+        "TRIGGER:-PT15M",
+        "END:VALARM",
+    ];
+    let mut lines = vec!["DUE:20270310T090000"];
+    lines.extend(alarm);
+    let items = [
+        ("a", "1.ics", synthetic("t1", &lines)),
+        ("b", "2.ics", synthetic("t2", &lines)),
+        ("c", "3.ics", synthetic("t3", &lines)),
+    ];
+    let mut old = old_config(&["a", "b", "c"]);
+    old.lists.get_mut("a").unwrap().hidden = true;
+    old.lists.get_mut("b").unwrap().archived = true;
+    let (r, _s) = plan_with(&items, &old, &new_config(), &opts(&[]));
+    let o = r.unwrap();
+    assert_eq!(o.converted.len(), 3);
+    assert!(
+        o.blocking(&opts(&[])).is_empty(),
+        "{:?}",
+        o.blocking(&opts(&[]))
+    );
+}
+
+fn plan_tampered(
+    items: &Items,
+    tamper: &dyn Fn(
+        &mut twydo_core::import::classify::Classified,
+        &mut Vec<twydo_core::import::convert::ConvertedTask>,
+    ),
+) -> Result<Outcome, ImportError> {
+    let mut lists: BTreeMap<&str, Vec<(&str, &Vec<u8>)>> = BTreeMap::new();
+    for (l, f, b) in items {
+        lists.entry(l).or_default().push((f, b));
+    }
+    let tmps: Vec<(&str, tempfile::TempDir)> = lists
+        .iter()
+        .map(|(l, files)| {
+            let t = tempfile::tempdir().unwrap();
+            for (f, b) in files {
+                fs::write(t.path().join(f), b).unwrap();
+            }
+            (*l, t)
+        })
+        .collect();
+    let pairs: Vec<(&str, &Path)> = tmps.iter().map(|(l, t)| (*l, t.path())).collect();
+    let dir = snapshot_from(&pairs);
+    let (snap, _) = SourceSnapshot::load(dir.path()).unwrap();
+    let ids: Vec<&str> = lists.keys().copied().collect();
+    let scratch = tempfile::tempdir().unwrap();
+    plan_import_with(
+        &snap,
+        dir.path(),
+        &old_config(&ids),
+        &new_config(),
+        scratch.path(),
+        &opts(&[]),
+        tamper,
+    )
+}
+
+#[test]
+fn a_real_byte_check_failure_blocks_through_plan_import() {
+    let items = [("l", "a.ics", synthetic("a", &["DUE:20270310T090000"]))];
+    let o = plan_tampered(&items, &|_, out| {
+        let text = String::from_utf8(out[0].bytes.clone()).unwrap();
+        out[0].bytes = text.replace("SUMMARY:a", "SUMMARY:changed").into_bytes();
+    })
+    .unwrap();
+    assert_eq!(o.byte_failures.len(), 1, "{:?}", o.byte_failures);
+    let b = o.blocking(&opts(&[]));
+    assert!(
+        b.iter().any(|m| m.contains("converted bytes differ")),
+        "{b:?}"
+    );
+}
+
+#[test]
+fn a_converted_resource_the_new_reader_blocks_is_refused() {
+    // The converted bytes carry a calendar the new reader reads as read-only.
+    let items = [("l", "a.ics", synthetic("a", &["DUE:20270310T090000"]))];
+    let r = plan_tampered(&items, &|_, out| {
+        let text = String::from_utf8(out[0].bytes.clone()).unwrap();
+        out[0].bytes = text
+            .replace(
+                "DUE:20270310T090000",
+                "DUE:20270310T090000\r\nRDATE:20270311T090000",
+            )
+            .into_bytes();
+    });
+    match r {
+        Err(ImportError::Refused(m)) => assert!(m.contains("the new reader blocks it"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_read_only_resource_the_new_reader_would_edit_is_refused() {
+    let items = [("l", "a.ics", synthetic("a", &["DUE:20270310T090000"]))];
+    let r = plan_tampered(&items, &|c, _| {
+        for class in c.classes.values_mut() {
+            *class = Class::ReadOnly("forced".into());
+        }
+    });
+    match r {
+        Err(ImportError::Refused(m)) => assert!(m.contains("would let it be edited"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_converted_class_without_converted_bytes_or_a_missing_class_is_an_error() {
+    let items = [("l", "a.ics", synthetic("a", &["DUE:20270310T090000"]))];
+    // Nothing converted for a resource classed as converted.
+    let r = plan_tampered(&items, &|_, out| out.clear());
+    assert!(matches!(r, Err(ImportError::Refused(_))), "{r:?}");
+    // A resource with no class at all.
+    let r = plan_tampered(&items, &|c, _| c.classes.clear());
+    match r {
+        Err(ImportError::Refused(m)) => assert!(m.contains("no class"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn hrefs_with_the_same_last_segment_have_distinct_keys() {
+    let a = ResourceKey {
+        collection: "l".into(),
+        href: "https://dav.example.test/dav/alice/l/x.ics".into(),
+    };
+    let b = ResourceKey {
+        collection: "l".into(),
+        href: "/dav/alice/l/x.ics".into(),
+    };
+    let c = ResourceKey {
+        collection: "l".into(),
+        href: "https://dav.example.test/dav/alice/l/other/x.ics".into(),
+    };
+    let names: BTreeSet<String> = [&a, &b, &c].iter().map(|k| k.to_string()).collect();
+    assert_eq!(names.len(), 3);
 }

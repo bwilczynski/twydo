@@ -40,6 +40,8 @@ pub enum Field {
     Next3,
     Parent,
     Order,
+    /// The current start of a converted task against its legacy start.
+    Start,
 }
 
 /// The closed list of reasons a difference is expected (design section 11, step 4).
@@ -63,6 +65,8 @@ pub enum Allowed {
     AutoAlarm,
     /// A dated subtask of a repeating parent moved by the parent's calendar step.
     MemberStep,
+    /// A timed start beside a date-only due lost its time of day (design section 4).
+    StartTimeDropped,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +86,10 @@ pub struct NotRun {
     pub key: ResourceKey,
     pub check: String,
     pub why: String,
+    /// Set when a check of a converted task could not run although the old rules could (or the
+    /// reverse): the import cannot be trusted until it is explained. Informational otherwise:
+    /// both sides refused, the dates-only fallback, or a read-only resource.
+    pub blocking: bool,
 }
 
 /// The resource of every task of the legacy snapshot, by UID.
@@ -270,6 +278,7 @@ pub fn compare(
     cx.families();
     cx.projections();
     cx.drifted28();
+    cx.starts();
     (cx.diffs, cx.not_run)
 }
 
@@ -497,6 +506,7 @@ impl<'a> Cx<'a> {
                 key: self.key(&uid),
                 check: "projections, Today, Next 3 Days and families".into(),
                 why: "read-only: not converted".into(),
+                blocking: false,
             });
         }
     }
@@ -589,6 +599,9 @@ impl<'a> Cx<'a> {
         }
         if self.start_dropped(uid, old, new) {
             return Some(Allowed::DroppedStart);
+        }
+        if self.start_difference_allowed(uid, old, new) == Some(Allowed::StartTimeDropped) {
+            return Some(Allowed::StartTimeDropped);
         }
         if today && !old_only && self.future_start_in_today(uid, new, at) {
             return Some(Allowed::FutureStart);
@@ -706,6 +719,65 @@ impl<'a> Cx<'a> {
         }
     }
 
+    // ---------- starts ----------
+
+    /// Every converted task keeps its start: the same instant (or date) as the legacy reading,
+    /// or a recorded drop, or the recorded loss of a time beside a date-only due.
+    fn starts(&mut self) {
+        let mut uids: Vec<&str> = self.changes.keys().copied().collect();
+        uids.sort_unstable();
+        for uid in uids {
+            let (Some(old), Some(new)) = (self.old_task(uid), self.new_task(uid)) else {
+                continue;
+            };
+            let kept = match (&old.start, &new.start) {
+                (None, None) => true,
+                (Some(o), Some(n)) => self.start_kept(o, n),
+                _ => false,
+            };
+            if kept {
+                continue;
+            }
+            let allowed = self.start_difference_allowed(uid, old, new);
+            self.push(
+                uid,
+                Field::Start,
+                show(&old.start),
+                show(&new.start),
+                allowed,
+            );
+        }
+    }
+
+    /// The same instant, the same date, or a date start written at midnight in a timed form.
+    fn start_kept(&self, old: &IcalDateTime, new: &IcalDateTime) -> bool {
+        match (old, new) {
+            (IcalDateTime::Date(d), n) if !matches!(n, IcalDateTime::Date(_)) => {
+                own_date(n) == *d && time_of(n) == Some(NaiveTime::MIN)
+            }
+            _ => same(&Some(old.clone()), &Some(new.clone()), self.tz),
+        }
+    }
+
+    fn start_difference_allowed(&self, uid: &str, old: &Task, new: &Task) -> Option<Allowed> {
+        if self.item_dates_removed(uid, old, false) {
+            return Some(Allowed::ItemDates);
+        }
+        if self.start_dropped(uid, old, new) {
+            return Some(Allowed::DroppedStart);
+        }
+        let (os, od, ns) = (old.start.as_ref()?, old.due.as_ref()?, new.start.as_ref()?);
+        let recorded = self
+            .ch(uid)
+            .iter()
+            .any(|c| matches!(c, Change::StartWritten(_)));
+        (recorded
+            && matches!(od, IcalDateTime::Date(_))
+            && !matches!(os, IcalDateTime::Date(_))
+            && *ns == IcalDateTime::Date(own_date(os)))
+        .then_some(Allowed::StartTimeDropped)
+    }
+
     // ---------- projections ----------
 
     fn projections(&mut self) {
@@ -740,12 +812,29 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// A check that could not run and is only informational.
     fn not_run(&mut self, uid: &str, check: &str, why: impl std::fmt::Display) {
+        self.push_not_run(uid, check, why, false);
+    }
+
+    /// A check of a converted task that could not run where the other side could: blocking.
+    fn not_run_blocking(&mut self, uid: &str, check: &str, why: impl std::fmt::Display) {
+        self.push_not_run(uid, check, why, true);
+    }
+
+    fn push_not_run(
+        &mut self,
+        uid: &str,
+        check: &str,
+        why: impl std::fmt::Display,
+        blocking: bool,
+    ) {
         let key = self.key(uid);
         self.not_run.push(NotRun {
             key,
             check: check.to_string(),
             why: why.to_string(),
+            blocking,
         });
     }
 
@@ -754,11 +843,11 @@ impl<'a> Cx<'a> {
         let (Some(old_src), Some(new_src)) =
             (self.old.source(&ot0.path), self.new.source(&nt0.path))
         else {
-            self.not_run(uid, "projections", "no bytes loaded");
+            self.not_run_blocking(uid, "projections", "no bytes loaded");
             return;
         };
         let (Ok(ocal), Ok(mut ncal)) = (ical::parse(old_src), ical::parse(new_src)) else {
-            self.not_run(uid, "projections", "the resource does not parse");
+            self.not_run_blocking(uid, "projections", "the resource does not parse");
             return;
         };
         let mut old_state = OldState::Cal(ocal, ot0.clone());
@@ -783,7 +872,11 @@ impl<'a> Cx<'a> {
                     Some(c) => {
                         members.insert(ot.uid.clone(), (ot.clone(), c));
                     }
-                    None => self.not_run(&ot.uid, "subtask projection", "the file is not readable"),
+                    None => self.not_run_blocking(
+                        &ot.uid,
+                        "subtask projection",
+                        "the file is not readable",
+                    ),
                 }
             }
         }
@@ -804,66 +897,77 @@ impl<'a> Cx<'a> {
             );
         }
         for step in 1..=3u8 {
-            // New side.
-            let Some(ndate) = nt.due.as_ref().or(nt.start.as_ref()).map(own_date) else {
-                self.not_run(uid, "projections", "the converted task has no date");
-                return;
-            };
-            let nwhen = completion(ndate, tz);
-            let nres = match complete_repeating(&ncal, nwhen, tz, "import-compare-copy") {
-                Ok(Repeated::Advanced { live, .. }) => match read_new(&live, &nt) {
-                    Some(t) => Some((live, t)),
-                    None => {
-                        self.not_run(uid, "projections", "the live task does not read back");
-                        return;
-                    }
+            // New side: the live task after completing, `None` when the series ends, or why
+            // the new rules cannot say.
+            let ndate = nt.due.as_ref().or(nt.start.as_ref()).map(own_date);
+            let nwhen = ndate.map(|d| completion(d, tz));
+            let nres: Result<Option<(Calendar, Task)>, String> = match nwhen {
+                None => Err("the converted task has no date".to_string()),
+                Some(w) => match complete_repeating(&ncal, w, tz, "import-compare-copy") {
+                    Ok(Repeated::Advanced { live, .. }) => match read_new(&live, &nt) {
+                        Some(t) => Ok(Some((live, t))),
+                        None => Err("the live task does not read back".to_string()),
+                    },
+                    Ok(Repeated::Ended(_)) => Ok(None),
+                    Err(e) => Err(format!("new rules refuse: {e}")),
                 },
-                Ok(Repeated::Ended(_)) => None,
-                Err(e) => {
-                    self.not_run(uid, "projections", format!("new rules refuse: {e}"));
-                    return;
-                }
             };
             // Old side.
             let ot = old_state.task().clone();
-            let Some(odate) = ot.due.as_ref().or(ot.start.as_ref()).map(own_date) else {
-                self.not_run(uid, "projections", "the task has no date");
-                return;
-            };
-            let owhen = completion(odate, tz);
             let mut note = None;
-            let ores: Result<Option<OldState>, ()> = match &old_state {
-                OldState::Cal(cal, t) => {
-                    match legacy::complete_recurring(cal, owhen, odate, "import-compare-copy") {
-                        Ok((live, Some(_))) => match read_old(&live, t) {
-                            Some(n) => Ok(Some(OldState::Cal(live, n))),
-                            None => {
-                                self.not_run(
-                                    uid,
-                                    "projections",
-                                    "the old live task does not read back",
-                                );
-                                Err(())
+            let ores: Result<Option<OldState>, String> =
+                match ot.due.as_ref().or(ot.start.as_ref()).map(own_date) {
+                    None => Err("the task has no date".to_string()),
+                    Some(odate) => {
+                        let owhen = completion(odate, tz);
+                        match &old_state {
+                            OldState::Cal(cal, t) => {
+                                match legacy::complete_recurring(
+                                    cal,
+                                    owhen,
+                                    odate,
+                                    "import-compare-copy",
+                                ) {
+                                    Ok((live, Some(_))) => match read_old(&live, t) {
+                                        Some(n) => Ok(Some(OldState::Cal(live, n))),
+                                        None => {
+                                            Err("the old live task does not read back".to_string())
+                                        }
+                                    },
+                                    Ok((_, None)) => Ok(None),
+                                    Err(e) => {
+                                        note = Some(e.to_string());
+                                        self.by_date(t, odate)
+                                    }
+                                }
                             }
-                        },
-                        Ok((_, None)) => Ok(None),
-                        Err(e) => {
-                            note = Some(e.to_string());
-                            self.by_date(t, odate)
+                            OldState::Dates(t) => self.by_date(t, odate),
                         }
                     }
-                }
-                OldState::Dates(t) => self.by_date(t, odate),
-            };
+                };
             if let Some(why) = note
                 && !noted
             {
                 noted = true;
                 self.not_run(uid, "projections by date only", why);
             }
-            let Ok(ores) = ores else {
-                return;
+            let (ores, nres) = match (ores, nres) {
+                (Ok(o), Ok(n)) => (o, n),
+                (Err(o), Err(n)) => {
+                    // Call 14: nothing to compare when both sides refuse.
+                    self.not_run(uid, "projections", format!("both refuse: {o}; {n}"));
+                    return;
+                }
+                (Ok(_), Err(n)) => {
+                    self.not_run_blocking(uid, "projections", n);
+                    return;
+                }
+                (Err(o), Ok(_)) => {
+                    self.not_run_blocking(uid, "projections", format!("the old rules refuse: {o}"));
+                    return;
+                }
             };
+            let nwhen = nwhen.expect("the new side ran");
             match (ores, nres) {
                 (None, None) => return,
                 (Some(_), None) => {
@@ -899,7 +1003,11 @@ impl<'a> Cx<'a> {
                     // the old side leaves them as they are.
                     let by = parent_step(&ncal, &live);
                     if let (Err(e), false) = (&by, members.is_empty()) {
-                        self.not_run(uid, "subtask projection", format!("no parent step: {e}"));
+                        self.not_run_blocking(
+                            uid,
+                            "subtask projection",
+                            format!("no parent step: {e}"),
+                        );
                     }
                     if let Ok(by) = by {
                         let ids: Vec<String> = members.keys().cloned().collect();
@@ -924,7 +1032,7 @@ impl<'a> Cx<'a> {
                                             ot0.due.as_ref(),
                                             &n,
                                         ),
-                                        None => self.not_run(
+                                        None => self.not_run_blocking(
                                             &id,
                                             "subtask projection",
                                             "the moved subtask does not read back",
@@ -933,7 +1041,7 @@ impl<'a> Cx<'a> {
                                     members.insert(id, (oc, cal));
                                 }
                                 Err(e) => {
-                                    self.not_run(&id, "subtask projection", e);
+                                    self.not_run_blocking(&id, "subtask projection", e);
                                     members.remove(&id);
                                 }
                             }
@@ -948,19 +1056,11 @@ impl<'a> Cx<'a> {
     }
 
     /// The next occurrence by date only (`legacy::next_due`): the task with its due moved.
-    fn by_date(&mut self, t: &Task, today: NaiveDate) -> Result<Option<OldState>, ()> {
-        let uid = t.uid.clone();
+    fn by_date(&mut self, t: &Task, today: NaiveDate) -> Result<Option<OldState>, String> {
         let (Some(due), Some(raw)) = (t.due.clone(), &t.rrule) else {
-            self.not_run(&uid, "projection", "both refuse: no due date");
-            return Err(());
+            return Err("no due date".to_string());
         };
-        let rule = match legacy::parse_rrule(raw) {
-            Ok(r) => r,
-            Err(e) => {
-                self.not_run(&uid, "projection", format!("both refuse: {e}"));
-                return Err(());
-            }
-        };
+        let rule = legacy::parse_rrule(raw).map_err(|e| e.to_string())?;
         let from = t.from_completion.then_some(today);
         match legacy::next_due(own_date(&due), &rule, from) {
             Ok(Some(next)) => {
@@ -980,10 +1080,7 @@ impl<'a> Cx<'a> {
                 Ok(Some(OldState::Dates(moved_task)))
             }
             Ok(None) => Ok(None),
-            Err(e) => {
-                self.not_run(&uid, "projection", format!("both refuse: {e}"));
-                Err(())
-            }
+            Err(e) => Err(e.to_string()),
         }
     }
 

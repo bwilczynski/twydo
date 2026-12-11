@@ -38,7 +38,7 @@ fn classify_bodies(items: &[(&str, &str, Vec<u8>)]) -> (Classified, SourceSnapsh
 fn class<'a>(c: &'a Classified, name: &str) -> &'a Class {
     c.classes
         .iter()
-        .find(|(k, _)| k.to_string() == name)
+        .find(|(k, _)| common::import::short(k) == name)
         .unwrap_or_else(|| panic!("no class for {name}"))
         .1
 }

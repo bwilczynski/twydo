@@ -73,10 +73,7 @@ fn snapshot_round_trips_and_hash_is_stable() {
         snap.body(tmp.path(), &key).unwrap(),
         fs::read(seed().join(r.href.rsplit('/').next().unwrap())).unwrap()
     );
-    assert_eq!(
-        key.to_string(),
-        format!("list1/{}", r.href.rsplit('/').next().unwrap())
-    );
+    assert_eq!(key.to_string(), format!("list1/{}", r.href));
 }
 
 #[test]

@@ -10,6 +10,11 @@ use twydo_core::config::{Config, ListPrefs, StorageFormat};
 use twydo_core::import::ResourceKey;
 use twydo_core::import::snapshot::{SourceCollection, SourceResource, SourceSnapshot, sha256_hex};
 
+/// `<collection>/<last href segment>`: how the tests name a resource.
+pub fn short(k: &ResourceKey) -> String {
+    format!("{}/{}", k.collection, k.href.rsplit('/').next().unwrap())
+}
+
 /// A state directory under the repository's `fixtures/`, e.g. `complete/recurrence-profiles/seed`.
 pub fn fixture(rel: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

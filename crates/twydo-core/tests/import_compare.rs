@@ -689,7 +689,7 @@ fn read_only_resources_are_compared_for_deliveries_only() {
     assert!(
         r.not_run
             .iter()
-            .any(|n| n.why.contains("read-only: not converted")),
+            .any(|n| n.why.contains("read-only: not converted") && !n.blocking),
         "{:?}",
         r.not_run
     );
@@ -854,4 +854,152 @@ fn an_overdue_task_with_a_later_start_is_in_today_as_a_dropped_start() {
         show(&r.diffs.iter().collect::<Vec<_>>())
     );
     assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
+}
+
+fn start_diffs(r: &Report, uid: &str) -> Vec<Difference> {
+    r.diffs
+        .iter()
+        .filter(|d| d.uid == uid && d.field == Field::Start)
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn a_moved_start_on_a_plain_task_is_unexpected() {
+    let body = synthetic("s1", &["DTSTART:20270305T090000", "DUE:20270320T090000"]);
+    let r = run_items(
+        &[("l", "s1.ics", body.clone())],
+        utc(2027, 3, 1, 0, 0),
+        &|_| {},
+    );
+    assert!(start_diffs(&r, "s1").is_empty(), "{:?}", r.diffs);
+    let tamper = |out: &mut Vec<ConvertedTask>| {
+        let text = String::from_utf8(out[0].bytes.clone()).unwrap();
+        assert!(text.contains("DTSTART:20270305T090000"), "{text}");
+        out[0].bytes = text
+            .replace("DTSTART:20270305T090000", "DTSTART:20270306T090000")
+            .into_bytes();
+    };
+    let r = run_items(&[("l", "s1.ics", body)], utc(2027, 3, 1, 0, 0), &tamper);
+    let d = start_diffs(&r, "s1");
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].allowed, None);
+}
+
+#[test]
+fn a_start_far_beyond_the_views_is_still_checked() {
+    let body = synthetic("s4", &["DTSTART:20300305T090000", "DUE:20300320T090000"]);
+    let tamper = |out: &mut Vec<ConvertedTask>| {
+        let text = String::from_utf8(out[0].bytes.clone()).unwrap();
+        out[0].bytes = text
+            .replace("DTSTART:20300305T090000", "DTSTART:20300307T090000")
+            .into_bytes();
+    };
+    let r = run_items(&[("l", "s4.ics", body)], utc(2027, 3, 1, 0, 0), &tamper);
+    assert_eq!(start_diffs(&r, "s4").len(), 1, "{:?}", r.diffs);
+}
+
+#[test]
+fn a_time_dropped_beside_a_date_only_due_is_allowed_only_as_the_start_date() {
+    let body = synthetic(
+        "s2",
+        &["DTSTART:20270305T090000", "DUE;VALUE=DATE:20270320"],
+    );
+    let r = run_items(
+        &[("l", "s2.ics", body.clone())],
+        utc(2027, 3, 1, 0, 0),
+        &|_| {},
+    );
+    let d = start_diffs(&r, "s2");
+    assert_eq!(d.len(), 1, "{:?}", r.diffs);
+    assert_eq!(d[0].allowed, Some(Allowed::StartTimeDropped));
+    assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
+    // Another date is not the §4 form.
+    let tamper = |out: &mut Vec<ConvertedTask>| {
+        let text = String::from_utf8(out[0].bytes.clone()).unwrap();
+        assert!(text.contains("DTSTART;VALUE=DATE:20270305"), "{text}");
+        out[0].bytes = text
+            .replace("DTSTART;VALUE=DATE:20270305", "DTSTART;VALUE=DATE:20270306")
+            .into_bytes();
+    };
+    let r = run_items(&[("l", "s2.ics", body)], utc(2027, 3, 1, 0, 0), &tamper);
+    let d = start_diffs(&r, "s2");
+    assert_eq!(d.len(), 1, "{:?}", r.diffs);
+    assert_eq!(d[0].allowed, None);
+}
+
+#[test]
+fn an_equal_instant_in_another_form_converts_and_keeps_a_start_relative_alert() {
+    // A floating start (Warsaw 09:00 = 08:00Z) beside a UTC due: written as the same instant
+    // in UTC; the alert counts from the start and keeps counting from it.
+    let body = with_alarms(
+        "s3",
+        &["DTSTART:20270305T090000", "DUE:20270320T080000Z"],
+        &[&["TRIGGER;RELATED=START:-PT1H", "ACTION:AUDIO"]],
+    );
+    let r = run_items(&[("l", "s3.ics", body)], utc(2027, 3, 1, 0, 0), &|_| {});
+    let key = r.c.classes.keys().next().unwrap();
+    assert_eq!(
+        r.c.classes[key],
+        twydo_core::import::classify::Class::Converted
+    );
+    assert!(start_diffs(&r, "s3").is_empty(), "{:?}", r.diffs);
+    assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
+    let src = r.new.source(&r.new.tasks[0].path).unwrap();
+    let text = String::from_utf8_lossy(src);
+    assert!(text.contains("DTSTART:20270305T080000Z"), "{text}");
+    assert!(text.contains("TRIGGER;RELATED=START:-PT1H"), "{text}");
+    assert!(!text.contains("RELATED=END"), "{text}");
+}
+
+fn not_run_of<'a>(r: &'a Report, uid: &str) -> Vec<&'a NotRun> {
+    let key = twydo_core::import::compare::keys_of(&r.c)[uid].clone();
+    r.not_run.iter().filter(|n| n.key == key).collect()
+}
+
+#[test]
+fn a_projection_the_new_rules_cannot_run_is_blocking() {
+    let body = synthetic("n1", &["DUE;VALUE=DATE:20270310", "RRULE:FREQ=DAILY"]);
+    let tamper = |out: &mut Vec<ConvertedTask>| {
+        let text = String::from_utf8(out[0].bytes.clone()).unwrap();
+        out[0].bytes = text.replace("DUE;VALUE=DATE:20270310\r\n", "").into_bytes();
+    };
+    let r = run_items(&[("l", "n1.ics", body)], utc(2027, 3, 1, 0, 0), &tamper);
+    let n = not_run_of(&r, "n1");
+    assert!(
+        n.iter()
+            .any(|n| n.blocking && n.why.contains("converted task has no date")),
+        "{n:?}"
+    );
+}
+
+#[test]
+fn a_projection_both_sides_refuse_is_informational() {
+    let body = synthetic("x1", &["RRULE:FREQ=DAILY"]);
+    let r = run_items(&[("l", "x1.ics", body)], utc(2027, 3, 1, 0, 0), &|_| {});
+    let n = not_run_of(&r, "x1");
+    assert!(
+        n.iter()
+            .any(|n| n.why.contains("both refuse") && !n.blocking),
+        "{n:?}"
+    );
+    assert!(n.iter().all(|n| !n.blocking), "{n:?}");
+}
+
+#[test]
+fn a_projection_only_the_old_rules_refuse_is_blocking() {
+    // The legacy completion refuses a start-only repeat; the new rules complete it.
+    let body = synthetic("x2", &["DTSTART;VALUE=DATE:20270310", "RRULE:FREQ=DAILY"]);
+    let r = run_items(&[("l", "x2.ics", body)], utc(2027, 3, 1, 0, 0), &|_| {});
+    let n = not_run_of(&r, "x2");
+    assert!(
+        n.iter()
+            .any(|n| n.blocking && n.why.contains("old rules refuse")),
+        "{n:?}"
+    );
+    // The dates-only fallback itself is informational.
+    assert!(
+        n.iter()
+            .any(|n| n.check.contains("by date only") && !n.blocking)
+    );
 }

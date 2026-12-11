@@ -15,7 +15,7 @@ use self::convert::{Change, ConvertedTask, convert};
 use self::inspect::inspect;
 use self::report::{Entry, ListConfig, ListCount, Report};
 use self::snapshot::SourceSnapshot;
-use crate::config::Config;
+use crate::config::{Config, StorageFormat};
 use crate::remind::Settings;
 
 pub mod classify;
@@ -34,10 +34,10 @@ pub struct ResourceKey {
 }
 
 impl fmt::Display for ResourceKey {
-    /// `<collection>/<file name>`, the file name being the last segment of the href.
+    /// `<collection>/<href>`: the whole href, so that no two resources share a key (a collection
+    /// id never contains `/`). This is also the key the user accepts a quarantined resource by.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let name = self.href.rsplit('/').next().unwrap_or(&self.href);
-        write!(f, "{}/{name}", self.collection)
+        write!(f, "{}/{}", self.collection, self.href)
     }
 }
 
@@ -54,7 +54,7 @@ pub enum ImportError {
 /// What the caller decides about an import.
 #[derive(Debug, Clone)]
 pub struct Options {
-    /// Quarantined resources the user accepts leaving behind: `<collection>/<file>` keys, or a
+    /// Quarantined resources the user accepts leaving behind: `<collection>/<href>` keys, or a
     /// UID when the resource has exactly one VTODO with a unique UID.
     pub accept: BTreeSet<String>,
     /// The instant the comparison counts from.
@@ -101,6 +101,9 @@ impl Outcome {
             out.push(format!(
                 "{key}: converted bytes differ from the source: {why}"
             ));
+        }
+        for n in self.not_run.iter().filter(|n| n.blocking) {
+            out.push(format!("{}: {} could not run: {}", n.key, n.check, n.why));
         }
         for q in &self.quarantined {
             if q.obligations.is_empty() {
@@ -196,9 +199,26 @@ pub fn plan_import(
     scratch: &Path,
     opts: &Options,
 ) -> Result<Outcome, ImportError> {
+    plan_import_with(snap, dir, old, new, scratch, opts, &|_, _| {})
+}
+
+/// [`plan_import`] with a hook that may change the classes and the converted tasks before they
+/// are checked, so tests can drive the guards that normally never fire.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn plan_import_with(
+    snap: &SourceSnapshot,
+    dir: &Path,
+    old: &Config,
+    new: &Config,
+    scratch: &Path,
+    opts: &Options,
+    tamper: &dyn Fn(&mut Classified, &mut Vec<ConvertedTask>),
+) -> Result<Outcome, ImportError> {
     check_settings(old, new)?;
-    let c = classify(snap, dir, old)?;
-    let converted = convert(&c, snap, dir, old.tz())?;
+    let mut c = classify(snap, dir, old)?;
+    let mut converted = convert(&c, snap, dir, old.tz())?;
+    tamper(&mut c, &mut converted);
 
     let mut byte_failures = Vec::new();
     for t in &converted {
@@ -211,7 +231,11 @@ pub fn plan_import(
     let stage = scratch.join("import-stage");
     let _ = fs::remove_dir_all(&stage);
     let staging = Staging(&stage);
-    let new_snap = new_snapshot(&c, &converted, snap, dir, new, &stage)?;
+    // Both sides take list eligibility from `old` (design section 11, step 4): the new account
+    // is keyed by the old collection ids until the printed list table is applied.
+    let mut new_side = old.clone();
+    new_side.storage.format = StorageFormat::New;
+    let new_snap = new_snapshot(&c, &converted, snap, dir, &new_side, &stage)?;
     drop(staging);
 
     let keys = keys_of(&c);
@@ -245,9 +269,10 @@ pub fn plan_import(
             let key = col.key(r);
             match c.classes.get(&key) {
                 Some(Class::Converted) => {
-                    if let Some(t) = by_key.get(&key) {
-                        payloads.push((key, t.bytes.clone()));
-                    }
+                    let t = by_key.get(&key).ok_or_else(|| {
+                        ImportError::Refused(format!("{key}: converted, but no converted bytes"))
+                    })?;
+                    payloads.push((key, t.bytes.clone()));
                 }
                 Some(Class::ReadOnly(why)) => {
                     payloads.push((key.clone(), bodies[&key].clone()));
@@ -264,7 +289,9 @@ pub fn plan_import(
                         reason: why.clone(),
                     });
                 }
-                None => {}
+                None => {
+                    return Err(ImportError::Refused(format!("{key}: no class")));
+                }
             }
         }
     }

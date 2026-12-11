@@ -72,7 +72,7 @@ impl Run {
     fn get(&self, name: &str) -> &ConvertedTask {
         self.out
             .iter()
-            .find(|t| t.key.to_string() == name)
+            .find(|t| common::import::short(&t.key) == name)
             .unwrap_or_else(|| panic!("{name} was not converted"))
     }
 
@@ -84,7 +84,7 @@ impl Run {
         self.c
             .classes
             .iter()
-            .find(|(k, _)| k.to_string() == name)
+            .find(|(k, _)| common::import::short(k) == name)
             .unwrap_or_else(|| panic!("no class for {name}"))
             .1
     }
