@@ -232,7 +232,7 @@ fn dangling_cyclic_and_unconverted_parents_make_children_read_only() {
         ("a", "p.ics", synthetic("p", &[])),
         ("a", "k.ics", synthetic("k", &["RELATED-TO:p"])),
     ]);
-    assert!(read_only(class(&c, "a/dg.ics")).contains("parent"));
+    assert_eq!(read_only(class(&c, "a/dg.ics")), "parent not found");
     for n in ["c1", "c2", "c3"] {
         read_only(class(&c, &format!("a/{n}.ics")));
     }
@@ -375,4 +375,51 @@ fn every_resource_has_exactly_one_class() {
             assert!(c.classes.contains_key(&k), "{k}");
         }
     }
+}
+
+#[test]
+fn rule_for_never_writes_a_day_into_a_yearly_rule_with_a_month_and_no_day() {
+    // The rule is not plain, so no day is written; the shape is not one the new format holds,
+    // so the task stays read-only with the rule as it is.
+    let bad = rule_for(&task_with("FREQ=YEARLY;BYMONTH=3", "20270315"), false);
+    assert!(bad.unwrap_err().contains("BYMONTH"));
+    let kept = rule_text("FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=15", "20270315", false);
+    assert_eq!((kept.by_month, kept.by_month_day), (vec![3], vec![15]));
+}
+
+#[test]
+fn a_vtodo_without_a_uid_is_quarantined() {
+    let none = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nSUMMARY:x\r\nEND:VTODO\r\n\
+        END:VCALENDAR\r\n"
+        .to_vec();
+    let (c, _) = classify_bodies(&[("a", "1.ics", none)]);
+    assert_eq!(quarantined(class(&c, "a/1.ics")), "a VTODO has no UID");
+}
+
+#[test]
+fn a_vtimezone_beside_the_vtodo_does_not_make_it_read_only() {
+    let body = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Warsaw\r\n\
+        END:VTIMEZONE\r\nBEGIN:VTODO\r\nUID:z\r\nDUE;TZID=Europe/Warsaw:20270120T170000\r\n\
+        END:VTODO\r\nEND:VCALENDAR\r\n"
+        .to_vec();
+    let other = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VJOURNAL\r\nUID:j\r\nEND:VJOURNAL\r\n\
+        BEGIN:VTODO\r\nUID:y\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+        .to_vec();
+    let (c, _) = classify_bodies(&[("a", "1.ics", body), ("a", "2.ics", other)]);
+    assert_eq!(class(&c, "a/1.ics"), &Class::Converted);
+    assert!(read_only(class(&c, "a/2.ics")).contains("VJOURNAL"));
+}
+
+#[test]
+fn a_json_task_with_the_dtstart_copy_and_a_plain_alert_is_converted() {
+    let (c, _) = classify_bodies(&[(
+        "a",
+        "1.ics",
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:t\r\n\
+          DTSTART:20270120T170000\r\nDUE:20270120T170000\r\n\
+          X-2DOAPP-METADATA:<2Do Meta>%7B%22DisplayOrder%22%3A0%7D</2Do Meta>\r\n\
+          BEGIN:VALARM\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+            .to_vec(),
+    )]);
+    assert_eq!(class(&c, "a/1.ics"), &Class::Converted);
 }

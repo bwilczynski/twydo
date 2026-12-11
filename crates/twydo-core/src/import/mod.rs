@@ -9,6 +9,7 @@ pub mod classify;
 pub mod convert;
 pub mod inspect;
 pub mod snapshot;
+pub mod verify;
 
 /// A downloaded resource, named by its collection id and its href on the server.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

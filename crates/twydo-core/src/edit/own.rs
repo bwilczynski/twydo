@@ -7,7 +7,7 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use chrono_tz::Tz;
 
 use super::alert::{CANT_EDIT, NEEDS_DUE};
-use super::complete::rule_text;
+pub(crate) use super::complete::rule_text;
 use super::{
     Change, Due, EditError, NewTask, set_date_prop, set_summary, set_text, the_todo, touch,
 };
@@ -62,6 +62,9 @@ impl fmt::Display for Notice {
 const START_DAY: &str = "X-TWYDO-START-DAY";
 const DUE_AFTER: &[&str] = &["DTSTART", "LAST-MODIFIED", "DTSTAMP", "CREATED"];
 const START_AFTER: &[&str] = &["LAST-MODIFIED", "DTSTAMP", "CREATED"];
+
+/// The `PRODID` of every resource Twydo writes.
+pub(crate) const PRODID: &str = concat!("-//Twydo//tdo ", env!("CARGO_PKG_VERSION"), "//EN");
 
 /// Apply `changes` in order to the resource's VTODO, then [`touch`] it once. All or nothing:
 /// on error `cal` is left unchanged. The notices say what was written differently from what
@@ -157,13 +160,7 @@ pub fn new_task(
     }
     let mut root = Component::new("VCALENDAR");
     root.insert_prop(prop("VERSION", "2.0"), None);
-    root.insert_prop(
-        prop(
-            "PRODID",
-            concat!("-//Twydo//tdo ", env!("CARGO_PKG_VERSION"), "//EN"),
-        ),
-        None,
-    );
+    root.insert_prop(prop("PRODID", PRODID), None);
     root.insert_prop(prop("CALSCALE", "GREGORIAN"), None);
     root.push_child(todo);
     let mut cal = new_calendar(root);
@@ -303,7 +300,11 @@ fn show(v: &IcalDateTime) -> String {
 }
 
 /// Whether `due` is strictly after `start`, which are in the same form.
-fn is_before(start: &IcalDateTime, due: &IcalDateTime, tz: Tz) -> Result<bool, EditError> {
+pub(crate) fn is_before(
+    start: &IcalDateTime,
+    due: &IcalDateTime,
+    tz: Tz,
+) -> Result<bool, EditError> {
     Ok(match (start, due) {
         (IcalDateTime::Date(s), IcalDateTime::Date(d)) => s < d,
         (IcalDateTime::Floating(s), IcalDateTime::Floating(d)) => s < d,
@@ -312,7 +313,26 @@ fn is_before(start: &IcalDateTime, due: &IcalDateTime, tz: Tz) -> Result<bool, E
 }
 
 /// The start as it is written next to `due` (design section 4's table), or a refusal.
-fn reconcile_start(
+pub(crate) fn reconcile_start(
+    start: &IcalDateTime,
+    due: &IcalDateTime,
+    tz: Tz,
+    notes: &mut Vec<Notice>,
+) -> Result<IcalDateTime, EditError> {
+    let out = reconcile_form(start, due, tz, notes)?;
+    if !is_before(&out, due, tz)? {
+        return Err(unsupported(if due.is_date_only() {
+            "the start must be before the due date"
+        } else {
+            "the start must be before the due time"
+        }));
+    }
+    Ok(out)
+}
+
+/// `start` in the form of `due`, keeping its instant; whether it is before the due is not
+/// checked.
+pub(crate) fn reconcile_form(
     start: &IcalDateTime,
     due: &IcalDateTime,
     tz: Tz,
@@ -388,13 +408,6 @@ fn reconcile_start(
             }
         }
     };
-    if !is_before(&out, due, tz)? {
-        return Err(unsupported(if due.is_date_only() {
-            "the start must be before the due date"
-        } else {
-            "the start must be before the due time"
-        }));
-    }
     Ok(out)
 }
 
@@ -426,7 +439,7 @@ fn recur_err(e: recur::RecurError) -> EditError {
 
 /// The rule with an `UNTIL` in the form of `anchor`: a date `UNTIL` on a timed anchor ends at
 /// the end of that day in the anchor's form.
-fn fit_until(
+pub(crate) fn fit_until(
     mut rule: RRule,
     anchor: &IcalDateTime,
     old_anchor: Option<&IcalDateTime>,

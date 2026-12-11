@@ -37,7 +37,7 @@ pub struct Facts {
     pub todos: usize,
     /// One UID per VTODO, in order (empty when a VTODO has none).
     pub uids: Vec<String>,
-    /// Names of components other than VTODO (and a VTODO's alarms).
+    /// Names of components other than VTODO and VTIMEZONE (and a VTODO's alarms).
     pub other_components: Vec<String>,
     /// More than one VTODO, or a `RECURRENCE-ID`.
     pub overrides: bool,
@@ -69,7 +69,8 @@ pub fn inspect(bytes: &[u8]) -> Facts {
     for c in &cal.root.children {
         if c.name.eq_ignore_ascii_case("VTODO") {
             todo_facts(c, &mut f);
-        } else {
+        } else if !c.name.eq_ignore_ascii_case("VTIMEZONE") {
+            // A VTIMEZONE defines the zone of a TZID value (RFC 5545 section 3.6.5).
             push_once(&mut f.other_components, &c.name);
         }
     }

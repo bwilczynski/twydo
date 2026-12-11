@@ -417,7 +417,7 @@ fn write_meta(todo: &mut Component, orig: Option<&MetaJson>, meta: &MetaJson) {
 /// Set a DATE / DATE-TIME property. `VALUE` and `TZID` follow the new value; other
 /// parameters stay. An unchanged property keeps its bytes. A new one goes after the first
 /// existing property in `after`.
-fn set_date_prop(todo: &mut Component, name: &str, v: &IcalDateTime, after: &[&str]) {
+pub(crate) fn set_date_prop(todo: &mut Component, name: &str, v: &IcalDateTime, after: &[&str]) {
     let (fresh, value) = format_date_time(v);
     let typed = |p: &Param| p.name == "VALUE" || p.name == "TZID";
     match todo.prop_mut(name) {

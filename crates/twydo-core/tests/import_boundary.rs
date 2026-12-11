@@ -51,10 +51,10 @@ fn importer_reaches_2do_only_through_legacy() {
     ];
     for f in files {
         let text = fs::read_to_string(&f).unwrap();
-        // inspect.rs and convert.rs may name the 2Do properties conversion removes in strings.
+        // inspect.rs, convert.rs and verify.rs may name the 2Do properties conversion removes in strings.
         let text = if matches!(
             f.file_name().and_then(|n| n.to_str()),
-            Some("inspect.rs" | "convert.rs")
+            Some("inspect.rs" | "convert.rs" | "verify.rs")
         ) {
             code(&text)
         } else {

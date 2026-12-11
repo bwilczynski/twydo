@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 
 use chrono::NaiveDate;
 
-use super::convert::{StartOutcome, start_outcome};
+use super::convert::{StartOutcome, raw_dtstart, repeat_plan, start_outcome};
 use super::inspect::{Facts, inspect};
 use super::snapshot::SourceSnapshot;
 use super::{ImportError, ResourceKey};
 use crate::config::Config;
-use crate::ical::value::{IcalDateTime, parse_date_time};
+use crate::ical::value::IcalDateTime;
 use crate::legacy;
 use crate::model::repeat::RRule;
 use crate::model::{Status, Task, Trigger};
@@ -81,7 +81,8 @@ fn read_only(reason: impl Into<String>) -> Class {
     Class::ReadOnly(reason.into())
 }
 
-/// The first reason the resource cannot be quarantined-free converted, from its raw facts.
+/// The first reason the resource's own content keeps the new format from holding it, from its
+/// raw facts.
 fn fact_reason(f: &Facts) -> Option<String> {
     if f.overrides {
         return Some("recurrence overrides are not supported".to_string());
@@ -117,10 +118,9 @@ fn fact_reason(f: &Facts) -> Option<String> {
 }
 
 /// The first VTODO's `DTSTART` as written.
-fn raw_dtstart(f: &Facts) -> Option<IcalDateTime> {
+fn first_dtstart(f: &Facts) -> Option<IcalDateTime> {
     let cal = f.parsed.as_ref()?;
-    let todo = cal.root.children_named("VTODO").next()?;
-    parse_date_time(todo.prop("DTSTART")?).ok()
+    raw_dtstart(cal.root.children_named("VTODO").next()?)
 }
 
 fn quarantine_reason(f: &Facts) -> Option<String> {
@@ -273,25 +273,23 @@ pub fn classify(
             if ambiguous_series(t, tasks) {
                 return Some("ambiguous series identity".to_string());
             }
-            match start_outcome(t, raw_dtstart(f).as_ref(), tz) {
-                StartOutcome::Unrepresentable(why) => return Some(why),
-                StartOutcome::Drop { .. }
-                    if t.alarms.iter().any(|a| {
-                        matches!(
-                            a.trigger,
-                            Trigger::Relative {
-                                related_end: false,
-                                ..
-                            }
-                        )
-                    }) =>
-                {
+            // A checklist item loses its dates, so its start cannot matter.
+            if parent.is_some_and(|p| legacy::is_checklist(&tasks[p])) {
+                return None;
+            }
+            let outcome = start_outcome(t, first_dtstart(f).as_ref(), tz);
+            match &outcome {
+                StartOutcome::Unrepresentable(why) => return Some(why.clone()),
+                StartOutcome::Drop { .. } if counted_from_start(t) => {
                     return Some(
                         "a start at or after the due with an alert counted from the start"
                             .to_string(),
                     );
                 }
                 _ => {}
+            }
+            if let Err(e) = repeat_plan(t, &outcome) {
+                return Some(e);
             }
             None
         })();
@@ -304,6 +302,7 @@ pub fn classify(
     }
 
     // A child is converted only with its parent.
+    let key_of: HashMap<usize, &ResourceKey> = task_of.iter().map(|(k, &i)| (i, k)).collect();
     loop {
         let mut changed = false;
         for (key, &idx) in &task_of {
@@ -313,12 +312,10 @@ pub fn classify(
             let Some(parent) = tasks[idx].parent.as_deref() else {
                 continue;
             };
-            let parent_ok = by_uid.get(parent).is_some_and(|&p| {
-                task_of
-                    .iter()
-                    .find(|(_, i)| **i == p)
-                    .is_some_and(|(k, _)| classes[k] == Class::Converted)
-            });
+            let parent_ok = by_uid
+                .get(parent)
+                .and_then(|p| key_of.get(p))
+                .is_some_and(|k| classes[*k] == Class::Converted);
             if !parent_ok {
                 classes.insert(key.clone(), read_only("parent is not converted"));
                 changed = true;
@@ -333,6 +330,20 @@ pub fn classify(
         legacy: legacy_snap,
         task_of,
     })
+}
+
+/// Whether an alert of `t` counts from its start under the legacy rules, at an instant other
+/// than the due's.
+fn counted_from_start(t: &Task) -> bool {
+    t.alarms.iter().any(|a| {
+        matches!(
+            a.trigger,
+            Trigger::Relative {
+                related_end: false,
+                ..
+            }
+        )
+    }) && t.alert_anchor(false) != t.due.as_ref()
 }
 
 /// Whether `t` is a history copy whose live task cannot be told apart: a copy is a completed
