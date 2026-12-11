@@ -378,6 +378,39 @@ pub fn status(target: &Target) -> i32 {
     0
 }
 
+/// `tdo status --freeze-check`: whether the daemon's state shows every write synced. Never
+/// starts a daemon. Exit 0 frozen, 1 not frozen, 2 no daemon or out of reach.
+pub fn freeze_check(target: &Target) -> i32 {
+    match client::probe(target) {
+        client::Probe::Running(_) => {}
+        client::Probe::WrongInstance(m) => return error(&m),
+        client::Probe::NotRunning => {
+            return error(&"no daemon is running; start it and sync first");
+        }
+    }
+    let client = match connect(target) {
+        Ok(c) => c,
+        Err(code) => return code,
+    };
+    let st: StatusView = match ask(&client, "status.get") {
+        Ok(v) => v,
+        Err(e) => return client_error(&e),
+    };
+    let Some(freeze) = st.freeze else {
+        eprintln!("tdo: the daemon could not read its state; see its log");
+        return 1;
+    };
+    let problems = freeze.problems();
+    if problems.is_empty() {
+        println!("frozen: the last sync covers every write");
+        return 0;
+    }
+    for p in problems {
+        println!("{p}");
+    }
+    1
+}
+
 /// A list as `tdo status` names it: its id, then its display name when it has another one.
 fn list_label(snap: &WireSnapshot, id: &str) -> String {
     match snap

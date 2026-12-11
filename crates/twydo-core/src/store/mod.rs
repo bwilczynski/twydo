@@ -64,6 +64,9 @@ fn io_error(kind: io::ErrorKind, msg: impl Into<String>) -> WriteError {
 /// Name of the identity file in a per-vdir state directory: the canonical vdir path.
 pub const VDIR_ID_FILE: &str = "vdir";
 
+/// The single-instance lock of a vdir's state directory, taken by the daemon.
+pub const DAEMON_LOCK_FILE: &str = "daemon.lock";
+
 /// FNV-1a 64 of `bytes`.
 fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;

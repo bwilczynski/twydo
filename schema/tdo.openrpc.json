@@ -1364,6 +1364,84 @@
         ],
         "type": "object"
       },
+      "FreezeView": {
+        "description": "[`twydo_core::sync::freeze::FreezeFacts`] on the wire, plus whether a daemon job runs.",
+        "properties": {
+          "collections_not_ok": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "conflicts": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_attempt_failed": {
+            "type": "boolean"
+          },
+          "last_success": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_write": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "list_operation": {
+            "type": "boolean"
+          },
+          "queued": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "running_job": {
+            "description": "A daemon job (a sync) is running now; always a problem.",
+            "type": "boolean"
+          },
+          "sync_errors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sync_running": {
+            "type": "boolean"
+          },
+          "unfinished": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unreadable": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "queued",
+          "unfinished",
+          "conflicts",
+          "list_operation",
+          "collections_not_ok",
+          "last_attempt_failed",
+          "sync_errors",
+          "sync_running",
+          "unreadable",
+          "running_job"
+        ],
+        "type": "object"
+      },
       "Freq": {
         "enum": [
           "Daily",
@@ -3422,6 +3500,17 @@
               "string",
               "null"
             ]
+          },
+          "freeze": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FreezeView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the last sync covers every write (`tdo status --freeze-check`); omitted when the\ndaemon could not read its state."
           },
           "journal": {
             "$ref": "#/components/schemas/JournalView"

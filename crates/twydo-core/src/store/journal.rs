@@ -161,6 +161,12 @@ impl Journal {
         Ok(Journal { dir })
     }
 
+    /// The journal if its directory exists; creates nothing.
+    pub fn existing(state_dir: &Path) -> Option<Journal> {
+        let dir = state_dir.join("journal");
+        dir.is_dir().then_some(Journal { dir })
+    }
+
     fn path(&self, id: &str) -> io::Result<PathBuf> {
         valid_id(id)?;
         Ok(self.dir.join(format!("{id}.json")))

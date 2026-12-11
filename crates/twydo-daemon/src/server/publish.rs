@@ -20,7 +20,8 @@ use twydo_core::views::Snapshot as CoreSnapshot;
 use super::bus::{ConnId, EventBus};
 use crate::protocol::events::{Cause, Event};
 use crate::protocol::methods::{
-    ConfigStatus, JournalView, RefusalView, StatusView, SubscribeResult, SyncState, SyncView,
+    ConfigStatus, FreezeView, JournalView, RefusalView, StatusView, SubscribeResult, SyncState,
+    SyncView,
 };
 use crate::protocol::wire::{WireSnapshot, to_wire};
 
@@ -427,7 +428,7 @@ impl Publisher {
                     next_attempt: m.status.next_attempt,
                     failures: m.status.failures,
                     last_error: m.status.last_error.clone(),
-                    job_id: sync_running.flatten(),
+                    job_id: sync_running.clone().flatten(),
                     collections: m
                         .status
                         .collections
@@ -454,6 +455,13 @@ impl Publisher {
                 (None, queued, 0, unfinished)
             }
         };
+        let freeze = match sync::freeze::facts(&self.config(), &self.state_dir) {
+            Ok(f) => Some(FreezeView::new(f, sync_running.is_some())),
+            Err(e) => {
+                eprintln!("tdo daemon: freeze facts unavailable: {e}");
+                None
+            }
+        };
         Ok(StatusView {
             status_rev,
             sync: sync_view,
@@ -468,6 +476,7 @@ impl Publisher {
             notifier_error,
             queue_unreadable,
             config,
+            freeze,
         })
     }
 

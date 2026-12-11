@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use twydo_core::edit::Op;
+use twydo_core::sync::freeze::FreezeFacts;
 use twydo_core::sync::status::CollState;
 
 use super::rpc::ErrorKind;
@@ -207,6 +208,72 @@ pub struct StatusView {
     /// The state of `config.toml` as the daemon reads it live; omitted while all is well.
     #[serde(default, skip_serializing_if = "ConfigStatus::is_ok")]
     pub config: ConfigStatus,
+    /// Whether the last sync covers every write (`tdo status --freeze-check`); omitted when the
+    /// daemon could not read its state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freeze: Option<FreezeView>,
+}
+
+/// [`twydo_core::sync::freeze::FreezeFacts`] on the wire, plus whether a daemon job runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FreezeView {
+    pub queued: usize,
+    pub unfinished: usize,
+    pub conflicts: usize,
+    pub list_operation: bool,
+    pub collections_not_ok: Vec<String>,
+    pub last_write: Option<DateTime<Utc>>,
+    pub last_success: Option<DateTime<Utc>>,
+    pub last_attempt_failed: bool,
+    pub sync_errors: Vec<String>,
+    pub sync_running: bool,
+    pub unreadable: Vec<String>,
+    /// A daemon job (a sync) is running now; always a problem.
+    pub running_job: bool,
+}
+
+impl FreezeView {
+    pub fn new(f: FreezeFacts, running_job: bool) -> FreezeView {
+        FreezeView {
+            queued: f.queued,
+            unfinished: f.unfinished,
+            conflicts: f.conflicts,
+            list_operation: f.list_operation,
+            collections_not_ok: f.collections_not_ok,
+            last_write: f.last_write,
+            last_success: f.last_success,
+            last_attempt_failed: f.last_attempt_failed,
+            sync_errors: f.sync_errors,
+            sync_running: f.sync_running,
+            unreadable: f.unreadable,
+            running_job,
+        }
+    }
+
+    /// One line per reason the device is not frozen; empty means frozen.
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.running_job {
+            out.push("a daemon job is running".to_string());
+        }
+        out.extend(
+            FreezeFacts {
+                queued: self.queued,
+                unfinished: self.unfinished,
+                conflicts: self.conflicts,
+                list_operation: self.list_operation,
+                collections_not_ok: self.collections_not_ok.clone(),
+                last_write: self.last_write,
+                last_success: self.last_success,
+                last_attempt_failed: self.last_attempt_failed,
+                sync_errors: self.sync_errors.clone(),
+                sync_running: self.sync_running,
+                unreadable: self.unreadable.clone(),
+            }
+            .problems(),
+        );
+        out
+    }
 }
 
 /// How the live configuration stands.

@@ -444,6 +444,55 @@ mod sync {
     }
 
     #[test]
+    fn freeze_check_exits_one_and_names_the_pending_edit() {
+        let fx = Fx::with_fake(|_| "echo 'Syncing twydo/c1' >&2".into());
+        // No daemon runs yet, and the check must not start one.
+        let o = fx.tdo(&["status", "--freeze-check"]);
+        assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+        assert!(!fx.socket().exists());
+        let o = fx.tdo(&["sync"]);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        // An applied edit no sync has confirmed.
+        let cfg = twydo_core::config::Config::load(&fx.config_path()).unwrap();
+        let state = twydo_core::store::bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap();
+        let entry = twydo_core::store::journal::Entry {
+            notices: Vec::new(),
+            format: 1,
+            id: "20991231T000000Z-0000ffff".to_string(),
+            created: chrono::Utc::now() + chrono::Duration::hours(1),
+            kind: "edit".to_string(),
+            uids: vec!["uid-a".to_string()],
+            stage: twydo_core::store::journal::Stage::Applied,
+            inverse_of: None,
+            from_queue: None,
+            request: None,
+            synced: None,
+            holds: Vec::new(),
+            family: None,
+            families: Vec::new(),
+            writes: Vec::new(),
+            storage: Default::default(),
+        };
+        twydo_core::store::journal::Journal::open(&state)
+            .unwrap()
+            .prepare(&entry)
+            .unwrap();
+        // Any status change makes the daemon publish again.
+        let _ = fx.tdo(&["sync", "off"]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let o = fx.tdo(&["status", "--freeze-check"]);
+            assert_ne!(o.status.code(), Some(2), "{}", stderr(&o));
+            if stdout(&o).contains("1 journal entr") {
+                assert_eq!(o.status.code(), Some(1));
+                break;
+            }
+            assert!(Instant::now() < deadline, "{}{}", stdout(&o), stderr(&o));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    #[test]
     fn clean_sync_exits_0_and_status_shows_it() {
         let fx = Fx::with_fake(|_| "echo 'Syncing twydo/c1' >&2".into());
         let o = fx.tdo(&["sync"]);

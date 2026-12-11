@@ -67,7 +67,12 @@ enum Command {
         command: NotifyCommand,
     },
     /// Show sync status: last success, pending changes, conflicts, failures
-    Status,
+    Status {
+        /// Check that the last sync covers every write: print what does not, exit 1 (0 when
+        /// frozen, 2 when no daemon runs); never starts a daemon
+        #[arg(long)]
+        freeze_check: bool,
+    },
     /// Set up and check the configuration (never contacts the daemon)
     Config {
         #[command(subcommand)]
@@ -206,10 +211,14 @@ fn main() {
                 tdo::client::Target::from_flags(cli.vdir.as_deref(), cli.socket.as_deref());
             std::process::exit(cli::notify::test(&target))
         }
-        Command::Status => {
+        Command::Status { freeze_check } => {
             let target =
                 tdo::client::Target::from_flags(cli.vdir.as_deref(), cli.socket.as_deref());
-            std::process::exit(cli::sync::status(&target))
+            std::process::exit(if freeze_check {
+                cli::sync::freeze_check(&target)
+            } else {
+                cli::sync::status(&target)
+            })
         }
         Command::ExportJson => {
             let target =
