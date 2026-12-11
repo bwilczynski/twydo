@@ -208,10 +208,14 @@ pub fn form(shared: &Arc<Shared>, p: TasksFormParams) -> Result<Value, RpcError>
         // dependent alert needs its due) are the editor's: ask it before the client submits.
         Ok(op) if snap.storage_format() == StorageFormat::New => {
             match twydo_core::own::effects_with_notices(snap, &op, shared.clock.now()) {
-                Ok((_, notes)) => {
-                    notices = notes;
-                    (Some(op), None)
-                }
+                // The writer's gate also looks at the family members the operation carries.
+                Ok((fx, notes)) => match twydo_core::gate::own::admit(snap, &op, &fx) {
+                    Ok(()) => {
+                        notices = notes;
+                        (Some(op), None)
+                    }
+                    Err(why) => (None, Some(why.0)),
+                },
                 Err(why) => (None, Some(why.0)),
             }
         }

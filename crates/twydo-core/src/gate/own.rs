@@ -7,7 +7,7 @@
 use chrono::{DateTime, Utc};
 
 use crate::edit::Op;
-use crate::own::{Member, Role, effects};
+use crate::own::{Effects, Member, Role, effects};
 use crate::views::Snapshot;
 
 use super::Blocked;
@@ -15,6 +15,12 @@ use super::Blocked;
 /// Allow `op` on the new format or say why not.
 pub fn check(snap: &Snapshot, op: &Op, now: DateTime<Utc>) -> Result<(), Blocked> {
     let e = effects(snap, op, now)?;
+    admit(snap, op, &e)
+}
+
+/// The member admission of [`check`] over effects already computed (the edit form asks the
+/// editor for them and must not accept what the gate would refuse).
+pub fn admit(snap: &Snapshot, op: &Op, e: &Effects) -> Result<(), Blocked> {
     let travels = matches!(
         op,
         Op::Move { .. } | Op::Delete { .. } | Op::Save { to: Some(_), .. }

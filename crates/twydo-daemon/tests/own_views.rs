@@ -470,3 +470,42 @@ fn a_start_only_repeat_never_names_a_due_date() {
     let text = r["task"]["repeat"].as_str().unwrap();
     assert!(text.contains("14 Mar") || text.contains("Mar 14"), "{text}");
 }
+
+#[test]
+fn the_form_refuses_a_move_the_writer_would_refuse_for_a_read_only_child() {
+    let fx = work_with(&[
+        ("p", ""),
+        (
+            "c",
+            "RELATED-TO;RELTYPE=PARENT:p\nX-TWYDO-ORDER:1\nRDATE:20270401T100000Z\n",
+        ),
+        ("q", ""),
+        (
+            "d",
+            "RELATED-TO;RELTYPE=PARENT:q\nX-TWYDO-ORDER:1\nSTATUS:CANCELLED\n",
+        ),
+    ]);
+    fx.write("other/displayname", "Other");
+    let td = start(&fx, StorageFormat::New);
+    let move_to_other = |uid: &str| {
+        let open = form_call(&td, json!({"uid": uid}));
+        let mut v = open["form"]["values"].clone();
+        v["list"] = json!("other");
+        form_call(
+            &td,
+            json!({"uid": uid, "initial": open["form"]["values"], "opened": open["form"]["basis"], "values": v}),
+        )
+    };
+    let r = move_to_other("p");
+    assert!(r["op"].is_null(), "{r}");
+    assert!(
+        r["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("subtask \"c\" is read-only")),
+        "{r}"
+    );
+    // A cancelled-only child travels with its parent.
+    let r = move_to_other("q");
+    assert_eq!(r["error"], Value::Null, "{r}");
+    assert!(r["op"].is_object(), "{r}");
+}
