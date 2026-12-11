@@ -13,7 +13,7 @@ use crate::views::Snapshot;
 
 pub use crate::edit::complete::{complete_recurring, next_due};
 pub use crate::model::alert::is_auto_alarm;
-pub use crate::model::meta::{MetaFormat, Metadata, parse_metadata};
+pub use crate::model::meta::{MetaFormat, Metadata, parse_metadata, start_is_malformed};
 pub use crate::model::repeat::{RRule, parse_rrule};
 pub use crate::model::task::tasks_from_calendar;
 
@@ -44,4 +44,9 @@ pub fn display_order(t: &Task) -> i64 {
 /// Whether the task is a checklist.
 pub fn is_checklist(t: &Task) -> bool {
     t.kind == TaskKind::Checklist
+}
+
+/// Whether a relative alert of `t` counts from its start under the legacy rules.
+pub fn alert_counts_from_start(t: &Task, related_end: bool) -> bool {
+    t.alert_counts_from_start(related_end)
 }

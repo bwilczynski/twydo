@@ -1035,3 +1035,233 @@ fn a_start_conversion_that_moves_a_start_relative_alert_is_read_only() {
     }
     assert_eq!(r.class("a/same.ics"), &Class::Converted);
 }
+
+// ---- Codex review wave A ----
+
+fn tampered(src: &[u8], t: &ConvertedTask, from: &str, to: &str) -> ConvertedTask {
+    let text = String::from_utf8(t.bytes.clone()).unwrap();
+    assert!(text.contains(from), "{from:?} not in {text}");
+    let mut bad = t.clone();
+    bad.bytes = text.replacen(from, to, 1).into_bytes();
+    assert_ne!(bad.bytes, t.bytes);
+    let _ = src;
+    bad
+}
+
+#[test]
+fn a_changed_trigger_offset_fails_the_byte_check_although_its_marker_is_recorded() {
+    let r = run(&[(
+        "a",
+        "1.ics",
+        with_alarms(
+            "t",
+            &["DUE:20300310T090000"],
+            &[&refs(&alarm_lines("-PT15M"))],
+        ),
+    )]);
+    let t = r.get("a/1.ics");
+    assert!(t.changes.contains(&Change::AlertRelatedEnd { index: 0 }));
+    let src = r.source(&t.key);
+    verify::check(&src, t).unwrap();
+    let bad = tampered(&src, t, "RELATED=END:-PT15M", "RELATED=END:-PT45M");
+    assert!(verify::check(&src, &bad).is_err());
+    let bad = tampered(&src, t, "TRIGGER;RELATED=END:-PT15M", "TRIGGER:-PT15M");
+    assert!(verify::check(&src, &bad).is_err());
+    let bad = tampered(
+        &src,
+        t,
+        "TRIGGER;RELATED=END:-PT15M",
+        "TRIGGER;RELATED=START:-PT15M",
+    );
+    assert!(verify::check(&src, &bad).is_err());
+}
+
+#[test]
+fn a_deleted_or_altered_copy_of_line_fails_the_byte_check() {
+    let live = synthetic("live", &["DUE:20270310T090000", "RRULE:FREQ=DAILY"]);
+    let copy = synthetic("copy", &["STATUS:COMPLETED", &meta(r#"{"RUID":"live"}"#)]);
+    let r = run(&[("a", "l.ics", live), ("a", "c.ics", copy)]);
+    let t = r.get("a/c.ics");
+    let src = r.source(&t.key);
+    verify::check(&src, t).unwrap();
+    let bad = tampered(&src, t, "X-TWYDO-COPY-OF:live\r\n", "");
+    assert!(verify::check(&src, &bad).is_err());
+    let bad = tampered(&src, t, "X-TWYDO-COPY-OF:live", "X-TWYDO-COPY-OF:other");
+    assert!(verify::check(&src, &bad).is_err());
+}
+
+#[test]
+fn a_changed_rrule_fails_the_byte_check_on_a_completed_task_too() {
+    let r = run(&[(
+        "a",
+        "1.ics",
+        synthetic(
+            "t",
+            &[
+                "STATUS:COMPLETED",
+                "DUE;VALUE=DATE:20270131",
+                "RRULE:FREQ=MONTHLY",
+            ],
+        ),
+    )]);
+    let t = r.get("a/1.ics");
+    let src = r.source(&t.key);
+    verify::check(&src, t).unwrap();
+    assert!(
+        t.changes
+            .iter()
+            .any(|c| matches!(c, Change::DayWritten { .. }))
+    );
+    let bad = tampered(&src, t, "BYMONTHDAY=-1", "BYMONTHDAY=5");
+    assert!(verify::check(&src, &bad).is_err());
+}
+
+#[test]
+fn a_changed_start_order_or_parent_value_fails_the_byte_check() {
+    let r = run(&[(
+        "a",
+        "1.ics",
+        synthetic(
+            "t",
+            &[
+                "DTSTART:20270120T170000Z",
+                "DUE:20270120T170000Z",
+                &meta(&json_start(2027, 1, 20, 9, 0)),
+            ],
+        ),
+    )]);
+    let t = r.get("a/1.ics");
+    let src = r.source(&t.key);
+    verify::check(&src, t).unwrap();
+    let bad = tampered(
+        &src,
+        t,
+        "DTSTART:20270120T080000Z",
+        "DTSTART:20270120T070000Z",
+    );
+    assert!(verify::check(&src, &bad).is_err());
+
+    let r = run(&[
+        ("a", "p.ics", synthetic("p", &[])),
+        ("a", "m.ics", synthetic("m", &["RELATED-TO:p"])),
+        ("a", "g.ics", synthetic("g", &["RELATED-TO:m"])),
+    ]);
+    let t = r.get("a/g.ics");
+    let src = r.source(&t.key);
+    verify::check(&src, t).unwrap();
+    let bad = tampered(&src, t, "RELTYPE=PARENT:p", "RELTYPE=PARENT:zzz");
+    assert!(verify::check(&src, &bad).is_err());
+    let bad = tampered(&src, t, "X-TWYDO-ORDER:", "X-TWYDO-ORDER:9");
+    assert!(verify::check(&src, &bad).is_err());
+}
+
+#[test]
+fn a_parent_link_keeps_its_unrelated_parameters() {
+    let r = run(&[
+        ("a", "p.ics", synthetic("p", &[])),
+        (
+            "a",
+            "c.ics",
+            synthetic("c", &["RELATED-TO;RELTYPE=PARENT;X-KEEP=sentinel:p"]),
+        ),
+        (
+            "a",
+            "d.ics",
+            synthetic("d", &["RELATED-TO;X-KEEP=sentinel:c"]),
+        ),
+    ]);
+    let text = r.text("a/c.ics");
+    assert!(
+        has_line(&text, "RELATED-TO;RELTYPE=PARENT;X-KEEP=sentinel:p"),
+        "{text}"
+    );
+    assert!(
+        !r.get("a/c.ics")
+            .changes
+            .iter()
+            .any(|c| matches!(c, Change::Parent(_)))
+    );
+    // A necessary rewrite changes the target and the type only.
+    let text = r.text("a/d.ics");
+    assert!(
+        has_line(&text, "RELATED-TO;X-KEEP=sentinel;RELTYPE=PARENT:p"),
+        "{text}"
+    );
+    r.check_all();
+}
+
+#[test]
+fn a_copy_of_names_the_uid_text_escaped_so_it_reads_back_as_the_live_uid() {
+    for uid in [r"series\,a", r"series\;a", r"a\\b"] {
+        let json_uid = uid.replace('\\', r"\\");
+        let live = synthetic(uid, &["DUE:20270310T090000", "RRULE:FREQ=DAILY"]);
+        let copy = synthetic(
+            "copy",
+            &[
+                "STATUS:COMPLETED",
+                &meta(&format!(r#"{{"RUID":"{json_uid}"}}"#)).replace('\\', "%5C"),
+            ],
+        );
+        let r = run(&[("a", "l.ics", live), ("a", "c.ics", copy)]);
+        let t = r.get("a/c.ics");
+        let cal = ical::parse(&t.bytes).unwrap();
+        let todo = cal.root.children_named("VTODO").next().unwrap();
+        let p = todo.prop("X-TWYDO-COPY-OF").expect("a copy-of line");
+        assert_eq!(
+            twydo_core::ical::value::unescape_text(&p.value),
+            uid,
+            "{}",
+            p.value
+        );
+        r.check_all();
+    }
+}
+
+#[test]
+fn until_on_a_timed_anchor_ends_at_the_end_of_its_named_day() {
+    // Legacy compares UNTIL by date only: the Jan 6 17:00 occurrence survives.
+    for (due, until, want) in [
+        (
+            "DUE:20270102T170000",
+            "UNTIL=20270106T090000",
+            "UNTIL=20270106T235959",
+        ),
+        (
+            "DUE:20270102T170000Z",
+            "UNTIL=20270106T090000Z",
+            "UNTIL=20270106T235959Z",
+        ),
+        (
+            "DUE;TZID=Europe/Warsaw:20270102T170000",
+            "UNTIL=20270106T090000Z",
+            "UNTIL=20270106T225959Z",
+        ),
+        (
+            "DUE:20270102T170000",
+            "UNTIL=20270106",
+            "UNTIL=20270106T235959",
+        ),
+    ] {
+        let r = run(&[(
+            "a",
+            "1.ics",
+            synthetic("t", &[due, &format!("RRULE:FREQ=DAILY;{until}")]),
+        )]);
+        let t = r.get("a/1.ics");
+        let text = r.text("a/1.ics");
+        assert!(text.contains(want), "{due} {until}: {text}");
+        assert!(t.changes.contains(&Change::UntilFitted), "{:?}", t.changes);
+        r.check_all();
+        // The last legacy occurrence is still before the end.
+        let rule = rrule_of(t);
+        let twydo_core::model::repeat::End::Until(u) = &rule.end else {
+            panic!("{rule:?}")
+        };
+        let day = match u {
+            twydo_core::ical::value::IcalDateTime::Floating(n) => n.date(),
+            twydo_core::ical::value::IcalDateTime::Utc(t) => t.date_naive(),
+            other => panic!("{other:?}"),
+        };
+        assert!(day >= chrono::NaiveDate::from_ymd_opt(2027, 1, 6).unwrap());
+    }
+}

@@ -108,6 +108,9 @@ fn fact_reason(f: &Facts) -> Option<String> {
     if f.unreadable_meta {
         return Some("unreadable 2Do metadata".to_string());
     }
+    if f.malformed_start {
+        return Some("malformed 2Do start metadata".to_string());
+    }
     if !f.other_components.is_empty() {
         return Some(format!(
             "other components beside the VTODO: {}",
@@ -130,7 +133,7 @@ fn quarantine_reason(f: &Facts) -> Option<String> {
     if f.todos == 0 {
         return Some("no VTODO".to_string());
     }
-    if f.uids.iter().any(|u| u.is_empty()) {
+    if f.missing_uid {
         return Some("a VTODO has no UID".to_string());
     }
     let distinct: BTreeSet<&String> = f.uids.iter().collect();
@@ -279,7 +282,15 @@ pub fn classify(
                 if !by_uid.contains_key(p) && !quarantined_uids.contains(p) {
                     return Some("parent not found".to_string());
                 }
-                if on_cycle(p, &parent_of) {
+                // The new reader blocks a link across lists, and a task on a cycle itself,
+                // not the tasks that merely hang from it.
+                if by_uid
+                    .get(p)
+                    .is_some_and(|&i| tasks[i].collection != t.collection)
+                {
+                    return Some("parent in another list".to_string());
+                }
+                if on_cycle(t.uid.as_str(), &parent_of) {
                     return Some("parent on a cycle".to_string());
                 }
             }
@@ -324,7 +335,8 @@ pub fn classify(
         classes.entry(key.clone()).or_insert(Class::Converted);
     }
 
-    // A child is converted only with its parent.
+    // A child whose parent is quarantined or absent is blocked by the new reader ("parent not
+    // found"); a child of a parent that is merely preserved read-only is not, so it converts.
     let key_of: HashMap<usize, &ResourceKey> = task_of.iter().map(|(k, &i)| (i, k)).collect();
     loop {
         let mut changed = false;
@@ -335,10 +347,7 @@ pub fn classify(
             let Some(parent) = tasks[idx].parent.as_deref() else {
                 continue;
             };
-            let parent_ok = by_uid
-                .get(parent)
-                .and_then(|p| key_of.get(p))
-                .is_some_and(|k| classes[*k] == Class::Converted);
+            let parent_ok = by_uid.get(parent).and_then(|p| key_of.get(p)).is_some();
             if !parent_ok {
                 classes.insert(key.clone(), read_only("parent is not converted"));
                 changed = true;
@@ -355,9 +364,9 @@ pub fn classify(
     })
 }
 
-/// Whether an alert of `t` counts from its start under the legacy rules, at an instant other
-/// than the due's.
-fn counted_from_start(t: &Task) -> bool {
+/// Whether an alert of `t` counts from its start under the legacy rules (the anchor rule itself,
+/// not whether the start and due values happen to be equal).
+pub(crate) fn counted_from_start(t: &Task) -> bool {
     t.alarms.iter().any(|a| {
         matches!(
             a.trigger,
@@ -366,7 +375,7 @@ fn counted_from_start(t: &Task) -> bool {
                 ..
             }
         )
-    }) && t.alert_anchor(false) != t.due.as_ref()
+    }) && legacy::alert_counts_from_start(t, false)
 }
 
 /// Whether `t` is a history copy whose live task cannot be told apart: a copy is a completed

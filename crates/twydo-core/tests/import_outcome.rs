@@ -719,3 +719,82 @@ fn hrefs_with_the_same_last_segment_have_distinct_keys() {
     let names: BTreeSet<String> = [&a, &b, &c].iter().map(|k| k.to_string()).collect();
     assert_eq!(names.len(), 3);
 }
+
+// ---- Codex review wave A ----
+
+#[test]
+fn a_trigger_changed_to_another_offset_blocks_although_the_marker_is_kept() {
+    let mut body = String::from_utf8(synthetic("a", &["DUE:20300310T090000"])).unwrap();
+    body = body.replace(
+        "END:VTODO",
+        "BEGIN:VALARM\r\nTRIGGER:-PT15M\r\nACTION:AUDIO\r\nEND:VALARM\r\nEND:VTODO",
+    );
+    let items = [("l", "a.ics", body.into_bytes())];
+    let o = plan_tampered(&items, &|_, out| {
+        let text = String::from_utf8(out[0].bytes.clone()).unwrap();
+        assert!(text.contains("RELATED=END:-PT15M"), "{text}");
+        out[0].bytes = text.replace("-PT15M", "-PT45M").into_bytes();
+    })
+    .unwrap();
+    assert_eq!(o.byte_failures.len(), 1, "{:?}", o.byte_failures);
+    assert!(
+        o.blocking(&opts(&[]))
+            .iter()
+            .any(|m| m.contains("converted bytes differ"))
+    );
+}
+
+#[test]
+fn a_parent_in_another_list_and_a_cancelled_parent_do_not_refuse_the_plan() {
+    let items = [
+        ("a", "p.ics", synthetic("p", &[])),
+        ("b", "c.ics", synthetic("c", &["RELATED-TO:p"])),
+        ("a", "ro.ics", synthetic("ro", &["STATUS:CANCELLED"])),
+        ("a", "ch.ics", synthetic("ch", &["RELATED-TO:ro"])),
+    ];
+    let o = plan(&items, &[]);
+    let ro: Vec<&str> = o.read_only.iter().map(|(_, w)| w.as_str()).collect();
+    assert!(ro.iter().any(|w| w.contains("another list")), "{ro:?}");
+}
+
+#[test]
+fn a_native_start_in_the_second_dst_fold_beside_a_zoned_due_does_not_refuse_the_plan() {
+    // 2027-10-31 02:30 Warsaw occurs twice; the UTC start is the second (CET) one.
+    let items = [(
+        "l",
+        "a.ics",
+        synthetic(
+            "a",
+            &[
+                "DTSTART:20271031T013000Z",
+                "DUE;TZID=Europe/Warsaw:20271031T030000",
+            ],
+        ),
+    )];
+    let (r, _s) = plan_with(&items, &old_config(&["l"]), &new_config(), &opts(&[]));
+    r.unwrap();
+}
+
+#[test]
+fn an_escaped_series_id_reads_back_as_the_live_task() {
+    let live = synthetic(r"series\,a", &["DUE:20270310T090000", "RRULE:FREQ=DAILY"]);
+    let copy = synthetic(
+        "copy",
+        &[
+            "STATUS:COMPLETED",
+            "X-2DOAPP-METADATA:<2Do Meta>%7B%22RUID%22%3A%22series%5C%5C%2Ca%22%7D</2Do Meta>",
+        ],
+    );
+    let o = plan(&[("l", "a.ics", live), ("l", "b.ics", copy)], &[]);
+    assert!(o.byte_failures.is_empty(), "{:?}", o.byte_failures);
+    let copy = o
+        .converted
+        .iter()
+        .find(|t| t.uid == "copy")
+        .expect("the copy is converted");
+    assert!(
+        String::from_utf8_lossy(&copy.bytes).contains(r"X-TWYDO-COPY-OF:series\\\,a"),
+        "{}",
+        String::from_utf8_lossy(&copy.bytes)
+    );
+}

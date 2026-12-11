@@ -233,11 +233,14 @@ fn dangling_cyclic_and_unconverted_parents_make_children_read_only() {
         ("a", "k.ics", synthetic("k", &["RELATED-TO:p"])),
     ]);
     assert_eq!(read_only(class(&c, "a/dg.ics")), "parent not found");
-    for n in ["c1", "c2", "c3"] {
+    for n in ["c1", "c2"] {
         read_only(class(&c, &format!("a/{n}.ics")));
     }
-    assert!(read_only(class(&c, "a/ch.ics")).contains("parent is not converted"));
-    assert!(read_only(class(&c, "a/gc.ics")).contains("parent is not converted"));
+    // The new reader blocks neither a child of a cancelled task nor one hanging from a cycle,
+    // so they convert; a child of a quarantined parent is blocked ("parent not found").
+    assert_eq!(class(&c, "a/ch.ics"), &Class::Converted);
+    assert_eq!(class(&c, "a/gc.ics"), &Class::Converted);
+    assert_eq!(class(&c, "a/c3.ics"), &Class::Converted);
     read_only(class(&c, "a/qc.ics"));
     assert_eq!(class(&c, "a/k.ics"), &Class::Converted);
     assert_eq!(c.task_of.len(), 10);
@@ -422,4 +425,105 @@ fn a_json_task_with_the_dtstart_copy_and_a_plain_alert_is_converted() {
             .to_vec(),
     )]);
     assert_eq!(class(&c, "a/1.ics"), &Class::Converted);
+}
+
+// ---- Codex review wave A ----
+
+#[test]
+fn a_task_with_equal_native_start_and_due_counts_a_relative_alert_from_the_start() {
+    let alarm = |t: &str| {
+        let mut b = String::from_utf8(synthetic(
+            "t",
+            &["DTSTART:20300310T090000Z", "DUE:20300310T090000Z"],
+        ))
+        .unwrap();
+        b = b.replace(
+            "END:VTODO",
+            &format!("BEGIN:VALARM\r\nTRIGGER:{t}\r\nACTION:AUDIO\r\nEND:VALARM\r\nEND:VTODO"),
+        );
+        b.into_bytes()
+    };
+    let (c, _) = classify_bodies(&[("a", "1.ics", alarm("-PT15M"))]);
+    assert!(read_only(class(&c, "a/1.ics")).contains("start"));
+}
+
+#[test]
+fn a_second_uid_property_is_part_of_the_identity_inventory() {
+    let two_uids = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:a\r\nUID:b\r\n\
+        SUMMARY:x\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+        .to_vec();
+    let (c, _) = classify_bodies(&[
+        ("a", "1.ics", two_uids),
+        ("a", "2.ics", synthetic("a", &[])),
+        ("a", "3.ics", synthetic("b", &[])),
+    ]);
+    for n in ["a/1.ics", "a/2.ics", "a/3.ics"] {
+        quarantined(class(&c, n));
+    }
+}
+
+#[test]
+fn a_parent_in_another_list_makes_the_child_read_only_before_conversion() {
+    let (c, _) = classify_bodies(&[
+        ("a", "p.ics", synthetic("p", &[])),
+        ("b", "c.ics", synthetic("c", &["RELATED-TO:p"])),
+    ]);
+    assert!(read_only(class(&c, "b/c.ics")).contains("another list"));
+    assert_eq!(class(&c, "a/p.ics"), &Class::Converted);
+}
+
+#[test]
+fn a_child_of_a_read_only_parent_is_classified_as_the_new_reader_reads_it() {
+    // The new reader blocks only the cancelled task itself, so its plain child converts.
+    let (c, _) = classify_bodies(&[
+        ("a", "ro.ics", synthetic("ro", &["STATUS:CANCELLED"])),
+        ("a", "ch.ics", synthetic("ch", &["RELATED-TO:ro"])),
+    ]);
+    assert!(read_only(class(&c, "a/ro.ics")).contains("CANCELLED"));
+    assert_eq!(class(&c, "a/ch.ics"), &Class::Converted);
+}
+
+#[test]
+fn malformed_start_metadata_keeps_the_resource_read_only() {
+    let (c, _) = classify_bodies(&[
+        (
+            "a",
+            "tk.ics",
+            synthetic(
+                "tk",
+                &[
+                    "DUE:20270310T090000",
+                    "X-2DOAPP-METADATA:@startdate:nonsense",
+                ],
+            ),
+        ),
+        (
+            "a",
+            "tm.ics",
+            synthetic(
+                "tm",
+                &[
+                    "DUE:20270310T090000",
+                    "X-2DOAPP-METADATA:@startdate:2027-03-01 @starttime:99:99",
+                ],
+            ),
+        ),
+        (
+            "a",
+            "js.ics",
+            synthetic(
+                "js",
+                &["DUE:20270310T090000", &meta(r#"{"StartDate":"soon"}"#)],
+            ),
+        ),
+        (
+            "a",
+            "ok.ics",
+            synthetic("ok", &["DUE:20270310T090000", &meta(r#"{"StartDate":0}"#)]),
+        ),
+    ]);
+    for n in ["a/tk.ics", "a/tm.ics", "a/js.ics"] {
+        assert!(read_only(class(&c, n)).contains("start"), "{n}");
+    }
+    assert_eq!(class(&c, "a/ok.ics"), &Class::Converted);
 }

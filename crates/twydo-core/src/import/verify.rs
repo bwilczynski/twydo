@@ -8,7 +8,9 @@
 
 use std::collections::BTreeSet;
 
-use super::convert::{Change, ConvertedTask};
+use super::convert::{Change, ConvertedTask, Expect, StartExpect};
+use crate::ical::value::parse_date_time;
+use crate::ical::{Param, Property};
 
 /// One logical content line.
 struct Line {
@@ -17,6 +19,10 @@ struct Line {
     raw: Vec<u8>,
     /// A `RELATED-TO` that names a parent (no `RELTYPE`, or `PARENT`).
     parent_link: bool,
+    /// Parameters, names uppercased, in order.
+    params: Vec<(String, String)>,
+    /// The value text after the first unquoted colon.
+    value: String,
 }
 
 #[derive(Default)]
@@ -29,14 +35,16 @@ struct Node {
 }
 
 /// The name and parameters of a content line: `NAME;K=V;K=V:value`.
-fn head(content: &str) -> (String, Vec<(String, String)>) {
+fn head(content: &str) -> (String, Vec<(String, String)>, String) {
     let mut in_quotes = false;
     let mut end = content.len();
+    let mut value = String::new();
     for (i, ch) in content.char_indices() {
         match ch {
             '"' => in_quotes = !in_quotes,
             ':' if !in_quotes => {
                 end = i;
+                value = content[i + 1..].to_string();
                 break;
             }
             _ => {}
@@ -64,7 +72,7 @@ fn head(content: &str) -> (String, Vec<(String, String)>) {
             Some((k.to_ascii_uppercase(), v.trim_matches('"').to_string()))
         })
         .collect();
-    (name, params)
+    (name, params, value)
 }
 
 fn marker(content: &str, keyword: &str) -> Option<String> {
@@ -102,6 +110,8 @@ fn read(bytes: &[u8]) -> Result<Node, String> {
             name: String::new(),
             raw: b,
             parent_link: false,
+            params: Vec::new(),
+            value: String::new(),
         });
     }
     for raw in logical {
@@ -119,6 +129,8 @@ fn read(bytes: &[u8]) -> Result<Node, String> {
                 name: String::new(),
                 raw,
                 parent_link: false,
+                params: Vec::new(),
+                value: String::new(),
             });
         } else if let Some(name) = marker(&content, "BEGIN") {
             stack.push(Node {
@@ -134,7 +146,7 @@ fn read(bytes: &[u8]) -> Result<Node, String> {
             done.end = raw;
             stack.last_mut().ok_or("unbalanced")?.children.push(done);
         } else {
-            let (name, params) = head(&content);
+            let (name, params, value) = head(&content);
             let parent_link = name == "RELATED-TO"
                 && params
                     .iter()
@@ -144,6 +156,8 @@ fn read(bytes: &[u8]) -> Result<Node, String> {
                 name,
                 raw,
                 parent_link,
+                params,
+                value,
             });
         }
     }
@@ -169,11 +183,15 @@ struct Allowed {
     alarms: BTreeSet<usize>,
     all_alarms: bool,
     dtstart_gone: bool,
+    expect: Expect,
 }
 
 impl Allowed {
-    fn of(changes: &[Change]) -> Allowed {
-        let mut a = Allowed::default();
+    fn of(changes: &[Change], expect: &Expect) -> Allowed {
+        let mut a = Allowed {
+            expect: expect.clone(),
+            ..Allowed::default()
+        };
         for c in changes {
             match c {
                 Change::StartWritten(_) => a.dtstart = true,
@@ -296,6 +314,8 @@ fn compare(
         }
     }
 
+    check_values(path, alarm, s, o, a)?;
+
     // Children: the recorded removals aside, each one pairs with its own copy, in order.
     let mut alarm_no = 0;
     let mut kept: Vec<(Option<usize>, &Node)> = Vec::new();
@@ -336,6 +356,168 @@ fn compare(
 pub fn check(source: &[u8], converted: &ConvertedTask) -> Result<(), String> {
     let s = read(source).map_err(|e| format!("source: {e}"))?;
     let o = read(&converted.bytes).map_err(|e| format!("converted: {e}"))?;
-    let a = Allowed::of(&converted.changes);
+    let a = Allowed::of(&converted.changes, &converted.expect);
     compare("", None, &s, &o, &a)
+}
+
+fn named<'a>(n: &'a Node, name: &str) -> Vec<&'a Line> {
+    n.lines.iter().filter(|l| l.name == name).collect()
+}
+
+/// The one line of that name, or why not.
+fn only<'a>(path: &str, lines: &[&'a Line], name: &str) -> Result<&'a Line, String> {
+    match lines {
+        [l] => Ok(l),
+        other => Err(format!(
+            "{path}: {} {name} lines, expected one",
+            other.len()
+        )),
+    }
+}
+
+fn property(l: &Line) -> Property {
+    let params = l
+        .params
+        .iter()
+        .map(|(k, v)| Param {
+            name: k.clone(),
+            values: vec![v.clone()],
+        })
+        .collect();
+    Property::new(&l.name, params, &l.value)
+}
+
+fn param_pairs(l: &Line, without: Option<&str>) -> Vec<(String, String)> {
+    l.params
+        .iter()
+        .filter(|(k, _)| Some(k.as_str()) != without)
+        .cloned()
+        .collect()
+}
+
+/// Every rewritten line holds exactly the value its recorded change says, with its unrelated
+/// parameters unchanged.
+fn check_values(
+    path: &str,
+    alarm: Option<usize>,
+    s: &Node,
+    o: &Node,
+    a: &Allowed,
+) -> Result<(), String> {
+    let e = &a.expect;
+    match path {
+        "VCALENDAR" => {
+            let l = only(path, &named(o, "PRODID"), "PRODID")?;
+            if l.value.trim() != crate::edit::own::PRODID {
+                return Err(format!("{path}: PRODID is {:?}", l.value));
+            }
+        }
+        "VCALENDAR/VTODO" => {
+            if a.dtstart {
+                let lines = named(o, "DTSTART");
+                match &e.start {
+                    StartExpect::Unchanged => {
+                        return Err(format!("{path}: DTSTART changed with no decided value"));
+                    }
+                    StartExpect::Gone => {
+                        if !lines.is_empty() {
+                            return Err(format!("{path}: DTSTART should be gone"));
+                        }
+                    }
+                    StartExpect::Is(v) => {
+                        let l = only(path, &lines, "DTSTART")?;
+                        if parse_date_time(&property(l)).as_ref() != Ok(v) {
+                            return Err(format!("{path}: DTSTART is {:?}, not {v:?}", label(l)));
+                        }
+                    }
+                }
+            } else if e.start != StartExpect::Unchanged {
+                return Err(format!("{path}: a DTSTART change is not recorded"));
+            }
+            if a.rrule && e.rule.is_none() {
+                return Err(format!(
+                    "{path}: RRULE changed on a task that does not repeat"
+                ));
+            }
+            if let Some(rule) = &e.rule {
+                let l = only(path, &named(o, "RRULE"), "RRULE")?;
+                if crate::recur::parse_strict(&l.value).as_ref() != Ok(rule) {
+                    return Err(format!("{path}: RRULE is {:?}, not {rule:?}", label(l)));
+                }
+            }
+            if a.repeat_from && !e.repeat_from {
+                return Err(format!("{path}: repeat mode recorded but not decided"));
+            }
+            let from = named(o, "X-TWYDO-REPEAT-FROM");
+            if e.repeat_from {
+                let l = only(path, &from, "X-TWYDO-REPEAT-FROM")?;
+                if l.value.trim() != "COMPLETION" || !l.params.is_empty() {
+                    return Err(format!("{path}: repeat mode is {:?}", label(l)));
+                }
+            } else if !from.is_empty() {
+                return Err(format!("{path}: an unexpected repeat mode"));
+            }
+            if a.parent {
+                let want = e
+                    .parent
+                    .as_deref()
+                    .ok_or_else(|| format!("{path}: parent changed with no decided target"))?;
+                let src: Vec<&Line> = s.lines.iter().filter(|l| l.parent_link).collect();
+                let out: Vec<&Line> = o.lines.iter().filter(|l| l.parent_link).collect();
+                let (src, out) = (only(path, &src, "parent")?, only(path, &out, "parent")?);
+                let mut params = param_pairs(src, None);
+                if !params.iter().any(|(k, _)| k == "RELTYPE") {
+                    params.push(("RELTYPE".to_string(), "PARENT".to_string()));
+                }
+                if out.value.trim() != want || out.params != params {
+                    return Err(format!(
+                        "{path}: parent link is {:?}, expected {want:?} with {params:?}",
+                        label(out)
+                    ));
+                }
+            }
+            if a.copy_of {
+                let want = e
+                    .copy_of
+                    .as_deref()
+                    .ok_or_else(|| format!("{path}: copy-of recorded but not decided"))?;
+                let l = only(path, &named(o, "X-TWYDO-COPY-OF"), "X-TWYDO-COPY-OF")?;
+                if l.value != want || !l.params.is_empty() {
+                    return Err(format!("{path}: copy-of is {:?}, not {want:?}", label(l)));
+                }
+            }
+            if a.order {
+                let want = e
+                    .order
+                    .ok_or_else(|| format!("{path}: order recorded but not decided"))?;
+                let l = only(path, &named(o, "X-TWYDO-ORDER"), "X-TWYDO-ORDER")?;
+                if l.value.trim() != want.to_string() || !l.params.is_empty() {
+                    return Err(format!("{path}: order is {:?}, not {want}", label(l)));
+                }
+            }
+        }
+        "VCALENDAR/VTODO/VALARM" => {
+            if let Some(i) = alarm.filter(|i| a.trigger.contains(i)) {
+                let ex = e
+                    .alerts
+                    .get(&i)
+                    .ok_or_else(|| format!("{path}: trigger {i} changed with no decided value"))?;
+                let src = only(path, &named(s, "TRIGGER"), "TRIGGER")?;
+                let out = only(path, &named(o, "TRIGGER"), "TRIGGER")?;
+                let mut params = param_pairs(src, ex.end.then_some("RELATED"));
+                if ex.end {
+                    params.push(("RELATED".to_string(), "END".to_string()));
+                }
+                let value = ex.value.as_deref().unwrap_or(src.value.trim());
+                if out.params != params || out.value.trim() != value {
+                    return Err(format!(
+                        "{path}: trigger is {:?}, expected {value:?} with {params:?}",
+                        label(out)
+                    ));
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }

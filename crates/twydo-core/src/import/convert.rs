@@ -15,10 +15,10 @@ use super::{ImportError, ResourceKey};
 use crate::config::StorageFormat;
 use crate::edit::own::{PRODID, fit_until, is_before, reconcile_form, rule_text};
 use crate::edit::set_date_prop;
-use crate::ical::value::{IcalDateTime, parse_date_time};
+use crate::ical::value::{IcalDateTime, escape_text, parse_date_time};
 use crate::ical::{self, Component, Param, Property};
 use crate::legacy;
-use crate::model::repeat::{Freq, RRule};
+use crate::model::repeat::{End, Freq, RRule};
 use crate::model::{Task, Trigger};
 use crate::recur;
 use crate::remind::{Cause, timed_in};
@@ -75,6 +75,11 @@ pub(crate) fn start_outcome(t: &Task, raw_dtstart: Option<&IcalDateTime>, tz: Tz
     let mut notes = Vec::new();
     let out = match reconcile_form(start, due, tz, &mut notes) {
         Ok(out) => out,
+        // A native start the due's form cannot express (an ambiguous local time) that is
+        // already before the due as it stands: the new reader accepts the file unchanged.
+        Err(_) if raw_dtstart == Some(start) && is_before(start, due, tz).is_ok_and(|b| b) => {
+            return StartOutcome::Keep;
+        }
         Err(e) => return StartOutcome::Unrepresentable(e.to_string()),
     };
     match is_before(&out, due, tz) {
@@ -125,12 +130,31 @@ pub(crate) fn repeat_plan(t: &Task, outcome: &StartOutcome) -> Result<Option<Rep
     let anchor = t.due.clone().or(new_start);
     let old_anchor = t.due.clone().or_else(|| t.start.clone());
     let mut notes = Vec::new();
-    let fitted = match &anchor {
+    let mut fitted = match &anchor {
         Some(a) => {
             fit_until(rule, a, old_anchor.as_ref(), &mut notes).map_err(|e| e.to_string())?
         }
         None => rule,
     };
+    // Legacy compares an `UNTIL` by its date only, so the last occurrence on the named day
+    // survives whatever time of day the end carried. On a timed anchor the end becomes the end
+    // of that day, in the anchor's form.
+    if let (Some(a), End::Until(u)) = (&anchor, &original.end)
+        && notes.is_empty()
+        && !matches!(a, IcalDateTime::Date(_))
+    {
+        let day = match u {
+            IcalDateTime::Date(d) => *d,
+            IcalDateTime::Floating(n) => n.date(),
+            IcalDateTime::Utc(t) => t.date_naive(),
+            IcalDateTime::Zoned { local, .. } => local.date(),
+        };
+        let end = end_of_day_in(a, day).map_err(|e| e.to_string())?;
+        if fitted.end != End::Until(end.clone()) {
+            fitted.end = End::Until(end);
+            notes.push(crate::edit::own::Notice::UntilConverted);
+        }
+    }
     let plain = original.by_day.is_empty()
         && original.by_month_day.is_empty()
         && original.by_month.is_empty()
@@ -142,6 +166,22 @@ pub(crate) fn repeat_plan(t: &Task, outcome: &StartOutcome) -> Result<Option<Rep
         until_fitted: !notes.is_empty(),
         drifted28: plain && original.freq == Freq::Monthly && !t.from_completion && on_28,
     }))
+}
+
+/// The end of `day` (23:59:59) in the form of `anchor`.
+fn end_of_day_in(anchor: &IcalDateTime, day: NaiveDate) -> Result<IcalDateTime, recur::RecurError> {
+    let end = day.and_hms_opt(23, 59, 59).unwrap_or_default();
+    Ok(match anchor {
+        IcalDateTime::Date(_) => IcalDateTime::Date(day),
+        IcalDateTime::Floating(_) => IcalDateTime::Floating(end),
+        IcalDateTime::Utc(_) => IcalDateTime::Utc(end.and_utc()),
+        IcalDateTime::Zoned { tzid, .. } => {
+            IcalDateTime::Utc(recur::instant(&IcalDateTime::Zoned {
+                local: end,
+                tzid: tzid.clone(),
+            })?)
+        }
+    })
 }
 
 fn day_of(v: &IcalDateTime) -> u32 {
@@ -202,6 +242,44 @@ pub enum Change {
     },
 }
 
+/// What conversion decided for a task's `DTSTART`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum StartExpect {
+    /// Not touched.
+    #[default]
+    Unchanged,
+    /// The line is gone.
+    Gone,
+    /// The line holds this value.
+    Is(IcalDateTime),
+}
+
+/// What one converted trigger must read as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlertExpect {
+    /// `RELATED=END` is added (replacing any `RELATED`).
+    pub end: bool,
+    /// The trigger's value text, when it was rewritten.
+    pub value: Option<String>,
+}
+
+/// The values conversion decided on, recorded independently of the bytes so the byte check can
+/// compare each rewritten line with exactly what it was meant to become.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Expect {
+    pub start: StartExpect,
+    /// The repeat rule the file must carry (`None`: the task does not repeat).
+    pub rule: Option<RRule>,
+    pub repeat_from: bool,
+    /// The exact value text of `X-TWYDO-COPY-OF`.
+    pub copy_of: Option<String>,
+    /// The parent link's target and whether `RELTYPE=PARENT` is added.
+    pub parent: Option<String>,
+    pub order: Option<i64>,
+    /// The edited triggers, by alarm index.
+    pub alerts: BTreeMap<usize, AlertExpect>,
+}
+
 /// A converted resource: its new bytes and what changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConvertedTask {
@@ -209,6 +287,7 @@ pub struct ConvertedTask {
     pub uid: String,
     pub bytes: Vec<u8>,
     pub changes: Vec<Change>,
+    pub expect: Expect,
 }
 
 fn refused(key: &ResourceKey, why: impl std::fmt::Display) -> ImportError {
@@ -354,6 +433,7 @@ fn convert_one(
     let task = &tasks[idx];
     let mut cal = ical::parse(body).map_err(|e| refused(key, e))?;
     let mut changes: Vec<Change> = Vec::new();
+    let mut expect = Expect::default();
 
     // 1. PRODID
     match cal.root.prop_mut("PRODID") {
@@ -400,6 +480,7 @@ fn convert_one(
             + todo.remove_props("DTSTART")
             + todo.remove_children(|ch| ch.name == "VALARM");
         if removed > 0 {
+            expect.start = StartExpect::Gone;
             changes.push(Change::ItemDatesRemoved {
                 due: task.due.as_ref().map(describe),
                 start: task.start.as_ref().map(describe),
@@ -412,10 +493,12 @@ fn convert_one(
             StartOutcome::Keep => {}
             StartOutcome::Write(v, note) => {
                 set_date_prop(todo, "DTSTART", v, &["DUE"]);
+                expect.start = StartExpect::Is(v.clone());
                 changes.push(Change::StartWritten(note.clone()));
             }
             StartOutcome::Drop { was } => {
                 todo.remove_props("DTSTART");
+                expect.start = StartExpect::Gone;
                 changes.push(Change::StartDropped { was: was.clone() });
             }
             StartOutcome::Unrepresentable(why) => return Err(refused(key, why)),
@@ -438,7 +521,7 @@ fn convert_one(
             else {
                 continue;
             };
-            if !related_end && task.due.is_some() && task.alert_anchor(false) == task.due.as_ref() {
+            if !related_end && task.due.is_some() && !legacy::alert_counts_from_start(task, false) {
                 to_end.push(alarm.index);
                 now.trigger = Trigger::Relative {
                     offset: *offset,
@@ -482,12 +565,28 @@ fn convert_one(
                     values: vec!["END".to_string()],
                 });
                 p.set_params(params);
+                expect
+                    .alerts
+                    .entry(i)
+                    .or_insert(AlertExpect {
+                        end: false,
+                        value: None,
+                    })
+                    .end = true;
                 changes.push(Change::AlertRelatedEnd { index: i });
             }
             if let Some(secs) = hours {
                 let was = p.value.trim().to_string();
                 let now = hours_text(secs);
                 p.set_value(&now);
+                expect
+                    .alerts
+                    .entry(i)
+                    .or_insert(AlertExpect {
+                        end: false,
+                        value: None,
+                    })
+                    .value = Some(now.clone());
                 changes.push(Change::AlertElapsed { index: i, was, now });
             }
         }
@@ -516,6 +615,7 @@ fn convert_one(
             Some("RRULE"),
         );
         changes.push(Change::RepeatFrom);
+        expect.repeat_from = true;
     }
 
     // 6. Repeat rule
@@ -523,6 +623,7 @@ fn convert_one(
         Err(why) => return Err(refused(key, why)),
         Ok(None) => {}
         Ok(Some(plan)) => {
+            expect.rule = Some(plan.rule.clone());
             let day_written = rule_for(task, task.from_completion)
                 .ok()
                 .flatten()
@@ -551,34 +652,43 @@ fn convert_one(
         Series::NotACopy => {}
         Series::None => changes.push(Change::HistoryWithoutSeries),
         Series::Live(uid) => {
+            // The reader takes a UID as written but reads this link as TEXT, so the UID text
+            // goes in escaped and reads back as itself.
+            let value = escape_text(&uid);
             todo.insert_prop(
-                Property::new("X-TWYDO-COPY-OF", Vec::new(), &uid),
+                Property::new("X-TWYDO-COPY-OF", Vec::new(), &value),
                 Some("STATUS"),
             );
+            expect.copy_of = Some(value);
             changes.push(Change::CopyOf(uid));
         }
     }
     if let Some(p) = direct_parent {
+        // The top of the family: up through parents in this list, never round a cycle.
         let mut top = p;
-        for _ in 0..64 {
-            match parent_idx(top) {
-                Some(pp) => top = pp,
-                None => break,
-            }
+        let mut seen = std::collections::BTreeSet::from([idx, p]);
+        while let Some(pp) = parent_idx(top)
+            && tasks[pp].collection == task.collection
+            && seen.insert(pp)
+        {
+            top = pp;
         }
         let want = tasks[top].uid.clone();
         if let Some(link) = todo.props.iter_mut().find(|q| is_parent_link(q)) {
-            let right = link.value == want
-                && matches!(link.params.as_slice(),
-                    [q] if q.name == "RELTYPE"
-                        && q.values.len() == 1
-                        && q.values[0].eq_ignore_ascii_case("PARENT"));
-            if !right {
-                link.set_params(vec![Param {
-                    name: "RELTYPE".to_string(),
-                    values: vec!["PARENT".to_string()],
-                }]);
+            let typed = link
+                .param("RELTYPE")
+                .is_some_and(|r| r.eq_ignore_ascii_case("PARENT"));
+            if link.value.trim() != want || !typed {
+                if !typed {
+                    let mut params = link.params.clone();
+                    params.push(Param {
+                        name: "RELTYPE".to_string(),
+                        values: vec!["PARENT".to_string()],
+                    });
+                    link.set_params(params);
+                }
                 link.set_value(&want);
+                expect.parent = Some(want.clone());
                 changes.push(Change::Parent(want.clone()));
             }
         }
@@ -595,6 +705,7 @@ fn convert_one(
             Property::new("X-TWYDO-ORDER", Vec::new(), &n.to_string()),
             Some("RELATED-TO"),
         );
+        expect.order = Some(n);
         changes.push(Change::Order(n));
     }
 
@@ -606,5 +717,6 @@ fn convert_one(
         uid: task.uid.clone(),
         bytes: ical::serialize(&cal),
         changes,
+        expect,
     })
 }

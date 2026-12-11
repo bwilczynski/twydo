@@ -181,12 +181,18 @@ impl Task {
     /// (alerts round A8: 2Do counts from the due time). Without a due value it falls back to
     /// the start, as 2Do does.
     pub fn alert_anchor(&self, related_end: bool) -> Option<&IcalDateTime> {
-        let json = self.meta.format == MetaFormat::Json && !self.meta.unreadable;
-        if related_end || self.start.is_none() || (json && self.due.is_some()) {
-            self.due.as_ref()
-        } else {
+        if self.alert_counts_from_start(related_end) {
             self.start.as_ref()
+        } else {
+            self.due.as_ref()
         }
+    }
+
+    /// Whether [`Task::alert_anchor`] is the start (rather than the due), decided by the rule
+    /// alone, never by comparing the two values.
+    pub fn alert_counts_from_start(&self, related_end: bool) -> bool {
+        let json = self.meta.format == MetaFormat::Json && !self.meta.unreadable;
+        !(related_end || self.start.is_none() || (json && self.due.is_some()))
     }
 }
 

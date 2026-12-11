@@ -35,8 +35,10 @@ pub struct Facts {
     pub parsed: Option<Calendar>,
     /// Number of VTODOs.
     pub todos: usize,
-    /// One UID per VTODO, in order (empty when a VTODO has none).
+    /// Every nonempty `UID` property of every VTODO, trimmed, in order.
     pub uids: Vec<String>,
+    /// Some VTODO has no nonempty `UID`.
+    pub missing_uid: bool,
     /// Names of components other than VTODO and VTIMEZONE (and a VTODO's alarms).
     pub other_components: Vec<String>,
     /// More than one VTODO, or a `RECURRENCE-ID`.
@@ -51,6 +53,8 @@ pub struct Facts {
     /// Date properties that do not hold a valid date.
     pub invalid_dates: Vec<String>,
     pub unreadable_meta: bool,
+    /// The 2Do metadata carries a start the legacy reader drops with a warning.
+    pub malformed_start: bool,
     pub valarm_count: usize,
 }
 
@@ -81,11 +85,15 @@ pub fn inspect(bytes: &[u8]) -> Facts {
 
 fn todo_facts(c: &Component, f: &mut Facts) {
     f.todos += 1;
-    f.uids.push(
-        c.prop("UID")
+    let before = f.uids.len();
+    f.uids.extend(
+        c.props_named("UID")
             .map(|p| p.value.trim().to_string())
-            .unwrap_or_default(),
+            .filter(|u| !u.is_empty()),
     );
+    if f.uids.len() == before {
+        f.missing_uid = true;
+    }
     if f.todos == 1 {
         f.status = c.prop("STATUS").map(|p| p.value.trim().to_string());
     }
@@ -112,10 +120,13 @@ fn todo_facts(c: &Component, f: &mut Facts) {
             push_once(&mut f.invalid_dates, name);
         }
     }
-    if let Some(p) = c.prop("X-2DOAPP-METADATA")
-        && crate::legacy::parse_metadata(&unescape_text(&p.value)).unreadable
-    {
-        f.unreadable_meta = true;
+    if let Some(p) = c.prop("X-2DOAPP-METADATA") {
+        let raw = unescape_text(&p.value);
+        if crate::legacy::parse_metadata(&raw).unreadable {
+            f.unreadable_meta = true;
+        } else if crate::legacy::start_is_malformed(&raw) {
+            f.malformed_start = true;
+        }
     }
     for child in &c.children {
         if child.name.eq_ignore_ascii_case("VALARM") {
