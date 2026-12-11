@@ -377,7 +377,9 @@ fn delete_of_a_parent_asks_about_open_subtasks() {
     press(&mut a, "2");
     select(&mut a, "parent");
 
-    // Cancel: any other key drops the question and writes nothing.
+    // `dd` alone only asks; any other key then drops the question and writes nothing.
+    assert_eq!(press(&mut a, "d"), Outcome::Continue);
+    assert_eq!(a.message, None, "the first d is the plain prefix");
     assert_eq!(press(&mut a, "d"), Outcome::Continue);
     assert_eq!(
         a.message.as_deref(),
@@ -386,7 +388,7 @@ fn delete_of_a_parent_asks_about_open_subtasks() {
     assert_eq!(press(&mut a, "j"), Outcome::Continue);
     assert_eq!(a.message, None);
     select(&mut a, "parent");
-    assert_eq!(press(&mut a, "d"), Outcome::Continue, "asks again");
+    assert_eq!(press(&mut a, "dd"), Outcome::Continue, "asks again");
 
     // Confirm: one Delete, based on the revision the user saw.
     assert_eq!(a.write_based_on(), 7);
@@ -404,7 +406,7 @@ fn delete_question_goes_stale_when_a_subtask_arrives() {
     let (dir, mut a) = family(&[("top", None), ("one", Some("top"))]);
     press(&mut a, "2");
     select(&mut a, "top");
-    press(&mut a, "d");
+    press(&mut a, "dd");
     assert_eq!(
         a.message.as_deref(),
         Some("delete \"top\" and its 1 open subtask? d to confirm")
@@ -417,8 +419,8 @@ fn delete_question_goes_stale_when_a_subtask_arrives() {
     .unwrap();
     a.reload(snapshot_of(dir.path()));
     assert_eq!(a.message, None, "the old question is gone");
-    // The confirming key no longer deletes: it asks again, with the new count.
-    assert_eq!(press(&mut a, "d"), Outcome::Continue);
+    // The confirming key no longer deletes: dd asks again, with the new count.
+    assert_eq!(press(&mut a, "dd"), Outcome::Continue);
     assert_eq!(
         a.message.as_deref(),
         Some("delete \"top\" and its 2 open subtasks? d to confirm")

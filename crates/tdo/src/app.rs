@@ -889,7 +889,7 @@ impl App {
                 self.input.clear();
             }
             '?' => self.show_help = !self.show_help,
-            'd' if pending != Some('d') && self.pending.is_none() => self.pending = Some('d'),
+            'd' if pending != Some('d') => self.pending = Some('d'),
             'u' => return Outcome::Write(Request::Undo),
             'o' | 'O' if self.focus != Pane::Sidebar => self.open_new_row(c == 'o'),
             'a' if self.focus != Pane::Sidebar => self.add_items(),
@@ -980,7 +980,7 @@ impl App {
         }
         // A parent's open subtasks go with it: the daemon's count, asked before the write.
         if c == 'd'
-            && pending != Some('D')
+            && pending == Some('d')
             && let Some(f) = self.snapshot.family(idx)
             && f.open_subtasks > 0
         {
