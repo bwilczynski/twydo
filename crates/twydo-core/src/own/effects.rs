@@ -13,9 +13,10 @@ use crate::edit::{Change, NewTask, Op, Placement, own as edit};
 use crate::gate::Blocked;
 use crate::ical::Calendar;
 use crate::model::Status;
+#[cfg(test)]
 use crate::model::own::{master_todo, parent_links};
 use crate::recur::{self, Dates};
-use crate::views::{Snapshot, compare_items};
+use crate::views::{Snapshot, Source, compare_items};
 
 const NO_TYPES: &str = "the new format has no task types";
 const SUBTASK_OF_SUBTASK: &str = "subtasks cannot have subtasks";
@@ -168,9 +169,14 @@ fn mentions(bytes: &[u8], needle: &str) -> bool {
     if contains(bytes, n) {
         return true;
     }
+    if !bytes
+        .windows(2)
+        .any(|w| w[0] == b'\n' && (w[1] == b' ' || w[1] == b'\t'))
+    {
+        return false;
+    }
     let mut flat = Vec::with_capacity(bytes.len());
     let mut i = 0;
-    let mut folded = false;
     while i < bytes.len() {
         let rest = &bytes[i..];
         let skip = if rest.starts_with(b"\r\n ") || rest.starts_with(b"\r\n\t") {
@@ -181,14 +187,13 @@ fn mentions(bytes: &[u8], needle: &str) -> bool {
             0
         };
         if skip > 0 {
-            folded = true;
             i += skip;
         } else {
             flat.push(bytes[i]);
             i += 1;
         }
     }
-    folded && contains(&flat, n)
+    contains(&flat, n)
 }
 
 impl Cx<'_> {
@@ -214,11 +219,10 @@ impl Cx<'_> {
 
     /// The parent links of task `i` as its file says.
     fn links(&self, i: usize) -> Result<Vec<String>, Blocked> {
-        self.snap
-            .source(&self.task(i).path)
-            .and_then(|b| crate::ical::parse(b).ok())
-            .and_then(|cal| master_todo(&cal).map(parent_links))
-            .map_or_else(|| refuse("unreadable"), Ok)
+        match &self.snap.links().sources[i] {
+            Source::Links(l) => Ok(l.clone()),
+            Source::Absent | Source::Unparseable => refuse("unreadable"),
+        }
     }
 
     fn is_subtask(&self, i: usize) -> Result<bool, Blocked> {
@@ -227,31 +231,65 @@ impl Cx<'_> {
 
     /// The tasks whose files link to task `i` as their parent. A file in the same list that
     /// cannot be read might be a member, so it blocks.
+    ///
+    /// Candidates are the tasks the index lists under this UID plus the ones it cannot vouch
+    /// for (`unsure`), taken in task order. Only an unsure task's bytes are searched for the
+    /// UID; every other task names it exactly when its parsed links do.
     fn members(&self, i: usize) -> Result<Vec<usize>, Blocked> {
         let uid = &self.task(i).uid;
         let list = &self.task(i).collection;
+        let index = self.snap.links();
+        let linked: &[usize] = index.by_parent.get(uid).map_or(&[], Vec::as_slice);
         let mut out = Vec::new();
-        for (j, t) in self.snap.tasks.iter().enumerate() {
+        let (mut a, mut b) = (0, 0);
+        while a < linked.len() || b < index.unsure.len() {
+            let j = match (linked.get(a), index.unsure.get(b)) {
+                (Some(&x), Some(&y)) if y < x => {
+                    b += 1;
+                    y
+                }
+                (Some(&x), Some(&y)) if y == x => {
+                    a += 1;
+                    b += 1;
+                    x
+                }
+                (Some(&x), _) => {
+                    a += 1;
+                    x
+                }
+                (None, Some(&y)) => {
+                    b += 1;
+                    y
+                }
+                (None, None) => break,
+            };
             if j == i {
                 continue;
             }
+            let t = self.task(j);
+            let same = t.collection == *list;
             let Some(bytes) = self.snap.source(&t.path) else {
-                if t.collection == *list {
+                if same {
                     return refuse("unreadable");
                 }
                 continue;
             };
-            if !mentions(bytes, uid) {
-                if t.collection == *list && t.blocked.as_deref() == Some("unreadable") {
+            let member = linked.binary_search(&j).is_ok();
+            let named = member || (index.unsure.binary_search(&j).is_ok() && mentions(bytes, uid));
+            if !named {
+                if same && t.blocked.as_deref() == Some("unreadable") {
                     return refuse("a task in this list cannot be read");
                 }
                 continue;
             }
-            match self.links(j) {
-                Ok(l) if l.iter().any(|p| p == uid) => out.push(j),
-                Ok(_) => {}
-                Err(e) if t.collection == *list => return Err(e),
-                Err(_) => {}
+            match &index.sources[j] {
+                Source::Links(_) => {
+                    if member {
+                        out.push(j);
+                    }
+                }
+                _ if same => return refuse("unreadable"),
+                _ => {}
             }
         }
         Ok(out)
@@ -690,4 +728,242 @@ fn edit_dry_run(
     edit::apply_changes(cal, changes, now, tz)
         .map(|_| ())
         .map_err(|e| Blocked(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    //! The indexed `members` against the quadratic scan it replaced.
+
+    use std::path::{Path, PathBuf};
+
+    use chrono::TimeZone;
+
+    use super::*;
+    use crate::config::{Config, StorageFormat};
+    use crate::model::Task;
+    use crate::vdir::load_as;
+
+    const TZ: chrono_tz::Tz = chrono_tz::Tz::Europe__Warsaw;
+
+    fn data(sub: &str) -> PathBuf {
+        PathBuf::from(format!(
+            "{}/tests/data/own/{sub}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+    }
+
+    fn snap_at(root: &Path) -> Snapshot {
+        let report = load_as(root, StorageFormat::New, TZ).unwrap();
+        let mut cfg = Config::with_vdir(root.to_path_buf());
+        cfg.storage.format = StorageFormat::New;
+        cfg.timezone = Some("Europe/Warsaw".to_string());
+        Snapshot::new(report, cfg)
+    }
+
+    fn cx(snap: &Snapshot) -> Cx<'_> {
+        Cx {
+            snap,
+            now: Utc.with_ymd_and_hms(2027, 3, 1, 10, 0, 0).unwrap(),
+        }
+    }
+
+    fn idx(s: &Snapshot, uid: &str) -> usize {
+        s.tasks.iter().position(|t| t.uid == uid).expect(uid)
+    }
+
+    /// The scan `members` used before the index, kept as the reference.
+    fn old_links(snap: &Snapshot, t: &Task) -> Result<Vec<String>, Blocked> {
+        snap.source(&t.path)
+            .and_then(|b| crate::ical::parse(b).ok())
+            .and_then(|cal| master_todo(&cal).map(parent_links))
+            .map_or_else(|| refuse("unreadable"), Ok)
+    }
+
+    fn old_members(snap: &Snapshot, i: usize) -> Result<Vec<usize>, Blocked> {
+        let uid = &snap.tasks[i].uid;
+        let list = &snap.tasks[i].collection;
+        let mut out = Vec::new();
+        for (j, t) in snap.tasks.iter().enumerate() {
+            if j == i {
+                continue;
+            }
+            let Some(bytes) = snap.source(&t.path) else {
+                if t.collection == *list {
+                    return refuse("unreadable");
+                }
+                continue;
+            };
+            if !mentions(bytes, uid) {
+                if t.collection == *list && t.blocked.as_deref() == Some("unreadable") {
+                    return refuse("a task in this list cannot be read");
+                }
+                continue;
+            }
+            match old_links(snap, t) {
+                Ok(l) if l.iter().any(|p| p == uid) => out.push(j),
+                Ok(_) => {}
+                Err(e) if t.collection == *list => return Err(e),
+                Err(_) => {}
+            }
+        }
+        Ok(out)
+    }
+
+    fn agree(snap: &Snapshot, what: &str) {
+        let c = cx(snap);
+        for i in 0..snap.tasks.len() {
+            let old = old_members(snap, i);
+            let new = c.members(i);
+            assert_eq!(
+                old.as_ref().map_err(|e| &e.0),
+                new.as_ref().map_err(|e| &e.0),
+                "{what}: members of {}",
+                snap.tasks[i].uid
+            );
+            assert_eq!(
+                old_links(snap, &snap.tasks[i]).map_err(|e| e.0),
+                c.links(i).map_err(|e| e.0),
+                "{what}: links of {}",
+                snap.tasks[i].uid
+            );
+        }
+    }
+
+    #[test]
+    fn members_match_the_old_scan() {
+        for sub in [
+            "classify/2do-format",
+            "classify/cancelled",
+            "classify/chain4",
+            "classify/clean-family",
+            "classify/cycle3",
+            "classify/duplicate-uid",
+            "classify/parent-cycle",
+            "classify/parent-missing",
+            "classify/third-level",
+            "classify/two-parents",
+            "classify/two-uids",
+            "effects/family",
+            "ranked",
+            "vdir",
+            "index",
+        ] {
+            agree(&snap_at(&data(sub)), sub);
+        }
+    }
+
+    /// Each way a file can be unreadable, alone and all together, on the `index` fixture.
+    #[test]
+    fn members_match_the_old_scan_when_files_cannot_be_read() {
+        type Damage = fn(&mut Snapshot);
+        fn corrupt(s: &mut Snapshot, uid: &str, text: &[u8]) {
+            let path = s.tasks[idx(s, uid)].path.clone();
+            s.set_source(&path, text.to_vec());
+        }
+        let damages: [(&str, Damage); 7] = [
+            ("unparseable, names the parent", |s| {
+                corrupt(s, "ix-garbage-names", b"not a calendar ix-parent")
+            }),
+            ("unparseable, does not", |s| {
+                corrupt(s, "ix-garbage-other", b"not a calendar")
+            }),
+            ("unparseable in another list", |s| {
+                corrupt(s, "ix-far-garbage", b"not a calendar ix-parent")
+            }),
+            ("no source", |s| {
+                let i = idx(s, "ix-no-source");
+                s.tasks[i].path = PathBuf::from("/nowhere/ix-no-source.ics");
+            }),
+            ("no source in another list", |s| {
+                let i = idx(s, "ix-far-kid");
+                s.tasks[i].path = PathBuf::from("/nowhere/ix-far-kid.ics");
+            }),
+            ("blocked candidate", |s| {
+                let i = idx(s, "ix-blocked");
+                s.tasks[i].blocked = Some("unreadable".to_string());
+            }),
+            ("blocked candidate that names the parent", |s| {
+                let i = idx(s, "ix-kid");
+                s.tasks[i].blocked = Some("unreadable".to_string());
+            }),
+        ];
+        for (what, damage) in &damages {
+            let mut s = snap_at(&data("index"));
+            damage(&mut s);
+            agree(&s, what);
+        }
+        let mut s = snap_at(&data("index"));
+        for (_, damage) in &damages {
+            damage(&mut s);
+        }
+        agree(&s, "all");
+        for (n, (what, damage)) in damages.iter().enumerate() {
+            for (_, other) in &damages[n + 1..] {
+                let mut s = snap_at(&data("index"));
+                damage(&mut s);
+                other(&mut s);
+                agree(&s, what);
+            }
+        }
+    }
+
+    #[test]
+    fn index_lists_each_candidate_once_and_keeps_task_order() {
+        let s = snap_at(&data("index"));
+        let parent = s.tasks[idx(&s, "ix-parent")].uid.clone();
+        let listed = &s.links().by_parent[&parent];
+        assert!(listed.windows(2).all(|w| w[0] < w[1]), "{listed:?}");
+        assert_eq!(
+            listed
+                .iter()
+                .filter(|&&j| s.tasks[j].uid == "ix-dup")
+                .count(),
+            1
+        );
+        let found = cx(&s).members(idx(&s, "ix-parent")).unwrap();
+        assert!(found.windows(2).all(|w| w[0] < w[1]), "{found:?}");
+        let mut names: Vec<&str> = found.iter().map(|&j| s.tasks[j].uid.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "ix-dup",
+                "ix-far-garbage",
+                "ix-far-kid",
+                "ix-folded",
+                "ix-garbage-names",
+                "ix-kid"
+            ]
+        );
+    }
+
+    #[test]
+    fn index_follows_set_source() {
+        let mut s = snap_at(&data("index"));
+        let p = idx(&s, "ix-parent");
+        let before = cx(&s).members(p).unwrap();
+        let other = idx(&s, "ix-garbage-other");
+        assert!(!before.contains(&other));
+        let path = s.tasks[other].path.clone();
+        let text = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:ix-garbage-other\r\n\
+                    RELATED-TO:ix-parent\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+        s.set_source(&path, text.as_bytes().to_vec());
+        assert!(cx(&s).members(p).unwrap().contains(&other));
+        assert_eq!(cx(&s).links(other).unwrap(), ["ix-parent"]);
+    }
+
+    #[test]
+    fn find_uses_the_map() {
+        let s = snap_at(&data("classify/duplicate-uid"));
+        let dup = s
+            .tasks
+            .iter()
+            .find(|t| s.tasks.iter().filter(|u| u.uid == t.uid).count() > 1)
+            .expect("a duplicated uid")
+            .uid
+            .clone();
+        let first = s.tasks.iter().position(|t| t.uid == dup).unwrap();
+        assert_eq!(s.find(&dup), Some(first));
+        assert_eq!(s.find("no-such-uid"), None);
+    }
 }

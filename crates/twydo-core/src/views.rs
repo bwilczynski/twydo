@@ -7,6 +7,7 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use chrono::{DateTime, NaiveDate};
 use chrono_tz::Tz;
@@ -14,6 +15,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::{Config, ListPrefs, Sort, SortField, StorageFormat};
 use crate::ical::value::{IcalDateTime, Resolved};
+use crate::model::own::parent_links;
 use crate::model::repeat::{parse_rrule, rule_class};
 use crate::model::{Status, Task, TaskKind};
 use crate::vdir::{Collection, LoadReport};
@@ -37,6 +39,70 @@ pub struct Snapshot {
     pending: HashSet<String>,
     /// uid -> [`rev_of`] the file's bytes.
     revs: HashMap<String, String>,
+    /// uid -> index of the first task with it.
+    by_uid: HashMap<String, usize>,
+    /// Parent links read from the original bytes; built on first use, reset by `set_source`.
+    links: OnceLock<ParentIndex>,
+}
+
+/// What one task's file says about its parent links.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// No bytes were loaded for the task's path.
+    Absent,
+    /// The bytes do not parse, or hold no master `VTODO`.
+    Unparseable,
+    /// The master's parent links (the reader's predicate), trimmed, in file order.
+    Links(Vec<String>),
+}
+
+/// Parent links of every task, read once from the snapshot's original bytes.
+#[derive(Debug, Clone)]
+pub(crate) struct ParentIndex {
+    /// By task index.
+    pub(crate) sources: Vec<Source>,
+    /// Parent UID -> tasks linking to it, in task order, each listed once.
+    pub(crate) by_parent: HashMap<String, Vec<usize>>,
+    /// Tasks whose membership cannot be read from `sources` alone: no bytes, bytes that do
+    /// not parse, or a task classified `unreadable`. In task order.
+    pub(crate) unsure: Vec<usize>,
+}
+
+impl ParentIndex {
+    fn build(snap: &Snapshot) -> ParentIndex {
+        let mut sources = Vec::with_capacity(snap.tasks.len());
+        let mut by_parent: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut unsure = Vec::new();
+        for (j, t) in snap.tasks.iter().enumerate() {
+            let source = match snap.source(&t.path) {
+                None => Source::Absent,
+                Some(bytes) => match crate::ical::parse(bytes)
+                    .ok()
+                    .and_then(|cal| crate::model::own::master_todo(&cal).map(parent_links))
+                {
+                    None => Source::Unparseable,
+                    Some(l) => Source::Links(l),
+                },
+            };
+            if let Source::Links(l) = &source {
+                for p in l {
+                    let v = by_parent.entry(p.clone()).or_default();
+                    if v.last() != Some(&j) {
+                        v.push(j);
+                    }
+                }
+            }
+            if !matches!(source, Source::Links(_)) || t.blocked.as_deref() == Some("unreadable") {
+                unsure.push(j);
+            }
+            sources.push(source);
+        }
+        ParentIndex {
+            sources,
+            by_parent,
+            unsure,
+        }
+    }
 }
 
 /// A task file's revision: the first 16 lowercase hex digits of the SHA-256 of its bytes.
@@ -53,9 +119,9 @@ impl Snapshot {
     /// projects; tasks whose repeat rule does not parse are blocked from editing.
     pub fn new(report: LoadReport, config: Config) -> Snapshot {
         let mut tasks = report.tasks;
-        let mut by_uid: HashMap<&str, usize> = HashMap::new();
+        let mut by_uid: HashMap<String, usize> = HashMap::new();
         for (i, t) in tasks.iter().enumerate() {
-            by_uid.entry(t.uid.as_str()).or_insert(i);
+            by_uid.entry(t.uid.clone()).or_insert(i);
         }
 
         let mut parents: Vec<Option<usize>> = Vec::with_capacity(tasks.len());
@@ -71,7 +137,6 @@ impl Snapshot {
                 None => parents.push(None),
             }
         }
-        drop(by_uid);
         cut_cycles(&mut parents, &mut broken);
 
         let mut children = vec![Vec::new(); tasks.len()];
@@ -135,6 +200,8 @@ impl Snapshot {
             sources: report.sources,
             pending: HashSet::new(),
             revs,
+            by_uid,
+            links: OnceLock::new(),
         }
     }
 
@@ -203,11 +270,17 @@ impl Snapshot {
     /// on what its earlier part wrote. The parsed tasks are left as they are.
     pub(crate) fn set_source(&mut self, path: &Path, bytes: Vec<u8>) {
         self.sources.insert(path.to_path_buf(), bytes);
+        self.links = OnceLock::new();
+    }
+
+    /// The parent links of every task, read from the original bytes on first use.
+    pub(crate) fn links(&self) -> &ParentIndex {
+        self.links.get_or_init(|| ParentIndex::build(self))
     }
 
     /// Index of the first task with `uid`.
     pub fn find(&self, uid: &str) -> Option<usize> {
-        self.tasks.iter().position(|t| t.uid == uid)
+        self.by_uid.get(uid).copied()
     }
 
     /// The configured timezone (see [`Config::tz`]).

@@ -1,0 +1,8 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//twydo test//EN
+BEGIN:VTODO
+UID:ix-garbage-other
+SUMMARY:ix-garbage-other
+END:VTODO
+END:VCALENDAR
