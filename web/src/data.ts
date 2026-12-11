@@ -81,8 +81,8 @@ export interface DataSource {
   checkForm(p: TasksFormParams): Promise<TasksFormResult>;
   /** Submit a task edit or new task on the basis `tasks.form` returned, not the visible view's. */
   save(op: Op, basedOn: BasedOn, what: SaveInfo): Promise<WriteResult>;
-  /** Delete a task. */
-  remove(uid: string, title: string): Promise<WriteResult>;
+  /** Delete a task; based_on is the revision the confirmation sheet showed. */
+  remove(uid: string, title: string, basedOn?: BasedOn): Promise<WriteResult>;
   /**
    * A queued write or undo the daemon later refused or cancelled (`op.finished`).
    * Returns an unsubscribe function.
@@ -462,9 +462,9 @@ export function createDataSource(opts: DataSourceOptions = {}): DataSource {
       const pend = (what.uid ? { kind: "save", ...what } : { kind: "add", ...what }) as Pending;
       return submit(`save:${JSON.stringify(op)}`, "op.submit", { op }, pend, basedOn);
     },
-    remove(uid, title) {
+    remove(uid, title, basedOn) {
       const op: Op = { Delete: { uid } };
-      return submit(`delete:${uid}`, "op.submit", { op }, { kind: "delete", uid, title });
+      return submit(`delete:${uid}`, "op.submit", { op }, { kind: "delete", uid, title }, basedOn);
     },
     onRefusal(cb) {
       refusalCbs.add(cb);

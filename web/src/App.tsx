@@ -135,7 +135,7 @@ export function App({ ds, push }: { ds: DataSource; push?: Push }) {
   // A delete awaiting its confirmation.
   // A completion of a task with open subtasks awaiting its confirmation, with the revision it saw.
   const [completing, setCompleting] = useState<{ uid: string; title: string; open: number; basis: BasedOn }>();
-  const [deleting, setDeleting] = useState<{ uid: string; title: string; items: number }>();
+  const [deleting, setDeleting] = useState<{ uid: string; title: string; items: number; basis?: BasedOn }>();
 
   // Re-register the browser's subscription with the server on every start.
   useEffect(() => void push?.resync(), []);
@@ -364,7 +364,7 @@ export function App({ ds, push }: { ds: DataSource; push?: Push }) {
     tasks.pop();
     ds.refresh(prev ? { task: prev } : rootRef.current).catch(() => {});
     try {
-      await track(() => ds.remove(d.uid, d.title));
+      await track(() => (d.basis ? ds.remove(d.uid, d.title, d.basis) : ds.remove(d.uid, d.title)));
       show(`Deleted "${d.title}"`, true);
     } catch (e) {
       show(message(e), false);
@@ -431,7 +431,15 @@ export function App({ ds, push }: { ds: DataSource; push?: Push }) {
                 saved: (t) => `Added "${t}"`,
               })
             }
-            onDelete={() => setDeleting({ uid: top, title: shown.task.title, items: shown.children.length })}
+            onDelete={() =>
+              setDeleting({
+                uid: top,
+                title: shown.task.title,
+                items: shown.children.length,
+                // New format only: the delete is checked against the family the sheet showed.
+                basis: shown.task.family ? { epoch: shown.epoch, revision: shown.revision } : undefined,
+              })
+            }
           />
         )}
         {top && !shown && (

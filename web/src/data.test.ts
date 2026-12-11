@@ -997,6 +997,15 @@ describe("task screen", () => {
     });
   });
 
+  it("remove submits Delete on a given basis", async () => {
+    const ds = setup();
+    withTask();
+    await opened();
+    await ds.refresh({ task: "u1" });
+    await ds.remove("u1", "T", { epoch: "e1", revision: 7 });
+    expect(FakeWebSocket.last.calls("op.submit")[0]!.params.based_on).toEqual({ epoch: "e1", revision: 7 });
+  });
+
   const finish = (state: object) => {
     const id = FakeWebSocket.last.calls("op.submit")[0]!.params.request_id;
     FakeWebSocket.last.notify("event", { type: "op.finished", request_id: id, state });

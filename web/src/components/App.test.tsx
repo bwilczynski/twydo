@@ -1013,6 +1013,55 @@ describe("editing", () => {
     expect(await screen.findByText("Not allowed")).toBeTruthy();
   });
 
+  const familyTask = (taskSignal: (u: string) => any, revision: number, kids: ChildRow[]) => {
+    taskSignal("u1").value = {
+      ...taskResult("u1", "Buy milk", { kind: "Project", family: { open_subtasks: kids.length, addable: true } }, kids),
+      revision,
+    };
+  };
+
+  it("a family delete is sent on the revision the sheet was opened on", async () => {
+    const { ds, taskSignal } = fake({
+      remove: vi.fn(async () => {
+        throw new Error("the list changed; try again");
+      }),
+    });
+    familyTask(taskSignal, 1, [child("k1", "One")]);
+    render(<App ds={ds} />);
+    openU1();
+    fireEvent.click(screen.getByRole("button", { name: "Delete task" }));
+    expect(screen.getByRole("dialog", { name: 'Delete "Buy milk" and its 1 items?' })).toBeTruthy();
+    act(() => {
+      familyTask(taskSignal, 2, [child("k1", "One"), child("k2", "Two")]);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(ds.remove).toHaveBeenCalledTimes(1));
+    expect(ds.remove).toHaveBeenCalledWith("u1", "Buy milk", { epoch: "e", revision: 1 });
+    expect(await screen.findByText("the list changed; try again")).toBeTruthy();
+  });
+
+  it("a family delete sends one delete on the current revision", async () => {
+    const { ds, taskSignal } = fake();
+    familyTask(taskSignal, 4, [child("k1", "One")]);
+    render(<App ds={ds} />);
+    openU1();
+    fireEvent.click(screen.getByRole("button", { name: "Delete task" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(ds.remove).toHaveBeenCalledTimes(1));
+    expect(ds.remove).toHaveBeenCalledWith("u1", "Buy milk", { epoch: "e", revision: 4 });
+  });
+
+  it("cancelling a family delete sends nothing", () => {
+    const { ds, taskSignal } = fake();
+    familyTask(taskSignal, 1, [child("k1", "One")]);
+    render(<App ds={ds} />);
+    openU1();
+    fireEvent.click(screen.getByRole("button", { name: "Delete task" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(ds.remove).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("a refused queued save reopens the form", async () => {
     const { ds } = fake();
     render(<App ds={ds} />);
