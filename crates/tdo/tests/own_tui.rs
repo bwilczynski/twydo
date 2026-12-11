@@ -369,3 +369,106 @@ fn notices_reach_the_status_line() {
     a.write_finished(Ok(text.clone()));
     assert_eq!(a.message.as_deref(), Some(text.as_str()));
 }
+
+#[test]
+fn delete_of_a_parent_asks_about_open_subtasks() {
+    let mut a = app_on("views");
+    a.snapshot_revision = 7;
+    press(&mut a, "2");
+    select(&mut a, "parent");
+
+    // Cancel: any other key drops the question and writes nothing.
+    assert_eq!(press(&mut a, "d"), Outcome::Continue);
+    assert_eq!(
+        a.message.as_deref(),
+        Some("delete \"parent\" and its 2 open subtasks? d to confirm")
+    );
+    assert_eq!(press(&mut a, "j"), Outcome::Continue);
+    assert_eq!(a.message, None);
+    select(&mut a, "parent");
+    assert_eq!(press(&mut a, "d"), Outcome::Continue, "asks again");
+
+    // Confirm: one Delete, based on the revision the user saw.
+    assert_eq!(a.write_based_on(), 7);
+    let op = write_op(press(&mut a, "d"));
+    assert_eq!(
+        op,
+        Op::Delete {
+            uid: "parent".into()
+        }
+    );
+}
+
+#[test]
+fn delete_question_goes_stale_when_a_subtask_arrives() {
+    let (dir, mut a) = family(&[("top", None), ("one", Some("top"))]);
+    press(&mut a, "2");
+    select(&mut a, "top");
+    press(&mut a, "d");
+    assert_eq!(
+        a.message.as_deref(),
+        Some("delete \"top\" and its 1 open subtask? d to confirm")
+    );
+    fs::write(
+        dir.path().join("work/two.ics"),
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//twydo test//EN\r\nBEGIN:VTODO\r\n\
+         UID:two\r\nSUMMARY:two\r\nRELATED-TO:top\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
+    )
+    .unwrap();
+    a.reload(snapshot_of(dir.path()));
+    assert_eq!(a.message, None, "the old question is gone");
+    // The confirming key no longer deletes: it asks again, with the new count.
+    assert_eq!(press(&mut a, "d"), Outcome::Continue);
+    assert_eq!(
+        a.message.as_deref(),
+        Some("delete \"top\" and its 2 open subtasks? d to confirm")
+    );
+}
+
+#[test]
+fn delete_without_open_subtasks_keeps_dd() {
+    let (_dir, mut a) = family(&[("solo", None)]);
+    press(&mut a, "2");
+    assert_eq!(press(&mut a, "d"), Outcome::Continue);
+    let op = write_op(press(&mut a, "d"));
+    assert_eq!(op, Op::Delete { uid: "solo".into() });
+}
+
+#[test]
+fn completion_keys_on_a_blocked_row_write_nothing() {
+    let mut a = app_on("orphan");
+    press(&mut a, "2");
+    select(&mut a, "orphan");
+    for k in ["x", " "] {
+        a.message = None;
+        assert_eq!(press(&mut a, k), Outcome::Continue);
+        assert_eq!(
+            a.message.as_deref(),
+            Some("\"orphan\" is read-only: parent not found")
+        );
+    }
+}
+
+#[test]
+fn two_digit_counts_show_in_full() {
+    let mut tasks: Vec<(String, Option<&str>)> = vec![("big".into(), None)];
+    for i in 0..12 {
+        tasks.push((format!("sub{i:02}"), Some("big")));
+    }
+    let refs: Vec<(&str, Option<&str>)> = tasks.iter().map(|(u, p)| (u.as_str(), *p)).collect();
+    let (dir, _) = family(&refs);
+    // Ten of the twelve are done.
+    for i in 0..10 {
+        let f = dir.path().join(format!("work/sub{i:02}.ics"));
+        let s = fs::read_to_string(&f).unwrap();
+        fs::write(&f, s.replace("SUMMARY", "STATUS:COMPLETED\r\nSUMMARY")).unwrap();
+    }
+    let mut a = App::new(snapshot_of(dir.path()), now());
+    press(&mut a, "2");
+    let t = render(&mut a, 140, 40);
+    let line = t
+        .lines()
+        .find(|l| l.contains("big") && l.contains('/'))
+        .expect(&t);
+    assert!(line.contains("[10/12]"), "{line}");
+}

@@ -258,6 +258,8 @@ pub(crate) const DETAILS_MIN_TERMINAL: u16 = 110;
 const RELOAD_FAILED: &str = "reload failed: ";
 /// The end of the question a parent's `x` asks before completing its open items.
 const CONFIRM_X: &str = "? x to confirm";
+/// The end of the question a parent's `d` asks before deleting its open subtasks.
+const CONFIRM_D: &str = "? d to confirm";
 /// What the type keys say on the new format.
 const NO_TYPES: &str = "the new format has no task types";
 /// The message a sync that went well leaves.
@@ -426,6 +428,7 @@ impl App {
     fn drop_pending(&mut self) {
         let asked = match self.pending.take() {
             Some('x') => |m: &str| m.ends_with(CONFIRM_X),
+            Some('D') => |m: &str| m.ends_with(CONFIRM_D),
             Some('a') => |m: &str| m == newrow::ASK_ITEMS,
             _ => return,
         };
@@ -733,6 +736,9 @@ impl App {
         if pending == Some('x') && !matches!(k.code, KeyCode::Char('x' | ' ')) {
             self.message = None;
         }
+        if pending == Some('D') && !matches!(k.code, KeyCode::Char('d')) {
+            self.message = None;
+        }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if self.show_conflicts
             && !ctrl
@@ -883,7 +889,7 @@ impl App {
                 self.input.clear();
             }
             '?' => self.show_help = !self.show_help,
-            'd' if pending != Some('d') => self.pending = Some('d'),
+            'd' if pending != Some('d') && self.pending.is_none() => self.pending = Some('d'),
             'u' => return Outcome::Write(Request::Undo),
             'o' | 'O' if self.focus != Pane::Sidebar => self.open_new_row(c == 'o'),
             'a' if self.focus != Pane::Sidebar => self.add_items(),
@@ -964,6 +970,29 @@ impl App {
         let idx = self.selected()?;
         let task = &self.snapshot.tasks[idx];
         let uid = task.uid.clone();
+        // On the new format a read-only row takes no completion: say why, write nothing.
+        if matches!(c, 'x' | ' ')
+            && self.snapshot.storage_format() == StorageFormat::New
+            && let Some(reason) = &task.blocked
+        {
+            self.message = Some(format!("\"{}\" is read-only: {reason}", task.summary));
+            return None;
+        }
+        // A parent's open subtasks go with it: the daemon's count, asked before the write.
+        if c == 'd'
+            && pending != Some('D')
+            && let Some(f) = self.snapshot.family(idx)
+            && f.open_subtasks > 0
+        {
+            let open = f.open_subtasks;
+            self.message = Some(format!(
+                "delete \"{}\" and its {open} open subtask{}{CONFIRM_D}",
+                task.summary,
+                if open == 1 { "" } else { "s" }
+            ));
+            self.pending = Some('D');
+            return None;
+        }
         let shift = match c {
             'x' | ' ' if task.status == Status::Completed => return Some(Op::Reopen { uid }),
             'x' | ' ' => {
@@ -984,7 +1013,7 @@ impl App {
                 }
                 return Some(Op::Complete { uid });
             }
-            'd' if pending == Some('d') => return Some(Op::Delete { uid }),
+            'd' if matches!(pending, Some('d' | 'D')) => return Some(Op::Delete { uid }),
             'c' if pending != Some('c') => {
                 self.pending = Some('c');
                 return None;

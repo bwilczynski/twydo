@@ -214,9 +214,14 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
     } else {
         0
     };
-    let mut count_w = col(&|r| count(app, r.task), 6);
-    let mut hint_w = col(&|r| hint(&app.snapshot.tasks[r.task]), MAX_HINT);
     let new_format = app.snapshot.storage_format() == StorageFormat::New;
+    // The new format's `[d/n]` markers get the width they show; a narrow pane drops the
+    // column below instead of cutting the numbers.
+    let mut count_w = col(
+        &|r| count(app, r.task),
+        if new_format { usize::MAX } else { 6 },
+    );
+    let mut hint_w = col(&|r| hint(&app.snapshot.tasks[r.task]), MAX_HINT);
     let date_cap = |starts: bool| {
         let width = |r: &Row| {
             let (d, h) = date_column(app, &app.snapshot.tasks[r.task], starts);
