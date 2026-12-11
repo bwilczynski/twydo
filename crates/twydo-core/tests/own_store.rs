@@ -684,6 +684,21 @@ fn undo_subtask_edit_reorder_and_plain_completion_after_a_sibling_arrived() {
 }
 
 #[test]
+fn completing_a_parent_is_stale_when_a_sibling_arrives_after_the_snapshot() {
+    let env = par_family();
+    let mut store = env.store();
+    let snap = env.snap();
+    sibling_arrives(&env);
+    let files = every_file(&env);
+    let err = store.apply(&snap, &complete("par"), later(1)).unwrap_err();
+    assert!(
+        matches!(err, twydo_core::store::WriteError::Stale(_)),
+        "{err:?}"
+    );
+    assert_eq!(every_file(&env), files, "a stale write changes nothing");
+}
+
+#[test]
 fn undo_subtask_create_after_a_sibling_arrived_is_refused() {
     let env = par_family();
     let mut store = env.store();
