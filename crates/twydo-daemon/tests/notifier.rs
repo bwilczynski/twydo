@@ -1063,3 +1063,70 @@ fn walk(dir: &std::path::Path) -> Vec<PathBuf> {
     }
     out
 }
+
+// ---- two desktops completing the same repeating task (timed due, end-relative alert) ----
+
+/// `u1` due at `due` (Warsaw) with an alert 30 minutes before it.
+fn timed_version(due: &str) -> String {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//synthetic//EN\r\nBEGIN:VTODO\r\n\
+         UID:u1\r\nSUMMARY:Ping\r\nDUE;TZID=Europe/Warsaw:{due}\r\nBEGIN:VALARM\r\n\
+         ACTION:DISPLAY\r\nDESCRIPTION:x\r\nTRIGGER;RELATED=END:-PT30M\r\nEND:VALARM\r\n\
+         END:VTODO\r\nEND:VCALENDAR\r\n"
+    )
+}
+
+#[test]
+fn both_versions_of_a_two_desktop_conflict_deliver_once_and_the_row_is_marked() {
+    let fx = Fixture::new(&[]);
+    let (mine, theirs) = (
+        timed_version("20300110T090000"),
+        timed_version("20300110T100000"),
+    );
+    fx.write("inbox/u1.ics", &mine);
+    seed(
+        &fx,
+        StorageFormat::New,
+        Some(mine.clone()),
+        Some(theirs.clone()),
+    );
+    let clock = FakeClock::at(t(6, 0, 0));
+    let sink = Arc::new(RecordingSink::default());
+    let td = start_cfg(&fx, new_cfg(&fx), &clock, Some(&sink), |_| {});
+    // Tick one: the local version's 08:30 alert and 09:00 due (07:30 and 08:00 UTC).
+    move_to(&td, &clock, t(8, 15, 0));
+    until("the first tick never delivered", || count(&sink) == 2);
+    assert_eq!(
+        keys(&sink),
+        ["t:u1@2030-01-10T07:30:00Z", "t:u1@2030-01-10T08:00:00Z"]
+    );
+    // Tick two: the remote version's.
+    move_to(&td, &clock, t(9, 15, 0));
+    until("the second tick never delivered", || count(&sink) == 4);
+    std::thread::sleep(QUIET);
+    td.handle().poke_notifier();
+    std::thread::sleep(QUIET);
+    assert_eq!(
+        keys(&sink),
+        [
+            "t:u1@2030-01-10T07:30:00Z",
+            "t:u1@2030-01-10T08:00:00Z",
+            "t:u1@2030-01-10T08:30:00Z",
+            "t:u1@2030-01-10T09:00:00Z",
+        ],
+        "each once"
+    );
+    // The list shows the task row as conflicted.
+    let v: serde_json::Value = td
+        .client()
+        .call("views.get", serde_json::json!({ "view": "inbox" }))
+        .unwrap();
+    let rows: Vec<&serde_json::Value> = v["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|s| s["rows"].as_array().unwrap())
+        .collect();
+    let row = rows.iter().find(|r| r["uid"] == "u1").expect("the row");
+    assert_eq!(row["conflict"], true, "{row}");
+}

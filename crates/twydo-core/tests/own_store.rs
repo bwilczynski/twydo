@@ -11,6 +11,9 @@ use common::own::OwnEnv;
 use twydo_core::config::{StorageFormat, SyncConfig};
 use twydo_core::conflicts::{ConflictKind, ConflictStore, Side};
 use twydo_core::edit::{Change, NewTask, Op, Placement};
+use twydo_core::ical;
+use twydo_core::model::own::tasks_from_calendar;
+use twydo_core::remind::{Plan, Sent, Settings, plan_with};
 use twydo_core::store::fsio::VdirLock;
 use twydo_core::store::journal::Journal;
 use twydo_core::store::{DrainOutcome, Submitted, bind_vdir_state};
@@ -458,6 +461,30 @@ impl Desktops {
     }
 }
 
+/// A timed due in Warsaw with an alert 30 minutes before it.
+const TIMED: &str = "DUE;TZID=Europe/Warsaw:20270305T090000\nBEGIN:VALARM\nACTION:DISPLAY\n\
+                     DESCRIPTION:x\nTRIGGER;RELATED=END:-PT30M\nEND:VALARM\n";
+
+fn parsed(text: &str) -> Vec<twydo_core::model::Task> {
+    let cal = ical::parse(text.as_bytes()).unwrap();
+    tasks_from_calendar(&cal, "work", std::path::Path::new("work/t.ics"))
+}
+
+/// Alert keys for desktop `a`'s snapshot beside `others`, at a clock past every alert.
+fn alert_keys(env: &OwnEnv, others: &[&str], clock: DateTime<Utc>) -> Vec<String> {
+    let others: Vec<_> = others.iter().flat_map(|t| parsed(t)).collect();
+    let s = Settings {
+        tz: chrono_tz::Europe::Warsaw,
+        // After every instant tested, so no digest interferes.
+        morning: chrono::NaiveTime::from_hms_opt(23, 59, 0).unwrap(),
+        catch_up: chrono::Duration::hours(24 * 90),
+    };
+    let plan: Plan = plan_with(&env.snap(), &others, &Sent::new(), clock, &s);
+    let mut keys: Vec<_> = plan.due.into_iter().map(|d| d.key).collect();
+    keys.sort();
+    keys
+}
+
 fn copies_of(env: &OwnEnv, of: &str) -> Vec<String> {
     env.files()
         .into_iter()
@@ -468,7 +495,7 @@ fn copies_of(env: &OwnEnv, of: &str) -> Vec<String> {
 
 #[test]
 fn identical_completion_on_two_desktops() {
-    let d = desktops("DUE;VALUE=DATE:20270305\nRRULE:FREQ=MONTHLY;BYMONTHDAY=5\n");
+    let d = desktops(&format!("{TIMED}RRULE:FREQ=MONTHLY;BYMONTHDAY=5\n"));
     // Both complete it in the same minute.
     for env in [&d.a, &d.b] {
         env.store()
@@ -483,7 +510,11 @@ fn identical_completion_on_two_desktops() {
     assert!(d.sync(later(1)).is_empty(), "the advance needs no conflict");
     for env in [&d.a, &d.b] {
         let t = env.file("work/t.ics");
-        assert_eq!(line(&t, "DUE").as_deref(), Some("20270405"), "one advance");
+        assert_eq!(
+            line(&t, "DUE").as_deref(),
+            Some("20270405T090000"),
+            "one advance"
+        );
         let copies = copies_of(env, "t");
         assert_eq!(copies.len(), 2, "nothing lost");
         assert_ne!(
@@ -493,17 +524,26 @@ fn identical_completion_on_two_desktops() {
         );
         for c in &copies {
             assert_eq!(line(c, "STATUS").as_deref(), Some("COMPLETED"));
-            assert_eq!(line(c, "DUE").as_deref(), Some("20270305"));
+            assert_eq!(line(c, "DUE").as_deref(), Some("20270305T090000"));
         }
         assert!(env.snap().tasks.iter().all(|t| t.blocked.is_none()));
     }
     assert_eq!(every_file(&d.a), every_file(&d.b));
+    // The planner: one key per instant (the 08:30 alert and the 09:00 due, Warsaw) for the one
+    // live task, none for the completed copies.
+    let clock = now() + chrono::Duration::days(60);
+    let keys = alert_keys(&d.a, &[], clock);
+    assert_eq!(
+        keys,
+        ["t:t@2027-04-05T06:30:00Z", "t:t@2027-04-05T07:00:00Z"]
+    );
+    assert_eq!(alert_keys(&d.a, &[&d.b.file("work/t.ics")], clock), keys);
 }
 
 #[test]
 fn divergent_completion_on_two_desktops() {
-    let body = "DUE;VALUE=DATE:20270305\nRRULE:FREQ=MONTHLY\nX-TWYDO-REPEAT-FROM:COMPLETION\n";
-    let d = desktops(body);
+    let body = format!("{TIMED}RRULE:FREQ=MONTHLY\nX-TWYDO-REPEAT-FROM:COMPLETION\n");
+    let d = desktops(&body);
     d.a.store()
         .apply(&d.a.snap(), &complete("t"), now())
         .unwrap();
@@ -565,6 +605,19 @@ fn divergent_completion_on_two_desktops() {
         assert_ne!(line(&copies[0], "COMPLETED"), line(&copies[1], "COMPLETED"));
         assert!(env.snap().tasks.iter().all(|t| t.blocked.is_none()));
     }
+    // Reminders: each version gives its own 08:30 alert and 09:00 due, at different instants
+    // (the keys are all for the live UID, none for the copies).
+    let clock = now() + chrono::Duration::days(60);
+    assert_eq!(
+        alert_keys(&d.a, &[&theirs], clock),
+        [
+            "t:t@2027-04-01T06:30:00Z",
+            "t:t@2027-04-01T07:00:00Z",
+            "t:t@2027-04-06T06:30:00Z",
+            "t:t@2027-04-06T07:00:00Z",
+        ]
+    );
+    assert_eq!(alert_keys(&d.a, &[], clock).len(), 2, "the snapshot alone");
     // A second sync records nothing new.
     let again = d.sync(later(2));
     assert!(
