@@ -67,7 +67,9 @@ The roadmap's and earlier plans' constraints apply unchanged. In particular:
    draft's automatic quarantine is withdrawn.)
 7. **Unrepresentable data is preserved read-only rather than guessed**: a start that cannot be
    written in the due's form (unknown zone, nonexistent local time), a dangling parent link, a
-   parent on a cycle, a parent that is quarantined, ambiguous series identity, a resource with
+   task on a cycle (a child hanging from it converts and keeps its link), a parent in another
+   list, a parent that is quarantined or missing, ambiguous series identity (a child of a
+   merely read-only parent converts: the new reader leaves it writable), a resource with
    VTODOs of more than one UID, an invalid date, a duplicate singleton property, unreadable 2Do
    metadata. Each of these stays read-only in the new account (§10 already marks them: they
    carry 2Do metadata or a structural defect); Task 5 proves every preserved resource reads as
@@ -261,13 +263,15 @@ build_view, View, Expansion, compare_items}`, `remind::{timed_in, eligible}`,
     2. **read-only**: overrides, `RDATE`/`EXDATE`, `STATUS` other than `NEEDS-ACTION`/`COMPLETED`
        or absent, more than one parent link, a duplicate singleton, an invalid date, unreadable
        2Do metadata, other components beside the VTODO, a checklist item with its own `RRULE`,
-       `rule_for` refusing, a dangling parent link, a parent on a cycle, a parent that is not
-       `Converted`, ambiguous series identity, a start the §4 table cannot write in the due's
+       `rule_for` refusing, a dangling parent link, a parent on a cycle, a parent in another list, a quarantined or missing parent,
+       ambiguous series identity, a start the §4 table cannot write in the due's
        form (Task 3's `start_outcome` returning `Unrepresentable`), a start at or after the due
        with a start-relative alert (call 8);
     3. **converted**: everything else. 2Do metadata alone never decides class 2.
-  - Parent and child classes are settled to a fixed point: a child of a read-only or
-    quarantined parent becomes read-only ("parent is not converted").
+  - A child of a read-only parent converts, as the new reader leaves it writable; only a child
+    of a quarantined or missing parent stays read-only ("parent is not converted"), as the
+    reader blocks it ("parent not found"). A child hanging from a parent cycle converts and
+    keeps its link; a parent in another list makes the child read-only.
 
 - [ ] **Step 1: Write the failing tests**
 

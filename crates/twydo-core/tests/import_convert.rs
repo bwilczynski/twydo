@@ -1265,3 +1265,166 @@ fn until_on_a_timed_anchor_ends_at_the_end_of_its_named_day() {
         assert!(day >= chrono::NaiveDate::from_ymd_opt(2027, 1, 6).unwrap());
     }
 }
+
+#[test]
+fn a_child_of_a_parent_cycle_keeps_its_parent_link_bytes() {
+    let r = run(&[
+        ("a", "c1.ics", synthetic("c1", &["RELATED-TO:c2"])),
+        ("a", "c2.ics", synthetic("c2", &["RELATED-TO:c1"])),
+        ("a", "c3.ics", synthetic("c3", &["RELATED-TO:c1"])),
+    ]);
+    let t = r.get("a/c3.ics");
+    assert!(
+        has_line(&r.text("a/c3.ics"), "RELATED-TO:c1"),
+        "{}",
+        r.text("a/c3.ics")
+    );
+    assert!(
+        !t.changes
+            .iter()
+            .any(|c| matches!(c, Change::Parent(_) | Change::Flattened { .. }))
+    );
+    r.check_all();
+}
+
+// ---- the byte check proves each change from the source, not from the converter's own record ----
+
+fn rule_text_of(t: &ConvertedTask) -> String {
+    let cal = ical::parse(&t.bytes).unwrap();
+    cal.root
+        .children_named("VTODO")
+        .next()
+        .unwrap()
+        .prop("RRULE")
+        .unwrap()
+        .value
+        .clone()
+}
+
+#[test]
+fn an_elapsed_trigger_must_keep_the_source_total_even_when_the_record_agrees() {
+    let r = run(&[(
+        "a",
+        "1.ics",
+        with_alarms(
+            "t",
+            &["DUE:20300310T090000"],
+            &[&refs(&alarm_lines("-P1D"))],
+        ),
+    )]);
+    let t = r.get("a/1.ics");
+    let src = r.source(&t.key);
+    verify::check(&src, t).unwrap();
+    assert!(String::from_utf8_lossy(&t.bytes).contains("-PT24H"));
+    let mut bad = tampered(&src, t, "-PT24H", "-PT48H");
+    bad.expect.alerts.get_mut(&0).unwrap().value = Some("-PT48H".to_string());
+    for c in &mut bad.changes {
+        if let Change::AlertElapsed { now, .. } = c {
+            *now = "-PT48H".to_string();
+        }
+    }
+    assert!(verify::check(&src, &bad).is_err());
+}
+
+#[test]
+fn related_end_needs_the_source_to_count_from_the_due_even_when_the_record_agrees() {
+    // A real start earlier than the due: legacy counts the alert from the start.
+    let r = run(&[(
+        "a",
+        "1.ics",
+        with_alarms(
+            "t",
+            &["DTSTART:20300310T080000", "DUE:20300310T090000"],
+            &[&refs(&alarm_lines("-PT15M"))],
+        ),
+    )]);
+    let t = r.get("a/1.ics");
+    let src = r.source(&t.key);
+    verify::check(&src, t).unwrap();
+    assert!(!String::from_utf8_lossy(&t.bytes).contains("RELATED=END"));
+    let mut bad = tampered(&src, t, "TRIGGER:-PT15M", "TRIGGER;RELATED=END:-PT15M");
+    bad.changes.push(Change::AlertRelatedEnd { index: 0 });
+    bad.expect.alerts.insert(
+        0,
+        twydo_core::import::convert::AlertExpect {
+            end: true,
+            value: None,
+        },
+    );
+    assert!(verify::check(&src, &bad).is_err());
+}
+
+#[test]
+fn a_rewritten_rrule_may_change_only_what_its_change_names_even_when_the_record_agrees() {
+    let r = run(&[(
+        "a",
+        "1.ics",
+        synthetic(
+            "t",
+            &[
+                "STATUS:COMPLETED",
+                "DUE;VALUE=DATE:20270131",
+                "RRULE:FREQ=MONTHLY",
+            ],
+        ),
+    )]);
+    let t = r.get("a/1.ics");
+    let src = r.source(&t.key);
+    verify::check(&src, t).unwrap();
+    let text = rule_text_of(t);
+    for (from, to) in [
+        ("FREQ=MONTHLY", "FREQ=YEARLY"),
+        ("BYMONTHDAY=-1", "BYMONTHDAY=5"),
+        ("BYMONTHDAY=-1", "BYMONTHDAY=-1;COUNT=3"),
+    ] {
+        let new = text.replacen(from, to, 1);
+        let mut bad = tampered(&src, t, &text, &new);
+        if let Ok(rule) = twydo_core::recur::parse_strict(&new) {
+            bad.expect.rule = Some(rule);
+        }
+        assert!(verify::check(&src, &bad).is_err(), "{new}");
+    }
+
+    // UNTIL fitted: the interval and count may not move with it.
+    let r = run(&[(
+        "a",
+        "2.ics",
+        synthetic(
+            "u",
+            &[
+                "DUE:20270120T170000",
+                "RRULE:FREQ=DAILY;INTERVAL=2;UNTIL=20270201",
+            ],
+        ),
+    )]);
+    let t = r.get("a/2.ics");
+    let src = r.source(&t.key);
+    verify::check(&src, t).unwrap();
+    let text = rule_text_of(t);
+    let new = text.replacen("INTERVAL=2", "INTERVAL=3", 1);
+    let mut bad = tampered(&src, t, &text, &new);
+    bad.expect.rule = Some(twydo_core::recur::parse_strict(&new).unwrap());
+    assert!(verify::check(&src, &bad).is_err());
+}
+
+#[test]
+fn a_rewritten_dtstart_keeps_the_sources_other_parameters() {
+    let r = run(&[(
+        "a",
+        "1.ics",
+        synthetic(
+            "t",
+            &[
+                "DTSTART;X-KEEP=sentinel:20270120T170000Z",
+                "DUE:20270120T170000Z",
+                &meta(&json_start(2027, 1, 20, 9, 0)),
+            ],
+        ),
+    )]);
+    let t = r.get("a/1.ics");
+    let src = r.source(&t.key);
+    verify::check(&src, t).unwrap();
+    assert!(String::from_utf8_lossy(&t.bytes).contains("X-KEEP=sentinel"));
+    let bad = tampered(&src, t, ";X-KEEP=sentinel", "");
+    assert!(verify::check(&src, &bad).is_err());
+}

@@ -9,7 +9,7 @@ use std::path::Path;
 use chrono::{Datelike, NaiveDate};
 use chrono_tz::Tz;
 
-use super::classify::{Class, Classified, rule_for};
+use super::classify::{Class, Classified, on_cycle, rule_for};
 use super::snapshot::SourceSnapshot;
 use super::{ImportError, ResourceKey};
 use crate::config::StorageFormat;
@@ -476,6 +476,10 @@ fn convert_one(
             .as_deref()
             .and_then(|p| by_uid.get(p).copied())
     };
+    let parent_of: HashMap<&str, &str> = tasks
+        .iter()
+        .filter_map(|t| Some((t.uid.as_str(), t.parent.as_deref()?)))
+        .collect();
     let direct_parent = parent_idx(idx);
     let is_item = direct_parent.is_some_and(|p| legacy::is_checklist(&tasks[p]));
     let outcome = if is_item {
@@ -690,17 +694,23 @@ fn convert_one(
         }
     }
     if let Some(p) = direct_parent {
-        // The top of the family: up through parents in this list, never round a cycle.
+        // The top of the family: up through parents in this list, stopping at a parent on a
+        // cycle (the new reader clears a cycle member's parent, so a child of one stays put).
+        let on_cycle_uid = |i: usize| on_cycle(tasks[i].uid.as_str(), &parent_of);
         let mut top = p;
         let mut seen = std::collections::BTreeSet::from([idx, p]);
-        while let Some(pp) = parent_idx(top)
+        while !on_cycle_uid(top)
+            && let Some(pp) = parent_idx(top)
             && tasks[pp].collection == task.collection
+            && !on_cycle_uid(pp)
             && seen.insert(pp)
         {
             top = pp;
         }
         let want = tasks[top].uid.clone();
-        if let Some(link) = todo.props.iter_mut().find(|q| is_parent_link(q)) {
+        if let Some(link) = todo.props.iter_mut().find(|q| is_parent_link(q))
+            && !on_cycle_uid(p)
+        {
             let typed = link
                 .param("RELTYPE")
                 .is_some_and(|r| r.eq_ignore_ascii_case("PARENT"));

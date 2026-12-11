@@ -184,14 +184,46 @@ struct Allowed {
     all_alarms: bool,
     dtstart_gone: bool,
     expect: Expect,
+    until_fitted: bool,
+    /// Alarms whose trigger was rewritten as hours.
+    elapsed: BTreeSet<usize>,
+    /// Derived from the source alone: the relative alarms legacy counts from the due.
+    due_anchored: BTreeSet<usize>,
+    /// The source's `RRULE`, parsed.
+    source_rule: Option<crate::legacy::RRule>,
 }
 
 impl Allowed {
-    fn of(changes: &[Change], expect: &Expect) -> Allowed {
+    fn of(changes: &[Change], expect: &Expect, source: &[u8]) -> Allowed {
         let mut a = Allowed {
             expect: expect.clone(),
             ..Allowed::default()
         };
+        if let Ok(cal) = crate::ical::parse(source) {
+            // The old reader's view of the source.
+            let tasks = crate::legacy::tasks_from_calendar(&cal, "", std::path::Path::new(""));
+            // The rule the source's own task is to carry (the day written for a plain monthly
+            // or yearly rule), derived here from the source alone.
+            a.source_rule = tasks.first().and_then(|t| {
+                super::classify::rule_for(t, t.from_completion)
+                    .ok()
+                    .flatten()
+            });
+            if let Some(t) = tasks.first().filter(|t| t.due.is_some()) {
+                for al in &t.alarms {
+                    if matches!(
+                        al.trigger,
+                        crate::model::Trigger::Relative {
+                            related_end: false,
+                            ..
+                        }
+                    ) && !crate::legacy::alert_counts_from_start(t, false)
+                    {
+                        a.due_anchored.insert(al.index);
+                    }
+                }
+            }
+        }
         for c in changes {
             match c {
                 Change::StartWritten(_) => a.dtstart = true,
@@ -199,8 +231,12 @@ impl Allowed {
                     a.dtstart = true;
                     a.dtstart_gone = true;
                 }
-                Change::AlertRelatedEnd { index } | Change::AlertElapsed { index, .. } => {
+                Change::AlertRelatedEnd { index } => {
                     a.trigger.insert(*index);
+                }
+                Change::AlertElapsed { index, .. } => {
+                    a.trigger.insert(*index);
+                    a.elapsed.insert(*index);
                 }
                 Change::AutoAlarmRemoved { index } => {
                     a.alarms.insert(*index);
@@ -213,7 +249,13 @@ impl Allowed {
                 }
                 Change::ItemLinesRemoved(_) => {}
                 Change::RepeatFrom => a.repeat_from = true,
-                Change::DayWritten { .. } | Change::UntilFitted => a.rrule = true,
+                Change::DayWritten { .. } => {
+                    a.rrule = true;
+                }
+                Change::UntilFitted => {
+                    a.rrule = true;
+                    a.until_fitted = true;
+                }
                 Change::Parent(_) | Change::Flattened { .. } => a.parent = true,
                 Change::Order(_) => a.order = true,
                 Change::CopyOf(_) => a.copy_of = true,
@@ -357,7 +399,7 @@ fn compare(
 pub fn check(source: &[u8], converted: &ConvertedTask) -> Result<(), String> {
     let s = read(source).map_err(|e| format!("source: {e}"))?;
     let o = read(&converted.bytes).map_err(|e| format!("converted: {e}"))?;
-    let a = Allowed::of(&converted.changes, &converted.expect);
+    let a = Allowed::of(&converted.changes, &converted.expect, source);
     compare("", None, &s, &o, &a)
 }
 
@@ -430,6 +472,21 @@ fn check_values(
                         if parse_date_time(&property(l)).as_ref() != Ok(v) {
                             return Err(format!("{path}: DTSTART is {:?}, not {v:?}", label(l)));
                         }
+                        // The other parameters are the source's.
+                        let other = |l: &Line| -> Vec<(String, String)> {
+                            l.params
+                                .iter()
+                                .filter(|(k, _)| k != "TZID" && k != "VALUE")
+                                .cloned()
+                                .collect()
+                        };
+                        let kept = named(s, "DTSTART")
+                            .first()
+                            .map(|l| other(l))
+                            .unwrap_or_default();
+                        if other(l) != kept {
+                            return Err(format!("{path}: DTSTART lost or gained a parameter"));
+                        }
                     }
                 }
             } else if e.start != StartExpect::Unchanged {
@@ -440,11 +497,28 @@ fn check_values(
                     "{path}: RRULE changed on a task that does not repeat"
                 ));
             }
-            if let Some(rule) = &e.rule {
+            if let Some(src) = &a.source_rule {
                 let l = only(path, &named(o, "RRULE"), "RRULE")?;
-                if crate::recur::parse_strict(&l.value).as_ref() != Ok(rule) {
-                    return Err(format!("{path}: RRULE is {:?}, not {rule:?}", label(l)));
+                let out = crate::recur::parse_strict(&l.value)
+                    .map_err(|_| format!("{path}: RRULE {:?} does not parse", label(l)))?;
+                // The source rule with only the permitted edits.
+                let mut want = src.clone();
+                if a.until_fitted
+                    && matches!(src.end, crate::legacy::End::Until(_))
+                    && matches!(out.end, crate::legacy::End::Until(_))
+                {
+                    want.end = out.end.clone();
                 }
+                if out != want {
+                    return Err(format!(
+                        "{path}: RRULE is {:?}, not the source's {src:?}",
+                        label(l)
+                    ));
+                }
+            } else if e.rule.is_some()
+                || !named(o, "RRULE").is_empty() && named(s, "RRULE").is_empty()
+            {
+                return Err(format!("{path}: a repeat rule the source does not have"));
             }
             if a.repeat_from && !e.repeat_from {
                 return Err(format!("{path}: repeat mode recorded but not decided"));
@@ -499,26 +573,82 @@ fn check_values(
         }
         "VCALENDAR/VTODO/VALARM" => {
             if let Some(i) = alarm.filter(|i| a.trigger.contains(i)) {
-                let ex = e
-                    .alerts
-                    .get(&i)
-                    .ok_or_else(|| format!("{path}: trigger {i} changed with no decided value"))?;
                 let src = only(path, &named(s, "TRIGGER"), "TRIGGER")?;
                 let out = only(path, &named(o, "TRIGGER"), "TRIGGER")?;
-                let mut params = param_pairs(src, ex.end.then_some("RELATED"));
-                if ex.end {
+                // Counts from the due, by the legacy rule applied to the source itself.
+                let end = a.due_anchored.contains(&i);
+                if e.alerts.get(&i).is_some_and(|x| x.end != end) {
+                    return Err(format!(
+                        "{path}: trigger {i} anchor disagrees with the source"
+                    ));
+                }
+                let mut params = param_pairs(src, end.then_some("RELATED"));
+                if end {
                     params.push(("RELATED".to_string(), "END".to_string()));
                 }
-                let value = ex.value.as_deref().unwrap_or(src.value.trim());
-                if out.params != params || out.value.trim() != value {
+                if out.params != params {
                     return Err(format!(
-                        "{path}: trigger is {:?}, expected {value:?} with {params:?}",
+                        "{path}: trigger is {:?}, expected parameters {params:?}",
                         label(out)
                     ));
+                }
+                if a.elapsed.contains(&i) {
+                    // The same total, as hours, minutes and seconds only.
+                    let (was, now) = (seconds(&src.value), seconds(&out.value));
+                    if was.is_none() || was != now || !time_parts_only(&out.value) {
+                        return Err(format!(
+                            "{path}: trigger {:?} is not the same total as {:?} in hours",
+                            label(out),
+                            src.value
+                        ));
+                    }
+                } else if out.value.trim() != src.value.trim() {
+                    return Err(format!("{path}: trigger value changed: {:?}", label(out)));
                 }
             }
         }
         _ => {}
     }
     Ok(())
+}
+
+/// A duration's total in seconds (`[-+]P[nW][nD][T[nH][nM][nS]]`), read independently.
+fn seconds(v: &str) -> Option<i64> {
+    let v = v.trim();
+    let (neg, rest) = match v.as_bytes().first()? {
+        b'-' => (true, &v[1..]),
+        b'+' => (false, &v[1..]),
+        _ => (false, v),
+    };
+    let rest = rest.strip_prefix('P')?;
+    let (date, time) = rest.split_once('T').unwrap_or((rest, ""));
+    let mut total = 0i64;
+    let mut num = String::new();
+    for (part, in_time) in [(date, false), (time, true)] {
+        for ch in part.chars() {
+            if ch.is_ascii_digit() {
+                num.push(ch);
+                continue;
+            }
+            let n: i64 = std::mem::take(&mut num).parse().ok()?;
+            total += n * match (ch, in_time) {
+                ('W', false) => 604_800,
+                ('D', false) => 86_400,
+                ('H', true) => 3_600,
+                ('M', true) => 60,
+                ('S', true) => 1,
+                _ => return None,
+            };
+        }
+        if !num.is_empty() {
+            return None;
+        }
+    }
+    Some(if neg { -total } else { total })
+}
+
+/// Whether the duration has no week or day part.
+fn time_parts_only(v: &str) -> bool {
+    let rest = v.trim().trim_start_matches(['-', '+']);
+    rest.strip_prefix('P').is_some_and(|r| r.starts_with('T'))
 }

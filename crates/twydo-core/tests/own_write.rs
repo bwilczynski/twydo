@@ -1287,3 +1287,54 @@ fn the_family_guard_reads_membership_as_the_reader_does() {
         .unwrap_err();
     assert!(matches!(err, WriteError::Stale(_)), "{err:?}");
 }
+
+// ---- COPY-OF is TEXT: written escaped, matched unescaped ----
+
+fn uid_cal(uid: &str, extra: &str) -> twydo_core::ical::Calendar {
+    let body = format!(
+        "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//t//t//EN\nBEGIN:VTODO\nUID:{uid}\nSUMMARY:x\n\
+         {extra}END:VTODO\nEND:VCALENDAR\n"
+    );
+    twydo_core::ical::parse(body.as_bytes()).unwrap()
+}
+
+#[test]
+fn a_copy_of_a_uid_with_escapes_reads_back_as_that_uid() {
+    for uid in [r"a\,b", r"a\;b", r"a\\b"] {
+        let cal = uid_cal(uid, "DUE:20270310T090000\nRRULE:FREQ=DAILY\n");
+        match edit::complete_repeating(&cal, now(), warsaw(), "copy-1").unwrap() {
+            Repeated::Advanced { copy, .. } => {
+                let todo = copy.root.children_named("VTODO").next().unwrap();
+                let p = todo.prop("X-TWYDO-COPY-OF").unwrap();
+                assert_eq!(
+                    twydo_core::ical::value::unescape_text(&p.value).trim(),
+                    uid,
+                    "{}",
+                    p.value
+                );
+            }
+            Repeated::Ended(_) => panic!("ended"),
+        }
+    }
+}
+
+#[test]
+fn a_family_move_remaps_a_copy_of_naming_an_escaped_uid() {
+    for (old, new) in [(r"a\,b", "n1"), (r"a\;b", r"n\,2")] {
+        let esc = twydo_core::ical::value::escape_text(old);
+        let cal = uid_cal("copy", &format!("X-TWYDO-COPY-OF:{esc}\n"));
+        let map = std::collections::BTreeMap::from([
+            ("copy".to_string(), "copy-new".to_string()),
+            (old.to_string(), new.to_string()),
+        ]);
+        let moved = edit::moved(&cal, &map, now()).unwrap();
+        let todo = moved.root.children_named("VTODO").next().unwrap();
+        let p = todo.prop("X-TWYDO-COPY-OF").unwrap();
+        assert_eq!(
+            twydo_core::ical::value::unescape_text(&p.value).trim(),
+            new,
+            "{}",
+            p.value
+        );
+    }
+}

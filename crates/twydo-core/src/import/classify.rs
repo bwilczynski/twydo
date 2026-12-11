@@ -144,7 +144,7 @@ fn quarantine_reason(f: &Facts) -> Option<String> {
 }
 
 /// Whether following parent links from `uid` comes back to `uid`.
-fn on_cycle(uid: &str, parent_of: &HashMap<&str, &str>) -> bool {
+pub(crate) fn on_cycle(uid: &str, parent_of: &HashMap<&str, &str>) -> bool {
     let mut seen = BTreeSet::new();
     let mut cur = uid;
     while let Some(p) = parent_of.get(cur) {
