@@ -105,6 +105,35 @@ pub fn add_resource(root: &Path, id: &str, name: &str, etag: &str, body: &str) {
     write_state(root, &state);
 }
 
+/// The resources of a collection as `(name, body)`, in name order.
+pub fn resources(root: &Path, collection: &str) -> Vec<(String, String)> {
+    let state = read_state(root);
+    let mut all: Vec<(String, String)> = state["collections"][collection]["resources"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, r)| (name.clone(), r["body"].as_str().unwrap_or("").to_string()))
+        .collect();
+    all.sort();
+    all
+}
+
+/// Writes every collection as `<into>/<id>/<name>` plus a `displayname` file: the layout
+/// vdirsyncer's filesystem storage reads.
+pub fn export_dir(root: &Path, into: &Path) {
+    let state = read_state(root);
+    for (id, c) in state["collections"].as_object().into_iter().flatten() {
+        let dir = into.join(id);
+        fs::create_dir_all(&dir).expect("create collection dir");
+        if let Some(name) = c["name"].as_str() {
+            fs::write(dir.join("displayname"), name).expect("write displayname");
+        }
+        for (name, body) in resources(root, id) {
+            fs::write(dir.join(name), body).expect("write resource");
+        }
+    }
+}
+
 /// Every collection as `id -> (name, color)`.
 pub fn collections(root: &Path) -> BTreeMap<String, (Option<String>, Option<String>)> {
     let state = read_state(root);
@@ -384,6 +413,10 @@ impl Server {
         }
     }
 
+    fn vevent_only(&self, id: &str) -> bool {
+        flag_get(&self.root, &format!("vevent_only:{id}")).is_some()
+    }
+
     fn hang_seconds(&self) -> f64 {
         flag_get(&self.root, "hang_seconds")
             .and_then(|v| v.parse().ok())
@@ -455,6 +488,7 @@ impl Server {
             )),
             ["dav", "alice", id] => self.collection(request, id, depth),
             ["dav", "alice", id, name] if method == "GET" => self.resource(request, id, name),
+            ["dav", "alice", id, name] if method == "PUT" => self.put(request, id, name),
             _ => reply(404, ""),
         }
     }
@@ -468,7 +502,7 @@ impl Server {
         for (id, c) in state["collections"].as_object().into_iter().flatten() {
             rows.push_str(&format!(
                 "<d:response><d:href>{HOME}{id}/</d:href>{}</d:response>",
-                propstat("200 OK", &collection_props(c))
+                propstat("200 OK", &collection_props(c, self.vevent_only(id)))
             ));
         }
         // A calendar the listing places on another origin, as a hostile or broken server
@@ -479,7 +513,7 @@ impl Server {
                 escape(&origin),
                 propstat(
                     "200 OK",
-                    &collection_props(&json!({"name": "Elsewhere", "color": "#112233"}))
+                    &collection_props(&json!({"name": "Elsewhere", "color": "#112233"}), false)
                 )
             ));
         }
@@ -601,7 +635,10 @@ impl Server {
                 if fault.as_deref() == Some("props-changed") {
                     collection["name"] = Value::String("Renamed".to_string());
                 }
-                let mut ok = propstat("200 OK", &collection_props(&collection));
+                let mut ok = propstat(
+                    "200 OK",
+                    &collection_props(&collection, self.vevent_only(id)),
+                );
                 if !request.body.contains("allprop") {
                     let mut absent = String::new();
                     if collection["name"].is_null() {
@@ -685,6 +722,46 @@ impl Server {
         multistatus(&rows)
     }
 
+    /// A create-only upload: `If-None-Match: *` is required, and an existing name is refused.
+    fn put(&mut self, request: &Request, id: &str, name: &str) -> Reply {
+        let root = self.root.clone();
+        if request.headers.get("if-none-match").map(String::as_str) != Some("*") {
+            return reply(403, "");
+        }
+        let mut state = read_state(&root);
+        if state["collections"].get(id).is_none() {
+            return reply(404, "");
+        }
+        if state["collections"][id]["resources"].get(name).is_some() {
+            return reply(412, "");
+        }
+        let mut body = request.body.clone();
+        if flag_get(&root, "normalize_put").is_some() {
+            body = body
+                .split_inclusive('\n')
+                .map(|line| {
+                    if line.starts_with("PRODID:") {
+                        let end = &line[line.trim_end_matches(['\r', '\n']).len()..];
+                        format!("PRODID:-//testdav//EN{end}")
+                    } else {
+                        line.to_string()
+                    }
+                })
+                .collect();
+        }
+        let etag = format!("\"put-{}\"", body.len());
+        state["collections"][id]["resources"][name] = json!({"etag": etag, "body": body});
+        write_state(&root, &state);
+        if flag_take(&root, "fail_put_once").is_some() {
+            return reply(500, "");
+        }
+        Reply::Response {
+            status: 201,
+            headers: vec![("ETag", etag)],
+            body: Vec::new(),
+        }
+    }
+
     fn resource(&mut self, request: &Request, id: &str, name: &str) -> Reply {
         let state = read_state(&self.root);
         let Some(collection) = state["collections"].get(id) else {
@@ -749,6 +826,7 @@ fn reason(status: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         412 => "Precondition Failed",
+        500 => "Internal Server Error",
         _ => "Status",
     }
 }
@@ -852,7 +930,7 @@ fn multistatus(rows: &str) -> Reply {
 }
 
 /// The properties a collection has; absent ones are left out, never emitted empty.
-fn collection_props(collection: &Value) -> String {
+fn collection_props(collection: &Value, vevent_only: bool) -> String {
     let mut props = String::new();
     if let Some(name) = collection["name"].as_str() {
         props.push_str(&format!("<d:displayname>{}</d:displayname>", escape(name)));
@@ -863,10 +941,11 @@ fn collection_props(collection: &Value) -> String {
             escape(color)
         ));
     }
-    props.push_str(
+    let comp = if vevent_only { "VEVENT" } else { "VTODO" };
+    props.push_str(&format!(
         "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>\
-         <c:supported-calendar-component-set><c:comp name=\"VTODO\"/>\
-         </c:supported-calendar-component-set>",
-    );
+         <c:supported-calendar-component-set><c:comp name=\"{comp}\"/>\
+         </c:supported-calendar-component-set>"
+    ));
     props
 }
