@@ -5,6 +5,9 @@ use std::io;
 
 use thiserror::Error;
 
+pub mod classify;
+pub mod convert;
+pub mod inspect;
 pub mod snapshot;
 
 /// A downloaded resource, named by its collection id and its href on the server.
