@@ -436,3 +436,37 @@ fn the_legacy_form_has_no_notices_key() {
     );
     assert!(r.get("notices").is_none(), "{r}");
 }
+
+#[test]
+fn a_start_only_repeat_never_names_a_due_date() {
+    let fx = work_with(&[
+        (
+            "timed",
+            "DTSTART;TZID=Europe/Warsaw:20270120T090000\nRRULE:FREQ=DAILY;UNTIL=20270301T100000Z\n",
+        ),
+        ("yearly", "DTSTART;VALUE=DATE:20270314\nRRULE:FREQ=YEARLY\n"),
+    ]);
+    let td = start(&fx, StorageFormat::New);
+    // A date-time UNTIL cannot round-trip through the field, so the rule is kept.
+    let r: Value = td
+        .client()
+        .call("tasks.get", json!({"uid": "timed"}))
+        .unwrap();
+    let repeat = r["form"]["previews"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["field"] == "repeat")
+        .map(|p| p["text"].as_str().unwrap().to_string())
+        .expect("repeat preview");
+    assert!(repeat.contains("(kept)"), "{repeat}");
+    assert!(repeat.contains("from start date"), "{repeat}");
+    assert!(!repeat.contains("due"), "{repeat}");
+    // The detail line counts a start-only yearly rule from the start date.
+    let r: Value = td
+        .client()
+        .call("tasks.get", json!({"uid": "yearly"}))
+        .unwrap();
+    let text = r["task"]["repeat"].as_str().unwrap();
+    assert!(text.contains("14 Mar") || text.contains("Mar 14"), "{text}");
+}

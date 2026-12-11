@@ -41,13 +41,19 @@ pub fn subtask_count(snap: &Snapshot, idx: usize) -> Option<(usize, usize)> {
 
 /// The repeat rule in words; `None` without a rule, `"unsupported rule"` when it does not parse.
 pub fn repeat_text(t: &Task, tz: Tz) -> Option<String> {
+    repeat_text_in(t, tz, StorageFormat::Legacy)
+}
+
+/// [`repeat_text`] by the rules of `format`: the new format counts a rule without a due from
+/// the start date.
+pub fn repeat_text_in(t: &Task, tz: Tz, format: StorageFormat) -> Option<String> {
     let raw = t.rrule.as_ref()?;
+    let anchor = t
+        .due
+        .as_ref()
+        .or_else(|| t.start.as_ref().filter(|_| format == StorageFormat::New));
     Some(match parse_rrule(raw) {
-        Ok(r) => describe(
-            &r,
-            t.due.as_ref().map(|d| d.local_date(tz)),
-            t.from_completion,
-        ),
+        Ok(r) => describe(&r, anchor.map(|d| d.local_date(tz)), t.from_completion),
         Err(_) => "unsupported rule".to_string(),
     })
 }

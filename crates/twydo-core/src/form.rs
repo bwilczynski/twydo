@@ -442,7 +442,14 @@ impl Form {
         let due = self.due_date(today);
         if self.keeps_rule() {
             let spec = self.stored_repeat.as_ref()?;
-            return Some(format!("→ {} (kept)", repeatinput::describe(spec, due)));
+            let text = match (self.is_new_format(), due, self.start_date(today)) {
+                // Without a due the rule counts from the start, as an editable one does.
+                (true, None, Some(s)) => {
+                    repeatinput::describe(spec, Some(s)).replace("from due date", "from start date")
+                }
+                _ => repeatinput::describe(spec, due),
+            };
+            return Some(format!("→ {text} (kept)"));
         }
         // Saving an emptied field on a repeating task removes the rule: say so.
         let removes = self.stored_repeat.is_some();

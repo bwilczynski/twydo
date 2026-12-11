@@ -7,7 +7,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Padding, Paragraph, Wrap};
 use twydo_core::config::StorageFormat;
-use twydo_core::details::{alert_lines, repeat_text, subtask_count};
+use twydo_core::details::{alert_lines, repeat_text_in, subtask_count};
 use twydo_core::format::relative_date;
 use twydo_core::model::Status;
 use twydo_core::views::{compare_items, nested_count};
@@ -67,7 +67,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     if let Some(d) = &t.due {
         lines.push(field("Due", relative_date(d, app.now)));
     }
-    if let Some(text) = repeat_text(t, tz) {
+    if let Some(text) = repeat_text_in(t, tz, app.snapshot.storage_format()) {
         lines.push(field("Repeat", text));
     }
     for (i, a) in alert_lines(t, tz, app.snapshot.storage_format())
