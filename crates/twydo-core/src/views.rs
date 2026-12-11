@@ -49,6 +49,9 @@ pub struct Snapshot {
     sources: HashMap<PathBuf, Vec<u8>>,
     /// UIDs of tasks with a queued edit laid over them.
     pending: HashSet<String>,
+    /// UIDs a queued completion touches, including a series the overlay advanced to its next
+    /// occurrence (still open, so not recognisable by status).
+    completing: HashSet<String>,
     /// uid -> [`rev_of`] the file's bytes.
     revs: HashMap<String, String>,
     /// uid -> index of the first task with it.
@@ -213,6 +216,7 @@ impl Snapshot {
             children,
             sources: report.sources,
             pending: HashSet::new(),
+            completing: HashSet::new(),
             revs,
             by_uid,
             links: OnceLock::new(),
@@ -267,6 +271,17 @@ impl Snapshot {
     pub fn with_pending(mut self, uids: HashSet<String>) -> Snapshot {
         self.pending = uids;
         self
+    }
+
+    /// Marks the UIDs a queued completion touches.
+    pub fn with_completing(mut self, uids: HashSet<String>) -> Snapshot {
+        self.completing = uids;
+        self
+    }
+
+    /// Whether a queued completion touches `uid`.
+    pub fn is_completing(&self, uid: &str) -> bool {
+        self.completing.contains(uid)
     }
 
     /// Whether task `idx` shows a queued edit that is not on disk yet.

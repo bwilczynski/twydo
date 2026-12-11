@@ -488,3 +488,46 @@ fn alert_lines_name_the_anchor_used() {
         [describe_alarm(&l.alarms[0], &l, WARSAW)]
     );
 }
+
+#[test]
+fn a_queued_recurring_completion_silences_the_stored_versions_but_not_the_next_occurrence() {
+    use std::collections::HashSet;
+    // The overlay advanced the series: the live task is open again with tomorrow's due.
+    let live = format!(
+        "DUE;TZID=Europe/Warsaw:20270116T090000\r\n{}",
+        alarm("TRIGGER;RELATED=END:PT0S")
+    );
+    let uids: HashSet<String> = ["u".to_string()].into();
+    let s = snap_of(&[("work", "u", &live)], &[])
+        .with_pending(uids.clone())
+        .with_completing(uids);
+    let now = utc("20270115T120000Z");
+    // A stored version still holds today's occurrence that was just completed.
+    let p = plan_with(
+        &s,
+        &[other("work", "u", &due_alarm(10))],
+        &Sent::new(),
+        now,
+        &settings(23),
+    );
+    assert!(p.due.is_empty(), "{:?}", keys(&p));
+    // The advanced live occurrence still fires at its own time.
+    let later = plan_with(
+        &s,
+        &[other("work", "u", &due_alarm(10))],
+        &Sent::new(),
+        utc("20270116T081000Z"),
+        &settings(23),
+    );
+    assert_eq!(keys(&later), ["t:u@2027-01-16T08:00:00Z"]);
+    // The digest does not count the completed occurrence either.
+    let now = utc("20270115T080500Z");
+    let o = other("work", "u", "DUE;VALUE=DATE:20270115\r\n");
+    let p = plan_with(&s, &[o], &Sent::new(), now, &settings(8));
+    assert!(
+        p.due.iter().all(|d| !d.key.starts_with("d:")),
+        "{:?}",
+        keys(&p)
+    );
+    assert_eq!(p.skip, ["d:2027-01-15"]);
+}

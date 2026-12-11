@@ -225,6 +225,9 @@ fn other_eligible(snap: &Snapshot, other: &Task) -> bool {
     if other.status != Status::Open || prefs.hidden || prefs.archived {
         return false;
     }
+    if snap.is_completing(&other.uid) {
+        return false;
+    }
     match snap.find(&other.uid) {
         Some(idx) => !(snap.is_pending(idx) && snap.tasks[idx].status != Status::Open),
         None => true,

@@ -219,6 +219,7 @@ pub fn view(mut report: LoadReport, cfg: Config) -> Snapshot {
         .filter_map(|e| e.from_queue.as_ref().map(|q| q.id.as_str()))
         .collect();
     let mut pending = HashSet::new();
+    let mut completing = HashSet::new();
     for item in items {
         // Applied but not yet removed (a drain is between its commit and `done`).
         if drained.contains(item.id.as_str()) {
@@ -236,7 +237,12 @@ pub fn view(mut report: LoadReport, cfg: Config) -> Snapshot {
         }
         report.overlay_writes(&cfg.vdir, item.writes());
         match &item.kind {
-            Kind::Op { prepared, .. } => pending.extend(prepared.entry.uids.iter().cloned()),
+            Kind::Op { op, prepared } => {
+                pending.extend(prepared.entry.uids.iter().cloned());
+                if matches!(op, Op::Complete { .. }) {
+                    completing.extend(prepared.entry.uids.iter().cloned());
+                }
+            }
             Kind::Revert { entry, .. } => {
                 if let Some(e) = entries.iter().find(|e| e.id == *entry) {
                     pending.extend(e.uids.iter().cloned());
@@ -244,7 +250,9 @@ pub fn view(mut report: LoadReport, cfg: Config) -> Snapshot {
             }
         }
     }
-    Snapshot::new(report, cfg).with_pending(pending)
+    Snapshot::new(report, cfg)
+        .with_pending(pending)
+        .with_completing(completing)
 }
 
 /// A queue id: `<%Y%m%dT%H%M%S%6fZ>-<seq:08>-<pid:010>`. Fixed widths, so string order is

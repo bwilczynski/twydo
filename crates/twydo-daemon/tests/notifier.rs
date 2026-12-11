@@ -1025,6 +1025,36 @@ fn a_queued_completion_suppresses_every_version() {
 }
 
 #[test]
+fn a_queued_recurring_completion_silences_the_completed_occurrences_versions() {
+    let fx = fx();
+    let live = fx.read("inbox/u1.ics").replace(
+        "DUE:20300110T050000",
+        "DUE:20300110T050000\r\nRRULE:FREQ=DAILY",
+    );
+    fx.write("inbox/u1.ics", &live);
+    seed(
+        &fx,
+        StorageFormat::New,
+        Some(live),
+        Some(version("20300110T043000")),
+    );
+    let clock = FakeClock::at(t(4, 0, 0));
+    let sink = Arc::new(RecordingSink::default());
+    let td = start_cfg(&fx, new_cfg(&fx), &clock, Some(&sink), |_| {});
+    let c = td.client();
+    let job = td.handle().hold_long(LongKind::Test);
+    let r = submit(&c, Op::Complete { uid: "u1".into() }).unwrap();
+    assert_eq!(r.outcome, WriteOutcome::Queued);
+    until("the queued completion is never shown", || {
+        task(&snapshot(&c), "u1").pending
+    });
+    move_to(&td, &clock, t(5, 0, 0));
+    std::thread::sleep(QUIET);
+    assert_eq!(count(&sink), 0, "{:?}", keys(&sink));
+    drop(job);
+}
+
+#[test]
 fn today_open_is_the_views_count_over_the_fixture() {
     let fx = Fixture::new(&[]);
     let src = format!(
