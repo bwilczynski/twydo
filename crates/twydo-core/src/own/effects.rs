@@ -16,7 +16,7 @@ use crate::model::Status;
 #[cfg(test)]
 use crate::model::own::{master_todo, parent_links};
 use crate::recur::{self, Dates};
-use crate::views::{Snapshot, Source, compare_items};
+use crate::views::{FamilyFacts, Snapshot, Source, compare_items};
 
 const NO_TYPES: &str = "the new format has no task types";
 const SUBTASK_OF_SUBTASK: &str = "subtasks cannot have subtasks";
@@ -24,6 +24,7 @@ const PARENT_BECOMES_SUBTASK: &str = "a task with subtasks cannot become a subta
 const SAME_LIST_AS_PARENT: &str = "a subtask must be in its parent's list";
 const SIBLINGS_ONLY: &str = "can only reorder among siblings";
 const TOP_LEVEL_ALREADY: &str = "a top-level task cannot be outdented";
+const COPY_TAKES_NONE: &str = "a completed copy takes no subtasks";
 const RANK_OVERFLOW: &str = "no room to number another subtask";
 
 /// What an operation acts on.
@@ -103,6 +104,27 @@ pub struct Effects {
     pub new_rank: Option<i64>,
     /// The rank each existing member of `changed` is rewritten with, by index.
     pub ranks: Vec<(usize, i64)>,
+}
+
+/// The family facts of task `i`: its open direct subtasks (those completing it completes)
+/// and whether a subtask can be added under it. Read from the files' parent links.
+pub fn family_facts(snap: &Snapshot, i: usize) -> FamilyFacts {
+    let cx = Cx {
+        snap,
+        now: DateTime::<Utc>::MIN_UTC,
+    };
+    let open = cx.members(i).map_or(0, |m| {
+        m.into_iter()
+            .filter(|&j| cx.role(j) == Role::OpenSub)
+            .count()
+    });
+    let t = cx.task(i);
+    let addable =
+        t.blocked.is_none() && t.copy_of.is_none() && cx.links(i).is_ok_and(|l| l.is_empty());
+    FamilyFacts {
+        open_subtasks: u32::try_from(open).unwrap_or(u32::MAX),
+        addable,
+    }
 }
 
 /// What `op` would change, or why it is refused. `now` is the operation instant: a queued
@@ -392,6 +414,9 @@ impl Cx<'_> {
         if let Some(why) = &self.task(p).blocked {
             return refuse(why.clone());
         }
+        if self.task(p).copy_of.is_some() {
+            return refuse(COPY_TAKES_NONE);
+        }
         if self.is_subtask(p)? {
             return refuse(SUBTASK_OF_SUBTASK);
         }
@@ -470,10 +495,13 @@ impl Cx<'_> {
         if let Some(why) = &self.task(p).blocked {
             return refuse(why.clone());
         }
-        if let Some(t) = new
-            && t.collection != self.task(p).collection
-        {
-            return refuse(SAME_LIST_AS_PARENT);
+        if let Some(t) = new {
+            if self.task(p).copy_of.is_some() {
+                return refuse(COPY_TAKES_NONE);
+            }
+            if t.collection != self.task(p).collection {
+                return refuse(SAME_LIST_AS_PARENT);
+            }
         }
         let members = self.members(p)?;
         let mut sequence = self.live(&members);

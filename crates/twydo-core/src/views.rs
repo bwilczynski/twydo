@@ -11,6 +11,8 @@ use std::sync::OnceLock;
 
 use chrono::{DateTime, NaiveDate};
 use chrono_tz::Tz;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::config::{Config, ListPrefs, Sort, SortField, StorageFormat};
@@ -23,6 +25,16 @@ use crate::vdir::{Collection, LoadReport};
 const BROKEN_PARENT: &str = "broken parent link";
 const UNTYPED_PARENT: &str = "parent type not encoded; shown as project";
 const UNSUPPORTED_REPEAT: &str = "unsupported repeat rule";
+
+/// What a family needs a client to know about a task, read from the files' own parent links
+/// (new format only). Computed by the daemon; a client rebuilt from the wire carries it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FamilyFacts {
+    /// Direct subtasks that completing the task would complete.
+    pub open_subtasks: u32,
+    /// Whether a subtask can be added under the task.
+    pub addable: bool,
+}
 
 /// Loaded tasks plus the parent/child structure derived from `RELATED-TO`.
 #[derive(Debug, Clone)]
@@ -43,6 +55,8 @@ pub struct Snapshot {
     by_uid: HashMap<String, usize>,
     /// Parent links read from the original bytes; built on first use, reset by `set_source`.
     links: OnceLock<ParentIndex>,
+    /// Family facts a daemon computed, by task index; a client has no file bytes to read.
+    family: Option<Vec<Option<FamilyFacts>>>,
 }
 
 /// What one task's file says about its parent links.
@@ -202,6 +216,7 @@ impl Snapshot {
             revs,
             by_uid,
             links: OnceLock::new(),
+            family: None,
         }
     }
 
@@ -215,6 +230,22 @@ impl Snapshot {
     pub fn with_revs(mut self, revs: HashMap<String, String>) -> Snapshot {
         self.revs = revs;
         self
+    }
+
+    /// Uses these family facts (by task index) instead of reading them from file bytes.
+    pub fn with_family(mut self, family: Vec<Option<FamilyFacts>>) -> Snapshot {
+        self.family = Some(family);
+        self
+    }
+
+    /// The family facts of task `idx`: none on the legacy format. On the new format they come
+    /// from the files' own parent links (never from the repaired display children), or from
+    /// the facts a daemon sent.
+    pub fn family(&self, idx: usize) -> Option<FamilyFacts> {
+        if let Some(f) = &self.family {
+            return f.get(idx).copied().flatten();
+        }
+        (self.storage_format() == StorageFormat::New).then(|| crate::own::family_facts(self, idx))
     }
 
     /// The storage format of the vdir this snapshot describes: the daemon's bound format, or

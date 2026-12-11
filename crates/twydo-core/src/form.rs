@@ -4,6 +4,7 @@
 //! `tasks.form`.
 
 use crate::alertinput;
+use crate::config::StorageFormat;
 use crate::dateinput::{self, input_text};
 use crate::edit::{Change, Due, NewTask, Op, Placement};
 use crate::model::repeat::parse_rrule;
@@ -139,6 +140,9 @@ pub struct Form {
     declared: TaskKind,
     /// The task's alert as stored; `Unsupported` makes the Alert field read-only.
     stored_alert: CustomAlert,
+    /// The vdir's storage format: the new one has no task types, and a repeat's anchor is the
+    /// due, else the start (nothing is made due).
+    format: StorageFormat,
     initial: FormValues,
 }
 
@@ -231,8 +235,19 @@ impl Form {
             kept_rule: false,
             declared: v.kind,
             stored_alert: CustomAlert::None,
+            format: StorageFormat::Legacy,
             initial: v,
         }
+    }
+
+    /// This form on storage format `f` (legacy until said otherwise).
+    pub fn with_format(mut self, f: StorageFormat) -> Form {
+        self.format = f;
+        self
+    }
+
+    fn is_new_format(&self) -> bool {
+        self.format == StorageFormat::New
     }
 
     /// The fields in display and Tab order. A checklist item has no dates or repeat of its
@@ -248,6 +263,28 @@ impl Form {
     }
 
     fn layout(&self) -> Vec<Field> {
+        if self.is_new_format() {
+            // No task types, so no Type and no checklist: a subtask has its parent's list.
+            return match self.item_of {
+                Some(_) => vec![
+                    Field::Title,
+                    Field::Due,
+                    Field::Start,
+                    Field::Repeat,
+                    Field::Alert,
+                    Field::Notes,
+                ],
+                None => vec![
+                    Field::Title,
+                    Field::List,
+                    Field::Due,
+                    Field::Start,
+                    Field::Repeat,
+                    Field::Alert,
+                    Field::Notes,
+                ],
+            };
+        }
         match self.item_of {
             Some(TaskKind::Checklist) => vec![Field::Title, Field::Notes],
             Some(_) => vec![
@@ -388,6 +425,14 @@ impl Form {
         })
     }
 
+    /// The parsed Start field's date; an unreadable one counts as empty.
+    fn start_date(&self, today: NaiveDate) -> Option<NaiveDate> {
+        dateinput::parse(&self.start, today)
+            .ok()
+            .flatten()
+            .map(|d| d.date)
+    }
+
     fn repeat_preview(
         &self,
         today: NaiveDate,
@@ -407,6 +452,15 @@ impl Form {
         Some(match repeatinput::parse(&self.repeat, today, work_days) {
             Ok(None) if removes => "→ none (removes the repeat)".into(),
             Ok(None) => "→ none".into(),
+            Ok(Some(spec)) if self.is_new_format() => match (due, self.start_date(today)) {
+                (Some(d), _) => format!("→ {}", repeatinput::describe(&spec, Some(d))),
+                (None, Some(s)) => format!(
+                    "→ {}",
+                    repeatinput::describe(&spec, Some(s))
+                        .replace("from due date", "from start date")
+                ),
+                (None, None) => "→ needs a due or start date".into(),
+            },
             Ok(Some(spec)) => {
                 let mut p = format!("→ {}", repeatinput::describe(&spec, due.or(Some(today))));
                 if due.is_none() {
@@ -509,7 +563,7 @@ impl Form {
         } else {
             !i.due.is_empty()
         };
-        if matches!(repeat, Some(Some(_))) && !has_due {
+        if matches!(repeat, Some(Some(_))) && !has_due && !self.is_new_format() {
             out.push(Change::Due(Some(Due::Date(today))));
         } else if due_edited {
             out.push(Change::Due(due));
@@ -577,7 +631,7 @@ impl Form {
                 .map_err(|e| format!("repeat: {e}"))?,
             false => None,
         };
-        if repeat.is_some() && due.is_none() {
+        if repeat.is_some() && due.is_none() && !self.is_new_format() {
             due = Some(Due::Date(today));
         }
         let kind = match shown.contains(&Field::Type) {

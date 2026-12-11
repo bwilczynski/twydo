@@ -244,3 +244,27 @@ fn subtask_count_counts_live_subtasks() {
     let legacy = snap_in("views", StorageFormat::Legacy);
     assert_eq!(subtask_count(&legacy, legacy.find("parent").unwrap()), None);
 }
+
+#[test]
+fn family_facts_come_from_the_files_own_links() {
+    use twydo_core::views::FamilyFacts;
+    let s = snap();
+    let f = |uid: &str| s.family(s.find(uid).unwrap());
+    assert_eq!(
+        f("parent"),
+        Some(FamilyFacts {
+            open_subtasks: 2,
+            addable: true
+        })
+    );
+    assert_eq!(f("sub-undated").map(|f| f.addable), Some(false));
+    assert_eq!(f("due-today").map(|f| f.open_subtasks), Some(0));
+    let o = snap_in("orphan", StorageFormat::New);
+    assert_eq!(
+        o.family(o.find("orphan").unwrap()).map(|f| f.addable),
+        Some(false)
+    );
+    // Legacy has none.
+    let l = snap_in("views", StorageFormat::Legacy);
+    assert!(l.family(0).is_none());
+}
