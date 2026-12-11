@@ -3,6 +3,7 @@
 //! Next 3 Days membership and families (design section 11, step 4). Every difference is either
 //! allowed by a closed list of reasons, each verified from the values, or unexpected.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
@@ -244,6 +245,18 @@ struct Cx<'a> {
     tz: Tz,
     diffs: Vec<Difference>,
     not_run: Vec<NotRun>,
+    /// The old account with only one allowed change applied to one task, by task and reason.
+    counterfactual: RefCell<BTreeMap<(String, Allowed), Option<Snapshot>>>,
+}
+
+/// What a checklist item's removal has to explain.
+#[derive(Clone, Copy)]
+enum Need<'x> {
+    /// A delivery with these causes.
+    Causes(&'x [Cause]),
+    Start,
+    /// Any of its dates (digest membership, views).
+    Dates,
 }
 
 /// Compares what the old and the new snapshot say, over the windows of design call 9.
@@ -270,6 +283,7 @@ pub fn compare(
         tz: s.tz,
         diffs: Vec::new(),
         not_run: Vec::new(),
+        counterfactual: RefCell::new(BTreeMap::new()),
     };
     cx.deliveries();
     cx.digest();
@@ -335,25 +349,71 @@ impl<'a> Cx<'a> {
             .collect()
     }
 
-    /// Whether the task's checklist-item dates were removed and the value `old_has` is one of
-    /// them.
-    fn item_dates_removed(&self, uid: &str, old: &Task, alerts_count: bool) -> bool {
+    /// Whether the old task is a checklist item whose dates and alerts conversion removed, the
+    /// new task has none of them left, and what `need` names derives from a removed value.
+    fn item_removed(&self, uid: &str, old: &Task, new: &Task, need: Need<'_>) -> bool {
+        let Some(i) = self.old.find(uid) else {
+            return false;
+        };
+        if !self.old.is_item(i)
+            || new.due.is_some()
+            || new.start.is_some()
+            || !new.alarms.is_empty()
+        {
+            return false;
+        }
+        let tz = self.tz;
+        let anchors = deliveries(old, tz, StorageFormat::Legacy);
         self.ch(uid).iter().any(|c| match c {
             Change::ItemDatesRemoved { due, start, alerts } => {
                 let due_hit = due.is_some() && old.due.as_ref().map(describe) == *due;
                 let start_hit = start.is_some() && old.start.as_ref().map(describe) == *start;
-                due_hit || start_hit || (alerts_count && !alerts.is_empty())
+                match need {
+                    Need::Start => start_hit,
+                    Need::Dates => due_hit || start_hit,
+                    Need::Causes(causes) => causes.iter().all(|c| match c {
+                        Cause::Due => due_hit,
+                        Cause::Alert { index } => {
+                            *index < alerts.len()
+                                && match anchors
+                                    .iter()
+                                    .find(|d| d.index == Some(*index))
+                                    .and_then(|d| d.anchor)
+                                {
+                                    Some(Anchor::Due) => due_hit,
+                                    Some(Anchor::Start) => start_hit,
+                                    None => true,
+                                }
+                        }
+                    }),
+                }
             }
             _ => false,
         })
     }
 
-    /// A dropped start (not 2Do's copy of the due) that the old task really had.
+    /// Whether the old task is a checklist item that lost its dates and alerts.
+    fn item_cleared(&self, uid: &str) -> bool {
+        self.old.find(uid).is_some_and(|i| self.old.is_item(i))
+            && self
+                .ch(uid)
+                .iter()
+                .any(|c| matches!(c, Change::ItemDatesRemoved { .. }))
+    }
+
+    /// A dropped start (not 2Do's copy of the due) that the old task really had, at or after
+    /// its due (checked from the values, not from the recorded text alone).
     fn start_dropped(&self, uid: &str, old: &Task, new: &Task) -> bool {
+        let tz = self.tz;
         new.start.is_none()
             && self.ch(uid).iter().any(|c| match c {
                 Change::StartDropped { was } => {
-                    !was.is_empty() && old.start.as_ref().map(describe).as_deref() == Some(was)
+                    !was.is_empty()
+                        && old.start.as_ref().map(describe).as_deref() == Some(was)
+                        && match (&old.start, &old.due) {
+                            (Some(s), Some(d)) => not_before(s, d, tz),
+                            _ => false,
+                        }
                 }
                 _ => false,
             })
@@ -391,7 +451,7 @@ impl<'a> Cx<'a> {
                 let tz = self.tz;
                 match (o, n) {
                     (Some(o), None) => {
-                        let allowed = self.old_delivery_allowed(&uid);
+                        let allowed = self.old_delivery_allowed(&uid, Need::Causes(&o.causes));
                         self.push(
                             &uid,
                             Field::Delivery,
@@ -424,9 +484,9 @@ impl<'a> Cx<'a> {
     }
 
     /// A missing delivery of a checklist item whose dates or alerts were removed.
-    fn old_delivery_allowed(&self, uid: &str) -> Option<Allowed> {
-        let old = self.old_task(uid)?;
-        self.item_dates_removed(uid, old, true)
+    fn old_delivery_allowed(&self, uid: &str, need: Need<'_>) -> Option<Allowed> {
+        let (old, new) = (self.old_task(uid)?, self.new_task(uid)?);
+        self.item_removed(uid, old, new, need)
             .then_some(Allowed::ItemDates)
     }
 
@@ -486,7 +546,7 @@ impl<'a> Cx<'a> {
             )
         };
         for (uid, days) in old_only {
-            let allowed = self.old_delivery_allowed(&uid);
+            let allowed = self.old_delivery_allowed(&uid, Need::Dates);
             self.push(&uid, Field::Digest, text(&days), "none".into(), allowed);
         }
         for (uid, days) in new_only {
@@ -565,7 +625,7 @@ impl<'a> Cx<'a> {
                         continue;
                     }
                     let old_only = o.contains(uid);
-                    let allowed = self.view_allowed(uid, n == 0, old_only, local);
+                    let allowed = self.view_allowed(uid, view, old_only, local);
                     found
                         .entry((uid.clone(), n as u8, old_only, allowed))
                         .or_default()
@@ -586,27 +646,75 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// Whether an allowed change explains a view difference: it is recorded and verified from
+    /// the values, and the old account with only that change applied shows the task exactly as
+    /// the new account does at the sample (so the direction agrees too).
     fn view_allowed(
         &self,
         uid: &str,
-        today: bool,
+        view: &View,
         old_only: bool,
         at: DateTime<Tz>,
     ) -> Option<Allowed> {
         let (old, new) = (self.old_task(uid)?, self.new_task(uid)?);
-        if self.item_dates_removed(uid, old, false) {
+        let explains =
+            |reason: Allowed| self.counterfactual_member(uid, reason, view, at) == Some(!old_only);
+        if self.item_removed(uid, old, new, Need::Dates) && explains(Allowed::ItemDates) {
             return Some(Allowed::ItemDates);
         }
-        if self.start_dropped(uid, old, new) {
+        if self.start_dropped(uid, old, new) && explains(Allowed::DroppedStart) {
             return Some(Allowed::DroppedStart);
         }
-        if self.start_difference_allowed(uid, old, new) == Some(Allowed::StartTimeDropped) {
+        if self.start_difference_allowed(uid, old, new) == Some(Allowed::StartTimeDropped)
+            && explains(Allowed::StartTimeDropped)
+        {
             return Some(Allowed::StartTimeDropped);
         }
-        if today && !old_only && self.future_start_in_today(uid, new, at) {
+        if matches!(view, View::Today) && !old_only && self.future_start_in_today(uid, new, at) {
             return Some(Allowed::FutureStart);
         }
         None
+    }
+
+    /// Whether the task is in `view` at `at` in the old account with only `reason` applied.
+    fn counterfactual_member(
+        &self,
+        uid: &str,
+        reason: Allowed,
+        view: &View,
+        at: DateTime<Tz>,
+    ) -> Option<bool> {
+        let mut cache = self.counterfactual.borrow_mut();
+        let snap = cache
+            .entry((uid.to_string(), reason))
+            .or_insert_with(|| self.counterfactual_snapshot(uid, reason))
+            .as_ref()?;
+        Some(Self::view_members(snap, view, at).contains(uid))
+    }
+
+    fn counterfactual_snapshot(&self, uid: &str, reason: Allowed) -> Option<Snapshot> {
+        let new = self.new_task(uid)?;
+        let mut tasks = self.old.tasks.clone();
+        let t = tasks.iter_mut().find(|t| t.uid == uid)?;
+        match reason {
+            Allowed::ItemDates => {
+                t.due = None;
+                t.start = None;
+                t.alarms.clear();
+            }
+            Allowed::DroppedStart => t.start = None,
+            Allowed::StartTimeDropped => t.start = new.start.clone(),
+            _ => return None,
+        }
+        let report = LoadReport {
+            collections: self.old.collections.clone(),
+            tasks,
+            errors: self.old.errors.clone(),
+            sources: self.old.sources().clone(),
+            format: StorageFormat::Legacy,
+            tz: self.old.tz(),
+        };
+        Some(legacy::snapshot(report, self.old.config.clone()))
     }
 
     /// The call 5 predicate: at the sample the task is open, eligible, overdue or due today,
@@ -663,17 +771,41 @@ impl<'a> Cx<'a> {
                     allowed,
                 );
             }
-            // Order, as a subsequence relation: the children both sides have keep their order.
-            let ok = Self::sorted_children(self.old, tz, i);
-            let nk = Self::sorted_children(self.new, tz, j);
+            // Order: the children the task has on both sides, as a whole. The legacy order is
+            // the direct children, then the deeper ones level by level (call 12: flattened
+            // grandchildren after the direct children, middle parents and their children in
+            // legacy order); the new order is what the new reader displays.
+            let expected = Self::flat_order(self.old, tz, i);
+            let actual = Self::sorted_children(self.new, tz, j);
             let common = |a: &[String], b: &[String]| -> Vec<String> {
                 a.iter().filter(|u| b.contains(u)).cloned().collect()
             };
-            let (co, cn) = (common(&ok, &nk), common(&nk, &ok));
+            let (co, cn) = (common(&expected, &actual), common(&actual, &expected));
             if co != cn {
                 self.push(uid, Field::Order, co.join(", "), cn.join(", "), None);
             }
         }
+    }
+
+    /// The descendants of `idx` in display order: its children, then each level below in the
+    /// order of the level above.
+    fn flat_order(snap: &Snapshot, tz: Tz, idx: usize) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut level = vec![idx];
+        for _ in 0..64 {
+            let mut next: Vec<usize> = Vec::new();
+            for &p in &level {
+                let mut kids: Vec<usize> = snap.children(p).to_vec();
+                kids.sort_by(|&a, &b| compare_items(snap, tz, a, b));
+                next.extend(kids);
+            }
+            if next.is_empty() {
+                break;
+            }
+            out.extend(next.iter().map(|&k| snap.tasks[k].uid.clone()));
+            level = next;
+        }
+        out
     }
 
     fn flattened(
@@ -760,7 +892,7 @@ impl<'a> Cx<'a> {
     }
 
     fn start_difference_allowed(&self, uid: &str, old: &Task, new: &Task) -> Option<Allowed> {
-        if self.item_dates_removed(uid, old, false) {
+        if self.item_removed(uid, old, new, Need::Start) {
             return Some(Allowed::ItemDates);
         }
         if self.start_dropped(uid, old, new) {
@@ -1352,10 +1484,7 @@ impl<'a> Cx<'a> {
                 continue;
             };
             let new = &world.snap.tasks[j];
-            if new.copy_of.is_some()
-                || !self.converted(&id)
-                || self.item_dates_removed(&id, old, true)
-            {
+            if new.copy_of.is_some() || !self.converted(&id) || self.item_cleared(&id) {
                 continue;
             }
             self.compare_member(
@@ -1506,6 +1635,16 @@ fn end_of_day_in(anchor: &IcalDateTime, day: NaiveDate) -> IcalDateTime {
             local: end,
             tzid: tzid.clone(),
         },
+    }
+}
+
+/// Whether `start` is at or after `due`, a date counting from the start of its day.
+fn not_before(start: &IcalDateTime, due: &IcalDateTime, tz: Tz) -> bool {
+    match (start.resolve(tz).0, due.resolve(tz).0) {
+        (Resolved::Date(s), Resolved::Date(d)) => s >= d,
+        (Resolved::Instant(s), Resolved::Date(d)) => s.with_timezone(&tz).date_naive() >= d,
+        (Resolved::Date(s), Resolved::Instant(t)) => local_at(s, 0, tz).with_timezone(&Utc) >= t,
+        (Resolved::Instant(s), Resolved::Instant(t)) => s >= t,
     }
 }
 

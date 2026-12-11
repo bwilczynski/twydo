@@ -1230,3 +1230,168 @@ fn a_completion_the_application_refuses_is_a_blocking_not_run() {
         show(&r.diffs.iter().collect::<Vec<_>>())
     );
 }
+
+// ---------- wave B: the order of a flattened family ----------
+
+fn order_of(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .find_map(|l| l.strip_prefix("X-TWYDO-ORDER:"))
+        .unwrap_or_else(|| panic!("no order in {}", String::from_utf8_lossy(bytes)))
+        .trim()
+        .to_string()
+}
+
+fn set_order(out: &mut [ConvertedTask], uid: &str, value: &str) {
+    let t = out.iter_mut().find(|t| t.uid == uid).unwrap();
+    let was = order_of(&t.bytes);
+    let text = String::from_utf8(t.bytes.clone()).unwrap();
+    t.bytes = text
+        .replace(
+            &format!("X-TWYDO-ORDER:{was}"),
+            &format!("X-TWYDO-ORDER:{value}"),
+        )
+        .into_bytes();
+}
+
+fn flattened_family() -> Vec<(&'static str, String, Vec<u8>)> {
+    let mut v = vec![(
+        "l",
+        "top.ics".to_string(),
+        synthetic("top", &["DUE;VALUE=DATE:20270320"]),
+    )];
+    for (uid, parent) in [
+        ("d1", "top"),
+        ("m1", "top"),
+        ("m2", "top"),
+        ("g1", "m1"),
+        ("g2", "m2"),
+    ] {
+        let lines = [format!("RELATED-TO:{parent}")];
+        let l: Vec<&str> = lines.iter().map(String::as_str).collect();
+        v.push(("l", format!("{uid}.ics"), synthetic(uid, &l)));
+    }
+    v
+}
+
+fn order_diffs(r: &Report) -> Vec<&Difference> {
+    r.diffs
+        .iter()
+        .filter(|d| d.field == Field::Order && d.allowed.is_none())
+        .collect()
+}
+
+#[test]
+fn a_flattened_family_keeps_the_legacy_order_as_a_whole() {
+    let items = flattened_family();
+    let r = run_family(&items, utc(2027, 3, 1, 0, 0), &|_| {});
+    assert!(order_diffs(&r).is_empty(), "{}", show(&order_diffs(&r)));
+}
+
+#[test]
+fn a_flattened_child_moved_before_a_direct_child_is_an_order_difference() {
+    let items = flattened_family();
+    let r = run_family(&items, utc(2027, 3, 1, 0, 0), &|out| {
+        set_order(out, "g1", "-1")
+    });
+    assert!(
+        !order_diffs(&r).is_empty(),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+}
+
+#[test]
+fn two_flattened_groups_swapped_are_an_order_difference() {
+    let items = flattened_family();
+    let r = run_family(&items, utc(2027, 3, 1, 0, 0), &|out| {
+        let (a, b) = {
+            let g = |u: &str| order_of(&out.iter().find(|t| t.uid == u).unwrap().bytes);
+            (g("g1"), g("g2"))
+        };
+        set_order(out, "g1", &b);
+        set_order(out, "g2", &a);
+    });
+    assert!(
+        !order_diffs(&r).is_empty(),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+}
+
+// ---------- wave B: allowed reasons must cause what they excuse ----------
+
+#[test]
+fn removed_item_dates_do_not_excuse_a_difference_on_a_plain_task() {
+    let body = synthetic("p1", &["DUE;VALUE=DATE:20270305"]);
+    let tamper = |out: &mut Vec<ConvertedTask>| {
+        let text = String::from_utf8(out[0].bytes.clone()).unwrap();
+        out[0].bytes = text
+            .replace("DUE;VALUE=DATE:20270305", "DUE;VALUE=DATE:20270306")
+            .into_bytes();
+        out[0].changes.push(Change::ItemDatesRemoved {
+            due: Some("2027-03-05".to_string()),
+            start: None,
+            alerts: Vec::new(),
+        });
+    };
+    let r = run_items(&[("l", "p1.ics", body)], utc(2027, 3, 5, 0, 0), &tamper);
+    assert!(
+        !unexpected(&r).is_empty(),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+    assert!(
+        r.diffs
+            .iter()
+            .all(|d| d.allowed != Some(Allowed::ItemDates)),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+}
+
+#[test]
+fn a_dropped_start_does_not_excuse_a_view_difference_in_the_other_direction() {
+    // Overdue with a later start: the dropped start puts the task in Today at once. A due moved
+    // far ahead leaves it out of Today when the legacy task would be in it (from the start on):
+    // the dropped start cannot explain that.
+    let body = synthetic(
+        "ds",
+        &["DTSTART;VALUE=DATE:20270320", "DUE;VALUE=DATE:20270305"],
+    );
+    let tamper = |out: &mut Vec<ConvertedTask>| {
+        let text = String::from_utf8(out[0].bytes.clone()).unwrap();
+        out[0].bytes = text
+            .replace("DUE;VALUE=DATE:20270305", "DUE;VALUE=DATE:20270420")
+            .into_bytes();
+    };
+    let r = run_items(&[("l", "ds.ics", body)], utc(2027, 3, 10, 0, 0), &tamper);
+    assert!(
+        r.diffs.iter().any(|d| d.uid == "ds"
+            && d.field == Field::Today
+            && d.old.starts_with("in Today")
+            && d.allowed.is_none()),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+}
+
+#[test]
+fn a_start_before_the_due_is_not_a_droppable_start() {
+    let body = synthetic("sb", &["DTSTART:20270305T090000", "DUE:20270320T090000"]);
+    let tamper = |out: &mut Vec<ConvertedTask>| {
+        let text = String::from_utf8(out[0].bytes.clone()).unwrap();
+        out[0].bytes = text.replace("DTSTART:20270305T090000\r\n", "").into_bytes();
+        out[0].changes.push(Change::StartDropped {
+            was: "2027-03-05 09:00".to_string(),
+        });
+    };
+    let r = run_items(&[("l", "sb.ics", body)], utc(2027, 3, 1, 0, 0), &tamper);
+    assert!(
+        r.diffs
+            .iter()
+            .any(|d| d.field == Field::Start && d.allowed.is_none()),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+}
