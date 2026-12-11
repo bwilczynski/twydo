@@ -612,6 +612,12 @@ must answer these findings (numbers refer to the review of 2026-12-11):
 - **Tests (I9):** pass the DAV endpoint to the fake vdirsyncer explicitly; hooks inside the
   pre-receipt windows; no external `curl` (an in-repo helper) or add it to CI prerequisites;
   the two-desktop test proves B's daemon stopped and the snapshot holds B's final upload.
+- **Carried from 4a's execution:** a converted repeating task that only the legacy side cannot
+  project (a start-only repeat, which 2Do refused) blocks today with nothing to accept; make it a
+  listed, non-blocking `NotRun` (there is no legacy behaviour to preserve). The CLI must print
+  acceptance keys exactly as `ResourceKey` displays them (`<collection>/<full href>`). The
+  download's completeness check must refuse an empty collection list where the server lists
+  lists, and must not follow directory symlinks (snapshot `load`/`body` follow them today).
 - **Dry run (M2):** which local artifacts a dry run writes, exit codes for expected differences
   and unaccepted quarantine, `--dry-run --resume`, relative paths against a detached daemon.
 
