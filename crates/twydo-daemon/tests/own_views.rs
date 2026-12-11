@@ -10,6 +10,7 @@ use chrono::{TimeZone, Utc};
 use common::{FakeClock, Fixture, TestDaemon};
 use serde_json::{Value, json};
 use twydo_core::config::{ListPrefs, SortField, StorageFormat};
+use twydo_core::edit::Op;
 use twydo_daemon::protocol::views::{SectionKey, ViewRow, ViewsGetResult, ViewsListResult};
 use twydo_daemon::protocol::wire::{WireSnapshot, from_wire};
 
@@ -248,6 +249,25 @@ fn a_repaired_display_keeps_the_files_own_family_on_the_wire() {
         back.family(back.find("deep").unwrap()).map(|f| f.addable),
         Some(false)
     );
+    // Completing the middle task completes only itself, so it promises no open subtasks, and
+    // every count equals what the completion would actually change beside the task.
+    let mid = back.family(back.find("mid").unwrap()).expect("family");
+    assert_eq!(mid.open_subtasks, 0);
+    let now = Utc.with_ymd_and_hms(2030, 1, 1, 0, 0, 0).unwrap();
+    // The effects need the files' bytes, which the wire does not carry: load them.
+    let mut cfg = fx.config();
+    cfg.storage.format = StorageFormat::New;
+    let loaded = twydo_core::vdir::load_as(&fx.vdir(), StorageFormat::New, cfg.tz()).unwrap();
+    let local = twydo_core::views::Snapshot::new(loaded, cfg);
+    for uid in ["top", "mid"] {
+        let promised = back.family(back.find(uid).unwrap()).unwrap().open_subtasks;
+        let fx = twydo_core::own::effects(&local, &Op::Complete { uid: uid.into() }, now).unwrap();
+        assert_eq!(
+            promised as usize,
+            fx.changed.len() - 1,
+            "{uid} promises what completion changes"
+        );
+    }
 }
 
 #[test]

@@ -114,11 +114,17 @@ pub fn family_facts(snap: &Snapshot, i: usize) -> FamilyFacts {
         now: DateTime::<Utc>::MIN_UTC,
         notes: Default::default(),
     };
-    let open = cx.members(i).map_or(0, |m| {
-        m.into_iter()
-            .filter(|&j| cx.role(j) == Role::OpenSub)
-            .count()
-    });
+    // The completion planner's own decision: a subtask completes alone (and one whose links
+    // cannot be read is refused), so it promises no subtasks.
+    let open = if cx.is_subtask(i).unwrap_or(true) {
+        0
+    } else {
+        cx.members(i).map_or(0, |m| {
+            m.into_iter()
+                .filter(|&j| cx.role(j) == Role::OpenSub)
+                .count()
+        })
+    };
     let t = cx.task(i);
     let addable =
         t.blocked.is_none() && t.copy_of.is_none() && cx.links(i).is_ok_and(|l| l.is_empty());
