@@ -18,7 +18,7 @@ use crate::edit::set_date_prop;
 use crate::ical::value::{IcalDateTime, escape_text, parse_date_time};
 use crate::ical::{self, Component, Param, Property};
 use crate::legacy;
-use crate::model::repeat::{End, Freq, RRule};
+use crate::legacy::{End, Freq, RRule};
 use crate::model::{Task, Trigger};
 use crate::recur;
 use crate::remind::{Cause, timed_in};
@@ -37,6 +37,20 @@ pub enum StartOutcome {
 }
 
 /// A date value as the report shows it.
+/// A property as it was written: its name, parameters and value.
+fn written_line(p: &Property) -> String {
+    let mut line = p.name.clone();
+    for param in &p.params {
+        line.push(';');
+        line.push_str(&param.name);
+        line.push('=');
+        line.push_str(&param.values.join(","));
+    }
+    line.push(':');
+    line.push_str(p.value.trim());
+    line
+}
+
 pub(crate) fn describe(v: &IcalDateTime) -> String {
     match v {
         IcalDateTime::Date(d) => d.format("%Y-%m-%d").to_string(),
@@ -223,6 +237,9 @@ pub enum Change {
         start: Option<String>,
         alerts: Vec<String>,
     },
+    /// The lines a checklist item lost, as they were written (`DUE`, `DTSTART`, each alarm's
+    /// `TRIGGER`), including values the 2Do reading does not interpret.
+    ItemLinesRemoved(Vec<String>),
     RepeatFrom,
     /// A monthly or yearly rule got the day written into it.
     DayWritten {
@@ -476,11 +493,20 @@ fn convert_one(
                     .map_or_else(String::new, |p| p.value.trim().to_string())
             })
             .collect();
+        let mut lines: Vec<String> = ["DUE", "DTSTART"]
+            .into_iter()
+            .flat_map(|n| todo.props_named(n).map(written_line).collect::<Vec<_>>())
+            .collect();
+        lines.extend(
+            todo.children_named("VALARM")
+                .filter_map(|a| a.prop("TRIGGER").map(written_line)),
+        );
         let removed = todo.remove_props("DUE")
             + todo.remove_props("DTSTART")
             + todo.remove_children(|ch| ch.name == "VALARM");
         if removed > 0 {
             expect.start = StartExpect::Gone;
+            changes.push(Change::ItemLinesRemoved(lines));
             changes.push(Change::ItemDatesRemoved {
                 due: task.due.as_ref().map(describe),
                 start: task.start.as_ref().map(describe),

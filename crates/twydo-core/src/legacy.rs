@@ -14,8 +14,8 @@ use crate::views::Snapshot;
 pub use crate::edit::complete::{complete_recurring, next_due};
 pub use crate::model::alert::is_auto_alarm;
 pub use crate::model::meta::{MetaFormat, Metadata, parse_metadata, start_is_malformed};
-pub use crate::model::repeat::{RRule, parse_rrule};
-pub use crate::model::task::tasks_from_calendar;
+pub use crate::model::repeat::{End, Freq, RRule, parse_rrule};
+pub use crate::model::task::{Trigger, tasks_from_calendar};
 
 /// Loads a directory of lists as 2Do-format tasks.
 pub fn load(dir: &Path, tz: Tz) -> io::Result<LoadReport> {

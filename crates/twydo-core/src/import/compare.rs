@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
@@ -19,9 +20,7 @@ use crate::config::{Config, StorageFormat, WriteMode};
 use crate::edit::Op;
 use crate::ical::value::{IcalDateTime, Resolved};
 use crate::ical::{self, Calendar};
-use crate::legacy;
-use crate::model::repeat::{End, RRule};
-use crate::model::task::Trigger;
+use crate::legacy::{self, End, RRule, Trigger};
 use crate::model::{Status, Task};
 use crate::own;
 use crate::recur::{self, Basis, Dates};
@@ -136,11 +135,47 @@ pub fn new_snapshot(
             Class::Quarantined(_) => {}
         }
     }
-    snap.stage(dir, scratch, |k| bodies.get(k).cloned())?;
+    // A directory of this call's own, created exclusively under `scratch`, and only it removed.
+    let stage = Staging::create(scratch)?;
+    snap.stage(dir, stage.path(), |k| bodies.get(k).cloned())?;
     let mut cfg = cfg.clone();
     cfg.storage.format = StorageFormat::New;
-    let report = crate::vdir::load_as(scratch, StorageFormat::New, cfg.tz())?;
+    let report = crate::vdir::load_as(stage.path(), StorageFormat::New, cfg.tz())?;
     Ok(Snapshot::new(report, cfg))
+}
+
+/// A staging directory made for one call and removed when it is dropped.
+struct Staging(std::path::PathBuf);
+
+impl Staging {
+    fn create(scratch: &Path) -> std::io::Result<Staging> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        std::fs::create_dir_all(scratch)?;
+        loop {
+            let name = format!(
+                "import-stage-{}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed),
+                Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            );
+            let dir = scratch.join(name);
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Ok(Staging(dir)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 // ---------- small helpers ----------
@@ -1412,14 +1447,14 @@ impl<'a> Cx<'a> {
         }
         // The rule the conversion wrote: a clamp or last-day rule that selects the new day and
         // not the clamped one.
-        let returns = |rule: &crate::model::repeat::RRule| {
+        let returns = |rule: &RRule| {
             let clamp = rule.by_month_day.contains(&-1) || !rule.by_set_pos.is_empty();
             clamp
                 && recur::selects(rule, b).unwrap_or(false)
                 && !recur::selects(rule, a).unwrap_or(true)
         };
         let actual = recur::parse_strict(new.rrule.as_deref()?).ok()?;
-        let written = |r: &crate::model::repeat::RRule| {
+        let written = |r: &RRule| {
             (
                 r.freq,
                 r.interval,

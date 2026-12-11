@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs;
 use std::io;
 use std::path::Path;
 
@@ -68,6 +67,8 @@ pub struct Quarantine {
     /// Set when the resource has exactly one VTODO whose UID no other resource uses.
     pub uid: Option<String>,
     pub reason: String,
+    /// The `SUMMARY` of its first VTODO, empty when it has none.
+    pub title: String,
     /// Every `TRIGGER`, `DUE`, `DTSTART` and `RRULE` line it carries, or `unparseable: unknown`.
     pub obligations: Vec<String>,
 }
@@ -179,15 +180,6 @@ fn obligations(body: &[u8], parsed: bool) -> Vec<String> {
         .collect()
 }
 
-/// Removes a directory when dropped.
-struct Staging<'a>(&'a Path);
-
-impl Drop for Staging<'_> {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(self.0);
-    }
-}
-
 /// Plans the import of `snap` (the dry run): classifies and converts every resource, checks the
 /// converted bytes, reads the staged account back with the new reader and compares old and new
 /// semantics. Writes only under `scratch`, and removes it again.
@@ -228,15 +220,12 @@ pub fn plan_import_with(
         }
     }
 
-    let stage = scratch.join("import-stage");
-    let _ = fs::remove_dir_all(&stage);
-    let staging = Staging(&stage);
     // Both sides take list eligibility from `old` (design section 11, step 4): the new account
-    // is keyed by the old collection ids until the printed list table is applied.
+    // is keyed by the old collection ids until the printed list table is applied. The staging
+    // directory is the plan's own, created under `scratch` and removed again.
     let mut new_side = old.clone();
     new_side.storage.format = StorageFormat::New;
-    let new_snap = new_snapshot(&c, &converted, snap, dir, &new_side, &stage)?;
-    drop(staging);
+    let new_snap = new_snapshot(&c, &converted, snap, dir, &new_side, scratch)?;
 
     let keys = keys_of(&c);
     check_read_back(&c, &new_snap)?;
@@ -247,6 +236,7 @@ pub fn plan_import_with(
     let mut payloads = Vec::new();
     let mut read_only = Vec::new();
     let mut quarantined = Vec::new();
+    let mut reminders: BTreeMap<ResourceKey, Vec<String>> = BTreeMap::new();
     let mut facts = BTreeMap::new();
     let mut uses: BTreeMap<String, usize> = BTreeMap::new();
     let mut bodies = BTreeMap::new();
@@ -276,6 +266,10 @@ pub fn plan_import_with(
                 }
                 Some(Class::ReadOnly(why)) => {
                     payloads.push((key.clone(), bodies[&key].clone()));
+                    reminders.insert(
+                        key.clone(),
+                        obligations(&bodies[&key], facts[&key].parsed.is_some()),
+                    );
                     read_only.push((key, why.clone()));
                 }
                 Some(Class::Quarantined(why)) => {
@@ -283,6 +277,7 @@ pub fn plan_import_with(
                     let uid = (f.uids.len() == 1 && uses.get(&f.uids[0]) == Some(&1))
                         .then(|| f.uids[0].clone());
                     quarantined.push(Quarantine {
+                        title: summary_of(f),
                         obligations: obligations(&bodies[&key], f.parsed.is_some()),
                         key,
                         uid,
@@ -303,9 +298,11 @@ pub fn plan_import_with(
         old,
         &converted,
         &read_only,
+        &reminders,
         &quarantined,
         &differences,
         &not_run,
+        &byte_failures,
     );
     Ok(Outcome {
         payloads,
@@ -375,9 +372,11 @@ fn build_report(
     old: &Config,
     converted: &[ConvertedTask],
     read_only: &[(ResourceKey, String)],
+    reminders: &BTreeMap<ResourceKey, Vec<String>>,
     quarantined: &[Quarantine],
     differences: &[Difference],
     not_run: &[NotRun],
+    byte_failures: &[(ResourceKey, String)],
 ) -> Report {
     let title_of_key = |k: &ResourceKey| {
         c.task_of
@@ -424,12 +423,19 @@ fn build_report(
         }
         r.quarantined.push(Entry {
             key: q.key.clone(),
-            title: String::new(),
+            title: q.title.clone(),
             text,
         });
     }
     for (k, why) in read_only {
-        r.read_only.push(entry(k, why.clone()));
+        let mut text = why.clone();
+        if let Some(lines) = reminders.get(k).filter(|l| !l.is_empty()) {
+            text.push_str(&format!(" [{}]", lines.join("; ")));
+        }
+        r.read_only.push(entry(k, text));
+    }
+    for (k, why) in byte_failures {
+        r.byte_failures.push(entry(k, why.clone()));
     }
     for t in converted {
         for ch in &t.changes {
@@ -441,6 +447,13 @@ fn build_report(
                     ));
                 }
                 Change::ItemDatesRemoved { due, start, alerts } => {
+                    // The lines as written are printed when conversion recorded them.
+                    if t.changes
+                        .iter()
+                        .any(|c| matches!(c, Change::ItemLinesRemoved(_)))
+                    {
+                        continue;
+                    }
                     let mut parts = Vec::new();
                     if let Some(d) = due {
                         parts.push(format!("due {d}"));
@@ -453,6 +466,13 @@ fn build_report(
                     }
                     r.items_cleared
                         .push(entry(&t.key, format!("removed {}", parts.join(", "))));
+                }
+                Change::ItemLinesRemoved(lines) => {
+                    r.items_cleared
+                        .push(entry(&t.key, format!("removed {}", lines.join(", "))));
+                }
+                Change::StartWritten(Some(note)) => {
+                    r.starts_written.push(entry(&t.key, note.clone()));
                 }
                 Change::Drifted28 => r
                     .drifted_28
@@ -519,4 +539,14 @@ fn build_report(
 
 fn title_or<'a>(title: &'a str, uid: &'a str) -> &'a str {
     if title.is_empty() { uid } else { title }
+}
+
+/// The `SUMMARY` of the first VTODO of a resource, empty when there is none.
+fn summary_of(f: &inspect::Facts) -> String {
+    f.parsed
+        .as_ref()
+        .and_then(|c| c.root.children_named("VTODO").next())
+        .and_then(|t| t.prop("SUMMARY"))
+        .map(|p| p.value.trim().to_string())
+        .unwrap_or_default()
 }

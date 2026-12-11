@@ -13,7 +13,7 @@ use super::{ImportError, ResourceKey};
 use crate::config::Config;
 use crate::ical::value::IcalDateTime;
 use crate::legacy;
-use crate::model::repeat::RRule;
+use crate::legacy::RRule;
 use crate::model::{Status, Task, Trigger};
 use crate::recur::{self, DayEdit};
 use crate::vdir::{Collection, LoadReport};
@@ -64,7 +64,7 @@ pub fn rule_for(t: &Task, from_completion: bool) -> Result<Option<RRule>, String
         && rule.by_set_pos.is_empty();
     let monthly_or_yearly = matches!(
         rule.freq,
-        crate::model::repeat::Freq::Monthly | crate::model::repeat::Freq::Yearly
+        crate::legacy::Freq::Monthly | crate::legacy::Freq::Yearly
     );
     let anchor = t.due.as_ref().or(t.start.as_ref()).map(own_date);
     match anchor {

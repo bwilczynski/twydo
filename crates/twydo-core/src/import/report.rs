@@ -6,7 +6,7 @@ use std::fmt;
 
 use serde::Serialize;
 
-use super::ResourceKey;
+use super::{ImportError, ResourceKey};
 use crate::config::{Group, ListPrefs};
 
 /// One line of the report: a resource, its title and what to say about it.
@@ -42,6 +42,10 @@ pub struct Report {
     pub elapsed_alerts: Vec<Entry>,
     /// Starts that were dropped (not 2Do's own copy of the due).
     pub starts_dropped: Vec<Entry>,
+    /// Starts written in the form of the due, with the notice about what that changed.
+    pub starts_written: Vec<Entry>,
+    /// Converted resources that differ from their source beyond their recorded changes.
+    pub byte_failures: Vec<Entry>,
     /// Overdue or due-today tasks with a future start that Today now lists.
     pub future_start_overdue: Vec<Entry>,
     pub allowed: Vec<Entry>,
@@ -89,6 +93,12 @@ impl fmt::Display for Report {
         section(f, "History without a live series", &self.history_orphans)?;
         section(f, "Alerts made elapsed", &self.elapsed_alerts)?;
         section(f, "Starts dropped", &self.starts_dropped)?;
+        section(f, "Starts rewritten", &self.starts_written)?;
+        section(
+            f,
+            "Converted bytes that differ from the source",
+            &self.byte_failures,
+        )?;
         section(
             f,
             "Overdue or due today with a future start (now in Today)",
@@ -139,44 +149,67 @@ struct DefaultList<'a> {
 fn comment(name: &str) -> String {
     let one_line: String = name
         .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect();
     format!("# {one_line}\n")
 }
 
 impl ListConfig {
     /// The TOML to put in the new configuration. Old ids become `ids[old]`, or the list's
-    /// display name when `by_name` (a dry run: two lists with one name get `(1)`, `(2)`).
-    /// A list the account lacks is left out.
-    pub fn render(&self, ids: &BTreeMap<String, String>, by_name: bool) -> String {
+    /// display name when `by_name` (a dry run: two lists with one name get `(1)`, `(2)`, none of
+    /// them a label another list already has). A list the account lacks is left out; with
+    /// actual ids, a list of the account without an id, or two lists with one id, is an error.
+    pub fn render(
+        &self,
+        ids: &BTreeMap<String, String>,
+        by_name: bool,
+    ) -> Result<String, ImportError> {
         let mut map: BTreeMap<&str, String> = BTreeMap::new();
         if by_name {
             let mut count: BTreeMap<&str, usize> = BTreeMap::new();
             for n in self.names.values() {
                 *count.entry(n).or_default() += 1;
             }
-            let mut used: BTreeSet<String> = BTreeSet::new();
+            // Every name that is its own label is taken before any number is chosen.
+            let mut taken: BTreeSet<String> = count
+                .iter()
+                .filter(|(_, n)| **n == 1)
+                .map(|(n, _)| (*n).to_string())
+                .collect();
             let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
             for (id, name) in &self.names {
-                let mut label = name.clone();
-                if count[name.as_str()] > 1 {
+                let label = if count[name.as_str()] > 1 {
                     let n = seen.entry(name).or_default();
                     loop {
                         *n += 1;
-                        label = format!("{name} ({n})");
-                        if !used.contains(&label) {
-                            break;
+                        let label = format!("{name} ({n})");
+                        if taken.insert(label.clone()) {
+                            break label;
                         }
                     }
-                }
-                used.insert(label.clone());
+                } else {
+                    name.clone()
+                };
                 map.insert(id, label);
             }
         } else {
+            let mut used: BTreeMap<&str, &str> = BTreeMap::new();
             for id in self.names.keys() {
-                if let Some(new) = ids.get(id) {
-                    map.insert(id, new.clone());
+                let new = ids.get(id).ok_or_else(|| {
+                    ImportError::Refused(format!("the new account has no list for {id}"))
+                })?;
+                if let Some(other) = used.insert(new, id) {
+                    return Err(ImportError::Refused(format!(
+                        "{other} and {id} are both {new} in the new account"
+                    )));
                 }
+                map.insert(id, new.clone());
             }
         }
         let mut out = String::new();
@@ -208,6 +241,6 @@ impl ListConfig {
             out.push_str(&toml::to_string(&Groups { groups: [&mapped] }).expect("serialises"));
             out.push('\n');
         }
-        out
+        Ok(out)
     }
 }

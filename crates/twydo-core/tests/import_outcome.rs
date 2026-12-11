@@ -12,10 +12,10 @@ use common::import::{fixture, new_config, old_config, snapshot_from, synthetic};
 use twydo_core::config::{Config, Group, ListPrefs};
 use twydo_core::import::classify::Class;
 use twydo_core::import::compare::NotRun;
-use twydo_core::import::report::{Entry, Report};
+use twydo_core::import::report::{Entry, ListConfig, Report};
 use twydo_core::import::snapshot::SourceSnapshot;
 use twydo_core::import::{
-    ImportError, Options, Outcome, ResourceKey, plan_import, plan_import_with,
+    ImportError, Options, Outcome, Quarantine, ResourceKey, plan_import, plan_import_with,
 };
 
 fn now() -> DateTime<Utc> {
@@ -124,7 +124,40 @@ fn quarantined_resource_with_obligations_blocks_until_accepted_by_key_or_uid() {
 }
 
 #[test]
-fn single_vtodo_with_unique_uid_is_accepted_by_uid() {
+fn a_quarantined_resource_with_a_unique_uid_is_accepted_by_that_uid() {
+    // No built-in reason quarantines a single VTODO with a unique UID, so the predicate is
+    // driven with entries built by hand: two such resources, one accepted by its UID.
+    let entry = |name: &str, uid: &str| Quarantine {
+        key: ResourceKey {
+            collection: "l".into(),
+            href: format!("https://dav.example.test/l/{name}"),
+        },
+        uid: Some(uid.into()),
+        reason: "set aside".into(),
+        title: uid.into(),
+        obligations: vec!["DUE:20270310T090000".into()],
+    };
+    let o = Outcome {
+        payloads: Vec::new(),
+        converted: Vec::new(),
+        read_only: Vec::new(),
+        quarantined: vec![entry("a.ics", "solo-a"), entry("b.ics", "solo-b")],
+        differences: Vec::new(),
+        not_run: Vec::new(),
+        byte_failures: Vec::new(),
+        report: Report::default(),
+        config: ListConfig::default(),
+    };
+    assert_eq!(o.blocking(&opts(&[])).len(), 2);
+    // Accepting one by its UID leaves the adjacent resource blocking.
+    let left = o.blocking(&opts(&["solo-a"]));
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].contains("b.ics"), "{left:?}");
+    assert!(o.blocking(&opts(&["solo-a", "solo-b"])).is_empty());
+}
+
+#[test]
+fn a_mixed_uid_resource_is_accepted_by_key_only() {
     // a mixed-UID resource carries two UIDs: quarantined, accepted by key only
     let two = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:x\r\nDUE:20270310T090000\r\n\
 END:VTODO\r\nBEGIN:VTODO\r\nUID:y\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
@@ -296,7 +329,7 @@ fn printed_config_maps_ids_with_archived_hidden_groups_and_default() {
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-    let text = o.config.render(&ids, false);
+    let text = o.config.render(&ids, false).unwrap();
     let v: toml::Table = toml::from_str(&text).unwrap();
     assert_eq!(v["lists"]["X"]["archived"].as_bool(), Some(true));
     assert_eq!(v["lists"]["Y"]["hidden"].as_bool(), Some(true));
@@ -323,7 +356,7 @@ fn printed_config_escapes_names_and_drops_missing_lists() {
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-    let text = o.config.render(&ids, false);
+    let text = o.config.render(&ids, false).unwrap();
     let v: toml::Table = toml::from_str(&text).unwrap();
     assert!(v["lists"].as_table().unwrap().contains_key("X\"\n[evil]"));
     assert!(!v["lists"].as_table().unwrap().contains_key("gone"));
@@ -363,7 +396,7 @@ fn dry_run_config_names_lists_and_disambiguates_duplicates() {
         &opts(&[]),
     )
     .unwrap();
-    let text = o.config.render(&BTreeMap::new(), true);
+    let text = o.config.render(&BTreeMap::new(), true).unwrap();
     let v: toml::Table = toml::from_str(&text).unwrap();
     let names: BTreeSet<&str> = v["lists"]
         .as_table()
@@ -797,4 +830,276 @@ fn an_escaped_series_id_reads_back_as_the_live_task() {
         "{}",
         String::from_utf8_lossy(&copy.bytes)
     );
+}
+
+// ---------- wave B: the printed configuration ----------
+
+fn tricky(names: &[(&str, &str)]) -> ListConfig {
+    let hidden = ListPrefs {
+        hidden: true,
+        ..ListPrefs::default()
+    };
+    ListConfig {
+        names: names
+            .iter()
+            .map(|(i, n)| (i.to_string(), n.to_string()))
+            .collect(),
+        lists: names
+            .iter()
+            .map(|(i, _)| (i.to_string(), hidden.clone()))
+            .collect(),
+        groups: vec![Group {
+            name: "G\"\n[x]\nkey = 1".into(),
+            lists: names.iter().map(|(i, _)| i.to_string()).collect(),
+        }],
+        default_list: names.first().map(|(i, _)| i.to_string()),
+    }
+}
+
+#[test]
+fn a_literal_label_is_reserved_before_duplicates_are_numbered() {
+    let cfg = tricky(&[("a", "Work"), ("b", "Work"), ("c", "Work (1)")]);
+    let text = cfg.render(&BTreeMap::new(), true).unwrap();
+    let v: toml::Table = toml::from_str(&text).unwrap();
+    let keys: BTreeSet<&str> = v["lists"]
+        .as_table()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys.len(), 3, "{text}");
+    assert!(keys.contains("Work (1)"), "{text}");
+    let group: Vec<&str> = v["groups"][0]["lists"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    assert_eq!(group.iter().collect::<BTreeSet<_>>().len(), 3, "{text}");
+}
+
+#[test]
+fn tricky_names_round_trip_through_toml() {
+    let names = [
+        ("a", "a.b\"c\\d"),
+        ("b", "[lists.evil]\nhidden = false"),
+        ("c", "tab\tand # hash"),
+        ("d", "zażółć \u{2028} gęślą"),
+    ];
+    let cfg = tricky(&names);
+    for (by_name, ids) in [
+        (true, BTreeMap::new()),
+        (
+            false,
+            names
+                .iter()
+                .map(|(i, _)| (i.to_string(), format!("new\"{i}\n")))
+                .collect(),
+        ),
+    ] {
+        let text = cfg.render(&ids, by_name).unwrap();
+        let v: toml::Table = toml::from_str(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(v["lists"].as_table().unwrap().len(), 4, "{text}");
+        assert!(v.get("evil").is_none(), "{text}");
+        assert_eq!(
+            v["groups"][0]["lists"].as_array().unwrap().len(),
+            4,
+            "{text}"
+        );
+        assert_eq!(v["groups"][0]["name"].as_str(), Some("G\"\n[x]\nkey = 1"));
+    }
+}
+
+#[test]
+fn actual_ids_must_cover_every_list_once() {
+    let cfg = tricky(&[("a", "A"), ("b", "B")]);
+    let ids = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    };
+    assert!(cfg.render(&ids(&[("a", "X"), ("b", "Y")]), false).is_ok());
+    assert!(cfg.render(&ids(&[("a", "X")]), false).is_err());
+    assert!(cfg.render(&ids(&[("a", "X"), ("b", "X")]), false).is_err());
+}
+
+// ---------- wave B: staging ----------
+
+#[test]
+fn staging_never_touches_an_existing_directory() {
+    let items = [("l", "a.ics", synthetic("a", &["DUE:20270310T090000"]))];
+    let lists = tempfile::tempdir().unwrap();
+    fs::write(lists.path().join("a.ics"), &items[0].2).unwrap();
+    let dir = snapshot_from(&[("l", lists.path())]);
+    let (snap, _) = SourceSnapshot::load(dir.path()).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let existing = scratch.path().join("import-stage");
+    fs::create_dir(&existing).unwrap();
+    fs::write(existing.join("keep.txt"), "mine").unwrap();
+    // A plan that completes.
+    plan_import(
+        &snap,
+        dir.path(),
+        &old_config(&["l"]),
+        &new_config(),
+        scratch.path(),
+        &opts(&[]),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(existing.join("keep.txt")).unwrap(),
+        "mine"
+    );
+    // A plan that is refused after staging.
+    let r = plan_import_with(
+        &snap,
+        dir.path(),
+        &old_config(&["l"]),
+        &new_config(),
+        scratch.path(),
+        &opts(&[]),
+        &|c, _| {
+            for class in c.classes.values_mut() {
+                *class = Class::ReadOnly("tampered".into());
+            }
+        },
+    );
+    assert!(matches!(r, Err(ImportError::Refused(_))), "{r:?}");
+    assert_eq!(
+        fs::read_to_string(existing.join("keep.txt")).unwrap(),
+        "mine"
+    );
+    // Only the caller's own directory is left in scratch.
+    assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn two_plans_in_one_scratch_do_not_share_a_directory() {
+    let items = [("l", "a.ics", synthetic("a", &["DUE:20270310T090000"]))];
+    let lists = tempfile::tempdir().unwrap();
+    fs::write(lists.path().join("a.ics"), &items[0].2).unwrap();
+    let dir = snapshot_from(&[("l", lists.path())]);
+    let (snap, _) = SourceSnapshot::load(dir.path()).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    std::thread::scope(|s| {
+        let run = || {
+            for _ in 0..4 {
+                plan_import(
+                    &snap,
+                    dir.path(),
+                    &old_config(&["l"]),
+                    &new_config(),
+                    scratch.path(),
+                    &opts(&[]),
+                )
+                .unwrap();
+            }
+        };
+        let (a, b) = (s.spawn(run), s.spawn(run));
+        a.join().unwrap();
+        b.join().unwrap();
+    });
+    assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
+}
+
+// ---------- wave B: the report ----------
+
+fn json_checklist_item() -> Vec<(&'static str, &'static str, Vec<u8>)> {
+    vec![
+        (
+            "l",
+            "cl.ics",
+            synthetic(
+                "cl",
+                &[
+                    "DUE;VALUE=DATE:20270312",
+                    "X-2DOAPP-METADATA:<2Do Meta>%7B%22TaskType%22%3A1%7D</2Do Meta>",
+                ],
+            ),
+        ),
+        (
+            "l",
+            "it.ics",
+            synthetic(
+                "it",
+                &[
+                    "RELATED-TO:cl",
+                    "DTSTART:20270320T090000",
+                    "DUE:20270325T090000",
+                    "X-2DOAPP-METADATA:<2Do Meta>%7B%22TaskType%22%3A0%7D</2Do Meta>",
+                ],
+            ),
+        ),
+    ]
+}
+
+#[test]
+fn the_report_prints_every_removed_checklist_value_as_written() {
+    let o = plan(&json_checklist_item(), &[]);
+    let text = o.report.to_string();
+    assert!(text.contains("DTSTART:20270320T090000"), "{text}");
+    assert!(text.contains("DUE:20270325T090000"), "{text}");
+}
+
+#[test]
+fn the_report_prints_the_reminders_of_a_read_only_resource() {
+    let items = [(
+        "l",
+        "ro.ics",
+        synthetic("ro", &["DUE:20270310T090000", "RDATE:20270311T090000"]),
+    )];
+    let text = plan(&items, &[]).report.to_string();
+    assert!(text.contains("DUE:20270310T090000"), "{text}");
+}
+
+#[test]
+fn the_report_prints_start_notices_and_quarantine_titles() {
+    let items = [
+        (
+            "l",
+            "s.ics",
+            synthetic("s", &["DTSTART:20270305T090000", "DUE;VALUE=DATE:20270320"]),
+        ),
+        ("l", "d1.ics", synthetic("dup", &["DUE:20270312T090000"])),
+        ("l", "d2.ics", synthetic("dup", &[])),
+    ];
+    let o = plan(&items, &[]);
+    let text = o.report.to_string();
+    assert!(text.contains("Starts rewritten"), "{text}");
+    assert!(!o.report.starts_written.is_empty(), "{text}");
+    assert!(
+        o.report.quarantined.iter().all(|e| e.title == "dup"),
+        "{:?}",
+        o.report.quarantined
+    );
+}
+
+#[test]
+fn the_report_prints_byte_failures() {
+    let items = [("l", "a.ics", synthetic("a", &["DUE:20270310T090000"]))];
+    let lists = tempfile::tempdir().unwrap();
+    fs::write(lists.path().join("a.ics"), &items[0].2).unwrap();
+    let dir = snapshot_from(&[("l", lists.path())]);
+    let (snap, _) = SourceSnapshot::load(dir.path()).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let o = plan_import_with(
+        &snap,
+        dir.path(),
+        &old_config(&["l"]),
+        &new_config(),
+        scratch.path(),
+        &opts(&[]),
+        &|_, converted| {
+            let text = String::from_utf8(converted[0].bytes.clone()).unwrap();
+            converted[0].bytes = text
+                .replace("DUE:20270310T090000", "DUE:20270310T100000")
+                .into_bytes();
+        },
+    )
+    .unwrap();
+    assert!(!o.byte_failures.is_empty());
+    let text = o.report.to_string();
+    assert!(text.contains("differ from the source"), "{text}");
+    assert!(!o.report.byte_failures.is_empty(), "{text}");
 }

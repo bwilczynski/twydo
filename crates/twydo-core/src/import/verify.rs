@@ -211,6 +211,7 @@ impl Allowed {
                     a.due = true;
                     a.all_alarms = true;
                 }
+                Change::ItemLinesRemoved(_) => {}
                 Change::RepeatFrom => a.repeat_from = true,
                 Change::DayWritten { .. } | Change::UntilFitted => a.rrule = true,
                 Change::Parent(_) | Change::Flattened { .. } => a.parent = true,
