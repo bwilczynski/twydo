@@ -275,6 +275,7 @@ pub fn compare(
 
 impl<'a> Cx<'a> {
     fn key(&self, uid: &str) -> ResourceKey {
+        debug_assert!(self.keys.contains_key(uid), "no resource key for {uid}");
         self.keys.get(uid).cloned().unwrap_or(ResourceKey {
             collection: String::new(),
             href: String::new(),
@@ -714,7 +715,25 @@ impl<'a> Cx<'a> {
             let (Some(ot), Some(nt)) = (self.old_task(uid), self.new_task(uid)) else {
                 continue;
             };
-            if ot.rrule.is_none() || nt.rrule.is_none() || ot.status != Status::Open {
+            let rule_ok = |t: &Task| {
+                t.rrule
+                    .as_deref()
+                    .is_some_and(|r| recur::parse_strict(r).is_ok())
+            };
+            if ot.rrule.is_some() != nt.rrule.is_some() || (ot.rrule.is_some() && !rule_ok(nt)) {
+                self.push(
+                    uid,
+                    Field::Projection {
+                        step: 1,
+                        what: "rule",
+                    },
+                    ot.rrule.clone().unwrap_or_else(|| "none".into()),
+                    nt.rrule.clone().unwrap_or_else(|| "none".into()),
+                    None,
+                );
+                continue;
+            }
+            if ot.rrule.is_none() || ot.status != Status::Open {
                 continue;
             }
             self.project(uid, ot, nt);
@@ -755,15 +774,34 @@ impl<'a> Cx<'a> {
                 {
                     continue;
                 }
-                if let Some(c) = self
+                match self
                     .new
                     .find(&ot.uid)
                     .and_then(|n| self.new.source(&self.new.tasks[n].path))
                     .and_then(|b| ical::parse(b).ok())
                 {
-                    members.insert(ot.uid.clone(), (ot.clone(), c));
+                    Some(c) => {
+                        members.insert(ot.uid.clone(), (ot.clone(), c));
+                    }
+                    None => self.not_run(&ot.uid, "subtask projection", "the file is not readable"),
                 }
             }
+        }
+        // The series end as it stands: the old live task is not tracked on the dates-only path.
+        if let (Some(a), Some(b)) = (&ot0.rrule, &nt0.rrule)
+            && let (Ok(a), Ok(b)) = (legacy::parse_rrule(a), recur::parse_strict(b))
+            && let Some((x, y)) = self.end_difference(uid, &a.end, &b.end)
+        {
+            self.push(
+                uid,
+                Field::Projection {
+                    step: 1,
+                    what: "ending",
+                },
+                x,
+                y,
+                None,
+            );
         }
         for step in 1..=3u8 {
             // New side.
@@ -797,9 +835,17 @@ impl<'a> Cx<'a> {
             let ores: Result<Option<OldState>, ()> = match &old_state {
                 OldState::Cal(cal, t) => {
                     match legacy::complete_recurring(cal, owhen, odate, "import-compare-copy") {
-                        Ok((live, Some(_))) => {
-                            Ok(read_old(&live, t).map(|n| OldState::Cal(live, n)))
-                        }
+                        Ok((live, Some(_))) => match read_old(&live, t) {
+                            Some(n) => Ok(Some(OldState::Cal(live, n))),
+                            None => {
+                                self.not_run(
+                                    uid,
+                                    "projections",
+                                    "the old live task does not read back",
+                                );
+                                Err(())
+                            }
+                        },
                         Ok((_, None)) => Ok(None),
                         Err(e) => {
                             note = Some(e.to_string());
@@ -847,10 +893,15 @@ impl<'a> Cx<'a> {
                     return;
                 }
                 (Some(o), Some((live, n))) => {
-                    self.compare_step(uid, step, ot0, o.task(), &n);
+                    let dates_only = matches!(o, OldState::Dates(_));
+                    self.compare_step(uid, step, ot0, o.task(), &n, dates_only);
                     // Dated subtasks follow the parent's calendar step on the new side only;
                     // the old side leaves them as they are.
-                    if let Ok(by) = parent_step(&ncal, &live) {
+                    let by = parent_step(&ncal, &live);
+                    if let (Err(e), false) = (&by, members.is_empty()) {
+                        self.not_run(uid, "subtask projection", format!("no parent step: {e}"));
+                    }
+                    if let Ok(by) = by {
                         let ids: Vec<String> = members.keys().cloned().collect();
                         for id in ids {
                             let (oc, mc) = members.get(&id).cloned().expect("a member");
@@ -864,15 +915,20 @@ impl<'a> Cx<'a> {
                             ) {
                                 Ok(adv) => {
                                     let cal = adv.live.unwrap_or(mc);
-                                    if let Some(mt) = read_new(&cal, &oc) {
-                                        self.compare_member(
+                                    match read_new(&cal, &oc) {
+                                        Some(mt) => self.compare_member(
                                             &id,
                                             step,
                                             &oc,
                                             &mt,
                                             ot0.due.as_ref(),
                                             &n,
-                                        );
+                                        ),
+                                        None => self.not_run(
+                                            &id,
+                                            "subtask projection",
+                                            "the moved subtask does not read back",
+                                        ),
                                     }
                                     members.insert(id, (oc, cal));
                                 }
@@ -931,7 +987,15 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn compare_step(&mut self, uid: &str, step: u8, ot0: &Task, ot: &Task, nt: &Task) {
+    fn compare_step(
+        &mut self,
+        uid: &str,
+        step: u8,
+        ot0: &Task,
+        ot: &Task,
+        nt: &Task,
+        dates_only: bool,
+    ) {
         let tz = self.tz;
         let proj = |what| Field::Projection { step, what };
         // Due.
@@ -942,7 +1006,7 @@ impl<'a> Cx<'a> {
         }
         // Start.
         let mut start_allowed = None;
-        if !same(&ot.start, &nt.start, tz) {
+        if !dates_only && !same(&ot.start, &nt.start, tz) {
             start_allowed = self.start_allowed(uid, ot0, ot, nt);
             self.push(
                 uid,
@@ -952,19 +1016,13 @@ impl<'a> Cx<'a> {
                 start_allowed,
             );
         }
-        // Ending: a remaining COUNT.
+        // Ending: the kind and value of the series end.
         if let (Some(a), Some(b)) = (&ot.rrule, &nt.rrule)
             && let (Ok(a), Ok(b)) = (legacy::parse_rrule(a), recur::parse_strict(b))
-            && let (End::Count(x), End::Count(y)) = (&a.end, &b.end)
-            && x != y
+            && !dates_only
+            && let Some((x, y)) = self.end_difference(uid, &a.end, &b.end)
         {
-            self.push(
-                uid,
-                proj("ending"),
-                format!("COUNT {x}"),
-                format!("COUNT {y}"),
-                None,
-            );
+            self.push(uid, proj("ending"), x, y, None);
         }
         // Reminders of the live task.
         let o: Vec<DateTime<Utc>> = timed_in(ot, tz, StorageFormat::Legacy)
@@ -1002,6 +1060,30 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// How the two series ends differ, if they do. An `UNTIL` in another form passes only when
+    /// the conversion recorded fitting it and it names the same day, at its end.
+    fn end_difference(&self, uid: &str, o: &End, n: &End) -> Option<(String, String)> {
+        let text = |e: &End| match e {
+            End::Never => "no end".to_string(),
+            End::Count(c) => format!("COUNT {c}"),
+            End::Until(u) => format!("UNTIL {}", describe(u)),
+        };
+        let same_end = match (o, n) {
+            (End::Never, End::Never) => true,
+            (End::Count(x), End::Count(y)) => x == y,
+            (End::Until(a), End::Until(b)) => {
+                resolved(&Some(a.clone()), self.tz) == resolved(&Some(b.clone()), self.tz)
+                    || (own_date(a) == own_date(b)
+                        && self.ch(uid).contains(&Change::UntilFitted)
+                        && time_of(b).is_none_or(|t| {
+                            t >= NaiveTime::from_hms_opt(23, 59, 59).expect("a time")
+                        }))
+            }
+            _ => false,
+        };
+        (!same_end).then(|| (text(o), text(n)))
+    }
+
     /// The call 4 shape of a due that returns to its day: the new due is the rule's day in the
     /// month the old one was clamped in.
     fn due_allowed(&self, uid: &str, old: &Task, new: &Task) -> Option<Allowed> {
@@ -1020,10 +1102,30 @@ impl<'a> Cx<'a> {
                 && recur::selects(rule, b).unwrap_or(false)
                 && !recur::selects(rule, a).unwrap_or(true)
         };
+        let actual = recur::parse_strict(new.rrule.as_deref()?).ok()?;
+        let written = |r: &crate::model::repeat::RRule| {
+            (
+                r.freq,
+                r.interval,
+                &r.by_day,
+                &r.by_month_day,
+                &r.by_month,
+                &r.by_set_pos,
+            ) == (
+                actual.freq,
+                actual.interval,
+                &actual.by_day,
+                &actual.by_month_day,
+                &actual.by_month,
+                &actual.by_set_pos,
+            )
+        };
         self.ch(uid)
             .iter()
             .any(|c| match c {
-                Change::DayWritten { to, .. } => recur::parse_strict(to).is_ok_and(|r| returns(&r)),
+                Change::DayWritten { to, .. } => {
+                    recur::parse_strict(to).is_ok_and(|r| written(&r) && returns(&r))
+                }
                 _ => false,
             })
             .then_some(Allowed::DayReturns)
@@ -1038,7 +1140,20 @@ impl<'a> Cx<'a> {
         let freq = recur::parse_strict(nt.rrule.as_deref()?).ok()?.freq;
         let by = recur::step_between(old_due, new_due, freq);
         let expect = recur::shift(old_start, by, None).ok()?;
-        (own_date(&expect) == own_date(new_start)).then_some(Allowed::StartStep)
+        // The whole value: date, time and, where conversion rewrote the frame, the instant.
+        self.same_start(&expect, new_start)
+            .then_some(Allowed::StartStep)
+    }
+
+    /// Whether `new` is `expect` as conversion may have rewritten it: the same value, or the
+    /// midnight instant of a date-only start written in a timed due's form.
+    fn same_start(&self, expect: &IcalDateTime, new: &IcalDateTime) -> bool {
+        match (expect.resolve(self.tz).0, new.resolve(self.tz).0) {
+            (Resolved::Date(d), Resolved::Instant(t)) => {
+                t.date_naive() == d && t.time() == NaiveTime::MIN
+            }
+            (a, b) => a == b,
+        }
     }
 
     /// A dated subtask after the parent's completion `step`. Its dates are expected to be the

@@ -219,13 +219,24 @@ fn sweep(skip: &dyn Fn(&Difference) -> bool) -> (Vec<String>, usize) {
             let probe = run_state(&state, utc(2026, 11, 1, 0, 0));
             let now = first_due(&probe) - Duration::days(1);
             let r = run_state(&state, now);
+            let (mut any, mut in_window) = (0, 0);
+            let (from, to) = (now - Duration::hours(24), now + Duration::days(730));
             for t in &r.c.legacy.tasks {
                 let i = r.c.legacy.find(&t.uid).unwrap();
                 if remind::eligible(&r.c.legacy, i) {
                     let tz = r.c.legacy.tz();
-                    compared += timed_in(t, tz, twydo_core::config::StorageFormat::Legacy).len();
+                    for x in timed_in(t, tz, twydo_core::config::StorageFormat::Legacy) {
+                        any += 1;
+                        in_window += usize::from(x.at >= from && x.at <= to);
+                    }
                 }
             }
+            assert!(
+                any == 0 || in_window > 0,
+                "{}: timed tasks but nothing in the window",
+                state.display()
+            );
+            compared += in_window;
             let u: Vec<&Difference> = unexpected(&r).into_iter().filter(|d| !skip(d)).collect();
             if !u.is_empty() {
                 bad.push(format!("{}:\n{}", state.display(), show(&u)));
@@ -380,10 +391,11 @@ fn yearly_feb_29_returns_in_the_next_leap_year_as_allowed() {
             "RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=-1",
         );
         t.bytes = text.into_bytes();
-        t.changes.push(Change::DayWritten {
-            from: "FREQ=YEARLY".to_string(),
-            to: "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=-1".to_string(),
-        });
+        for c in &mut t.changes {
+            if let Change::DayWritten { to, .. } = c {
+                *to = "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=-1".to_string();
+            }
+        }
     };
     let r = run_items(&[("l", "y1.ics", body)], utc(2031, 2, 1, 0, 0), &tamper);
     assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
@@ -721,4 +733,125 @@ fn flattened_grandchild_parent_is_allowed_and_a_wrong_one_is_not() {
         "{}",
         show(&r.diffs.iter().collect::<Vec<_>>())
     );
+}
+
+/// A task with the converted `RRULE` text replaced.
+fn with_rule(from: &'static str, to: &'static str) -> impl Fn(&mut Vec<ConvertedTask>) {
+    move |out| {
+        let text = String::from_utf8(out[0].bytes.clone()).unwrap();
+        assert!(text.contains(from), "{text}");
+        out[0].bytes = text.replace(from, to).into_bytes();
+    }
+}
+
+#[test]
+fn start_step_needs_the_time_of_day_too() {
+    let body = calendar_step_body();
+    let uid = "6f510e7fceb9423585a74beee2d2c108";
+    // The right date, another time of day.
+    let tamper = |out: &mut Vec<ConvertedTask>| {
+        let text = String::from_utf8(out[0].bytes.clone()).unwrap();
+        out[0].bytes = text
+            .replace("DTSTART:20270213T000000", "DTSTART:20270213T010000")
+            .into_bytes();
+    };
+    let r = run_items(&[("list1", "6f.ics", body)], utc(2027, 2, 1, 0, 0), &tamper);
+    assert!(
+        projection_diffs(&r, uid)
+            .iter()
+            .any(|d| d.allowed.is_none()
+                && matches!(d.field, Field::Projection { what: "start", .. })),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+    assert!(
+        r.diffs
+            .iter()
+            .all(|d| d.allowed != Some(Allowed::StartStep)),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+}
+
+#[test]
+fn a_lost_repeat_rule_is_an_unexpected_difference() {
+    let body = synthetic("r1", &["DUE;VALUE=DATE:20270310", "RRULE:FREQ=DAILY"]);
+    let tamper = |out: &mut Vec<ConvertedTask>| {
+        let text = String::from_utf8(out[0].bytes.clone()).unwrap();
+        out[0].bytes = text.replace("RRULE:FREQ=DAILY\r\n", "").into_bytes();
+    };
+    let r = run_items(&[("l", "r1.ics", body)], utc(2027, 3, 1, 0, 0), &tamper);
+    assert!(
+        projection_diffs(&r, "r1")
+            .iter()
+            .any(|d| d.allowed.is_none()
+                && matches!(d.field, Field::Projection { what: "rule", .. })),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+}
+
+fn ending_run(rule: &str, tamper: &dyn Fn(&mut Vec<ConvertedTask>)) -> Report {
+    let body = synthetic("e1", &["DUE;VALUE=DATE:20270310", rule]);
+    run_items(&[("l", "e1.ics", body)], utc(2027, 3, 1, 0, 0), tamper)
+}
+
+fn ending_unexpected(r: &Report) -> bool {
+    r.diffs
+        .iter()
+        .any(|d| d.allowed.is_none() && matches!(d.field, Field::Projection { what: "ending", .. }))
+}
+
+#[test]
+fn the_series_end_must_agree() {
+    // COUNT.
+    let r = ending_run("RRULE:FREQ=DAILY;COUNT=5", &|_| {});
+    assert!(!ending_unexpected(&r), "{}", show(&unexpected(&r)));
+    let r = ending_run("RRULE:FREQ=DAILY;COUNT=5", &with_rule("COUNT=5", "COUNT=6"));
+    assert!(
+        ending_unexpected(&r),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+    // UNTIL.
+    let r = ending_run("RRULE:FREQ=DAILY;UNTIL=20270320", &|_| {});
+    assert!(!ending_unexpected(&r), "{}", show(&unexpected(&r)));
+    let r = ending_run(
+        "RRULE:FREQ=DAILY;UNTIL=20270320",
+        &with_rule("UNTIL=20270320", "UNTIL=20270325"),
+    );
+    assert!(
+        ending_unexpected(&r),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+    // Mismatched kinds.
+    let r = ending_run(
+        "RRULE:FREQ=DAILY;UNTIL=20270320",
+        &with_rule("UNTIL=20270320", "COUNT=9"),
+    );
+    assert!(
+        ending_unexpected(&r),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+}
+
+#[test]
+fn an_overdue_task_with_a_later_start_is_in_today_as_a_dropped_start() {
+    // Overdue by its date, with a start after the due: legacy rules keep it out of Today
+    // until the start; the start cannot be written, so the new side shows it.
+    let body = synthetic(
+        "od",
+        &["DTSTART;VALUE=DATE:20270320", "DUE;VALUE=DATE:20270305"],
+    );
+    let r = run_items(&[("l", "od.ics", body)], utc(2027, 3, 10, 0, 0), &|_| {});
+    assert!(
+        r.diffs.iter().any(|d| d.uid == "od"
+            && d.field == Field::Today
+            && d.allowed == Some(Allowed::DroppedStart)),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
+    assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
 }
