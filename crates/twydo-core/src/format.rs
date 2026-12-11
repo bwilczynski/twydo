@@ -1,11 +1,19 @@
 //! Human-readable text for dates and alerts. Pure functions of their inputs.
 
-use chrono::{DateTime, Datelike, Duration};
+use chrono::{DateTime, Datelike, Duration, Utc};
 use chrono_tz::Tz;
 
 use crate::config::StorageFormat;
 use crate::ical::value::{IcalDateTime, Resolved};
 use crate::model::{Alarm, Fallback, Task, Trigger};
+
+/// Whether a start is still ahead at `now`: a later day for a date, a later moment for a time.
+pub fn start_ahead(d: &IcalDateTime, now: DateTime<Tz>) -> bool {
+    match d.resolve(now.timezone()).0 {
+        Resolved::Date(day) => day > now.date_naive(),
+        Resolved::Instant(i) => i > now.with_timezone(&Utc),
+    }
+}
 
 /// A due/start value relative to `now`: `7 days ago`, `Yesterday`, `Today`, `Tomorrow`, a weekday
 /// abbreviation for 2-6 days ahead, `6 Nov` within `now`'s year, else `6 Nov 2027`. Timed values

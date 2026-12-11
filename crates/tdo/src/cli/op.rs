@@ -585,12 +585,16 @@ fn run_inner(target: &Target, cmd: OpCommand) -> Result<(), Failure> {
         OpCommand::Complete { uid, all, wait: w } => {
             wait = w;
             if !all && let Some(i) = snap.find(&uid) {
-                let open = snap.open_items(i);
+                // The new format names its subtasks, counted from the files' own links.
+                let (open, word) = match snap.family(i) {
+                    Some(f) => (f.open_subtasks as usize, "subtask"),
+                    None => (snap.open_items(i), "item"),
+                };
                 if open > 0 {
                     return Err(Failure::Blocked(format!(
-                        "\"{}\" has {open} open {}; pass --all to complete them too",
+                        "\"{}\" has {open} open {word}{}; pass --all to complete them too",
                         snap.tasks[i].summary,
-                        if open == 1 { "item" } else { "items" }
+                        if open == 1 { "" } else { "s" }
                     )));
                 }
             }

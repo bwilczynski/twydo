@@ -67,6 +67,15 @@ pub fn submit(
     }
 }
 
+/// What a finished write says: its message, then what it changed from what was asked.
+pub fn result_text(r: &WriteResult) -> String {
+    if r.notices.is_empty() {
+        r.message.clone()
+    } else {
+        format!("{} · {}", r.message, r.notices.join("; "))
+    }
+}
+
 /// The `lists.recover` call a `Recover` request stands for.
 pub fn recover_params(
     session: &str,
@@ -157,6 +166,6 @@ pub fn execute(
         }
     }
     submit(caller, session, based_on, req, request_id, JOB_WAIT)
-        .map(|r| r.message)
+        .map(|r| result_text(&r))
         .map_err(failed)
 }

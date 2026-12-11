@@ -6,7 +6,8 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Padding, Paragraph, Wrap};
-use twydo_core::details::{alert_lines, repeat_text};
+use twydo_core::config::StorageFormat;
+use twydo_core::details::{alert_lines, repeat_text, subtask_count};
 use twydo_core::format::relative_date;
 use twydo_core::model::Status;
 use twydo_core::views::{compare_items, nested_count};
@@ -39,11 +40,15 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let tz = app.snapshot.tz();
     let yellow = theme::warning();
 
+    let new = app.snapshot.storage_format() == StorageFormat::New;
     let mut lines = vec![
         Line::styled(t.summary.clone(), Style::new().add_modifier(Modifier::BOLD)),
         Line::raw(""),
         field("List", list_name(&app.snapshot, &t.collection)),
-        field(
+    ];
+    // The new format has no task types.
+    if !new {
+        lines.push(field(
             "Type",
             match shown_kind(app, idx) {
                 TaskKind::Task => "Task",
@@ -51,8 +56,14 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
                 TaskKind::Checklist => "Checklist",
             }
             .into(),
-        ),
-    ];
+        ));
+    }
+    if let Some((done, total)) = subtask_count(&app.snapshot, idx) {
+        lines.push(Line::from(vec![
+            Span::styled("Subtasks ", dim()),
+            Span::raw(format!("{done}/{total}")),
+        ]));
+    }
     if let Some(d) = &t.due {
         lines.push(field("Due", relative_date(d, app.now)));
     }
@@ -72,7 +83,14 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         lines.push(Line::styled(format!("! {w}"), yellow));
     }
     if let Some(b) = &t.blocked {
-        lines.push(Line::styled(format!("! {b}"), yellow));
+        lines.push(Line::styled(
+            if new {
+                crate::app::read_only(b)
+            } else {
+                format!("! {b}")
+            },
+            yellow,
+        ));
     }
     if let Some(c) = app.conflict_for(&t.uid) {
         lines.push(Line::styled(

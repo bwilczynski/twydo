@@ -5,7 +5,8 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Padding, Paragraph};
-use twydo_core::format::relative_date;
+use twydo_core::config::StorageFormat;
+use twydo_core::format::{relative_date, start_ahead};
 use twydo_core::model::repeat::{parse_rrule, short_hint};
 use twydo_core::model::{Status, Task, TaskKind};
 use twydo_core::views::{DateGroup, Row, View, build_view, date_group, group_label};
@@ -16,6 +17,8 @@ use crate::app::{App, NewRow, Pane};
 
 const MAX_HINT: usize = 12;
 const MAX_DATE: usize = 16;
+/// The date column with a start hint after the date.
+const MAX_DATE_STARTS: usize = 40;
 /// Narrowest title column worth keeping the hint column beside.
 const MIN_TITLE: usize = 12;
 
@@ -54,8 +57,13 @@ pub(super) fn type_mark(app: &App, idx: usize) -> &'static str {
     }
 }
 
-/// `[n]` for a parent with n items, else nothing.
+/// `[done/n]` for a parent with subtasks on the new format, `[n]` for a parent with n items
+/// on the legacy one, else nothing.
 fn count(app: &App, idx: usize) -> String {
+    if app.snapshot.storage_format() == StorageFormat::New {
+        return twydo_core::details::subtask_count(&app.snapshot, idx)
+            .map_or_else(String::new, |(d, n)| format!("[{d}/{n}]"));
+    }
     match app.snapshot.children(idx).len() {
         0 => String::new(),
         n => format!("[{n}]"),
@@ -77,6 +85,24 @@ fn date_text(app: &App, t: &Task) -> String {
         .or(t.start.as_ref())
         .map(|d| relative_date(d, app.now))
         .unwrap_or_default()
+}
+
+/// New format only: a start still ahead of a task that has a due, as `starts <date>`. A task
+/// with a start only already shows it as its date.
+fn start_hint(app: &App, t: &Task) -> Option<String> {
+    let start = t.start.as_ref()?;
+    (app.snapshot.storage_format() == StorageFormat::New
+        && t.due.is_some()
+        && start_ahead(start, app.now))
+    .then(|| format!("starts {}", relative_date(start, app.now)))
+}
+
+/// The date column's text: the date, then the start hint when `starts`.
+fn date_column(app: &App, t: &Task, starts: bool) -> (String, String) {
+    let hint = start_hint(app, t)
+        .filter(|_| starts)
+        .map_or_else(String::new, |h| format!("  {h}"));
+    (date_text(app, t), hint)
 }
 
 /// Overdue by the task's own dates, wherever its row sits (nested, ungrouped).
@@ -190,7 +216,20 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
     };
     let mut count_w = col(&|r| count(app, r.task), 6);
     let mut hint_w = col(&|r| hint(&app.snapshot.tasks[r.task]), MAX_HINT);
-    let date_w = col(&|r| date_text(app, &app.snapshot.tasks[r.task]), MAX_DATE);
+    let date_cap = |starts: bool| {
+        let width = |r: &Row| {
+            let (d, h) = date_column(app, &app.snapshot.tasks[r.task], starts);
+            format!("{d}{h}").width()
+        };
+        task_rows
+            .iter()
+            .map(|r| width(r))
+            .max()
+            .unwrap_or(0)
+            .min(if starts { MAX_DATE_STARTS } else { MAX_DATE })
+    };
+    let mut starts = true;
+    let mut date_w = date_cap(true);
     let max_depth = task_rows
         .iter()
         .map(|r| r.depth as usize * 2)
@@ -214,6 +253,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
     if width < left_fixed + right(count_w, hint_w) + MIN_TITLE {
         count_w = 0;
     }
+    // The start hint goes after the item count.
+    if width < left_fixed + right(count_w, hint_w) + MIN_TITLE {
+        starts = false;
+        date_w = date_cap(false);
+    }
     let cols = Cols {
         glyph: glyph_w,
         kind: type_w,
@@ -221,6 +265,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
         count: count_w,
         hint: hint_w,
         date: date_w,
+        starts,
     };
 
     let mut lines: Vec<Line> = Vec::new();
@@ -370,6 +415,8 @@ struct Cols {
     count: usize,
     hint: usize,
     date: usize,
+    /// Whether the date column carries the start hint.
+    starts: bool,
 }
 
 /// Follows the title of a task whose edit waits in the write queue.
@@ -383,6 +430,7 @@ fn row_line(app: &App, r: &Row, selected: bool, width: usize, cols: &Cols) -> Li
         count: count_w,
         hint: hint_w,
         date: date_w,
+        starts,
     } = *cols;
     let t = &app.snapshot.tasks[r.task];
     let overdue = is_overdue(app, r.task);
@@ -477,12 +525,18 @@ fn row_line(app: &App, r: &Row, selected: bool, width: usize, cols: &Cols) -> Li
         ));
     }
     if date_w > 0 {
-        let d = truncate(&date_text(app, t), date_w);
+        let (date, starts) = date_column(app, t, starts);
+        let full = truncate(&format!("{date}{starts}"), date_w);
         spans.push(Span::raw(" "));
-        spans.push(Span::styled(
-            format!("{}{d}", " ".repeat(date_w - d.width())),
-            text,
-        ));
+        spans.push(Span::raw(" ".repeat(date_w - full.width())));
+        // The hint is dim; a truncated column keeps the date's style.
+        match full.strip_prefix(date.as_str()) {
+            Some(rest) if !starts.is_empty() && rest == starts => {
+                spans.push(Span::styled(date, text));
+                spans.push(Span::styled(rest.to_string(), dim()));
+            }
+            _ => spans.push(Span::styled(full, text)),
+        }
     }
     if selected && app.focus == Pane::Tasks {
         for s in &mut spans {

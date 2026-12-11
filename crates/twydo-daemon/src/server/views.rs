@@ -9,6 +9,7 @@ use chrono_tz::Tz;
 use serde_json::Value;
 use twydo_core::config::StorageFormat;
 use twydo_core::details;
+use twydo_core::format::start_ahead;
 use twydo_core::ical::value::{IcalDateTime, Resolved as IcalResolved};
 use twydo_core::model::{Status, Task};
 use twydo_core::views::{
@@ -437,14 +438,6 @@ fn day_in(d: &IcalDateTime, now: DateTime<Tz>) -> NaiveDate {
     match d.resolve(now.timezone()).0 {
         IcalResolved::Date(day) => day,
         IcalResolved::Instant(i) => i.with_timezone(&now.timezone()).date_naive(),
-    }
-}
-
-/// Whether a start is still ahead at `now`: a later day for a date, a later moment for a time.
-fn start_ahead(d: &IcalDateTime, now: DateTime<Tz>) -> bool {
-    match d.resolve(now.timezone()).0 {
-        IcalResolved::Date(day) => day > now.date_naive(),
-        IcalResolved::Instant(i) => i > now.with_timezone(&Utc),
     }
 }
 
