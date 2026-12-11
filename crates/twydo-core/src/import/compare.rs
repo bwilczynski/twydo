@@ -61,6 +61,8 @@ pub enum Allowed {
     Drifted28,
     /// A zero-offset automatic alarm the due still delivers.
     AutoAlarm,
+    /// A dated subtask of a repeating parent moved by the parent's calendar step.
+    MemberStep,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -863,7 +865,14 @@ impl<'a> Cx<'a> {
                                 Ok(adv) => {
                                     let cal = adv.live.unwrap_or(mc);
                                     if let Some(mt) = read_new(&cal, &oc) {
-                                        self.compare_member(&id, step, &oc, &mt);
+                                        self.compare_member(
+                                            &id,
+                                            step,
+                                            &oc,
+                                            &mt,
+                                            ot0.due.as_ref(),
+                                            &n,
+                                        );
                                     }
                                     members.insert(id, (oc, cal));
                                 }
@@ -1032,21 +1041,89 @@ impl<'a> Cx<'a> {
         (own_date(&expect) == own_date(new_start)).then_some(Allowed::StartStep)
     }
 
-    fn compare_member(&mut self, uid: &str, step: u8, old: &Task, new: &Task) {
+    /// A dated subtask after the parent's completion `step`. Its dates are expected to be the
+    /// original ones moved by the calendar step between the parent's original and current due
+    /// (design sections 5 and 7); its reminders only when they follow the moved date.
+    fn compare_member(
+        &mut self,
+        uid: &str,
+        step: u8,
+        old: &Task,
+        new: &Task,
+        parent_old_due: Option<&IcalDateTime>,
+        parent_new: &Task,
+    ) {
         let tz = self.tz;
+        let freq = parent_new
+            .rrule
+            .as_deref()
+            .and_then(|r| recur::parse_strict(r).ok())
+            .map(|r| r.freq);
+        let follows = |was: &Option<IcalDateTime>, now: &Option<IcalDateTime>| -> bool {
+            let (Some(was), Some(now), Some(pd), Some(pn), Some(freq)) = (
+                was.as_ref(),
+                now.as_ref(),
+                parent_old_due,
+                parent_new.due.as_ref(),
+                freq,
+            ) else {
+                return false;
+            };
+            let by = recur::step_between(pd, pn, freq);
+            recur::shift(was, by, None)
+                .is_ok_and(|v| own_date(&v) == own_date(now) && time_of(&v) == time_of(now))
+        };
+        let mut due_ok = false;
         for (what, o, n) in [
             ("subtask due", &old.due, &new.due),
             ("subtask start", &old.start, &new.start),
         ] {
             if !same(o, n, tz) {
+                let ok = follows(o, n);
+                due_ok |= ok && what == "subtask due";
                 self.push(
                     uid,
                     Field::Projection { step, what },
                     show(o),
                     show(n),
-                    None,
+                    ok.then_some(Allowed::MemberStep),
                 );
             }
+        }
+        // Reminders: the offsets from the due must be the same on both sides.
+        let at = |t: &Task, f: StorageFormat| -> Vec<DateTime<Utc>> {
+            timed_in(t, tz, f).iter().map(|x| x.at).collect()
+        };
+        let (o, n) = (at(old, StorageFormat::Legacy), at(new, StorageFormat::New));
+        let old_only: Vec<DateTime<Utc>> = o.iter().filter(|t| !n.contains(t)).copied().collect();
+        let new_only: Vec<DateTime<Utc>> = n.iter().filter(|t| !o.contains(t)).copied().collect();
+        if old_only.is_empty() && new_only.is_empty() {
+            return;
+        }
+        let base = |t: &Task| t.due.as_ref().map(|v| remind::instant(v, tz));
+        let inherited = due_ok
+            && match (base(old), base(new)) {
+                (Some(bo), Some(bn)) => {
+                    let mut a: Vec<i64> =
+                        old_only.iter().map(|t| (*t - bo).num_seconds()).collect();
+                    let mut b: Vec<i64> =
+                        new_only.iter().map(|t| (*t - bn).num_seconds()).collect();
+                    a.sort_unstable();
+                    b.sort_unstable();
+                    a == b
+                }
+                _ => false,
+            };
+        let allowed = inherited.then_some(Allowed::MemberStep);
+        let field = Field::Projection {
+            step,
+            what: "subtask delivery",
+        };
+        for t in old_only {
+            self.push(uid, field.clone(), when(t, tz), "none".into(), allowed);
+        }
+        for t in new_only {
+            self.push(uid, field.clone(), "none".into(), when(t, tz), allowed);
         }
     }
 }

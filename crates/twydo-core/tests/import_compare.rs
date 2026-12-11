@@ -235,32 +235,71 @@ fn sweep(skip: &dyn Fn(&Difference) -> bool) -> (Vec<String>, usize) {
     (bad, compared)
 }
 
-/// Fails today: the new rules move a dated subtask of a repeating parent by the parent's
-/// calendar step (design section 7), the legacy completion leaves it where it is (captured in
-/// `complete/mixed-families/phone-complete`, task r1), and the closed list of section 11 has no
-/// reason for it. Needs a decision before it can pass; see the Task 4 report.
+/// The sweep over every fixture state: no unexpected difference anywhere.
 #[test]
-#[ignore = "dated subtasks of repeating parents differ and no Allowed reason covers them"]
 fn identical_semantics_give_no_unexpected_difference() {
     let (bad, compared) = sweep(&|_| false);
     assert!(compared > 0, "no delivery was compared");
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// The same sweep without the one known unexplained class, so everything else stays checked.
 #[test]
-fn every_fixture_state_is_explained_apart_from_dated_subtasks() {
-    let (bad, compared) = sweep(&|d| {
-        matches!(
-            d.field,
-            Field::Projection {
-                what: "subtask due" | "subtask start",
-                ..
-            }
-        )
-    });
-    assert!(compared > 0, "no delivery was compared");
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
+fn dated_subtasks_follow_their_repeating_parent_as_allowed() {
+    for state in [
+        "complete/mixed-families/seed",
+        "complete/family-lifecycle/create",
+    ] {
+        let r = run_state(&fixture(state), utc(2026, 12, 1, 0, 0));
+        assert!(
+            r.diffs
+                .iter()
+                .any(|d| d.allowed == Some(Allowed::MemberStep)
+                    && matches!(
+                        d.field,
+                        Field::Projection {
+                            what: "subtask due",
+                            ..
+                        }
+                    )),
+            "{state}: {}",
+            show(&r.diffs.iter().collect::<Vec<_>>())
+        );
+        assert!(unexpected(&r).is_empty(), "{}", show(&unexpected(&r)));
+    }
+}
+
+#[test]
+fn a_subtask_shifted_by_another_step_is_not_allowed() {
+    let r_uid = "6b96e35c7223412a9978f6a630477f4e";
+    let tamper = |out: &mut Vec<ConvertedTask>| {
+        let t = out.iter_mut().find(|t| t.uid == r_uid).unwrap();
+        let text = String::from_utf8(t.bytes.clone()).unwrap();
+        assert!(text.contains("DUE;VALUE=DATE:20261208"), "{text}");
+        // Not the parent's step: the repeat of the subtask itself moves it on one day.
+        t.bytes = text
+            .replace("DUE;VALUE=DATE:20261208", "DUE;VALUE=DATE:20261209")
+            .into_bytes();
+    };
+    let state = fixture("complete/mixed-families/seed");
+    let lists = state_lists(&state);
+    let pairs: Vec<(&str, &Path)> = lists
+        .iter()
+        .map(|(n, p)| (n.as_str(), p.as_path()))
+        .collect();
+    let r = run_lists(&pairs, utc(2026, 12, 1, 0, 0), &tamper);
+    assert!(
+        r.diffs.iter().any(|d| d.uid == r_uid
+            && matches!(
+                d.field,
+                Field::Projection {
+                    what: "subtask due",
+                    ..
+                }
+            )
+            && d.allowed.is_none()),
+        "{}",
+        show(&r.diffs.iter().collect::<Vec<_>>())
+    );
 }
 
 #[test]
