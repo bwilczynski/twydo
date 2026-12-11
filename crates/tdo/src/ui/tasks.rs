@@ -216,6 +216,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
     };
     let mut count_w = col(&|r| count(app, r.task), 6);
     let mut hint_w = col(&|r| hint(&app.snapshot.tasks[r.task]), MAX_HINT);
+    let new_format = app.snapshot.storage_format() == StorageFormat::New;
     let date_cap = |starts: bool| {
         let width = |r: &Row| {
             let (d, h) = date_column(app, &app.snapshot.tasks[r.task], starts);
@@ -226,7 +227,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
             .map(|r| width(r))
             .max()
             .unwrap_or(0)
-            .min(if starts { MAX_DATE_STARTS } else { MAX_DATE })
+            .min(if starts && new_format {
+                MAX_DATE_STARTS
+            } else {
+                MAX_DATE
+            })
     };
     let mut starts = true;
     let mut date_w = date_cap(true);

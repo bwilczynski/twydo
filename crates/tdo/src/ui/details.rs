@@ -147,8 +147,18 @@ fn children(app: &App, idx: usize) -> Vec<Line<'static>> {
         }
         lines.push(Line::from(spans));
     }
-    if !done.is_empty() {
-        lines.push(Line::styled(format!("+ {} completed", done.len()), dim()));
+    // On the new format the count matches `Subtasks d/n`: no completed copies, no cancelled.
+    let done = if snap.storage_format() == StorageFormat::New {
+        done.iter()
+            .filter(|&&c| {
+                snap.tasks[c].copy_of.is_none() && snap.tasks[c].status == Status::Completed
+            })
+            .count()
+    } else {
+        done.len()
+    };
+    if done > 0 {
+        lines.push(Line::styled(format!("+ {done} completed"), dim()));
     }
     // Nothing to expand when every task is a row of its own here (or none belongs here).
     if nested_count(snap, &app.view, app.now, idx) > 0 {

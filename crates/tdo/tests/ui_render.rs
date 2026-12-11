@@ -372,6 +372,25 @@ fn wide_titles_truncate_by_display_width() {
     assert!(ends.windows(2).all(|w| w[0] == w[1]), "{ends:?}");
 }
 
+#[test]
+fn legacy_date_column_truncates_long_timed_dates() {
+    let dir = tempfile::tempdir().unwrap();
+    let col = dir.path().join("late");
+    fs::create_dir(&col).unwrap();
+    fs::write(col.join("color"), "#3B82F6\n").unwrap();
+    fs::write(
+        col.join("t0.ics"),
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//synthetic//EN\r\nBEGIN:VTODO\r\nUID:late-0\r\nSUMMARY:Late one\r\nDUE;TZID=America/New_York:20261025T143000\r\nSTATUS:NEEDS-ACTION\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
+    )
+    .unwrap();
+    let mut a = App::new(snapshot_at(dir.path()), now());
+    a.view = View::All;
+    let t = text(&render(&mut a, 100, 20));
+    let row = t.lines().find(|l| l.contains("Late one")).unwrap();
+    assert!(!row.contains("10 days ago 14:30"), "{row}");
+    assert!(row.contains("10 days ago 14:"), "{row}");
+}
+
 fn sidebar_lines(buf: &Buffer) -> Vec<String> {
     (0..buf.area.height)
         .map(|y| (1..19).map(|x| buf[(x, y)].symbol()).collect::<String>())

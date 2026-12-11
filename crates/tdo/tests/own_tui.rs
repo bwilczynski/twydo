@@ -343,6 +343,8 @@ fn details_and_card_show_read_only_reason() {
     select(&mut b, "parent");
     let t = render(&mut b, 140, 40);
     assert!(t.contains("Subtasks 1/3"), "{t}");
+    // The completed line agrees: no completed copy, no cancelled subtask.
+    assert!(t.contains("+ 1 completed"), "{t}");
     assert!(!t.contains("Type"), "{t}");
 }
 
