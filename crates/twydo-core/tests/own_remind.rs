@@ -81,6 +81,16 @@ fn nominal_day_keeps_wall_time_across_dst() {
         at(&end_alarm("20270328T090000", "-PT24H")),
         [utc("20270327T070000Z")]
     );
+    // The words keep the two apart: a nominal day and 24 elapsed hours differ here.
+    let said = |due: &str, trigger: &str| {
+        let t = end_alarm(due, trigger);
+        describe_alarm_in(&t.alarms[0], &t, WARSAW, StorageFormat::New)
+    };
+    assert_eq!(said("20271031T090000", "-P1D"), "1 d before due");
+    assert_eq!(said("20271031T090000", "-PT24H"), "24 h before due");
+    assert_eq!(said("20271031T090000", "-P1DT2H"), "1 d 2 h before due");
+    assert_eq!(said("20271031T090000", "-P2D"), "2 d before due");
+    assert_eq!(said("20271031T090000", "-PT90M"), "90 min before due");
     // A date-only due counts from local midnight.
     let t = new_task(&format!(
         "DUE;VALUE=DATE:20270115\r\n{}",

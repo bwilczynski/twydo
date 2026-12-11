@@ -80,8 +80,37 @@ pub fn describe_alarm_in(a: &Alarm, task: &Task, tz: Tz, format: StorageFormat) 
             } else {
                 "after"
             };
-            format!("{} {dir} {anchor}", span(offset.abs()))
+            let text = match format {
+                StorageFormat::Legacy => span(offset.abs()),
+                // The nominal days and the elapsed remainder differ across a DST change:
+                // `-P1D` and `-PT24H` are not the same alert.
+                StorageFormat::New => nominal_span(a.days.abs(), offset.abs()),
+            };
+            format!("{text} {dir} {anchor}")
         }
+    }
+}
+
+/// A new-format span: the stored nominal days, then the elapsed remainder in hours or minutes
+/// (never folded into days). Without nominal days it reads as the elapsed time alone.
+fn nominal_span(days: i64, total: Duration) -> String {
+    let rest = Duration::try_days(days)
+        .and_then(|d| total.checked_sub(&d))
+        .filter(|r| *r >= Duration::zero())
+        .unwrap_or(total);
+    let days = if rest == total { 0 } else { days };
+    let mins = rest.num_minutes();
+    let elapsed = if mins == 0 {
+        None
+    } else if mins % 60 == 0 {
+        Some(format!("{} h", mins / 60))
+    } else {
+        Some(format!("{mins} min"))
+    };
+    match (days, elapsed) {
+        (0, Some(e)) => e,
+        (d, None) => format!("{d} d"),
+        (d, Some(e)) => format!("{d} d {e}"),
     }
 }
 
