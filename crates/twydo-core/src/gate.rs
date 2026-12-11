@@ -2486,7 +2486,7 @@ fn recurring_complete_shape(t: &Task, m: &Matrix, today: NaiveDate) -> Result<()
 }
 
 /// The task's `<2Do Meta>` JSON, when it has readable JSON metadata.
-fn json_meta(t: &Task) -> Option<MetaJson> {
+pub(crate) fn json_meta(t: &Task) -> Option<MetaJson> {
     if t.meta.format != MetaFormat::Json || t.meta.unreadable {
         return None;
     }

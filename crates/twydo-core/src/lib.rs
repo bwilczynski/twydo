@@ -11,6 +11,8 @@ pub mod form;
 pub mod format;
 pub mod gate;
 pub mod ical;
+pub mod import;
+pub mod legacy;
 pub mod lists;
 pub mod model;
 pub mod own;

@@ -234,16 +234,31 @@ fn other_eligible(snap: &Snapshot, other: &Task) -> bool {
     }
 }
 
-/// The digest for `today`: due today, and overdue (a due date before today, or a due time
+/// The UIDs the digest for `today` selects, in its order (due today, then overdue, each by due
+/// instant and title), without the [`DIGEST_LINES`] cut.
+pub fn digest_members(snap: &Snapshot, today: NaiveDate, tz: Tz) -> Vec<String> {
+    let morning = local_instant(today.and_time(snap.config.morning_time), tz);
+    let (due_today, overdue) = selection(snap, &[], morning, today, tz);
+    due_today
+        .into_iter()
+        .chain(overdue)
+        .map(|(_, _, uid)| uid)
+        .collect()
+}
+
+/// `(due instant, title, uid)` of the digest's due-today and overdue members, each sorted.
+type Members = Vec<(DateTime<Utc>, String, String)>;
+
+/// The digest's selection: due today, and overdue (a due date before today, or a due time
 /// before `morning`, today's morning instant). A UID of `others` counts once, under its
 /// earliest qualifying due, whichever version qualifies.
-fn digest(
+fn selection(
     snap: &Snapshot,
     others: &[Task],
     morning: DateTime<Utc>,
     today: NaiveDate,
     tz: Tz,
-) -> Option<Delivery> {
+) -> (Members, Members) {
     // (uid, due instant, title, due today)
     let mut found: Vec<(&str, DateTime<Utc>, String, bool)> = Vec::new();
     let classify = |due: &IcalDateTime| -> Option<(DateTime<Utc>, bool)> {
@@ -290,20 +305,33 @@ fn digest(
             }
         }
     }
-    let mut due_today: Vec<(DateTime<Utc>, String)> = Vec::new();
-    let mut overdue: Vec<(DateTime<Utc>, String)> = Vec::new();
-    for (_, at, title, is_today) in found {
+    let mut due_today: Members = Vec::new();
+    let mut overdue: Members = Vec::new();
+    for (uid, at, title, is_today) in found {
+        let member = (at, title, uid.to_string());
         if is_today {
-            due_today.push((at, title));
+            due_today.push(member);
         } else {
-            overdue.push((at, title));
+            overdue.push(member);
         }
-    }
-    if due_today.is_empty() && overdue.is_empty() {
-        return None;
     }
     due_today.sort();
     overdue.sort();
+    (due_today, overdue)
+}
+
+/// The digest for `today`, from [`selection`].
+fn digest(
+    snap: &Snapshot,
+    others: &[Task],
+    morning: DateTime<Utc>,
+    today: NaiveDate,
+    tz: Tz,
+) -> Option<Delivery> {
+    let (due_today, overdue) = selection(snap, others, morning, today, tz);
+    if due_today.is_empty() && overdue.is_empty() {
+        return None;
+    }
     let title = match (due_today.len(), overdue.len()) {
         (n, 0) => format!("{n} due today"),
         (0, m) => format!("{m} overdue"),
@@ -312,7 +340,7 @@ fn digest(
     let mut lines: Vec<String> = due_today
         .into_iter()
         .chain(overdue)
-        .map(|(_, t)| t)
+        .map(|(_, t, _)| t)
         .collect();
     let more = lines.len().saturating_sub(DIGEST_LINES);
     lines.truncate(DIGEST_LINES);
