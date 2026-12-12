@@ -650,3 +650,29 @@ fn a_rerun_repeats_the_recorded_accept_keys() {
     let o = w.import(snap.to_str().unwrap(), &["--accept-quarantine", &key]);
     assert_eq!(code(&o), Some(0), "{}{}", out(&o), err(&o));
 }
+
+#[test]
+fn a_done_import_with_a_lost_payload_still_lets_the_daemon_start() {
+    let w = World::new();
+    let o = w.import(w.path("snap").to_str().unwrap(), &[]);
+    assert_eq!(code(&o), Some(0), "{}{}", out(&o), err(&o));
+    let printed = out(&o);
+    let at = printed.find("start the daemon.").expect("config text");
+    w.apply_printed(printed[at + "start the daemon.".len()..].trim_start());
+    let state = w.new_state();
+    fs::remove_dir_all(state.join("import/payloads")).unwrap();
+    fs::create_dir_all(state.join("sync")).unwrap();
+    fs::write(state.join("sync/off"), "").unwrap();
+    let mut daemon = w
+        .tdo()
+        .arg("daemon")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let up = wait_for_daemon(&w);
+    let exited = daemon.try_wait().unwrap();
+    assert!(up, "the daemon never answered (exit {exited:?})");
+    stop_daemon_at(&w.socket());
+    let _ = daemon.wait();
+}

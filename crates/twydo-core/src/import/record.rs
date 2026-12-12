@@ -162,6 +162,25 @@ pub fn load(dir: &Path) -> Result<Option<ImportRecord>, ImportError> {
     Ok(Some(rec))
 }
 
+/// Whether `dir` holds an import record that is not done. Only `record.json` is read (no
+/// payload); a missing record is `false`, an unreadable one an error.
+pub fn unfinished(dir: &Path) -> Result<bool, ImportError> {
+    let raw = match fs::read(dir.join(RECORD)) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    let rec: ImportRecord = serde_json::from_slice(&raw)
+        .map_err(|e| refused(format!("the import record is unreadable: {e}")))?;
+    if rec.format != FORMAT {
+        return Err(refused(format!(
+            "unsupported import record format {}",
+            rec.format
+        )));
+    }
+    Ok(!rec.done)
+}
+
 /// The verified payload with hash `sha256`.
 pub fn payload(dir: &Path, sha256: &str) -> Result<String, ImportError> {
     if sha256.is_empty() || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {

@@ -333,13 +333,13 @@ impl Daemon {
         let state = bind_vdir_state(&cfg.state_dir(), &cfg.vdir)?;
         let vdir = fs::canonicalize(&cfg.vdir)?;
         let lock = DaemonLock::take(&state)?.ok_or(StartError::AlreadyRunning)?;
-        match twydo_core::import::record::load(&twydo_core::import::record::dir_of(&state)) {
-            Ok(Some(rec)) if !rec.done => {
+        match twydo_core::import::record::unfinished(&twydo_core::import::record::dir_of(&state)) {
+            Ok(true) => {
                 return Err(StartError::Import(
                     "an import into this vdir is unfinished; rerun tdo import".to_string(),
                 ));
             }
-            Ok(_) => {}
+            Ok(false) => {}
             Err(e) => {
                 return Err(StartError::Import(format!(
                     "the import record of this vdir cannot be read ({e}); rerun tdo import"
