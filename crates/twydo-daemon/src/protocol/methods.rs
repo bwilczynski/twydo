@@ -239,6 +239,7 @@ impl FreezeView {
     }
 }
 
+/// How the live configuration stands.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ConfigStatus {
     /// Why the last change to the file was not applied (unreadable, invalid); the last good
