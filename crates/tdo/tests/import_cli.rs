@@ -16,7 +16,7 @@ use twydo_core::store::{DAEMON_LOCK_FILE, bind_vdir_state};
 use twydo_core::sync::lock::LockFile;
 use twydo_core::sync::status::{CollState, SyncStatus};
 use twydo_testdav::{
-    FakeDav, add_collection, add_resource, calls, collections, export_dir, resources,
+    FakeDav, add_collection, add_resource, calls, collections, flag, requests, resources,
 };
 
 fn vdirsyncer_installed() -> bool {
@@ -593,6 +593,119 @@ fn import_leaves_the_old_side_untouched_and_a_normal_start_is_allowed() {
 }
 
 #[test]
+fn the_second_desktops_final_upload_is_in_the_frozen_snapshot() {
+    require_vdirsyncer!();
+    let w = World::new();
+    let freeze = |config: &std::path::Path| {
+        let output = w
+            .tdo()
+            .args(["status", "--freeze-check", "--config"])
+            .arg(config)
+            .output()
+            .unwrap();
+        assert_eq!(code(&output), Some(0), "{}{}", out(&output), err(&output));
+    };
+    freeze(&w.old_config());
+    let cfg = Config::load(&w.old_config()).unwrap();
+    let vdir = w.path("second/vdir");
+    let state_base = w.path("second/state");
+    for collection in ["list1", "list2"] {
+        fs::create_dir_all(vdir.join(collection)).unwrap();
+    }
+    let config = w.path("second/config.toml");
+    let source = fs::read_to_string(w.old_config())
+        .unwrap()
+        .replace(&cfg.vdir.display().to_string(), &vdir.display().to_string())
+        .replace(
+            &cfg.state_dir().display().to_string(),
+            &state_base.display().to_string(),
+        );
+    fs::write(&config, source).unwrap();
+    let state = bind_vdir_state(&state_base, &vdir).unwrap();
+    drop(LockFile::take(&state.join(DAEMON_LOCK_FILE), true).unwrap());
+    let generated = twydo_core::sync::vdirsyncer::config_path(&state);
+    fs::create_dir_all(generated.parent().unwrap()).unwrap();
+    fs::write(
+        &generated,
+        twydo_core::sync::vdirsyncer::render(&vdir, cfg.sync.as_ref().unwrap(), &state, None),
+    )
+    .unwrap();
+    let run = |subcommand| {
+        let output = Command::new("vdirsyncer")
+            .env("HOME", w.root.path())
+            .arg("-c")
+            .arg(&generated)
+            .args([subcommand, "twydo"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}{}", out(&output), err(&output));
+    };
+    run("discover");
+    run("sync");
+    let task_path = fs::read_dir(vdir.join("list2"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "ics"))
+        .unwrap();
+    let edit = fs::read_to_string(&task_path)
+        .unwrap()
+        .replace("SUMMARY:synthetic-a", "SUMMARY:Second desktop final edit");
+    assert!(edit.contains("Second desktop final edit"));
+    fs::write(&task_path, &edit).unwrap();
+    flag(w.old.root.path(), "sync_updates");
+    let at = calls(w.old.root.path()).len();
+    run("sync");
+    assert!(calls(w.old.root.path())[at..].iter().any(|m| m == "PUT"));
+    let now = chrono::Utc::now();
+    SyncStatus {
+        last_attempt: Some(now),
+        last_success: Some(now),
+        collections: BTreeMap::from([
+            ("list1".into(), CollState::Ok),
+            ("list2".into(), CollState::Ok),
+        ]),
+        ..Default::default()
+    }
+    .save(&state)
+    .unwrap();
+    freeze(&config);
+    flag(w.old.root.path(), "read_only");
+    assert_eq!(
+        fs::read_to_string(w.path("old/vdir/list1/x.ics")).unwrap(),
+        "old bytes"
+    );
+    assert_eq!(fs::read_dir(w.path("old/vdir/list2")).unwrap().count(), 0);
+
+    let at = calls(w.old.root.path()).len();
+    let snap_dir = w.path("snap");
+    let output = w.import(snap_dir.to_str().unwrap(), &[]);
+    assert_eq!(code(&output), Some(0), "{}{}", out(&output), err(&output));
+    let (snap, _) = twydo_core::import::snapshot::SourceSnapshot::load(&snap_dir).unwrap();
+    let collection = snap.collections.iter().find(|c| c.id == "list2").unwrap();
+    let body = collection
+        .resources
+        .iter()
+        .find(|r| r.href.ends_with("/list2/a.ics"))
+        .unwrap();
+    assert_eq!(
+        snap.body(&snap_dir, &collection.key(body)).unwrap(),
+        edit.as_bytes()
+    );
+    assert!(collections(w.new.root.path()).keys().any(|id| {
+        resources(w.new.root.path(), id)
+            .iter()
+            .any(|(_, body)| body.contains("SUMMARY:Second desktop final edit"))
+    }));
+    let methods = calls(w.old.root.path());
+    assert!(methods[at..].iter().any(|m| m == "GET"));
+    assert!(
+        methods[at..]
+            .iter()
+            .all(|m| matches!(m.as_str(), "PROPFIND" | "GET"))
+    );
+}
+
+#[test]
 fn the_first_normal_sync_reads_the_imported_tasks_and_reminders() {
     require_vdirsyncer!();
     let w = World::new();
@@ -618,61 +731,65 @@ fn the_first_normal_sync_reads_the_imported_tasks_and_reminders() {
     let state = w.new_state();
     fs::create_dir_all(state.join("sync")).unwrap();
     fs::write(state.join("sync/off"), "").unwrap();
-    // The test remote is a directory, which discovery cannot list; adopt the lists as a
-    // discovery would, by giving each one its folder.
-    for id in collections(w.new.root.path()).keys() {
-        fs::create_dir_all(w.path("new-vdir").join(id)).unwrap();
-    }
-    let remote = w.path("remote");
-    export_dir(w.new.root.path(), &remote);
-    let o = w
-        .tdo()
-        .env("TWYDO_TEST_REMOTE_DIR", &remote)
-        .arg("sync")
-        .output()
-        .unwrap();
+    assert_eq!(fs::read_dir(w.path("new-vdir")).unwrap().count(), 0);
+    let at = requests(w.new.root.path()).len();
+    let before = w.new_resources();
+    let o = w.tdo().arg("sync").output().unwrap();
     assert_eq!(code(&o), Some(0), "{}{}", out(&o), err(&o));
-
-    let o = w
-        .tdo()
-        .env("TWYDO_TEST_REMOTE_DIR", &remote)
-        .arg("export-json")
-        .output()
-        .unwrap();
-    assert_eq!(code(&o), Some(0), "{}", err(&o));
-    assert!(out(&o).contains(ALERT_UID), "{}", out(&o));
+    let requests = requests(w.new.root.path());
+    let first_sync = &requests[at..];
+    assert!(
+        first_sync.iter().any(|r| r == "PROPFIND /dav/alice/"),
+        "{first_sync:?}"
+    );
+    assert!(
+        first_sync
+            .iter()
+            .any(|r| r.starts_with("REPORT /dav/alice/")),
+        "{first_sync:?}"
+    );
+    assert!(
+        !first_sync.iter().any(|r| r.starts_with("PUT ")),
+        "{first_sync:?}"
+    );
+    assert_eq!(w.new_resources(), before);
 
     let cfg = Config::load(&w.new_config()).unwrap();
     let tz = cfg.tz();
     let report = twydo_core::vdir::load_as(&cfg.vdir, StorageFormat::New, tz).unwrap();
     let snap = twydo_core::views::Snapshot::new(report, cfg.clone());
 
-    // Exactly the old tasks arrived, the fixture list's in one new list and the other list's
-    // two in another.
-    let mut expected: std::collections::BTreeSet<String> = fixture_bodies()
+    use twydo_core::import::record;
+    let record_dir = record::dir_of(&state);
+    let record = record::load(&record_dir).unwrap().unwrap();
+    let expected: std::collections::BTreeMap<_, _> = record
+        .resources
         .iter()
-        .flat_map(|(_, body)| body.lines())
-        .filter_map(|l| l.strip_prefix("UID:").map(str::to_string))
+        .map(|r| {
+            let body = record::payload(&record_dir, &r.sha256).unwrap();
+            let uid = body
+                .lines()
+                .find_map(|line| line.strip_prefix("UID:"))
+                .unwrap();
+            (uid.to_string(), r.list.clone())
+        })
         .collect();
-    let fixture_uids = expected.clone();
-    expected.extend(["synthetic-a".to_string(), "synthetic-alarm".to_string()]);
-    let found: std::collections::BTreeSet<String> =
-        snap.tasks.iter().map(|t| t.uid.clone()).collect();
+    let found: std::collections::BTreeMap<_, _> = snap
+        .tasks
+        .iter()
+        .map(|t| (t.uid.clone(), t.collection.clone()))
+        .collect();
     assert_eq!(found, expected);
-    let list_of = |uid: &str| {
-        snap.tasks
-            .iter()
-            .find(|t| t.uid == uid)
-            .map(|t| t.collection.clone())
-            .unwrap()
-    };
-    let fixture_list = list_of(ALERT_UID);
+    assert_eq!(snap.tasks.len(), record.resources.len());
+    let status = SyncStatus::load(&state).unwrap();
+    assert!(status.last_success.is_some());
+    assert_eq!(status.collections.len(), record.lists.len());
     assert!(
-        fixture_uids.iter().all(|u| list_of(u) == fixture_list),
-        "the fixture tasks are not in one list"
+        status
+            .collections
+            .values()
+            .all(|c| matches!(c, CollState::Ok))
     );
-    assert_eq!(list_of("synthetic-a"), list_of("synthetic-alarm"));
-    assert_ne!(list_of("synthetic-a"), fixture_list);
 
     // Each reminder is planned at its exact instant: the fixture's alarm at its due time
     // (09:00 in Warsaw), the synthetic one 15 minutes before its due time.
