@@ -71,7 +71,7 @@ mod gate {
         std::fs::create_dir_all(&cfg).unwrap();
         std::fs::write(
             cfg.join("config.toml"),
-            "vdir = \"/nonexistent/overridden\"\ntimezone = \"America/New_York\"\n",
+            "vdir = \"/nonexistent/overridden\"\ntimezone = \"America/New_York\"\n[storage]\nformat = \"new\"\n",
         )
         .unwrap();
         let o = env.tdo(&["export-json"]);
@@ -193,7 +193,7 @@ mod gate {
         std::fs::write(
             env.config_path(),
             format!(
-                "vdir = \"{}\"\nstate_dir = \"{}\"\ntimezone = \"Asia/Tokyo\"\n[writes]\nmode = \"test\"\n",
+                "vdir = \"{}\"\nstate_dir = \"{}\"\ntimezone = \"Asia/Tokyo\"\n[storage]\nformat = \"new\"\n",
                 sample.display(),
                 env.root.path().join("state").display()
             ),
@@ -302,6 +302,7 @@ mod sync {
                 self.path("vdir").display(),
                 self.path("state").display()
             );
+            text.push_str("[storage]\nformat = \"new\"\n");
             if let Some(body) = sync {
                 text.push_str(&format!("\n[sync]\n{}{body}\n", crate::common::SYNC_KEYS));
             }
@@ -444,17 +445,76 @@ mod sync {
     }
 
     #[test]
-    fn freeze_check_exits_one_and_names_the_pending_edit() {
-        let fx = Fx::with_fake(|_| "echo 'Syncing twydo/c1' >&2".into());
-        // No daemon runs yet, and the check must not start one.
-        let o = fx.tdo(&["status", "--freeze-check"]);
-        assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
-        assert!(!fx.socket().exists());
-        let o = fx.tdo(&["sync"]);
-        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
-        // An applied edit no sync has confirmed.
+    fn normal_start_refuses_an_old_config_before_sync_or_recovery() {
+        for storage in ["", "[storage]\nformat = \"legacy\"\n"] {
+            let (fx, state) = stopped_source();
+            let text = fs::read_to_string(fx.config_path()).unwrap() + storage;
+            fs::write(fx.config_path(), &text).unwrap();
+            let status = state.join("sync/status.json");
+            let before = fs::read(&status).unwrap();
+            let o = fx.tdo(&["daemon", "ping"]);
+            assert!(!o.status.success(), "{o:?}");
+            assert!(stderr(&o).contains("import"), "{}", stderr(&o));
+            assert_eq!(fs::read_to_string(fx.config_path()).unwrap(), text);
+            assert_eq!(fs::read(&status).unwrap(), before);
+            assert!(!state.join("journal").exists());
+            assert!(!fx.socket().exists());
+        }
+    }
+
+    fn stopped_source() -> (Fx, PathBuf) {
+        use twydo_core::sync::status::{CollState, SyncStatus};
+        let fx = Fx::with_fake(|_| "exit 1".into());
+        let old = fs::read_to_string(fx.config_path())
+            .unwrap()
+            .replace("[storage]\nformat = \"new\"\n", "");
+        fs::write(fx.config_path(), old).unwrap();
         let cfg = twydo_core::config::Config::load(&fx.config_path()).unwrap();
         let state = twydo_core::store::bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap();
+        fs::write(state.join("daemon.lock"), "").unwrap();
+        let now = chrono::Utc::now();
+        SyncStatus {
+            last_attempt: Some(now),
+            last_success: Some(now),
+            collections: [("c1".to_string(), CollState::Ok)].into(),
+            ..SyncStatus::default()
+        }
+        .save(&state)
+        .unwrap();
+        (fx, state)
+    }
+
+    fn frozen(fx: &Fx) -> Output {
+        fx.tdo(&[
+            "status",
+            "--freeze-check",
+            "--config",
+            fx.config_path().to_str().unwrap(),
+        ])
+    }
+
+    #[test]
+    fn freeze_check_accepts_clean_released_state_without_a_daemon() {
+        let (fx, state) = stopped_source();
+        let task = fx.path("vdir/c1/broken.ics");
+        fs::write(&task, "broken").unwrap();
+        let status = state.join("sync/status.json");
+        let before = fs::read(&status).unwrap();
+        let o = frozen(&fx);
+        assert_eq!(o.status.code(), Some(0), "{}{}", stdout(&o), stderr(&o));
+        assert_eq!(fs::read(&status).unwrap(), before);
+        assert_eq!(fs::read_to_string(task).unwrap(), "broken");
+        assert!(!fx.socket().exists());
+        let lock = state.join("daemon.lock");
+        fs::remove_file(&lock).unwrap();
+        assert!(!frozen(&fx).status.success());
+        assert!(!lock.exists());
+        assert_eq!(fx.tdo(&["status", "--freeze-check"]).status.code(), Some(2));
+    }
+
+    #[test]
+    fn freeze_check_exits_one_and_names_the_pending_edit() {
+        let (fx, state) = stopped_source();
         let entry = twydo_core::store::journal::Entry {
             notices: Vec::new(),
             format: 1,
@@ -477,8 +537,7 @@ mod sync {
             .unwrap()
             .prepare(&entry)
             .unwrap();
-        // Nothing republishes the status: the answer must come from the state now.
-        let o = fx.tdo(&["status", "--freeze-check"]);
+        let o = frozen(&fx);
         assert_eq!(o.status.code(), Some(1), "{}{}", stdout(&o), stderr(&o));
         assert!(stdout(&o).contains("1 journal entr"), "{}", stdout(&o));
     }

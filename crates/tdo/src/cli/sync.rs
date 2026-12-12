@@ -378,24 +378,27 @@ pub fn status(target: &Target) -> i32 {
     0
 }
 
-/// `tdo status --freeze-check`: whether the daemon's state shows every write synced. Never
-/// starts a daemon. Exit 0 frozen, 1 not frozen, 2 no daemon or out of reach.
-pub fn freeze_check(target: &Target) -> i32 {
-    // One connection that may start or replace nothing: a daemon that stops in between, or is
-    // older, must not be launched or upgraded during a freeze.
-    let client = match client::connect_running(target, CLIENT) {
-        Ok((c, _)) => c,
+/// Check the stopped source under the same lock as a fresh import.
+pub fn freeze_check(path: &std::path::Path) -> i32 {
+    let cfg = match twydo_core::config::Config::load(path) {
+        Ok(cfg) => cfg,
         Err(e) => return error(&e),
     };
-    let st: StatusView = match ask(&client, "status.get") {
-        Ok(v) => v,
-        Err(e) => return client_error(&e),
+    if cfg.storage.format != twydo_core::config::StorageFormat::Legacy {
+        return error(&"the old configuration must have format = \"legacy\"");
+    }
+    if cfg.sync.is_none() {
+        return error(&"the old configuration has no [sync] table");
+    }
+    let (facts, _lock) = match twydo_core::sync::freeze::offline(&cfg) {
+        Ok(held) => held,
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            println!("{e}");
+            return 1;
+        }
+        Err(e) => return error(&e),
     };
-    let Some(freeze) = st.freeze else {
-        eprintln!("tdo: the daemon could not read its state; see its log");
-        return 1;
-    };
-    let problems = freeze.problems();
+    let problems = facts.problems();
     if problems.is_empty() {
         println!("frozen: the last sync covers every write");
         return 0;

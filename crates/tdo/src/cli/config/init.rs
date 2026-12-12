@@ -47,6 +47,8 @@ pub struct InitArgs {
 
 #[derive(Debug, thiserror::Error)]
 pub enum InitError {
+    #[error("keep the old configuration for tdo import and set up a separate new configuration")]
+    Legacy,
     #[error("cancelled; nothing was written")]
     Cancelled,
     #[error("{flag} is required when not running interactively")]
@@ -189,6 +191,17 @@ pub fn run(
         Err(e) if e.kind() == io::ErrorKind::NotFound => DocumentMut::new(),
         Err(e) => return Err(e.into()),
     };
+    if doc.is_empty() {
+        doc["storage"] = Item::Table(Table::new());
+        doc["storage"]["format"] = toml_edit::value("new");
+    } else if doc
+        .get("storage")
+        .and_then(|s| s.get("format"))
+        .and_then(Item::as_str)
+        != Some("new")
+    {
+        return Err(InitError::Legacy);
+    }
     let ex = existing_values(&doc);
 
     let vdir_answer = text_value(
@@ -375,7 +388,10 @@ mod tests {
     fn fresh_file_with_defaults() {
         let e = Env::new();
         e.init(&mut Script::say(&["", "n"])).unwrap();
-        assert_eq!(e.text(), "vdir = \"~/.local/share/twydo/vdir\"\n");
+        assert_eq!(
+            e.text(),
+            "vdir = \"~/.local/share/twydo/vdir\"\n\n[storage]\nformat = \"new\"\n"
+        );
         assert!(e.home().join(".local/share/twydo/vdir").is_dir());
     }
 
@@ -404,7 +420,7 @@ mod tests {
         assert_eq!(cmd, ["pass", "show", "twydo/caldav x"]);
     }
 
-    const WITH_SYNC: &str = "vdir = \"~/v\"\n\n[sync]\nurl = \"https://dav.example.test/a/\"\nusername = \"alice\"\npassword_command = [\"pass\", \"show\", \"x y\"]\n";
+    const WITH_SYNC: &str = "vdir = \"~/v\"\n\n[storage]\nformat = \"new\"\n\n[sync]\nurl = \"https://dav.example.test/a/\"\nusername = \"alice\"\npassword_command = [\"pass\", \"show\", \"x y\"]\n";
 
     #[test]
     fn existing_values_are_defaults() {
@@ -418,32 +434,13 @@ mod tests {
     }
 
     #[test]
-    fn old_production_shape_is_cleaned() {
+    fn old_configuration_is_preserved_for_import() {
         let e = Env::new();
-        e.existing(
-            "# my config\nvdir = \"~/v\"\nafter_edit = true\n\n[writes]\nmode = \"on\"\n\n[lists.x]\nname = \"X\"\n\n[sync]\npair = \"p\"\nlocal_storage = \"l\"\nvdirsyncer_config = \"/c\"\nafter_edit = true\nlist_python = \"python3\"\ncommand = \"vdirsyncer\"\nmetasync = false\n",
-        );
-        let mut p = Script::say(&["", "y", "https://dav.example.test/a/", "alice", "true"]);
-        e.init(&mut p).unwrap();
-        assert_eq!(p.asked[2], (Q_URL.into(), None));
-        let t = e.text();
-        assert!(t.starts_with("# my config\n"));
-        for keep in [
-            "[writes]",
-            "[lists.x]",
-            "command = \"vdirsyncer\"",
-            "metasync = false",
-        ] {
-            assert!(t.contains(keep), "{keep}\n{t}");
-        }
-        for gone in [
-            "pair",
-            "local_storage",
-            "vdirsyncer_config",
-            "after_edit",
-            "list_python",
-        ] {
-            assert!(!t.contains(gone), "{gone}\n{t}");
+        for storage in ["", "[storage]\nformat = \"legacy\"\n"] {
+            let text = format!("vdir = \"~/old\"\n{storage}");
+            e.existing(&text);
+            assert!(e.init(&mut Script::say(&["", "n"])).is_err());
+            assert_eq!(e.text(), text);
         }
     }
 
@@ -452,7 +449,7 @@ mod tests {
         let e = Env::new();
         e.existing(WITH_SYNC);
         e.init(&mut Script::say(&["", "n"])).unwrap();
-        assert_eq!(e.text(), "vdir = \"~/v\"\n");
+        assert_eq!(e.text(), "vdir = \"~/v\"\n\n[storage]\nformat = \"new\"\n");
     }
 
     #[test]
@@ -462,7 +459,11 @@ mod tests {
         fs::create_dir_all(&cfgdir).unwrap();
         let dots = e.dir.path().join("config/dotfiles");
         fs::create_dir_all(&dots).unwrap();
-        fs::write(dots.join("config.toml"), "vdir = \"~/old\"\n").unwrap();
+        fs::write(
+            dots.join("config.toml"),
+            "vdir = \"~/old\"\n\n[storage]\nformat = \"new\"\n",
+        )
+        .unwrap();
         // config/twydo/config.toml -> ../dotfiles/config.toml
         std::os::unix::fs::symlink("../dotfiles/config.toml", e.cfg()).unwrap();
         e.init(&mut Script::say(&["~/new", "n"])).unwrap();
@@ -472,7 +473,7 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(dots.join("config.toml")).unwrap(),
-            "vdir = \"~/new\"\n"
+            "vdir = \"~/new\"\n\n[storage]\nformat = \"new\"\n"
         );
         assert!(
             fs::symlink_metadata(e.cfg())
@@ -486,11 +487,17 @@ mod tests {
     fn tilde_vdir_written_relative() {
         let e = Env::new();
         e.init(&mut Script::say(&["~/tasks", "n"])).unwrap();
-        assert_eq!(e.text(), "vdir = \"~/tasks\"\n");
+        assert_eq!(
+            e.text(),
+            "vdir = \"~/tasks\"\n\n[storage]\nformat = \"new\"\n"
+        );
         let abs = e.home().join("more").display().to_string();
         let abs: &'static str = Box::leak(abs.into_boxed_str());
         e.init(&mut Script::say(&[abs, "n"])).unwrap();
-        assert_eq!(e.text(), "vdir = \"~/more\"\n");
+        assert_eq!(
+            e.text(),
+            "vdir = \"~/more\"\n\n[storage]\nformat = \"new\"\n"
+        );
     }
 
     #[test]

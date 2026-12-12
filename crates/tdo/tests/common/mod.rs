@@ -110,7 +110,7 @@ impl TestEnv {
         fs::write(
             root.path().join("config/twydo/config.toml"),
             format!(
-                "vdir = \"{}\"\nstate_dir = \"{}\"\n[writes]\nmode = \"test\"\n{tail}",
+                "vdir = \"{}\"\nstate_dir = \"{}\"\n[storage]\nformat = \"new\"\n[writes]\nmode = \"test\"\n{tail}",
                 root.path().join("vdir").display(),
                 root.path().join("state").display()
             ),
@@ -561,7 +561,7 @@ pub fn list_env() -> ListEnv {
     fs::write(
         &config,
         format!(
-            "vdir = {vdir:?}\nstate_dir = {:?}\n[writes]\nmode = \"test\"\n[sync]\n\
+            "vdir = {vdir:?}\nstate_dir = {:?}\n[storage]\nformat = \"new\"\n[writes]\nmode = \"test\"\n[sync]\n\
              url = {:?}\nusername = \"alice\"\npassword_command = [\"printf\", \"secret\"]\n\
              command = {vdirsyncer:?}\nmetasync = false\n",
             root.path().join("state"),

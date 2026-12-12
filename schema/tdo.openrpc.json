@@ -1364,98 +1364,6 @@
         ],
         "type": "object"
       },
-      "FreezeView": {
-        "description": "[`FreezeFacts`] on the wire, plus whether a daemon job runs. Computed when `status.get` is\nanswered, never cached.",
-        "properties": {
-          "collections_not_ok": {
-            "description": "Local collections whose sync state is missing or not `Ok`, each with what it is.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "conflicts": {
-            "format": "uint",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "last_attempt_failed": {
-            "description": "The last sync attempt did not succeed.",
-            "type": "boolean"
-          },
-          "last_success": {
-            "format": "date-time",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "last_write": {
-            "description": "The newest journal entry's creation time.",
-            "format": "date-time",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "list_operation": {
-            "description": "A collection operation (create, rename, delete) is unfinished.",
-            "type": "boolean"
-          },
-          "other_account": {
-            "default": false,
-            "description": "The last clean sync did not name the configured account (or no account at all).",
-            "type": "boolean"
-          },
-          "queued": {
-            "description": "Queued edits not yet written to the vdir.",
-            "format": "uint",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "running_job": {
-            "description": "A daemon job (a sync) is running now; always a problem.",
-            "type": "boolean"
-          },
-          "sync_errors": {
-            "description": "Discovery or metadata sync errors.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "sync_running": {
-            "description": "A recorded vdirsyncer runner or child is still alive.",
-            "type": "boolean"
-          },
-          "unfinished": {
-            "description": "Journal entries that are Prepared, or Applied and not synced.",
-            "format": "uint",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "unreadable": {
-            "description": "Queue item files that do not parse. (Refused items, `queue/refused/`, are not counted:\nthey are shown as refusals and reach neither the vdir nor the server.)",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "queued",
-          "unfinished",
-          "conflicts",
-          "list_operation",
-          "collections_not_ok",
-          "last_attempt_failed",
-          "sync_errors",
-          "sync_running",
-          "unreadable",
-          "running_job"
-        ],
-        "type": "object"
-      },
       "Freq": {
         "enum": [
           "Daily",
@@ -3514,17 +3422,6 @@
               "string",
               "null"
             ]
-          },
-          "freeze": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/FreezeView"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Whether the last sync covers every write (`tdo status --freeze-check`); omitted when the\ndaemon could not read its state."
           },
           "journal": {
             "$ref": "#/components/schemas/JournalView"

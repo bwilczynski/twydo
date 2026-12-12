@@ -68,10 +68,12 @@ enum Command {
     },
     /// Show sync status: last success, pending changes, conflicts, failures
     Status {
-        /// Check that the last sync covers every write: print what does not, exit 1 (0 when
-        /// frozen, 2 when no daemon runs); never starts a daemon
-        #[arg(long)]
+        /// Check a stopped source offline. Exit 0 when frozen, 1 when blocked, 2 on error.
+        #[arg(long, requires = "config", conflicts_with = "vdir")]
         freeze_check: bool,
+        /// Old configuration to check before importing.
+        #[arg(long, requires = "freeze_check", value_name = "PATH")]
+        config: Option<PathBuf>,
     },
     /// Set up and check the configuration (never contacts the daemon)
     Config {
@@ -226,14 +228,13 @@ fn main() {
                 tdo::client::Target::from_flags(cli.vdir.as_deref(), cli.socket.as_deref());
             std::process::exit(cli::notify::test(&target))
         }
-        Command::Status { freeze_check } => {
+        Command::Status { config, .. } => {
+            if let Some(path) = config {
+                std::process::exit(cli::sync::freeze_check(&path));
+            }
             let target =
                 tdo::client::Target::from_flags(cli.vdir.as_deref(), cli.socket.as_deref());
-            std::process::exit(if freeze_check {
-                cli::sync::freeze_check(&target)
-            } else {
-                cli::sync::status(&target)
-            })
+            std::process::exit(cli::sync::status(&target))
         }
         Command::Import {
             snapshot,

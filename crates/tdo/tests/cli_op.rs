@@ -39,7 +39,7 @@ impl Env {
         fs::write(
             root.join("config/twydo/config.toml"),
             format!(
-                "vdir = \"{}\"\ntimezone = \"America/New_York\"\n[writes]\nmode = \"{mode}\"\n",
+                "vdir = \"{}\"\ntimezone = \"America/New_York\"\n[storage]\nformat = \"new\"\n[writes]\nmode = \"{mode}\"\n",
                 vdir.display()
             ),
         )
@@ -86,9 +86,6 @@ impl Env {
              UID:own-1\r\nSUMMARY:Synthetic plain\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
         )
         .unwrap();
-        let config = env.dir.path().join("config/twydo/config.toml");
-        let text = fs::read_to_string(&config).unwrap();
-        fs::write(&config, format!("{text}[storage]\nformat = \"new\"\n")).unwrap();
         env
     }
 

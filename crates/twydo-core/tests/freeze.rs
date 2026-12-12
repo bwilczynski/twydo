@@ -8,6 +8,7 @@ use twydo_core::store::{DAEMON_LOCK_FILE, bind_vdir_state};
 use twydo_core::sync::freeze::{FreezeFacts, facts, offline};
 use twydo_core::sync::lock::LockFile;
 use twydo_core::sync::status::{CollState, SyncStatus};
+use twydo_core::sync::vdirsyncer::{config_path, render};
 
 struct Env {
     _d: tempfile::TempDir,
@@ -25,7 +26,16 @@ fn env() -> Env {
     let mut cfg = Config::with_vdir(d.path().join("vdir"));
     fs::create_dir_all(cfg.vdir.join("inbox")).unwrap();
     cfg.state_dir = Some(d.path().join("state"));
+    let sync = SyncConfig {
+        url: "https://dav.example/alice/".into(),
+        username: "alice".into(),
+        ..SyncConfig::default()
+    };
     let state = bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap();
+    let path = config_path(&state);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, render(&cfg.vdir, &sync, &state, None)).unwrap();
+    cfg.sync = Some(sync);
     let e = Env { _d: d, cfg, state };
     journal(
         &e,
@@ -224,43 +234,41 @@ fn an_abandoned_entry_is_not_a_problem_but_counts_as_a_write() {
     assert!(problems(&e)[0].contains("older than the newest write"));
 }
 
-/// `env()` with a sync table and a clean status that names account `url`/`user`.
-fn env_synced_against(url: Option<&str>, user: Option<&str>) -> Env {
-    let mut e = env();
-    e.cfg.sync = Some(SyncConfig {
-        url: "https://dav.example/alice/".into(),
-        username: "alice".into(),
-        ..SyncConfig::default()
-    });
-    let mut s = SyncStatus::load(&e.state).unwrap();
-    s.sync_url = url.map(str::to_string);
-    s.sync_username = user.map(str::to_string);
-    s.save(&e.state).unwrap();
-    e
-}
-
 #[test]
 fn a_clean_sync_of_the_same_account_is_frozen() {
-    let e = env_synced_against(Some("https://dav.example/alice"), Some("alice"));
+    let mut e = env();
+    e.cfg.sync.as_mut().unwrap().url = "https://DAV.example:443/%61lice".into();
     assert_eq!(problems(&e), Vec::<String>::new());
 }
 
 #[test]
 fn a_clean_sync_of_another_account_or_of_none_known_is_not_frozen() {
-    for (url, user) in [
-        (Some("https://dav.example/bob/"), Some("alice")),
-        (Some("https://dav.example/alice/"), Some("bob")),
-        (None, None),
+    let mut e = env();
+    let path = config_path(&e.state);
+    let original = fs::read_to_string(&path).unwrap();
+    for invalid in [
+        original.replace("/alice/", "/bob/"),
+        original.replace("username = \"alice\"", "username = \"bob\""),
+        original.replace("caldav", "filesystem"),
+        original.replace("url = ", "url = \"bad\"\nurl = "),
+        original.replace("username = ", "username = \"bob\"\nusername = "),
+        original.replace("url = ", "url = bad"),
+        original.replace("twydo_remote", "another"),
+        original.replace("/alice/", "/%2561lice/"),
+        String::new(),
     ] {
-        let e = env_synced_against(url, user);
+        fs::write(&path, &invalid).unwrap();
         let p = problems(&e);
-        assert_eq!(p.len(), 1, "{p:?}");
-        assert!(
-            p[0].contains("was not against this account; run a final sync with this version first"),
-            "{p:?}"
-        );
-        drop(LockFile::take(&e.state.join(DAEMON_LOCK_FILE), true).unwrap());
-        let (f, _guard) = offline(&e.cfg).unwrap();
-        assert_eq!(f.problems(), p);
+        assert!(p.iter().any(|m| m.contains("0.7.x")), "{p:?}: {invalid}");
     }
+    fs::remove_file(&path).unwrap();
+    drop(LockFile::take(&e.state.join(DAEMON_LOCK_FILE), true).unwrap());
+    assert!(offline(&e.cfg).unwrap().0.other_account);
+    assert!(!path.exists());
+    fs::write(&path, original).unwrap();
+    fs::write(e.state.join("sync/rediscover"), "").unwrap();
+    assert!(offline(&e.cfg).unwrap().0.other_account);
+    fs::remove_file(e.state.join("sync/rediscover")).unwrap();
+    e.cfg.sync = None;
+    assert!(offline(&e.cfg).unwrap().0.other_account);
 }

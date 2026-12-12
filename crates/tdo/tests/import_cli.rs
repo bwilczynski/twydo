@@ -152,6 +152,12 @@ impl World {
         .unwrap();
         let state = bind_vdir_state(&self.path("old/state"), &vdir).unwrap();
         drop(LockFile::take(&state.join(DAEMON_LOCK_FILE), true).unwrap());
+        let cfg = Config::load(&self.old_config()).unwrap();
+        let generated =
+            twydo_core::sync::vdirsyncer::render(&vdir, cfg.sync.as_ref().unwrap(), &state, None);
+        let path = twydo_core::sync::vdirsyncer::config_path(&state);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, generated).unwrap();
         let now = chrono::Utc::now();
         SyncStatus {
             last_attempt: Some(now),
@@ -160,8 +166,6 @@ impl World {
                 ("list1".to_string(), CollState::Ok),
                 ("list2".to_string(), CollState::Ok),
             ]),
-            sync_url: Some(self.old.dav.url()),
-            sync_username: Some("alice".to_string()),
             ..SyncStatus::default()
         }
         .save(&state)
@@ -374,13 +378,17 @@ fn a_running_old_daemon_fails_the_freeze_check() {
 fn a_clean_sync_of_another_account_stops_the_import_before_the_download() {
     let w = World::new();
     let state = bind_vdir_state(&w.path("old/state"), &w.path("old/vdir")).unwrap();
-    let mut status = SyncStatus::load(&state).unwrap();
-    status.sync_url = Some("http://127.0.0.1:1/other/".to_string());
-    status.save(&state).unwrap();
+    let path = twydo_core::sync::vdirsyncer::config_path(&state);
+    let pairing = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        pairing.replace(&w.old.dav.url(), "http://127.0.0.1:1/other/"),
+    )
+    .unwrap();
     let o = w.import(w.path("snap").to_str().unwrap(), &["--dry-run"]);
     assert_ne!(code(&o), Some(0), "{}{}", out(&o), err(&o));
     let text = format!("{}{}", out(&o), err(&o));
-    assert!(text.contains("was not against this account"), "{text}");
+    assert!(text.contains("run a clean sync with 0.7.x"), "{text}");
     assert!(calls(w.old.root.path()).is_empty());
     assert!(!w.path("snap").exists());
 }

@@ -77,7 +77,7 @@ impl Pair {
         fs::write(
             p.root().join("config/twydo/config.toml"),
             format!(
-                "vdir = \"{}\"\ntimezone = \"UTC\"\n[writes]\nmode = \"test\"\n\
+                "vdir = \"{}\"\ntimezone = \"UTC\"\n[storage]\nformat = \"new\"\n[writes]\nmode = \"test\"\n\
                  [sync]\nurl = \"https://dav.example.test/alice/\"\nusername = \"alice\"\n\
                  password_command = [\"true\"]\n{extra}",
                 p.vdir().display(),

@@ -12,6 +12,13 @@ fn def_mut<'a>(doc: &'a mut Value, name: &str) -> &'a mut Value {
 }
 
 #[test]
+fn status_excludes_the_offline_freeze_check() {
+    let mut doc = schema::document();
+    let status = def_mut(&mut doc, "StatusView");
+    assert!(status["properties"].get("freeze").is_none());
+}
+
+#[test]
 fn checked_in_schema_is_current() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../schema/tdo.openrpc.json");
     let current = serde_json::to_string_pretty(&schema::document()).unwrap() + "\n";

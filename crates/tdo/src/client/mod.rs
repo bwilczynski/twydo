@@ -264,25 +264,6 @@ pub fn connect(
     Ok((c, r))
 }
 
-/// Connects and says hello to the daemon that is running now, once. Starts, replaces and waits
-/// for nothing: an absent, silent or incompatible daemon is an error.
-pub fn connect_running(t: &Target, client: &str) -> Result<(Client, HelloResult), ConnectError> {
-    let hello = hello_params(t, client, None)?;
-    match attempt(t, &hello) {
-        Attempt::Connected(c, r) => Ok((c, r)),
-        Attempt::Failed(e) => Err(e),
-        Attempt::Absent => Err(ConnectError::Unavailable(
-            "no daemon is running; start it and sync first".into(),
-        )),
-        Attempt::Silent => Err(ConnectError::Unavailable(
-            "the daemon did not answer".into(),
-        )),
-        Attempt::Protocol(..) => Err(ConnectError::Unavailable(
-            "the daemon speaks another protocol; restart it with this version of tdo first".into(),
-        )),
-    }
-}
-
 /// A protocol mismatch: replace the daemon when this client is newer than it; refuse when
 /// it is not, or when the daemon did not say its version (never stop what is not known to
 /// be older).
@@ -547,20 +528,6 @@ fn newer(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_connection_that_may_not_start_anything_refuses_an_absent_daemon() {
-        let dir = std::env::temp_dir().join(format!("tdo-cr-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let t = Target {
-            socket: dir.join("none.sock"),
-            vdir: Some(dir.clone()),
-        };
-        let e = connect_running(&t, "test").err().expect("no daemon");
-        assert!(matches!(e, ConnectError::Unavailable(_)), "{e}");
-        assert!(!t.socket.exists());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
     #[test]
     fn versions_compare_numerically() {
