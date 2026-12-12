@@ -160,6 +160,8 @@ impl World {
                 ("list1".to_string(), CollState::Ok),
                 ("list2".to_string(), CollState::Ok),
             ]),
+            sync_url: Some(self.old.dav.url()),
+            sync_username: Some("alice".to_string()),
             ..SyncStatus::default()
         }
         .save(&state)
@@ -366,6 +368,21 @@ fn a_running_old_daemon_fails_the_freeze_check() {
     assert!(err(&o).contains("still running"), "{}", err(&o));
     assert!(!w.path("snap").exists());
     assert!(calls(w.old.root.path()).is_empty());
+}
+
+#[test]
+fn a_clean_sync_of_another_account_stops_the_import_before_the_download() {
+    let w = World::new();
+    let state = bind_vdir_state(&w.path("old/state"), &w.path("old/vdir")).unwrap();
+    let mut status = SyncStatus::load(&state).unwrap();
+    status.sync_url = Some("http://127.0.0.1:1/other/".to_string());
+    status.save(&state).unwrap();
+    let o = w.import(w.path("snap").to_str().unwrap(), &["--dry-run"]);
+    assert_ne!(code(&o), Some(0), "{}{}", out(&o), err(&o));
+    let text = format!("{}{}", out(&o), err(&o));
+    assert!(text.contains("was not against this account"), "{text}");
+    assert!(calls(w.old.root.path()).is_empty());
+    assert!(!w.path("snap").exists());
 }
 
 #[test]

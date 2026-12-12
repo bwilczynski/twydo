@@ -381,16 +381,11 @@ pub fn status(target: &Target) -> i32 {
 /// `tdo status --freeze-check`: whether the daemon's state shows every write synced. Never
 /// starts a daemon. Exit 0 frozen, 1 not frozen, 2 no daemon or out of reach.
 pub fn freeze_check(target: &Target) -> i32 {
-    match client::probe(target) {
-        client::Probe::Running(_) => {}
-        client::Probe::WrongInstance(m) => return error(&m),
-        client::Probe::NotRunning => {
-            return error(&"no daemon is running; start it and sync first");
-        }
-    }
-    let client = match connect(target) {
-        Ok(c) => c,
-        Err(code) => return code,
+    // One connection that may start or replace nothing: a daemon that stops in between, or is
+    // older, must not be launched or upgraded during a freeze.
+    let client = match client::connect_running(target, CLIENT) {
+        Ok((c, _)) => c,
+        Err(e) => return error(&e),
     };
     let st: StatusView = match ask(&client, "status.get") {
         Ok(v) => v,

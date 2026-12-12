@@ -43,6 +43,9 @@ pub struct FreezeFacts {
     /// Queue item files that do not parse. (Refused items, `queue/refused/`, are not counted:
     /// they are shown as refusals and reach neither the vdir nor the server.)
     pub unreadable: Vec<String>,
+    /// The last clean sync did not name the configured account (or no account at all).
+    #[serde(default)]
+    pub other_account: bool,
 }
 
 impl FreezeFacts {
@@ -78,6 +81,13 @@ impl FreezeFacts {
         }
         if self.sync_running {
             out.push("a sync is running".to_string());
+        }
+        if self.other_account {
+            out.push(
+                "the last clean sync was not against this account; \
+                 run a final sync with this version first"
+                    .to_string(),
+            );
         }
         match (self.last_success, self.last_write) {
             (None, _) => out.push("no successful sync yet".to_string()),
@@ -131,6 +141,14 @@ pub fn facts(cfg: &Config, state: &Path) -> io::Result<FreezeFacts> {
         .cloned()
         .collect();
     f.last_success = status.last_success;
+    if let Some(sync) = &cfg.sync {
+        let same = |a: &str, b: &str| a.trim_end_matches('/') == b.trim_end_matches('/');
+        f.other_account = !(status
+            .sync_url
+            .as_deref()
+            .is_some_and(|u| same(u, &sync.url))
+            && status.sync_username.as_deref() == Some(sync.username.as_str()));
+    }
     f.last_attempt_failed = status.failures > 0
         || matches!((status.last_attempt, status.last_success), (Some(a), Some(s)) if a > s)
         || (status.last_attempt.is_some() && status.last_success.is_none());

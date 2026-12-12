@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use chrono::{DateTime, TimeZone, Utc};
-use twydo_core::config::Config;
+use twydo_core::config::{Config, SyncConfig};
 use twydo_core::store::journal::{Entry, Journal, Stage, Write};
 use twydo_core::store::{DAEMON_LOCK_FILE, bind_vdir_state};
 use twydo_core::sync::freeze::{FreezeFacts, facts, offline};
@@ -222,4 +222,45 @@ fn an_abandoned_entry_is_not_a_problem_but_counts_as_a_write() {
     assert_eq!(problems(&e), Vec::<String>::new());
     journal(&e, "20261201T150000Z-00000006", Stage::Abandoned, None, 15);
     assert!(problems(&e)[0].contains("older than the newest write"));
+}
+
+/// `env()` with a sync table and a clean status that names account `url`/`user`.
+fn env_synced_against(url: Option<&str>, user: Option<&str>) -> Env {
+    let mut e = env();
+    e.cfg.sync = Some(SyncConfig {
+        url: "https://dav.example/alice/".into(),
+        username: "alice".into(),
+        ..SyncConfig::default()
+    });
+    let mut s = SyncStatus::load(&e.state).unwrap();
+    s.sync_url = url.map(str::to_string);
+    s.sync_username = user.map(str::to_string);
+    s.save(&e.state).unwrap();
+    e
+}
+
+#[test]
+fn a_clean_sync_of_the_same_account_is_frozen() {
+    let e = env_synced_against(Some("https://dav.example/alice"), Some("alice"));
+    assert_eq!(problems(&e), Vec::<String>::new());
+}
+
+#[test]
+fn a_clean_sync_of_another_account_or_of_none_known_is_not_frozen() {
+    for (url, user) in [
+        (Some("https://dav.example/bob/"), Some("alice")),
+        (Some("https://dav.example/alice/"), Some("bob")),
+        (None, None),
+    ] {
+        let e = env_synced_against(url, user);
+        let p = problems(&e);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(
+            p[0].contains("was not against this account; run a final sync with this version first"),
+            "{p:?}"
+        );
+        drop(LockFile::take(&e.state.join(DAEMON_LOCK_FILE), true).unwrap());
+        let (f, _guard) = offline(&e.cfg).unwrap();
+        assert_eq!(f.problems(), p);
+    }
 }

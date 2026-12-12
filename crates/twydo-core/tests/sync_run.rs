@@ -236,6 +236,9 @@ fn clean_run_sets_last_success() {
     assert_eq!(st.collections, r.collections);
     let json = fs::read_to_string(fx.state().join("sync/status.json")).unwrap();
     assert!(json.contains("\n  \"last_success\""), "pretty JSON: {json}");
+    let sync = fx.cfg.sync.as_ref().unwrap();
+    assert_eq!(st.sync_url.as_deref(), Some(sync.url.as_str()));
+    assert_eq!(st.sync_username.as_deref(), Some(sync.username.as_str()));
 }
 
 #[test]

@@ -39,6 +39,12 @@ pub struct SyncStatus {
     /// runs that do not discover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_error: Option<String>,
+    /// The `[sync]` url and username of the last clean pass: which account `last_success` and
+    /// the collection states vouch for. Absent in a file an older version wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_username: Option<String>,
 }
 
 fn status_path(state: &Path) -> PathBuf {

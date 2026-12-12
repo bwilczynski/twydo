@@ -1402,6 +1402,11 @@
             "description": "A collection operation (create, rename, delete) is unfinished.",
             "type": "boolean"
           },
+          "other_account": {
+            "default": false,
+            "description": "The last clean sync did not name the configured account (or no account at all).",
+            "type": "boolean"
+          },
           "queued": {
             "description": "Queued edits not yet written to the vdir.",
             "format": "uint",
