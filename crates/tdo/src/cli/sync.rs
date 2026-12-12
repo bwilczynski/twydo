@@ -380,7 +380,7 @@ pub fn status(target: &Target) -> i32 {
 
 /// Check the stopped source under the same lock as a fresh import.
 pub fn freeze_check(path: &std::path::Path) -> i32 {
-    let cfg = match twydo_core::config::Config::load(path) {
+    let cfg = match twydo_core::config::Config::load_old(path) {
         Ok(cfg) => cfg,
         Err(e) => return error(&e),
     };

@@ -9,13 +9,12 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
 
-use twydo_core::compat::Matrix;
-use twydo_core::config::{StorageFormat, WriteMode};
+use twydo_core::config::StorageFormat;
 use twydo_core::conflicts::{ConflictKind, ConflictState, ConflictStore, NewConflict, Side};
 use twydo_core::edit::{Change, Op};
 use twydo_core::store::journal::{Foreign, Journal, Stage, foreign_pending, held_message};
 use twydo_core::store::queue::{self, Kind, Queue};
-use twydo_core::store::{Ctx, DrainOutcome, Fence, Writer, bind_vdir_state};
+use twydo_core::store::{Ctx, Fence, Writer, bind_vdir_state};
 use twydo_core::sync::hook::conflict_hook_as;
 use twydo_core::sync::manifest::Manifest;
 use twydo_core::sync::vdirsyncer::LOCAL_STORAGE;
@@ -28,12 +27,8 @@ fn now() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 12, 10, 10, 0, 0).unwrap()
 }
 
-fn matrix() -> Matrix {
-    common::matrix("unverified", &[])
-}
-
 fn env() -> Env {
-    Env::new(WriteMode::Test, "complete/standalone-lifecycle/edit/list1")
+    Env::new()
 }
 
 fn title(text: &str) -> Op {
@@ -54,7 +49,7 @@ fn ctx(env: &Env) -> Ctx<'_> {
 fn writer_in(env: &Env, format: StorageFormat) -> Writer {
     let mut cfg = env.cfg.clone();
     cfg.storage.format = format;
-    Writer::open(&cfg, matrix()).unwrap()
+    Writer::open(&cfg).unwrap()
 }
 
 /// A prepared entry (journaled, never applied) made under `format`.
@@ -83,7 +78,8 @@ fn queue_legacy_edit(env: &Env, text: &str) -> queue::Item {
         uid: B.into(),
         changes: vec![Change::Summary(text.into())],
     };
-    let prepared = legacy.plan(&env.snap(), &op, now()).unwrap();
+    let mut prepared = legacy.plan(&env.snap(), &op, now()).unwrap();
+    prepared.entry.storage = StorageFormat::Legacy;
     let kind = Kind::Op { op, prepared };
     legacy
         .enqueue(kind, text, "test", Fence::Now, &ctx(env))
@@ -103,6 +99,7 @@ fn the_tag_round_trips() {
     // Entry and queue item.
     let legacy = writer_in(&env, StorageFormat::Legacy);
     let mut prepared = legacy.plan(&env.snap(), &title("T"), now()).unwrap();
+    prepared.entry.storage = StorageFormat::Legacy;
     let legacy_json = serde_json::to_string(&prepared.entry).unwrap();
     assert!(!legacy_json.contains("storage"), "{legacy_json}");
     prepared.entry.storage = StorageFormat::New;
@@ -193,47 +190,6 @@ fn conflicts_and_manifests_carry_the_tag() {
 // Both switch directions.
 
 #[test]
-fn a_new_prepared_entry_is_held_by_a_legacy_daemon() {
-    let env = env();
-    let id = leave_prepared(&env, StorageFormat::New, "Planned");
-    let before = task_bytes(&env);
-    let legacy = writer_in(&env, StorageFormat::Legacy);
-    assert_eq!(
-        foreign_pending(legacy.state_dir(), StorageFormat::Legacy).unwrap(),
-        Foreign::One(StorageFormat::New)
-    );
-    let err = legacy
-        .lock(Duration::ZERO)
-        .unwrap()
-        .unwrap()
-        .recover()
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("[storage] format = \"new\""), "{err}");
-    let message = held_message(legacy.state_dir(), StorageFormat::Legacy)
-        .unwrap()
-        .unwrap();
-    assert!(
-        message.contains(&format!("journal entry {id}")),
-        "{message}"
-    );
-    assert_eq!(task_bytes(&env), before);
-    let journal = Journal::open(legacy.state_dir()).unwrap();
-    assert_eq!(journal.get(&id).unwrap().unwrap().stage, Stage::Prepared);
-    // Under its own format the entry is rolled forward.
-    let new = writer_in(&env, StorageFormat::New);
-    let report = new
-        .lock(Duration::ZERO)
-        .unwrap()
-        .unwrap()
-        .recover()
-        .unwrap();
-    assert_eq!(report.resumed, vec![id.clone()]);
-    assert_ne!(task_bytes(&env), before);
-    assert_eq!(journal.get(&id).unwrap().unwrap().stage, Stage::Applied);
-}
-
-#[test]
 fn a_legacy_prepared_entry_is_held_by_a_new_daemon() {
     let env = env();
     let id = leave_prepared(&env, StorageFormat::Legacy, "Planned");
@@ -260,9 +216,10 @@ fn a_legacy_prepared_entry_is_held_by_a_new_daemon() {
 fn a_legacy_applied_delete_is_not_undone_under_the_new_format() {
     let env = env();
     let legacy = writer_in(&env, StorageFormat::Legacy);
-    let prepared = legacy
+    let mut prepared = legacy
         .plan(&env.snap(), &Op::Delete { uid: A.into() }, now())
         .unwrap();
+    prepared.entry.storage = StorageFormat::Legacy;
     let lock = legacy.lock(Duration::ZERO).unwrap().unwrap();
     let id = lock.commit(prepared, &ctx(&env)).unwrap();
     drop(lock);
@@ -341,9 +298,6 @@ fn a_legacy_queued_item_is_neither_overlaid_nor_drained_under_the_new_format() {
         "a held item is not overlaid"
     );
     assert!((0..snap.tasks.len()).all(|i| !snap.is_pending(i)));
-    // Under the legacy format the same item is overlaid.
-    let legacy_snap = queue::view(twydo_core::vdir::load(&env.vdir).unwrap(), env.cfg.clone());
-    assert!(legacy_snap.tasks.iter().any(|t| t.summary == "Queued"));
 
     let new = writer_in(&env, StorageFormat::New);
     let lock = new.lock(Duration::ZERO).unwrap().unwrap();
@@ -365,81 +319,6 @@ fn a_legacy_queued_item_is_neither_overlaid_nor_drained_under_the_new_format() {
 
 // ---------------------------------------------------------------------------------------------
 // Held states run to completion by their remedy.
-
-#[test]
-fn a_legacy_queue_and_prepared_entry_are_finished_by_one_legacy_start() {
-    let env = env();
-    add_second_task(&env);
-    let prepared_id = leave_prepared(&env, StorageFormat::Legacy, "First");
-    let item = queue_legacy_edit(&env, "First");
-    let state = bind_vdir_state(&env.cfg.state_dir(), &env.cfg.vdir).unwrap();
-
-    // Under `new`: held, and nothing new is admitted beside it.
-    let new = writer_in(&env, StorageFormat::New);
-    let message = held_message(&state, StorageFormat::New).unwrap().unwrap();
-    assert!(message.contains("journal entry"), "{message}");
-    assert!(message.contains("queued edit"), "{message}");
-    // (The planner still refuses the new format, so the entry is tagged by hand.)
-    let mut planned = new.plan(&env.snap(), &title("Beside"), now()).unwrap();
-    planned.entry.storage = StorageFormat::New;
-    let lock = new.lock(Duration::ZERO).unwrap().unwrap();
-    assert!(lock.commit(planned.clone(), &ctx(&env)).is_err());
-    drop(lock);
-    let err = new
-        .enqueue(
-            Kind::Op {
-                op: title("Beside"),
-                prepared: planned,
-            },
-            "x",
-            "test",
-            Fence::Now,
-            &ctx(&env),
-        )
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("[storage] format = \"legacy\""), "{err}");
-    assert_eq!(Queue::open(&state).unwrap().list().unwrap().len(), 1);
-    let journal = Journal::open(&state).unwrap();
-    assert_eq!(journal.list().unwrap().len(), 1);
-
-    // One legacy start finishes both.
-    let legacy = writer_in(&env, StorageFormat::Legacy);
-    let lock = legacy.lock(Duration::ZERO).unwrap().unwrap();
-    let report = lock.recover().unwrap();
-    assert_eq!(report.resumed, vec![prepared_id]);
-    let drained = lock.drain(&ctx(&env)).unwrap();
-    drop(lock);
-    assert_eq!(drained.len(), 1);
-    assert!(
-        matches!(drained[0].outcome, DrainOutcome::Applied(_)),
-        "{drained:?}"
-    );
-    assert_eq!(drained[0].item.id, item.id);
-    // The applied edits still await a sync, so they hold the new format until then.
-    assert!(matches!(
-        foreign_pending(&state, StorageFormat::New).unwrap(),
-        Foreign::One(StorageFormat::Legacy)
-    ));
-    for e in journal.list().unwrap() {
-        journal.mark_synced(&e.id, now()).unwrap();
-    }
-    assert_eq!(
-        foreign_pending(&state, StorageFormat::New).unwrap(),
-        Foreign::None
-    );
-    // Then `new` writes work.
-    let lock = new.lock(Duration::ZERO).unwrap().unwrap();
-    lock.recover().unwrap();
-    let mut planned = new.plan(&env.snap(), &title("Beside"), now()).unwrap();
-    planned.entry.storage = StorageFormat::New;
-    let id = lock.commit(planned, &ctx(&env)).unwrap();
-    drop(lock);
-    assert_eq!(
-        journal.get(&id).unwrap().unwrap().storage,
-        StorageFormat::New
-    );
-}
 
 #[test]
 fn an_unreadable_record_keeps_the_existing_diagnostics() {
@@ -630,7 +509,7 @@ fn resolving_a_foreign_conflict_is_refused_and_changes_nothing() {
     let hook = Hook::new(StorageFormat::New);
     let id = hook.conflict(StorageFormat::Legacy, false, false);
     let before = hook.conflicts();
-    let writer = Writer::open(&hook.cfg, matrix()).unwrap();
+    let writer = Writer::open(&hook.cfg).unwrap();
     for keep in [Keep::Local, Keep::Remote, Keep::Current] {
         let err = resolve(&hook.cfg, &writer, &id, keep, now()).unwrap_err();
         assert!(
@@ -646,7 +525,7 @@ fn resolving_a_foreign_conflict_is_refused_and_changes_nothing() {
     // Under its own format it resolves.
     let mut cfg = hook.cfg.clone();
     cfg.storage.format = StorageFormat::Legacy;
-    let writer = Writer::open(&cfg, matrix()).unwrap();
+    let writer = Writer::open(&cfg).unwrap();
     resolve(&cfg, &writer, &id, Keep::Current, now()).unwrap();
 }
 
@@ -663,7 +542,7 @@ fn a_legacy_open_conflict_holds_a_new_daemon_until_it_is_chosen_and_closed() {
     assert!(message.contains(&format!("conflict {id}")), "{message}");
     assert!(message.contains("tdo conflicts"), "{message}");
     // Chosen and applied under legacy, then closed by the sync that follows.
-    let store = ConflictStore::open(&state).unwrap();
+    let store = ConflictStore::open_as(&state, StorageFormat::Legacy).unwrap();
     store.choose(&id, Side::Remote).unwrap();
     let (r, local, _) = hook.run(StorageFormat::Legacy);
     r.unwrap();
@@ -684,6 +563,7 @@ fn a_remote_confirmed_legacy_list_delete_holds_a_new_daemon_until_reconciled() {
     use twydo_core::lists::operation::{self, Phase};
     let root = tempfile::tempdir().unwrap();
     let mut cfg = twydo_core::config::Config::with_vdir(root.path().join("vdir"));
+    cfg.storage.format = StorageFormat::Legacy;
     cfg.state_dir = Some(root.path().join("state"));
     cfg.sync = Some(Default::default());
     fs::create_dir_all(cfg.vdir.join("synthetic")).unwrap();
@@ -704,7 +584,7 @@ fn a_remote_confirmed_legacy_list_delete_holds_a_new_daemon_until_reconciled() {
         "{message}"
     );
     // Held: nothing is recovered, and no new list operation starts beside it.
-    let writer = Writer::open(&new_cfg, matrix()).unwrap();
+    let writer = Writer::open(&new_cfg).unwrap();
     assert!(
         writer
             .lock(Duration::ZERO)

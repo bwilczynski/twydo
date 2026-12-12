@@ -12,7 +12,34 @@ fn version_flag_prints_name() {
     assert!(stdout.starts_with("tdo "), "stdout was {stdout:?}");
 }
 
-mod gate {
+#[test]
+fn compatibility_commands_and_flags_are_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("missing.sock");
+    for args in [
+        &["check"][..],
+        &["daemon", "--matrix", "absent.toml"],
+        &["op", "check", "uid", "--matrix", "absent.toml"],
+        &[
+            "op", "add", "--list", "x", "--title", "x", "--kind", "project",
+        ],
+        &["op", "edit", "uid", "--kind", "checklist"],
+    ] {
+        let o = common::tdo_bin(&socket, dir.path(), dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&o.stderr).contains("unexpected")
+                || String::from_utf8_lossy(&o.stderr).contains("unrecognized"),
+            "{o:?}"
+        );
+        assert!(!socket.exists());
+    }
+}
+
+mod export {
     use std::path::PathBuf;
     use std::process::Output;
 
@@ -24,28 +51,6 @@ mod gate {
         "crates/twydo-core/tests/data/sample-vdir"
     }
 
-    fn tdo(args: &[&str]) -> Output {
-        tdo_cfg(args, None)
-    }
-
-    /// Run tdo with an isolated XDG dir, optionally holding a `twydo/config.toml`.
-    fn tdo_cfg(args: &[&str], config: Option<&str>) -> Output {
-        let cfg = tempfile::tempdir().unwrap();
-        if let Some(text) = config {
-            std::fs::create_dir_all(cfg.path().join("twydo")).unwrap();
-            std::fs::write(cfg.path().join("twydo/config.toml"), text).unwrap();
-        }
-        crate::common::tdo_bin(
-            &cfg.path().join("none.sock"),
-            cfg.path(),
-            &cfg.path().join("state"),
-        )
-        .args(args)
-        .current_dir(root())
-        .output()
-        .expect("run tdo")
-    }
-
     fn stdout(o: &Output) -> String {
         String::from_utf8(o.stdout.clone()).unwrap()
     }
@@ -53,15 +58,6 @@ mod gate {
     /// An environment for the sample vdir (absolute, so the daemon finds it from anywhere).
     fn sample_env() -> crate::common::VdirEnv {
         crate::common::VdirEnv::new(&root().join(sample()))
-    }
-
-    fn matrix_arg() -> String {
-        root().join("compat/matrix.toml").to_str().unwrap().into()
-    }
-
-    /// A vdir given as a string path.
-    fn env_of(vdir: &str) -> crate::common::VdirEnv {
-        crate::common::VdirEnv::new(std::path::Path::new(vdir))
     }
 
     #[test]
@@ -77,113 +73,10 @@ mod gate {
         let o = env.tdo(&["export-json"]);
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         let v: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
-        assert_eq!(v["schema"], 1);
+        assert_eq!(v["schema"], 2);
         assert_eq!(v["collections"].as_array().unwrap().len(), 3);
         let tasks = v["tasks"].as_array().unwrap();
         assert_eq!(tasks.len(), 16);
-    }
-
-    #[test]
-    fn check_reports_rules_without_titles() {
-        let env = sample_env();
-        let o = env.tdo(&["check", "--matrix", &matrix_arg()]);
-        assert_eq!(o.status.code(), Some(0));
-        let out = stdout(&o);
-        // Verdicts come from the live compat/matrix.toml, so check the row's shape, not its values.
-        assert!(
-            out.lines()
-                .any(|l| l.starts_with("months-day-1-28  1 tasks  complete=")
-                    && l.contains(" complete=")
-                    && l.contains(" set-repeat=")),
-            "{out}"
-        );
-        assert!(out.contains("parse errors: 0"), "{out}");
-        assert!(out.contains("Data health"), "{out}");
-        assert!(out.contains("Recurrence evidence"), "{out}");
-        assert!(
-            out.contains("Operation availability (mode=verified)"),
-            "{out}"
-        );
-        assert!(!out.contains("GATE:"), "{out}");
-        assert!(!out.contains("Pay rent"), "{out}");
-        let v = env.tdo(&["check", "--verbose"]);
-        assert!(stdout(&v).contains("Pay rent"));
-    }
-
-    /// Every file under `dir` with its size and mtime.
-    fn listing(dir: &std::path::Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
-        let mut out = Vec::new();
-        let mut todo = vec![dir.to_path_buf()];
-        while let Some(d) = todo.pop() {
-            for e in std::fs::read_dir(&d).unwrap() {
-                let e = e.unwrap();
-                let m = e.metadata().unwrap();
-                out.push((e.path(), m.len(), m.modified().unwrap()));
-                if m.is_dir() {
-                    todo.push(e.path());
-                }
-            }
-        }
-        out.sort();
-        out
-    }
-
-    #[test]
-    fn check_leaves_the_fixture_untouched() {
-        let env = sample_env();
-        let dir = root().join(sample());
-        let before = listing(&dir);
-        let o = env.tdo(&["check"]);
-        assert_eq!(
-            o.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&o.stderr)
-        );
-        assert_eq!(listing(&dir), before);
-    }
-
-    #[test]
-    fn check_missing_matrix_is_a_configuration_error() {
-        let env = sample_env();
-        let o = env.tdo(&["check", "--matrix", "nope.toml"]);
-        assert_eq!(o.status.code(), Some(2));
-        assert!(String::from_utf8_lossy(&o.stderr).contains("nope.toml"));
-    }
-
-    /// An installed `tdo` runs from anywhere: without `--matrix`, `check` uses the matrix built
-    /// into the binary, as `tdo op` and the TUI do, not a path relative to the working directory.
-    #[test]
-    fn check_without_matrix_flag_uses_embedded_matrix() {
-        let elsewhere = tempfile::tempdir().unwrap();
-        let env = sample_env();
-        let o = env
-            .cmd(&["check"])
-            .current_dir(elsewhere.path())
-            .output()
-            .expect("run tdo");
-        let out = stdout(&o);
-        assert!(!out.contains("matrix not found"), "{out}");
-        assert!(
-            out.lines()
-                .any(|l| l.starts_with("months-day-1-28  1 tasks  complete=pass")),
-            "{out}"
-        );
-    }
-
-    #[test]
-    fn check_exit_code() {
-        let env = env_of("/nonexistent/twydo-vdir");
-        let o = env.tdo(&["check"]);
-        assert_eq!(o.status.code(), Some(2));
-        assert!(
-            String::from_utf8_lossy(&o.stderr).contains("twydo-vdir"),
-            "{}",
-            String::from_utf8_lossy(&o.stderr)
-        );
-        let o = tdo(&["export-json"]);
-        assert_eq!(o.status.code(), Some(2));
-        assert!(String::from_utf8_lossy(&o.stderr).contains("pass --vdir"));
     }
 
     #[test]
@@ -217,28 +110,13 @@ mod gate {
         let cfg = env.config_dir();
         std::fs::create_dir_all(cfg.join("twydo")).unwrap();
         std::fs::write(cfg.join("twydo/config.toml"), "bogus = 1\n").unwrap();
-        let o = env.tdo(&["check"]);
+        let o = env.tdo(&["export-json"]);
         assert_eq!(o.status.code(), Some(2));
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(
             err.contains("config.toml") || err.contains("bogus"),
             "{err}"
         );
-    }
-
-    #[test]
-    fn check_empty_and_partially_parsed_input_exit_successfully() {
-        for broken in [false, true] {
-            let d = tempfile::tempdir().unwrap();
-            if broken {
-                let collection = d.path().join("c");
-                std::fs::create_dir(&collection).unwrap();
-                std::fs::write(collection.join("broken.ics"), "not a calendar").unwrap();
-                std::fs::write(collection.join("valid.ics"), "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:valid\r\nSUMMARY:Synthetic task\r\nEND:VTODO\r\nEND:VCALENDAR\r\n").unwrap();
-            }
-            let result = env_of(d.path().to_str().unwrap()).tdo(&["check"]);
-            assert_eq!(result.status.code(), Some(0), "{result:?}");
-        }
     }
 }
 
@@ -703,7 +581,7 @@ mod sync {
                 client: "test".into(),
                 version: "0".into(),
                 protocol: twydo_daemon::PROTOCOL,
-                accepts: vec![twydo_daemon::PROTOCOL_NEW],
+
                 session: None,
                 instance: twydo_daemon::paths::instance_for(&fx.config_path(), None).unwrap(),
             };

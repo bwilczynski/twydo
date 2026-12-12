@@ -13,7 +13,7 @@ fn offline() -> (tempfile::TempDir, twydo_testdav::FakeDav, Config) {
     fs::write(cfg.vdir.join("synthetic/displayname"), "Before").unwrap();
     fs::write(
         cfg.vdir.join("synthetic/local.ics"),
-        b"unparseable local synthetic task",
+        b"BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:local\r\nSUMMARY:Synthetic local\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
     )
     .unwrap();
     fs::write(
@@ -249,7 +249,7 @@ fn delete_succeeds_when_the_collection_was_forgotten_before() {
     fs::write(cfg.vdir.join("synthetic/displayname"), "Before").unwrap();
     fs::write(
         cfg.vdir.join("synthetic/local.ics"),
-        b"unparseable local synthetic task",
+        b"BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:local\r\nSUMMARY:Synthetic local\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
     )
     .unwrap();
     let mut service = ListService::open(&cfg, None).unwrap();
@@ -267,7 +267,7 @@ fn delete_refuses_changed_local_bytes_without_sending_delete() {
     let (d, _server, cfg) = offline();
     let mut service = ListService::open(&cfg, None).unwrap();
     let preview = service.preview_delete("synthetic").unwrap();
-    fs::write(cfg.vdir.join("synthetic/local.ics"), b"edited after backup").unwrap();
+    fs::write(cfg.vdir.join("synthetic/local.ics"), b"BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:local\r\nSUMMARY:Edited after backup\r\nEND:VTODO\r\nEND:VCALENDAR\r\n").unwrap();
     let message = service.delete_list(&preview).unwrap_err().to_string();
     assert!(message.contains("review deletion again"), "{message}");
     assert_eq!(deletes(d.path()), 0);
@@ -479,7 +479,7 @@ fn interrupted_retirement_with_partial_directory_resumes() {
         retired: false,
         recovery: None,
         destination: None,
-        storage: Default::default(),
+        storage: twydo_core::config::StorageFormat::New,
     };
     fs::write(
         dir.join("backup.json"),
@@ -525,7 +525,7 @@ fn retirement_interrupted_after_removing_the_directory_is_finished() {
         retired: false,
         recovery: None,
         destination: None,
-        storage: Default::default(),
+        storage: twydo_core::config::StorageFormat::New,
     };
     fs::write(
         dir.join("backup.json"),

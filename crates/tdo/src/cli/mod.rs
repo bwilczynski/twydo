@@ -1,6 +1,5 @@
 //! Non-interactive subcommands and the helpers they share.
 
-pub mod check;
 pub mod config;
 pub mod conflicts;
 pub mod daemon;
@@ -15,7 +14,6 @@ pub mod sync;
 use std::path::Path;
 
 use twydo_core::config::{Config, ConfigError};
-pub use twydo_core::views::task_rule_class;
 
 /// Exit code for usage, configuration and read errors.
 pub const EXIT_ERROR: i32 = 2;

@@ -9,14 +9,6 @@ use twydo_core::lists::{ListRequest, ListService};
 use twydo_testdav::flag;
 
 /// The embedded matrix with the user's best-effort acceptance removed.
-fn without_acceptance() -> twydo_core::compat::Matrix {
-    let mut matrix = twydo_core::compat::Matrix::embedded().clone();
-    for row in &mut matrix.contract {
-        row.accepted_risk = None;
-    }
-    matrix
-}
-
 fn setup() -> (tempfile::TempDir, Config) {
     let d = tempfile::tempdir().unwrap();
     let mut cfg = Config::with_vdir(d.path().join("vdir"));
@@ -26,136 +18,6 @@ fn setup() -> (tempfile::TempDir, Config) {
     fs::write(cfg.vdir.join("synthetic/displayname"), "Before").unwrap();
     fs::write(cfg.vdir.join("synthetic/color"), "#3289D2").unwrap();
     (d, cfg)
-}
-
-#[test]
-fn shipping_gate_admits_verified_create_and_refuses_unverified_edit_before_preparing() {
-    let (_d, cfg) = setup();
-    let mut service = ListService::open_with(&cfg, None, without_acceptance()).unwrap();
-    let expected = service.state("synthetic").unwrap();
-    // Creation passed both device directions; it fails later here only because this
-    // fixture has no usable CalDAV server or vdirsyncer pair.
-    let create = service
-        .execute(ListRequest::Create {
-            id: "new-id".into(),
-            name: "New".into(),
-            color: (55, 148, 23),
-        })
-        .unwrap_err()
-        .to_string();
-    assert!(!create.contains("not verified"), "{create}");
-    let edit = service
-        .execute(ListRequest::Edit {
-            id: "synthetic".into(),
-            name: "After".into(),
-            color: Some((50, 137, 210)),
-            expected,
-        })
-        .unwrap_err()
-        .to_string();
-    assert!(
-        edit.contains("list-metadata.collection: atomicity"),
-        "{edit}"
-    );
-    assert!(!cfg.vdir.join("new-id").exists());
-    assert_eq!(
-        fs::read_to_string(cfg.vdir.join("synthetic/displayname")).unwrap(),
-        "Before"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn shipping_metadata_gate_requires_server_protection_even_in_test_mode() {
-    use twydo_core::config::WriteMode;
-    for mode in [WriteMode::Test, WriteMode::Verified] {
-        let (d, _server, mut cfg) = offline();
-        ListService::open(&cfg, None)
-            .unwrap()
-            .execute(create())
-            .unwrap();
-        cfg.writes.mode = mode;
-        let before = fs::read(d.path().join("server.json")).unwrap();
-        let mut service = ListService::open_with(&cfg, None, without_acceptance()).unwrap();
-        let expected = service.state("new-id").unwrap();
-        let error = service
-            .execute(ListRequest::Edit {
-                id: "new-id".into(),
-                name: "Desktop rename".into(),
-                color: expected.color,
-                expected,
-            })
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("list-metadata.collection: atomicity")
-                && error.contains("concurrent remote edits"),
-            "{error}"
-        );
-        assert_eq!(fs::read(d.path().join("server.json")).unwrap(), before);
-        assert!(
-            twydo_core::lists::operation::active(&cfg)
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(service.state("new-id").unwrap().name, "Synthetic list");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn metadata_interoperability_cannot_bypass_missing_or_failed_atomicity() {
-    use twydo_core::compat::Verdict;
-    use twydo_core::config::WriteMode;
-    for mode in [WriteMode::Test, WriteMode::Verified] {
-        for atomicity in [
-            None,
-            Some(Verdict::Unverified),
-            Some(Verdict::Fail),
-            Some(Verdict::Unsupported),
-        ] {
-            let (d, _server, mut cfg) = offline();
-            ListService::open(&cfg, None)
-                .unwrap()
-                .execute(create())
-                .unwrap();
-            cfg.writes.mode = mode;
-            let mut matrix = without_acceptance();
-            let row = matrix
-                .contract
-                .iter_mut()
-                .find(|r| r.id == twydo_core::compat::ContractId::ListMetadata)
-                .unwrap();
-            row.iphone_baseline = Verdict::Pass;
-            row.twydo_to_iphone = Verdict::Pass;
-            row.iphone_to_twydo = Verdict::Pass;
-            row.atomicity = Some(twydo_core::compat::Verdict::Pass);
-            row.atomicity = atomicity;
-            let before = fs::read(d.path().join("server.json")).unwrap();
-            let mut service = ListService::open_with(&cfg, None, matrix).unwrap();
-            let expected = service.state("new-id").unwrap();
-            let error = service
-                .execute(ListRequest::Edit {
-                    id: "new-id".into(),
-                    name: "Unprotected rename".into(),
-                    color: expected.color,
-                    expected,
-                })
-                .unwrap_err()
-                .to_string();
-            assert!(
-                error.contains("list-metadata.collection: atomicity")
-                    && error.contains("concurrent remote edits"),
-                "{mode:?} {atomicity:?}: {error}"
-            );
-            assert_eq!(fs::read(d.path().join("server.json")).unwrap(), before);
-            assert!(
-                twydo_core::lists::operation::active(&cfg)
-                    .unwrap()
-                    .is_none()
-            );
-        }
-    }
 }
 
 #[test]
@@ -217,8 +79,8 @@ fn actual_service_creates_edits_and_confirms_local_discovery() {
 #[cfg(unix)]
 #[test]
 fn embedded_matrix_renames_and_recolors_in_verified_mode() {
-    let (d, _server, mut cfg) = offline();
-    cfg.writes.mode = twydo_core::config::WriteMode::Verified;
+    let (d, _server, cfg) = offline();
+
     let mut service = ListService::open(&cfg, None).unwrap();
     service.execute(create()).unwrap();
     fs::write(cfg.vdir.join("new-id/held.ics"), "held task bytes").unwrap();
@@ -373,17 +235,6 @@ fn reconciliation_refuses_changed_connection_before_reading_the_old_target() {
 
 #[cfg(unix)]
 #[test]
-fn changed_saved_write_policy_refuses_a_worker_using_old_test_mode() {
-    let (d, _server, cfg) = offline();
-    let path = d.path().join("config.toml");
-    fs::write(&path, format!("vdir = {:?}\nstate_dir = {:?}\n[writes]\nmode = \"verified\"\n[sync]\nurl = \"https://dav.example.test/alice/\"\nusername = \"alice\"\npassword_command = [\"true\"]\n", cfg.vdir.to_str().unwrap(), cfg.state_dir().to_str().unwrap())).unwrap();
-    let mut service = ListService::open(&cfg, Some(&path)).unwrap();
-    assert!(service.execute(create()).is_err());
-    assert!(twydo_testdav::calls(d.path()).is_empty());
-}
-
-#[cfg(unix)]
-#[test]
 fn changed_saved_state_binding_refuses_create_preview_and_reconciliation() {
     for action in ["create", "preview", "reconcile"] {
         let (d, _server, cfg) = offline();
@@ -405,7 +256,7 @@ fn changed_saved_state_binding_refuses_create_preview_and_reconciliation() {
             None
         };
         let path = d.path().join("config.toml");
-        fs::write(&path,format!("vdir = {:?}\nstate_dir = {:?}\n[writes]\nmode = \"test\"\n[sync]\nurl = \"https://dav.example.test/alice/\"\nusername = \"alice\"\npassword_command = [\"true\"]\n",cfg.vdir.to_str().unwrap(),d.path().join("other-state").to_str().unwrap())).unwrap();
+        fs::write(&path,format!("vdir = {:?}\nstate_dir = {:?}\n[storage]\nformat = \"new\"\n[sync]\nurl = \"https://dav.example.test/alice/\"\nusername = \"alice\"\npassword_command = [\"true\"]\n",cfg.vdir.to_str().unwrap(),d.path().join("other-state").to_str().unwrap())).unwrap();
         let before = fs::read(d.path().join("server.json")).unwrap();
         let mut service = ListService::open(&cfg, Some(&path)).unwrap();
         let message = match action {
@@ -424,7 +275,7 @@ fn changed_saved_state_binding_refuses_create_preview_and_reconciliation() {
                 .to_string(),
         };
         assert!(
-            message.contains("configuration or write policy changed"),
+            message.contains("configuration changed"),
             "{action}: {message}"
         );
         assert_eq!(fs::read(d.path().join("server.json")).unwrap(), before);
@@ -461,44 +312,6 @@ fn explicit_collection_save_respects_but_does_not_depend_on_automatic_sync_switc
 }
 
 #[test]
-fn missing_or_failed_capabilities_refuse_test_mode_too() {
-    let (_d, mut cfg) = setup();
-    cfg.writes.mode = twydo_core::config::WriteMode::Test;
-    let mut missing = twydo_core::compat::Matrix::embedded().clone();
-    missing
-        .contract
-        .retain(|r| r.id != twydo_core::compat::ContractId::ListCreate);
-    assert!(
-        ListService::open_with(&cfg, None, missing)
-            .unwrap()
-            .execute(ListRequest::Create {
-                id: "new".into(),
-                name: "New".into(),
-                color: (1, 2, 3)
-            })
-            .is_err()
-    );
-    let mut failed = twydo_core::compat::Matrix::embedded().clone();
-    failed
-        .contract
-        .iter_mut()
-        .find(|r| r.id == twydo_core::compat::ContractId::ListCreate)
-        .unwrap()
-        .twydo_to_iphone = twydo_core::compat::Verdict::Fail;
-    assert!(
-        ListService::open_with(&cfg, None, failed)
-            .unwrap()
-            .execute(ListRequest::Create {
-                id: "new".into(),
-                name: "New".into(),
-                color: (1, 2, 3)
-            })
-            .is_err()
-    );
-    assert!(!cfg.state_dir().exists());
-}
-
-#[test]
 fn missing_pair_never_prepares_a_remote_change() {
     let (_d, mut cfg) = setup();
     cfg.sync = None;
@@ -513,43 +326,4 @@ fn missing_pair_never_prepares_a_remote_change() {
         .to_string();
     assert!(message.contains("pair"));
     assert!(!cfg.state_dir().exists());
-}
-
-#[cfg(unix)]
-#[test]
-fn refusal_names_the_failing_direction() {
-    use twydo_core::compat::Verdict;
-    use twydo_core::config::WriteMode;
-    let (_d, _server, mut cfg) = offline();
-    ListService::open(&cfg, None)
-        .unwrap()
-        .execute(create())
-        .unwrap();
-    cfg.writes.mode = WriteMode::Verified;
-    let mut matrix = without_acceptance();
-    let row = matrix
-        .contract
-        .iter_mut()
-        .find(|r| r.id == twydo_core::compat::ContractId::ListMetadata)
-        .unwrap();
-    row.iphone_baseline = Verdict::Pass;
-    row.iphone_to_twydo = Verdict::Pass;
-    row.twydo_to_iphone = Verdict::Unverified;
-    row.atomicity = Some(Verdict::Pass);
-    let mut service = ListService::open_with(&cfg, None, matrix).unwrap();
-    let expected = service.state("new-id").unwrap();
-    let error = service
-        .execute(ListRequest::Edit {
-            id: "new-id".into(),
-            name: "Rename".into(),
-            color: expected.color,
-            expected,
-        })
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("list-metadata.collection: twydo_to_iphone"),
-        "{error}"
-    );
-    assert!(!error.contains("concurrent"), "{error}");
 }

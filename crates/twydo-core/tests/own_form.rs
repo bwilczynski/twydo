@@ -8,7 +8,6 @@ use chrono_tz::Tz;
 use twydo_core::config::{Config, StorageFormat};
 use twydo_core::edit::{Change, Op};
 use twydo_core::form::{Field, Form, NewTarget};
-use twydo_core::model::TaskKind;
 use twydo_core::vdir::load_as;
 use twydo_core::views::Snapshot;
 
@@ -40,17 +39,16 @@ fn target(parent: Option<&str>) -> NewTarget {
     NewTarget {
         collection: "work".into(),
         parent: parent.map(str::to_string),
-        parent_kind: parent.map(|_| TaskKind::Task),
         due_today: false,
     }
 }
 
-fn new_form(parent: Option<&str>, format: StorageFormat) -> Form {
-    Form::new_task(target(parent), "New".into(), WARSAW).with_format(format)
+fn new_form(parent: Option<&str>, _format: StorageFormat) -> Form {
+    Form::new_task(target(parent), "New".into(), WARSAW)
 }
 
-fn open(s: &Snapshot, uid: &str, item_of: Option<TaskKind>, format: StorageFormat) -> Form {
-    Form::open(&s.tasks[s.find(uid).unwrap()], item_of, WARSAW).with_format(format)
+fn open(s: &Snapshot, uid: &str, is_subtask: bool, _format: StorageFormat) -> Form {
+    Form::open(&s.tasks[s.find(uid).unwrap()], is_subtask, WARSAW)
 }
 
 #[test]
@@ -67,20 +65,13 @@ fn layouts_by_format_and_level() {
         [Title, List, Due, Start, Repeat, Notes]
     );
     assert_eq!(
-        open(&s, "t", Some(TaskKind::Task), new).fields(),
+        open(&s, "t", true, new).fields(),
         [Title, Due, Start, Repeat, Alert, Notes]
     );
     assert_eq!(
-        open(&s, "t", None, new).fields(),
+        open(&s, "t", false, new).fields(),
         [Title, List, Due, Start, Repeat, Alert, Notes]
     );
-    // Legacy keeps its Type.
-    let legacy = StorageFormat::Legacy;
-    assert_eq!(
-        new_form(None, legacy).fields(),
-        [Title, List, Type, Due, Start, Repeat, Notes]
-    );
-    assert!(open(&s, "t", None, legacy).fields().contains(&Type));
 }
 
 fn created(f: &Form) -> twydo_core::edit::NewTask {
@@ -129,7 +120,7 @@ fn a_repeat_with_a_due_names_the_due_and_with_no_date_says_so() {
 #[test]
 fn editing_a_start_only_repeating_task_keeps_no_due() {
     let s = snap_of(&[("r", "DTSTART;VALUE=DATE:20270120\nRRULE:FREQ=DAILY\n")]);
-    let mut f = open(&s, "r", None, StorageFormat::New);
+    let mut f = open(&s, "r", false, StorageFormat::New);
     assert_eq!(f.values().due, "");
     let mut v = f.values();
     v.repeat = "weekly".into();
@@ -140,13 +131,4 @@ fn editing_a_start_only_repeating_task_keeps_no_due() {
         "{changes:?}"
     );
     assert!(changes.iter().any(|c| matches!(c, Change::Repeat(Some(_)))));
-}
-
-#[test]
-fn legacy_still_makes_a_new_repeat_due_today() {
-    let mut f = new_form(None, StorageFormat::Legacy);
-    let mut v = f.values();
-    v.repeat = "daily".into();
-    f.set_values(v);
-    assert_eq!(created(&f).due, Some(twydo_core::edit::Due::Date(today())));
 }

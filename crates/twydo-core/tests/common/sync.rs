@@ -4,7 +4,6 @@
 use std::io;
 
 use chrono::{DateTime, Utc};
-use twydo_core::compat::Matrix;
 use twydo_core::config::Config;
 use twydo_core::store::{WriteError, Writer};
 use twydo_core::sync::SyncError;
@@ -24,7 +23,7 @@ pub fn run(cfg: &Config, opts: &RunOptions, now: DateTime<Utc>) -> Result<RunRep
     if opts.background && switch::is_off(cfg)? {
         return Ok(skipped(Skip::Off));
     }
-    let writer = Writer::open(cfg, Matrix::embedded().clone()).map_err(|e| match e {
+    let writer = Writer::open(cfg).map_err(|e| match e {
         WriteError::Io(e) => e,
         e => io::Error::other(e.to_string()),
     })?;

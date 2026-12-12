@@ -11,7 +11,6 @@ use super::{
     engine, invalid,
     operation::{self, ListOperation, Phase},
     plain_id,
-    remote::capability,
 };
 use crate::{
     config::Config,
@@ -304,12 +303,6 @@ impl ListService {
 
     pub fn delete_list(&mut self, preview: &DeletePreview) -> Result<ListResult, ListError> {
         self.validate_binding()?;
-        capability(
-            &self.matrix,
-            self.config.writes.mode,
-            "list-delete",
-            "delete",
-        )?;
         let state = bind_vdir_state(&self.config.state_dir(), &self.config.vdir)?;
         crate::retired::check_deletable(&self.config, &preview.collection)
             .map_err(|e| ListError::Refused(e.to_string()))?;

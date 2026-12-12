@@ -47,30 +47,22 @@ pub fn relative_date(d: &IcalDateTime, now: DateTime<Tz>) -> String {
 /// A relative alert is anchored to the end (due) when marked so, or when the task has no start;
 /// otherwise to the start.
 pub fn describe_alarm(a: &Alarm, task: &Task, tz: Tz) -> String {
-    describe_alarm_in(a, task, tz, StorageFormat::Legacy)
+    describe_alarm_in(a, task, tz, StorageFormat::New)
 }
 
 /// [`describe_alarm`] for a task in `format`; the new format names the anchor it actually
 /// counts from (see [`Task::alert_anchor_in`]).
-pub fn describe_alarm_in(a: &Alarm, task: &Task, tz: Tz, format: StorageFormat) -> String {
+pub fn describe_alarm_in(a: &Alarm, task: &Task, tz: Tz, _format: StorageFormat) -> String {
     match &a.trigger {
         Trigger::Absolute(t) => t.with_timezone(&tz).format("at %H:%M %-d %b").to_string(),
         Trigger::Relative {
             offset,
             related_end,
         } => {
-            let due = match format {
-                StorageFormat::Legacy => task.alert_anchor(*related_end) == task.due.as_ref(),
-                StorageFormat::New => {
-                    matches!(
-                        (*related_end, task.alert_anchor_in(true, format)),
-                        (true, Some((_, Fallback::Named)))
-                    ) || matches!(
-                        (*related_end, task.alert_anchor_in(false, format)),
-                        (false, Some((_, Fallback::ToDue)))
-                    )
-                }
-            };
+            let due = matches!(
+                (*related_end, task.alert_anchor(*related_end)),
+                (true, Some((_, Fallback::Named))) | (false, Some((_, Fallback::ToDue)))
+            );
             let anchor = if due { "due" } else { "start" };
             if offset.is_zero() {
                 return format!("at {anchor}");
@@ -80,12 +72,7 @@ pub fn describe_alarm_in(a: &Alarm, task: &Task, tz: Tz, format: StorageFormat) 
             } else {
                 "after"
             };
-            let text = match format {
-                StorageFormat::Legacy => span(offset.abs()),
-                // The nominal days and the elapsed remainder differ across a DST change:
-                // `-P1D` and `-PT24H` are not the same alert.
-                StorageFormat::New => nominal_span(a.days.abs(), offset.abs()),
-            };
+            let text = nominal_span(a.days.abs(), offset.abs());
             format!("{text} {dir} {anchor}")
         }
     }
@@ -111,17 +98,5 @@ fn nominal_span(days: i64, total: Duration) -> String {
         (0, Some(e)) => e,
         (d, None) => format!("{d} d"),
         (d, Some(e)) => format!("{d} d {e}"),
-    }
-}
-
-/// The largest unit that divides the duration exactly: days, hours, else minutes.
-fn span(d: Duration) -> String {
-    let mins = d.num_minutes();
-    if mins != 0 && mins % 1440 == 0 {
-        format!("{} d", mins / 1440)
-    } else if mins != 0 && mins % 60 == 0 {
-        format!("{} h", mins / 60)
-    } else {
-        format!("{mins} min")
     }
 }

@@ -12,7 +12,6 @@ const r = (uid: string): ViewRow => ({
   overdue: false,
   pending: false,
   repeats: false,
-  kind: "Task",
   list: { id: "c1", name: "Inbox" },
 });
 const sec = (group: ViewSection["group"], ...uids: string[]): ViewSection => ({

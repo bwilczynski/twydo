@@ -266,22 +266,6 @@ fn anchors_must_be_live_siblings() {
 }
 
 #[test]
-fn no_task_types() {
-    let s = family();
-    let edit = Op::Edit {
-        uid: "plain".into(),
-        changes: vec![Change::Kind(twydo_core::model::TaskKind::Project)],
-    };
-    assert_eq!(blocked(&s, &edit), "the new format has no task types");
-    let mut t = NewTask::plain("work", "x");
-    t.kind = twydo_core::model::TaskKind::Checklist;
-    assert_eq!(
-        blocked(&s, &Op::Create(t)),
-        "the new format has no task types"
-    );
-}
-
-#[test]
 fn an_invalid_edit_fails_in_check() {
     // A repeat anchored on the due date: clearing it leaves the repeat without a date.
     let s = snap_of(&[("work", "a", "DUE;VALUE=DATE:20270310\nRRULE:FREQ=WEEKLY\n")]);
@@ -306,7 +290,7 @@ fn an_invalid_create_fails_in_check() {
     );
     let mut t = NewTask::plain("work", "x");
     t.repeat = Some(twydo_core::repeatinput::RepeatSpec {
-        rule: twydo_core::model::repeat::parse_rrule("FREQ=DAILY").unwrap(),
+        rule: twydo_core::recur::parse_strict("FREQ=DAILY").unwrap(),
         from_completion: false,
     });
     assert!(

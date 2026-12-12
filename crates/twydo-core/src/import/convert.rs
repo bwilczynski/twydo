@@ -10,6 +10,9 @@ use chrono::{Datelike, NaiveDate};
 use chrono_tz::Tz;
 
 use super::classify::{Class, Classified, on_cycle, rule_for};
+use super::legacy;
+use super::legacy::Task;
+use super::legacy::{End, Freq, RRule};
 use super::snapshot::SourceSnapshot;
 use super::{ImportError, ResourceKey};
 use crate::config::StorageFormat;
@@ -17,9 +20,7 @@ use crate::edit::own::{PRODID, fit_until, is_before, reconcile_form, rule_text};
 use crate::edit::set_date_prop;
 use crate::ical::value::{IcalDateTime, escape_text, parse_date_time};
 use crate::ical::{self, Component, Param, Property};
-use crate::legacy;
-use crate::legacy::{End, Freq, RRule};
-use crate::model::{Task, Trigger};
+use crate::model::Trigger;
 use crate::recur;
 use crate::remind::{Cause, timed_in};
 
@@ -69,7 +70,7 @@ pub(crate) fn raw_dtstart(todo: &Component) -> Option<IcalDateTime> {
 
 /// The fate of `t`'s start; `raw_dtstart` is the `DTSTART` as written in the file. The task's
 /// start is the legacy reading (JSON `StartDate` wins over `DTSTART`).
-pub(crate) fn start_outcome(t: &Task, raw_dtstart: Option<&IcalDateTime>, tz: Tz) -> StartOutcome {
+pub(super) fn start_outcome(t: &Task, raw_dtstart: Option<&IcalDateTime>, tz: Tz) -> StartOutcome {
     let Some(start) = t.start.as_ref() else {
         // No start in the 2Do reading: a `DTSTART` is 2Do's copy of the due.
         // Empty `was`: exactly 2Do's copy of the due. Any other value is reported.
@@ -130,7 +131,7 @@ pub(crate) struct RepeatPlan {
 
 /// The rule to write for `t` (see [`rule_for`]) with its `UNTIL` fitted to the anchor the
 /// converted task has, or why that cannot be done.
-pub(crate) fn repeat_plan(t: &Task, outcome: &StartOutcome) -> Result<Option<RepeatPlan>, String> {
+pub(super) fn repeat_plan(t: &Task, outcome: &StartOutcome) -> Result<Option<RepeatPlan>, String> {
     let Some(rule) = rule_for(t, t.from_completion)? else {
         return Ok(None);
     };
@@ -348,7 +349,7 @@ fn series_of(t: &Task, tasks: &[Task]) -> Series {
     if t.status != Status::Completed || t.rrule.is_some() {
         return Series::NotACopy;
     }
-    let Some(id) = legacy::series_id(t).filter(|id| *id != t.uid) else {
+    let Some(id) = t.series_id().filter(|id| *id != t.uid) else {
         return Series::NotACopy;
     };
     if let Some(o) = tasks.iter().find(|o| o.uid == id) {
@@ -356,7 +357,7 @@ fn series_of(t: &Task, tasks: &[Task]) -> Series {
     }
     let mut live = tasks
         .iter()
-        .filter(|o| o.rrule.is_some() && legacy::series_id(o).as_deref() == Some(id.as_str()));
+        .filter(|o| o.rrule.is_some() && o.series_id().as_deref() == Some(id.as_str()));
     match (live.next(), live.next()) {
         (Some(o), None) => Series::Live(o.uid.clone()),
         _ => Series::None,
@@ -388,7 +389,7 @@ fn family_orders(c: &Classified, tz: Tz, by_uid: &HashMap<&str, usize>) -> BTree
         }
     }
     for v in kids.values_mut() {
-        v.sort_by(|&a, &b| crate::views::compare_items(&c.legacy, tz, a, b));
+        v.sort_by(|&a, &b| legacy::compare_items(&c.legacy, tz, a, b));
     }
     let mut orders = BTreeMap::new();
     for root in roots {
@@ -484,7 +485,7 @@ fn convert_one(
         .filter_map(|t| Some((t.uid.as_str(), t.parent.as_deref()?)))
         .collect();
     let direct_parent = parent_idx(idx);
-    let is_item = direct_parent.is_some_and(|p| legacy::is_checklist(&tasks[p]));
+    let is_item = direct_parent.is_some_and(|p| tasks[p].is_checklist());
     let outcome = if is_item {
         StartOutcome::Keep
     } else {
@@ -554,7 +555,7 @@ fn convert_one(
             else {
                 continue;
             };
-            if !related_end && task.due.is_some() && !legacy::alert_counts_from_start(task, false) {
+            if !related_end && task.due.is_some() && !task.alert_counts_from_start(false) {
                 to_end.push(alarm.index);
                 now.trigger = Trigger::Relative {
                     offset: *offset,

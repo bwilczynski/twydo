@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use twydo_core::compat::Matrix;
 use twydo_core::config::Config;
 use twydo_core::store::bind_vdir_state;
 use twydo_daemon::client::Client;
@@ -110,7 +109,7 @@ impl TestEnv {
         fs::write(
             root.path().join("config/twydo/config.toml"),
             format!(
-                "vdir = \"{}\"\nstate_dir = \"{}\"\n[storage]\nformat = \"new\"\n[writes]\nmode = \"test\"\n{tail}",
+                "vdir = \"{}\"\nstate_dir = \"{}\"\n[storage]\nformat = \"new\"\n{tail}",
                 root.path().join("vdir").display(),
                 root.path().join("state").display()
             ),
@@ -150,7 +149,7 @@ impl TestEnv {
             client: "test".into(),
             version: "0".into(),
             protocol: twydo_daemon::PROTOCOL,
-            accepts: vec![twydo_daemon::PROTOCOL_NEW],
+
             session: None,
             instance: self.instance(),
         }
@@ -332,11 +331,10 @@ pub fn stop_daemon_at(socket: &Path) {
 /// A daemon inside this test process for `cfg`, on a socket of its own (the returned
 /// directory holds it). The instance it serves has a configuration path inside that
 /// directory and `cfg.vdir` as its `--vdir`.
-pub fn in_process_daemon(cfg: Config, matrix: Matrix) -> (DaemonHandle, tempfile::TempDir) {
+pub fn in_process_daemon(cfg: Config) -> (DaemonHandle, tempfile::TempDir) {
     let dir = short_socket_dir();
     let mut opts = DaemonOptions::new(dir.path().join("s").join("tdo.sock"));
     opts.schedule = false;
-    opts.matrix = matrix;
     let instance = Instance {
         config: dir.path().join("config.toml"),
         vdir: Some(cfg.vdir.clone()),
@@ -394,13 +392,13 @@ pub struct WriteDaemon {
 }
 
 impl WriteDaemon {
-    pub fn start(cfg: Config, matrix: Matrix) -> WriteDaemon {
-        let (handle, dir) = in_process_daemon(cfg.clone(), matrix);
+    pub fn start(cfg: Config) -> WriteDaemon {
+        let (handle, dir) = in_process_daemon(cfg.clone());
         let hello = HelloParams {
             client: "test".into(),
             version: "0".into(),
             protocol: twydo_daemon::PROTOCOL,
-            accepts: vec![twydo_daemon::PROTOCOL_NEW],
+
             session: None,
             instance: Instance {
                 config: dir.path().join("config.toml"),
@@ -561,7 +559,7 @@ pub fn list_env() -> ListEnv {
     fs::write(
         &config,
         format!(
-            "vdir = {vdir:?}\nstate_dir = {:?}\n[storage]\nformat = \"new\"\n[writes]\nmode = \"test\"\n[sync]\n\
+            "vdir = {vdir:?}\nstate_dir = {:?}\n[storage]\nformat = \"new\"\n[sync]\n\
              url = {:?}\nusername = \"alice\"\npassword_command = [\"printf\", \"secret\"]\n\
              command = {vdirsyncer:?}\nmetasync = false\n",
             root.path().join("state"),
@@ -570,20 +568,9 @@ pub fn list_env() -> ListEnv {
     )
     .unwrap();
     let cfg = Config::load(&config).unwrap();
-    let mut matrix = Matrix::embedded().clone();
-    let row = matrix
-        .contract
-        .iter_mut()
-        .find(|r| r.id == twydo_core::compat::ContractId::ListMetadata)
-        .unwrap();
-    row.iphone_baseline = twydo_core::compat::Verdict::Pass;
-    row.twydo_to_iphone = twydo_core::compat::Verdict::Pass;
-    row.iphone_to_twydo = twydo_core::compat::Verdict::Pass;
-    row.atomicity = Some(twydo_core::compat::Verdict::Pass);
     let socket = sockets.path().join("s").join("tdo.sock");
     let mut opts = DaemonOptions::new(socket.clone());
     opts.schedule = false;
-    opts.matrix = matrix;
     let instance = Instance {
         config,
         vdir: Some(vdir),
@@ -607,7 +594,7 @@ pub fn link_to(socket: PathBuf, instance: Instance) -> tdo::term::link::Link {
             client: "link-test".into(),
             version: "0".into(),
             protocol: twydo_daemon::PROTOCOL,
-            accepts: vec![twydo_daemon::PROTOCOL_NEW],
+
             session,
             instance: instance.clone(),
         };

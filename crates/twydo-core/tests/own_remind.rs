@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Duration, NaiveDateTime, NaiveTime, Utc};
 use chrono_tz::Tz;
 use twydo_core::config::{Config, ListPrefs, StorageFormat};
-use twydo_core::format::{describe_alarm, describe_alarm_in};
+use twydo_core::format::describe_alarm_in;
 use twydo_core::ical::parse;
+use twydo_core::model::Task;
 use twydo_core::model::own::{classify, tasks_from_calendar};
-use twydo_core::model::{Task, tasks_from_calendar as legacy_tasks};
-use twydo_core::remind::{Cause, Plan, Sent, Settings, plan, plan_with, timed, timed_in};
+use twydo_core::remind::{Cause, Plan, Sent, Settings, plan, plan_with, timed_in};
 use twydo_core::vdir::{Collection, LoadReport, load_as};
 use twydo_core::views::{Snapshot, View, counts};
 
@@ -135,27 +135,6 @@ fn nominal_day_in_the_anchors_zone() {
     assert_eq!(at(&t), [utc("20271030T080000Z")]);
 }
 
-#[test]
-fn legacy_alarm_arithmetic_unchanged() {
-    let body = format!(
-        "DUE;TZID=Europe/Warsaw:20271031T090000\r\n{}",
-        alarm("TRIGGER;RELATED=END:-P1D")
-    );
-    let cal = parse(ics("t", &body).as_bytes()).unwrap();
-    let t = legacy_tasks(&cal, "l", Path::new("l/t.ics")).pop().unwrap();
-    // Twenty-four hours, whatever the zone does.
-    let alerts = |v: Vec<twydo_core::remind::Timed>| -> Vec<DateTime<Utc>> {
-        v.iter()
-            .filter(|e| e.causes.iter().any(|c| matches!(c, Cause::Alert { .. })))
-            .map(|e| e.at)
-            .collect()
-    };
-    let at = alerts(timed(&t, WARSAW));
-    assert_eq!(at, [utc("20271030T080000Z")]);
-    let at = alerts(timed_in(&t, WARSAW, StorageFormat::Legacy));
-    assert_eq!(at, [utc("20271030T080000Z")]);
-}
-
 fn classified(body: &str) -> Task {
     let mut tasks = vec![new_task(body)];
     let mut sources = HashMap::new();
@@ -229,28 +208,6 @@ fn alert_anchor_rules() {
     assert_eq!(
         describe_alarm_in(&b.alarms[0], &b, WARSAW, StorageFormat::New),
         "30 min before start"
-    );
-    // Legacy: unqualified counts from the due only without a start, unchanged.
-    let cal = parse(
-        ics(
-            "t",
-            &format!(
-                "DUE;TZID=Europe/Warsaw:20270115T100000\r\n{}",
-                alarm("TRIGGER:-PT30M")
-            ),
-        )
-        .as_bytes(),
-    )
-    .unwrap();
-    let l = legacy_tasks(&cal, "l", Path::new("l/t.ics")).pop().unwrap();
-    assert_eq!(
-        describe_alarm(&l.alarms[0], &l, WARSAW),
-        "30 min before due"
-    );
-    assert_eq!(
-        l.alert_anchor_in(false, StorageFormat::Legacy)
-            .map(|(a, _)| a),
-        l.alert_anchor(false)
     );
 }
 
@@ -332,6 +289,14 @@ fn subtasks_and_read_only_tasks_fire() {
         ),
         (
             "work",
+            "legacy",
+            format!(
+                "{timed_due}DTSTART;TZID=Europe/Warsaw:20270115T080000\r\nX-2DOAPP-METADATA:@startdate:20270117\r\n{}",
+                alarm("TRIGGER:-PT30M")
+            ),
+        ),
+        (
+            "work",
             "cancelled",
             format!("STATUS:CANCELLED\r\n{timed_due}"),
         ),
@@ -345,6 +310,10 @@ fn subtasks_and_read_only_tasks_fire() {
         files.iter().map(|(a, b, c)| (*a, *b, c.as_str())).collect();
     let s = snap_of(&refs, &[]);
     assert!(s.tasks[s.find("rdate").unwrap()].blocked.is_some());
+    assert_eq!(
+        s.tasks[s.find("legacy").unwrap()].blocked.as_deref(),
+        Some("2Do format"),
+    );
     let now = utc("20270115T120000Z");
     let p = plan(&s, &Sent::new(), now, &settings(23));
     let mut got = keys(&p);
@@ -353,6 +322,8 @@ fn subtasks_and_read_only_tasks_fire() {
         got,
         [
             "t:dated@2027-01-15T09:00:00Z",
+            "t:legacy@2027-01-15T06:30:00Z",
+            "t:legacy@2027-01-15T09:00:00Z",
             "t:rdate@2027-01-15T09:00:00Z",
             "t:undated-abs@2027-01-15T07:15:00Z",
         ]
@@ -432,11 +403,6 @@ fn other_versions() {
     let s2 = snap_of(&[("work", "u", &due_alarm(9))], &[("gone", hidden)]);
     let o = other("gone", "u", &due_alarm(10));
     assert_eq!(keys(&run(&[o], &s2)), ["t:u@2027-01-15T08:00:00Z"]);
-    // Legacy snapshots ignore them.
-    let mut legacy = snap_of(&[("work", "u", &due_alarm(9))], &[]);
-    legacy.config.storage.format = StorageFormat::Legacy;
-    let p = run(&[other("work", "u", &due_alarm(10))], &legacy);
-    assert_eq!(keys(&p), ["t:u@2027-01-15T08:00:00Z"]);
 }
 
 #[test]
@@ -479,23 +445,6 @@ fn alert_lines_name_the_anchor_used() {
     assert_eq!(
         alert_lines(&t, WARSAW, StorageFormat::New),
         ["30 min before due"]
-    );
-    // Legacy wording is unchanged: RELATED=END reads as due.
-    let cal = parse(
-        ics(
-            "t",
-            &format!(
-                "DTSTART;TZID=Europe/Warsaw:20270115T080000\r\n{}",
-                alarm("TRIGGER;RELATED=END:-PT30M")
-            ),
-        )
-        .as_bytes(),
-    )
-    .unwrap();
-    let l = legacy_tasks(&cal, "l", Path::new("l/t.ics")).pop().unwrap();
-    assert_eq!(
-        alert_lines(&l, WARSAW, StorageFormat::Legacy),
-        [describe_alarm(&l.alarms[0], &l, WARSAW)]
     );
 }
 

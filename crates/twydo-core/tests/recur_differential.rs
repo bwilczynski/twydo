@@ -1,11 +1,12 @@
 //! Differential check of the hand-rolled repeat engine against the `rrule` crate. Everything is
 //! compared as UTC civil dates; nothing uses the machine's local zone. Twydo's DST policy and its
 //! off-rule policy are deliberate deviations covered by `tests/recur.rs`, not by this file.
+use twydo_core::recur::parse_strict as parse_rrule;
 
 use chrono::{Datelike, NaiveDate};
 use rrule::RRuleSet;
 use twydo_core::ical::value::IcalDateTime;
-use twydo_core::model::repeat::{RRule, parse_rrule};
+use twydo_core::model::repeat::RRule;
 use twydo_core::recur::{count_exhausted, next_after, until_passed};
 
 fn d(y: i32, m: u32, day: u32) -> NaiveDate {

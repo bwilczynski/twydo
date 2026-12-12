@@ -140,9 +140,9 @@ use std::time::Duration;
 
 use chrono::Utc;
 use serde_json::Value;
+use twydo_core::admission;
 use twydo_core::edit::Op;
 use twydo_core::edit::describe::{op_title, success_message};
-use twydo_core::gate;
 use twydo_core::store::journal::{Entry, Journal, RequestRef, Stage};
 use twydo_core::store::queue::{Item, Kind, Queue, Queued, refusal_message};
 use twydo_core::store::{
@@ -1039,13 +1039,7 @@ pub fn get(shared: &Arc<Shared>, p: OpGetParams) -> Result<Value, RpcError> {
 /// The gate's verdict on `op` against the snapshot `based_on` names; never writes.
 pub fn check(shared: &Arc<Shared>, p: CheckParams) -> Result<Value, RpcError> {
     let view = planning_view(shared, &p.based_on)?;
-    let verdict = gate::check_at(
-        &view.snap,
-        &shared.matrix,
-        shared.cfg.writes.mode,
-        &p.op,
-        Utc::now(),
-    );
+    let verdict = admission::check(&view.snap, &p.op, Utc::now());
     let r = CheckResult {
         allowed: verdict.is_ok(),
         reason: verdict.err().map(|b| b.to_string()),

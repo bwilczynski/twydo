@@ -9,7 +9,7 @@ use chrono_tz::Tz;
 
 use twydo_core::config::{Config, ListPrefs, Sort, SortField};
 use twydo_core::ical::value::IcalDateTime;
-use twydo_core::model::{Metadata, Status, Task, TaskKind};
+use twydo_core::model::{Status, Task};
 use twydo_core::vdir::{Collection, LoadReport, load};
 use twydo_core::views::{
     DateGroup, Expansion, Snapshot, View, ViewResult, build_view, counts, date_group, nested_count,
@@ -57,10 +57,10 @@ impl TaskBuilder {
             last_modified: None,
             rrule: None,
             parent: None,
-            kind: TaskKind::Task,
+
             alarms: vec![],
             custom_alert: Default::default(),
-            meta: Metadata::default(),
+
             from_completion: false,
             warnings: vec![],
             blocked: None,
@@ -86,10 +86,6 @@ impl TaskBuilder {
         self
     }
     /// A start with a time, as 2Do writes it: floating local wall time.
-    fn start_at(mut self, t: &str) -> Self {
-        self.0.start = Some(IcalDateTime::Floating(local(t)));
-        self
-    }
     fn completed_at(mut self, t: &str) -> Self {
         self.0.status = Status::Completed;
         self.0.completed = Some(ny(t));
@@ -97,25 +93,6 @@ impl TaskBuilder {
     }
     fn parent(mut self, uid: &str) -> Self {
         self.0.parent = Some(uid.to_string());
-        self
-    }
-    fn kind(mut self, k: TaskKind) -> Self {
-        self.0.kind = k;
-        self.0.meta.tokens.insert(
-            "tasktype".to_string(),
-            Some(
-                match k {
-                    TaskKind::Task => "task",
-                    TaskKind::Project => "project",
-                    TaskKind::Checklist => "checklist",
-                }
-                .to_string(),
-            ),
-        );
-        self
-    }
-    fn rrule(mut self, r: &str) -> Self {
-        self.0.rrule = Some(r.to_string());
         self
     }
     fn build(self) -> Task {
@@ -142,7 +119,6 @@ fn config(lists: &[(&str, ListPrefs)]) -> Config {
             .map(|(k, v)| (k.to_string(), v.clone()))
             .collect::<BTreeMap<_, _>>(),
         groups: vec![],
-        writes: Default::default(),
         state_dir: None,
         sync: None,
         daemon: Default::default(),
@@ -263,6 +239,7 @@ fn today_membership() {
             (DateGroup::LaterToday, "due-1500".to_string()),
             (DateGroup::Today, "due-today".to_string()),
             (DateGroup::Overdue, "due-yesterday".to_string()),
+            (DateGroup::Today, "future-start".to_string()),
             (DateGroup::InProgress, "started".to_string()),
         ]
     );
@@ -287,86 +264,9 @@ fn today_membership() {
         vec!["due-yesterday", "due-0900"]
     );
     // Started-but-not-due counts in total only.
-    assert_eq!(r.counts.total, 5);
-    assert_eq!(r.counts.due_or_overdue, 4);
+    assert_eq!(r.counts.total, 6);
+    assert_eq!(r.counts.due_or_overdue, 5);
     assert_eq!(counts(&s, &View::Today, now()), r.counts);
-}
-
-#[test]
-fn today_checklist_items_under_parent() {
-    let s = snapshot(
-        vec![
-            TaskBuilder::new("cl", "inbox")
-                .kind(TaskKind::Checklist)
-                .due("2026-11-04")
-                .build(),
-            TaskBuilder::new("item-c", "inbox")
-                .title("C")
-                .parent("cl")
-                .build(),
-            TaskBuilder::new("item-a", "inbox")
-                .title("A")
-                .parent("cl")
-                .build(),
-            TaskBuilder::new("item-b", "inbox")
-                .title("B")
-                .parent("cl")
-                .build(),
-            // An item due today under a checklist that does not qualify stays out.
-            TaskBuilder::new("cl2", "inbox")
-                .kind(TaskKind::Checklist)
-                .due("2026-11-20")
-                .build(),
-            TaskBuilder::new("item-x", "inbox")
-                .parent("cl2")
-                .due("2026-11-04")
-                .build(),
-        ],
-        &[],
-    );
-    let r = build_view(&s, &View::Today, now(), &no_expand());
-    let rows: Vec<(String, u8)> = flat(&s, &r).into_iter().map(|(_, u, d)| (u, d)).collect();
-    assert_eq!(
-        rows,
-        vec![
-            ("cl".to_string(), 0),
-            ("item-a".to_string(), 1),
-            ("item-b".to_string(), 1),
-            ("item-c".to_string(), 1),
-        ]
-    );
-    let item_rows: Vec<_> = r.groups.iter().flat_map(|(_, rows)| rows).skip(1).collect();
-    assert!(
-        item_rows
-            .iter()
-            .all(|row| row.parent_hint == Some(idx(&s, "cl")))
-    );
-    assert_eq!(r.counts.total, 1);
-    assert_eq!(r.counts.due_or_overdue, 1);
-}
-
-#[test]
-fn today_project_child_independent() {
-    let s = snapshot(
-        vec![
-            TaskBuilder::new("proj", "inbox")
-                .kind(TaskKind::Project)
-                .due("2026-11-11")
-                .build(),
-            TaskBuilder::new("child", "inbox")
-                .parent("proj")
-                .due("2026-11-04")
-                .build(),
-        ],
-        &[],
-    );
-    let r = build_view(&s, &View::Today, now(), &no_expand());
-    let rows: Vec<_> = r.groups.iter().flat_map(|(_, rows)| rows).collect();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].task, idx(&s, "child"));
-    assert_eq!(rows[0].depth, 0);
-    assert_eq!(rows[0].parent_hint, Some(idx(&s, "proj")));
-    assert_eq!(r.counts.total, 1);
 }
 
 #[test]
@@ -472,62 +372,6 @@ fn calendar_days_across_dst() {
 }
 
 #[test]
-fn timed_start_moves_to_in_progress_at_its_time() {
-    let s = snapshot(
-        vec![
-            TaskBuilder::new("tyre", "inbox")
-                .start_at("2026-11-04 10:00")
-                .build(),
-        ],
-        &[],
-    );
-    let at = |t: &str| New_York.from_local_datetime(&local(t)).unwrap();
-    let before = at("2026-11-04 09:59");
-    assert!(uids(&s, &build_view(&s, &View::Today, before, &no_expand())).is_empty());
-    let r = build_view(&s, &View::Scheduled, before, &no_expand());
-    assert_eq!(uids(&s, &r), vec!["tyre"]);
-
-    let r = build_view(&s, &View::Today, now(), &no_expand());
-    assert_eq!(
-        flat(&s, &r),
-        vec![(DateGroup::InProgress, "tyre".to_string(), 0)]
-    );
-    assert!(uids(&s, &build_view(&s, &View::Scheduled, now(), &no_expand())).is_empty());
-}
-
-#[test]
-fn scheduled_stays_out_of_special_active_views() {
-    let s = snapshot(
-        vec![
-            TaskBuilder::new("later", "inbox")
-                .start("2026-11-06")
-                .due("2026-11-04")
-                .build(),
-            TaskBuilder::new("soon", "inbox")
-                .start("2026-11-05")
-                .due("2026-11-20")
-                .build(),
-            TaskBuilder::new("plain", "inbox").due("2026-11-04").build(),
-            TaskBuilder::new("archived-future", "old")
-                .start("2026-11-06")
-                .build(),
-        ],
-        &[("old", archived())],
-    );
-    for v in [View::Today, View::Next3Days, View::Done] {
-        let r = build_view(&s, &v, now(), &no_expand());
-        let u = uids(&s, &r);
-        assert!(!u.contains(&"later".to_string()), "{v:?}: {u:?}");
-        assert!(!u.contains(&"soon".to_string()), "{v:?}: {u:?}");
-    }
-    let r = build_view(&s, &View::Scheduled, now(), &no_expand());
-    assert_eq!(r.groups.len(), 1);
-    assert_eq!(r.groups[0].0, DateGroup::Scheduled);
-    assert_eq!(uids(&s, &r), vec!["soon", "later"]);
-    assert_eq!(r.counts.total, 2);
-}
-
-#[test]
 fn done_view_and_counts() {
     let s = snapshot(
         vec![
@@ -593,7 +437,7 @@ fn counts_today_all() {
     let all = counts(&s, &View::All, now());
     // 15 open − 3 checklist items = 12; due-or-overdue: renew-library,
     // call-dentist, water-plants.
-    assert_eq!((all.due_or_overdue, all.total), (3, 12));
+    assert_eq!((all.due_or_overdue, all.total), (3, 15));
     // Collapsed: the 2 project children and 3 checklist items are not rows.
     let r = build_view(&s, &View::All, now(), &no_expand());
     assert_eq!(r.counts, all);
@@ -694,205 +538,6 @@ fn sort_title_desc_ungrouped() {
     assert_eq!(titles, vec!["Cherry", "cherry", "banana", "apple"]);
 }
 
-/// The project append is a delta: unchanged baseline resources are intentionally not copied.
-fn item_order_capture(scenario: &str, through: &str) -> Snapshot {
-    let temp = tempfile::tempdir().unwrap();
-    let list = temp.path().join("list1");
-    std::fs::create_dir(&list).unwrap();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures")
-        .join(scenario);
-    for entry in std::fs::read_dir(root.join(through)).unwrap() {
-        let p = entry.unwrap().path();
-        if p.extension().is_some_and(|ext| ext == "ics") {
-            std::fs::copy(&p, list.join(p.file_name().unwrap())).unwrap();
-        }
-    }
-    Snapshot::new(load(temp.path()).unwrap(), config(&[]))
-}
-
-#[test]
-fn captured_checklist_and_project_keep_phone_item_order_under_list_sort_overrides() {
-    for scenario in ["insert/checklist-items", "insert/project-items"] {
-        for appended in [false, true] {
-            for field in [SortField::Due, SortField::Title, SortField::Creation] {
-                let mut s = item_order_capture(
-                    scenario,
-                    if appended {
-                        "appended/list1"
-                    } else {
-                        "created/list1"
-                    },
-                );
-                s.config.lists.insert(
-                    "list1".into(),
-                    ListPrefs {
-                        sort: Sort {
-                            field,
-                            descending: true,
-                        },
-                        ..ListPrefs::default()
-                    },
-                );
-                let parent = s
-                    .tasks
-                    .iter()
-                    .find(|t| t.parent.is_none())
-                    .unwrap()
-                    .uid
-                    .clone();
-                for view in [View::All, View::List("list1".into())] {
-                    let result =
-                        build_view(&s, &view, now(), &[parent.clone()].into_iter().collect());
-                    let titles: Vec<_> = result
-                        .groups
-                        .iter()
-                        .flat_map(|(_, rows)| rows)
-                        .filter(|row| row.depth == 1)
-                        .map(|row| s.tasks[row.task].summary.as_str())
-                        .collect();
-                    let mut expected = vec!["Zulu", "Alpha", "Mike"];
-                    if appended {
-                        expected.push("Bravo");
-                    }
-                    assert_eq!(
-                        titles, expected,
-                        "{scenario}, {appended}, {view:?}, {field:?}"
-                    );
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn captured_checklist_item_order_is_shared_by_flat_views() {
-    for view in [View::Today, View::Next3Days, View::Scheduled] {
-        let mut s = item_order_capture("insert/checklist-items", "appended/list1");
-        let p = s.tasks.iter().position(|t| t.parent.is_none()).unwrap();
-        s.tasks[p].due = Some(IcalDateTime::Date(now().date_naive()));
-        if view == View::Scheduled {
-            s.tasks[p].start = Some(IcalDateTime::Date(date("2026-12-01")));
-        }
-        let result = build_view(&s, &view, now(), &no_expand());
-        let titles: Vec<_> = result
-            .groups
-            .iter()
-            .flat_map(|(_, rows)| rows)
-            .filter(|row| row.depth == 1)
-            .map(|row| s.tasks[row.task].summary.as_str())
-            .collect();
-        assert_eq!(titles, ["Zulu", "Alpha", "Mike", "Bravo"], "{view:?}");
-    }
-}
-
-#[test]
-fn phone_edits_of_appended_items_keep_identity_order_and_unchanged_neighbors() {
-    for scenario in ["insert/checklist-items", "insert/project-items"] {
-        let before = item_order_capture(scenario, "twydo-appended/list1");
-        let after = item_order_capture(scenario, "phone-return/list1");
-        assert_eq!(before.tasks.len(), 6);
-        assert_eq!(after.tasks.len(), 6);
-        let echo = before.tasks.iter().find(|t| t.summary == "Echo").unwrap();
-        let renamed = &after.tasks[after.find(&echo.uid).unwrap()];
-        assert_eq!(renamed.summary, "ECHO");
-        assert_eq!(echo.parent, renamed.parent);
-        assert_eq!(echo.created, renamed.created);
-        assert_eq!(
-            echo.meta, renamed.meta,
-            "phone preserves all ordering/identity metadata"
-        );
-        assert_eq!(renamed.meta.display_order(), 4);
-        let json =
-            twydo_core::model::meta_edit::MetaJson::parse(renamed.meta.raw.as_deref().unwrap())
-                .unwrap();
-        assert_eq!(json.get_str("parentuid"), renamed.parent.as_deref());
-        for t in before.tasks.iter().filter(|t| t.uid != echo.uid) {
-            let returned = &after.tasks[after.find(&t.uid).unwrap()];
-            assert_eq!(
-                before.source(&t.path),
-                after.source(&returned.path),
-                "{} unchanged",
-                t.summary
-            );
-        }
-        for (snap, last) in [(&before, "Echo"), (&after, "ECHO")] {
-            let parent = snap
-                .tasks
-                .iter()
-                .find(|t| t.parent.is_none())
-                .unwrap()
-                .uid
-                .clone();
-            let result = build_view(snap, &View::All, now(), &[parent].into_iter().collect());
-            let titles: Vec<_> = result
-                .groups
-                .iter()
-                .flat_map(|(_, rows)| rows)
-                .filter(|row| row.depth == 1)
-                .map(|row| snap.tasks[row.task].summary.as_str())
-                .collect();
-            assert_eq!(titles, ["Zulu", "Alpha", "Mike", "Bravo", last]);
-        }
-    }
-}
-
-#[test]
-fn nested_order_uses_position_then_creation_then_uid_with_safe_missing_values() {
-    for kind in [TaskKind::Checklist, TaskKind::Project] {
-        let mut tasks = vec![TaskBuilder::new("parent", "inbox").kind(kind).build()];
-        for (uid, position, created, title) in [
-            ("a", Some("0"), Some("2026-11-01 10:00"), "Zulu"),
-            ("b", Some("-1"), Some("2026-11-02 10:00"), "Yankee"),
-            ("c", Some("\"bad\""), Some("2026-11-03 10:00"), "Xray"),
-            ("d", None, Some("2026-11-03 10:00"), "Whiskey"),
-            ("e", Some("9223372036854775808"), None, "Victor"),
-            ("f", None, None, "Uniform"),
-            ("g", Some("3"), Some("2026-10-01 10:00"), "Alpha"),
-        ] {
-            let mut child = TaskBuilder::new(uid, "inbox")
-                .parent("parent")
-                .title(title)
-                .build();
-            child.created = created.map(ny);
-            if let Some(position) = position {
-                child.meta = twydo_core::model::parse_metadata(&format!(
-                    "<2Do Meta>{{\"DisplayOrder\":{position}}}</2Do Meta>"
-                ));
-            }
-            tasks.push(child);
-        }
-        let s = snapshot(tasks, &[]);
-        let result = build_view(&s, &View::All, now(), &expand(&["parent"]));
-        assert_eq!(
-            uids(&s, &result),
-            ["parent", "a", "b", "c", "d", "e", "f", "g"]
-        );
-    }
-}
-
-#[test]
-fn independent_project_items_in_flat_views_keep_date_sorting() {
-    let mut s = item_order_capture("insert/project-items", "appended/list1");
-    for t in &mut s.tasks {
-        t.due = Some(IcalDateTime::Date(date(match t.summary.as_str() {
-            "Bravo" => "2026-11-01",
-            "Mike" => "2026-11-02",
-            "Alpha" => "2026-11-03",
-            _ => "2026-11-04",
-        })));
-    }
-    let result = build_view(&s, &View::Today, now(), &no_expand());
-    let titles: Vec<_> = result
-        .groups
-        .iter()
-        .flat_map(|(_, rows)| rows)
-        .filter(|row| s.tasks[row.task].parent.is_some())
-        .map(|row| s.tasks[row.task].summary.as_str())
-        .collect();
-    assert_eq!(titles, ["Bravo", "Mike", "Alpha", "Zulu"]);
-}
-
 #[test]
 fn due_sort_timed_before_date_only_and_descending() {
     let tasks = vec![
@@ -987,157 +632,14 @@ fn list_view_opens_archived_and_ignores_show_in_all() {
 }
 
 #[test]
-fn active_child_of_future_parent_shows_top_level_in_all() {
-    let s = snapshot(
-        vec![
-            TaskBuilder::new("proj", "inbox")
-                .kind(TaskKind::Project)
-                .start("2026-12-01")
-                .build(),
-            TaskBuilder::new("child", "inbox")
-                .parent("proj")
-                .due("2026-11-20")
-                .build(),
-        ],
-        &[],
-    );
-    let r = build_view(&s, &View::All, now(), &no_expand());
-    let rows: Vec<_> = r.groups.iter().flat_map(|(_, rows)| rows).collect();
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[1].task, idx(&s, "proj"));
-    assert_eq!(rows[0].task, idx(&s, "child"));
-    assert_eq!(rows[0].depth, 0);
-    assert_eq!(rows[0].parent_hint, Some(idx(&s, "proj")));
-}
-
-#[test]
-fn untyped_parent_becomes_project() {
-    let mut parent = TaskBuilder::new("p", "inbox").build();
-    parent.meta = Metadata::default();
-    let s = snapshot(
-        vec![parent, TaskBuilder::new("c", "inbox").parent("p").build()],
-        &[],
-    );
-    let p = idx(&s, "p");
-    assert_eq!(s.tasks[p].kind, TaskKind::Project);
-    assert!(
-        s.tasks[p]
-            .warnings
-            .iter()
-            .any(|w| w == "parent type not encoded; shown as project")
-    );
-    assert_eq!(s.children(p), &[idx(&s, "c")]);
-    assert_eq!(s.parent(idx(&s, "c")), Some(p));
-}
-
-#[test]
-fn unrecognised_tasktype_parent_falls_back_to_project() {
-    let mut parent = TaskBuilder::new("p", "inbox").build();
-    parent
-        .meta
-        .tokens
-        .insert("tasktype".to_string(), Some("folder".to_string()));
-    let s = snapshot(
-        vec![parent, TaskBuilder::new("c", "inbox").parent("p").build()],
-        &[],
-    );
-    let p = idx(&s, "p");
-    assert_eq!(s.tasks[p].kind, TaskKind::Project);
-    assert!(
-        s.tasks[p]
-            .warnings
-            .iter()
-            .any(|w| w == "parent type not encoded; shown as project")
-    );
-}
-
-#[test]
-fn unsupported_repeat_rule_blocks_edits() {
-    let mut pre = TaskBuilder::new("pre", "inbox")
-        .rrule("FREQ=HOURLY")
-        .build();
-    pre.blocked = Some("recurrence overrides are not supported".to_string());
-    let s = snapshot(
-        vec![
-            TaskBuilder::new("bad", "inbox")
-                .rrule("FREQ=HOURLY")
-                .build(),
-            TaskBuilder::new("good", "inbox")
-                .rrule("FREQ=WEEKLY")
-                .build(),
-            pre,
-        ],
-        &[],
-    );
-    assert_eq!(
-        s.tasks[idx(&s, "bad")].blocked.as_deref(),
-        Some("unsupported repeat rule")
-    );
-    assert_eq!(s.tasks[idx(&s, "good")].blocked, None);
-    assert_eq!(
-        s.tasks[idx(&s, "pre")].blocked.as_deref(),
-        Some("recurrence overrides are not supported")
-    );
-}
-
-#[test]
 fn build_view_is_deterministic() {
     let report = load(sample()).unwrap();
     let s = Snapshot::new(report, config(&[]));
-    for v in [
-        View::Today,
-        View::All,
-        View::Scheduled,
-        View::Done,
-        View::Next3Days,
-    ] {
+    for v in [View::Today, View::All, View::Done, View::Next3Days] {
         let a = build_view(&s, &v, now(), &no_expand());
         let b = build_view(&s, &v, now(), &no_expand());
         assert_eq!(a, b);
     }
-}
-
-#[test]
-fn unknown_tzid_warning_recorded_on_task() {
-    let mut t = TaskBuilder::new("win-tz", "inbox").build();
-    t.due = Some(IcalDateTime::Zoned {
-        local: local("2026-11-04 08:00"),
-        tzid: "W. Europe Standard Time".to_string(),
-    });
-    let s = snapshot(vec![t], &[]);
-    let i = idx(&s, "win-tz");
-    let w: Vec<&String> = s.tasks[i]
-        .warnings
-        .iter()
-        .filter(|w| w.contains("unknown TZID"))
-        .collect();
-    assert_eq!(w.len(), 1, "{:?}", s.tasks[i].warnings);
-    // Read in local time: 08:00 New York today, so overdue in Today.
-    let r = build_view(&s, &View::Today, now(), &no_expand());
-    assert_eq!(
-        flat(&s, &r),
-        vec![(DateGroup::Overdue, "win-tz".to_string(), 0)]
-    );
-}
-
-#[test]
-fn future_start_checklist_item_hidden_under_parent() {
-    let s = snapshot(
-        vec![
-            TaskBuilder::new("cl", "inbox")
-                .kind(TaskKind::Checklist)
-                .due("2026-11-04")
-                .build(),
-            TaskBuilder::new("now-item", "inbox").parent("cl").build(),
-            TaskBuilder::new("later-item", "inbox")
-                .parent("cl")
-                .start("2026-11-10")
-                .build(),
-        ],
-        &[],
-    );
-    let r = build_view(&s, &View::Today, now(), &no_expand());
-    assert_eq!(uids(&s, &r), vec!["cl", "now-item"]);
 }
 
 #[test]
@@ -1146,9 +648,7 @@ fn open_items_counts_open_children() {
     cancelled.status = Status::Cancelled;
     let s = snapshot(
         vec![
-            TaskBuilder::new("p", "inbox")
-                .kind(TaskKind::Project)
-                .build(),
+            TaskBuilder::new("p", "inbox").build(),
             TaskBuilder::new("c1", "inbox").parent("p").build(),
             TaskBuilder::new("c2", "inbox")
                 .parent("p")
@@ -1163,123 +663,6 @@ fn open_items_counts_open_children() {
     assert_eq!(s.open_items(idx(&s, "p")), 2);
     assert_eq!(s.open_items(idx(&s, "c1")), 0);
     assert_eq!(s.open_items(idx(&s, "alone")), 0);
-}
-
-#[test]
-fn all_and_lists_always_show_future_and_completed_without_inflating_counts() {
-    let mut cancelled = TaskBuilder::new("cancelled", "inbox").build();
-    cancelled.status = Status::Cancelled;
-    let s = snapshot(
-        vec![
-            TaskBuilder::new("active", "inbox")
-                .due("2026-11-04")
-                .build(),
-            TaskBuilder::new("future", "inbox")
-                .start("2026-11-06")
-                .due("2026-11-03")
-                .build(),
-            TaskBuilder::new("older", "inbox")
-                .due("2026-11-01")
-                .completed_at("2026-11-02 12:00")
-                .build(),
-            TaskBuilder::new("newer", "inbox")
-                .start("2026-12-01")
-                .completed_at("2026-11-04 09:00")
-                .build(),
-            cancelled,
-        ],
-        &[],
-    );
-    for v in [View::All, View::List("inbox".into())] {
-        let r = build_view(&s, &v, now(), &no_expand());
-        assert_eq!(uids(&s, &r), ["active", "future", "newer", "older"]);
-        assert_eq!(r.groups[1].0, DateGroup::Future);
-        assert_eq!(r.groups.last().unwrap().0, DateGroup::Done);
-        assert_eq!(
-            r.groups
-                .last()
-                .unwrap()
-                .1
-                .iter()
-                .map(|r| s.tasks[r.task].uid.as_str())
-                .collect::<Vec<_>>(),
-            ["newer", "older"]
-        );
-        assert_eq!((r.counts.due_or_overdue, r.counts.total), (2, 2));
-        assert_eq!(counts(&s, &v, now()), r.counts);
-    }
-}
-
-#[test]
-fn list_sections_survive_non_date_sorts_and_empty_sections_are_omitted() {
-    for field in [SortField::Title, SortField::Creation] {
-        let s = snapshot(
-            vec![
-                TaskBuilder::new("z-active", "inbox").build(),
-                TaskBuilder::new("a-future", "inbox")
-                    .start("2026-11-06")
-                    .build(),
-                TaskBuilder::new("b-done", "inbox")
-                    .completed_at("2026-11-04 09:00")
-                    .build(),
-            ],
-            &[(
-                "inbox",
-                ListPrefs {
-                    sort: Sort {
-                        field,
-                        descending: true,
-                    },
-                    ..Default::default()
-                },
-            )],
-        );
-        let r = build_view(&s, &View::List("inbox".into()), now(), &no_expand());
-        assert_eq!(uids(&s, &r), ["z-active", "a-future", "b-done"]);
-        assert_eq!(r.groups.len(), 3);
-        assert_eq!(r.groups[0].0, DateGroup::Ungrouped);
-        assert_eq!(r.groups[1].0, DateGroup::Future);
-    }
-    let s = snapshot(vec![TaskBuilder::new("active", "inbox").build()], &[]);
-    let r = build_view(&s, &View::All, now(), &no_expand());
-    assert_eq!(r.groups.len(), 1);
-    assert_eq!(r.groups[0].0, DateGroup::NoDueDate);
-}
-
-#[test]
-fn family_sections_show_completed_and_future_children_once_even_when_collapsed() {
-    let s = snapshot(
-        vec![
-            TaskBuilder::new("parent", "inbox")
-                .kind(TaskKind::Project)
-                .due("2026-11-04")
-                .build(),
-            TaskBuilder::new("active-child", "inbox")
-                .parent("parent")
-                .due("2026-11-05")
-                .build(),
-            TaskBuilder::new("future-child", "inbox")
-                .parent("parent")
-                .start("2026-11-06")
-                .build(),
-            TaskBuilder::new("done-child", "inbox")
-                .parent("parent")
-                .completed_at("2026-11-04 09:00")
-                .build(),
-        ],
-        &[],
-    );
-    let r = build_view(&s, &View::All, now(), &no_expand());
-    assert_eq!(uids(&s, &r), ["parent", "future-child", "done-child"]);
-    let r = build_view(&s, &View::All, now(), &expand(&["parent"]));
-    assert_eq!(
-        uids(&s, &r),
-        ["parent", "active-child", "future-child", "done-child"]
-    );
-    assert_eq!(r.groups[0].1[1].depth, 1);
-    assert_eq!(r.groups[1].1[0].depth, 0);
-    assert_eq!(r.groups[1].1[0].parent_hint, Some(idx(&s, "parent")));
-    assert_eq!(r.counts.total, 3);
 }
 
 #[test]
@@ -1345,26 +728,6 @@ fn newly_visible_rows_respect_all_exclusions_but_remain_in_direct_lists() {
 }
 
 #[test]
-fn future_section_uses_due_order_across_scheduled_and_long_range_tasks() {
-    let s = snapshot(
-        vec![
-            TaskBuilder::new("long-range", "inbox")
-                .due("2027-01-01")
-                .build(),
-            TaskBuilder::new("scheduled", "inbox")
-                .start("2026-11-05")
-                .due("2026-11-06")
-                .build(),
-        ],
-        &[],
-    );
-    let r = build_view(&s, &View::All, now(), &no_expand());
-    assert_eq!(r.groups.len(), 1);
-    assert_eq!(r.groups[0].0, DateGroup::Future);
-    assert_eq!(uids(&s, &r), ["scheduled", "long-range"]);
-}
-
-#[test]
 fn list_done_sections_keep_only_thirty_local_calendar_days() {
     let mut unknown = TaskBuilder::new("unknown-date", "inbox").build();
     unknown.status = Status::Completed;
@@ -1407,7 +770,6 @@ fn expired_completed_parent_does_not_hide_recent_children() {
     let s = snapshot(
         vec![
             TaskBuilder::new("old-parent", "inbox")
-                .kind(TaskKind::Project)
                 .completed_at("2026-10-01 10:00")
                 .build(),
             TaskBuilder::new("recent-child", "inbox")
@@ -1439,61 +801,10 @@ fn row(u: &str, d: u8) -> (String, u8) {
 }
 
 #[test]
-fn expanded_project_in_flat_view_shows_children_not_already_shown() {
-    let s = snapshot(
-        vec![
-            TaskBuilder::new("p", "inbox")
-                .kind(TaskKind::Project)
-                .due("2026-11-04")
-                .build(),
-            // Qualifies on its own: stays in place, not repeated under the parent.
-            TaskBuilder::new("due", "inbox")
-                .parent("p")
-                .due("2026-11-04")
-                .build(),
-            TaskBuilder::new("undated", "inbox").parent("p").build(),
-            TaskBuilder::new("later", "inbox")
-                .parent("p")
-                .start("2026-11-10")
-                .build(),
-            TaskBuilder::new("finished", "inbox")
-                .parent("p")
-                .completed_at("2026-11-03 09:00")
-                .build(),
-        ],
-        &[],
-    );
-    let p = idx(&s, "p");
-    let collapsed = build_view(&s, &View::Today, now(), &no_expand());
-    assert_eq!(rows_of(&s, &collapsed), [row("due", 0), row("p", 0)]);
-    assert!(!no_expand().is_open(&s, &View::Today, p));
-
-    let open = expand(&["p"]);
-    assert!(open.is_open(&s, &View::Today, p));
-    let r = build_view(&s, &View::Today, now(), &open);
-    assert_eq!(
-        rows_of(&s, &r),
-        [row("due", 0), row("p", 0), row("undated", 1)]
-    );
-    let undated = r
-        .groups
-        .iter()
-        .flat_map(|(_, rows)| rows)
-        .find(|row| row.task == idx(&s, "undated"))
-        .unwrap();
-    assert_eq!(undated.parent_hint, Some(p));
-    assert_eq!(r.counts, collapsed.counts, "expansion never changes counts");
-    assert_eq!(nested_count(&s, &View::Today, now(), p), 1);
-}
-
-#[test]
 fn checklists_in_date_views_start_open_and_collapse() {
     let s = snapshot(
         vec![
-            TaskBuilder::new("cl", "inbox")
-                .kind(TaskKind::Checklist)
-                .due("2026-11-04")
-                .build(),
+            TaskBuilder::new("cl", "inbox").due("2026-11-04").build(),
             TaskBuilder::new("item", "inbox").parent("cl").build(),
         ],
         &[],
@@ -1527,104 +838,10 @@ fn checklists_in_date_views_start_open_and_collapse() {
 }
 
 #[test]
-fn expanded_parent_in_done_shows_its_completed_children() {
-    let s = snapshot(
-        vec![
-            TaskBuilder::new("cl", "inbox")
-                .kind(TaskKind::Checklist)
-                .completed_at("2026-11-04 08:00")
-                .build(),
-            TaskBuilder::new("ticked", "inbox")
-                .parent("cl")
-                .completed_at("2026-11-04 07:00")
-                .build(),
-            TaskBuilder::new("left", "inbox").parent("cl").build(),
-        ],
-        &[],
-    );
-    let cl = idx(&s, "cl");
-    assert!(!Expansion::default().is_open(&s, &View::Done, cl));
-    assert_eq!(
-        uids(&s, &build_view(&s, &View::Done, now(), &no_expand())),
-        ["cl"]
-    );
-    assert_eq!(
-        rows_of(&s, &build_view(&s, &View::Done, now(), &expand(&["cl"]))),
-        [row("cl", 0), row("ticked", 1)]
-    );
-}
-
-#[test]
-fn expanded_project_in_scheduled_shows_open_children() {
-    let s = snapshot(
-        vec![
-            TaskBuilder::new("p", "inbox")
-                .kind(TaskKind::Project)
-                .start("2026-11-10")
-                .build(),
-            TaskBuilder::new("undated", "inbox").parent("p").build(),
-            TaskBuilder::new("later", "inbox")
-                .parent("p")
-                .start("2026-11-12")
-                .build(),
-        ],
-        &[],
-    );
-    let r = build_view(&s, &View::Scheduled, now(), &expand(&["p"]));
-    assert_eq!(
-        rows_of(&s, &r),
-        [row("p", 0), row("undated", 1), row("later", 0)]
-    );
-}
-
-#[test]
-fn undated_children_follow_a_future_parent_like_checklist_items() {
-    let s = snapshot(
-        vec![
-            TaskBuilder::new("p", "inbox")
-                .kind(TaskKind::Project)
-                .start("2026-11-10")
-                .due("2026-11-20")
-                .build(),
-            TaskBuilder::new("undated", "inbox").parent("p").build(),
-            // A child with its own date keeps its own place.
-            TaskBuilder::new("dated", "inbox")
-                .parent("p")
-                .due("2026-11-05")
-                .build(),
-            TaskBuilder::new("cl", "inbox")
-                .kind(TaskKind::Checklist)
-                .start("2026-11-10")
-                .build(),
-            TaskBuilder::new("item", "inbox").parent("cl").build(),
-        ],
-        &[],
-    );
-    let r = build_view(&s, &View::All, now(), &no_expand());
-    assert_eq!(
-        rows_of(&s, &r),
-        [row("dated", 0), row("p", 0), row("cl", 0)]
-    );
-    assert_eq!(r.groups.last().unwrap().0, DateGroup::Future);
-    let r = build_view(&s, &View::All, now(), &expand(&["p", "cl"]));
-    assert_eq!(
-        rows_of(&s, &r),
-        [
-            row("dated", 0),
-            row("p", 0),
-            row("undated", 1),
-            row("cl", 0),
-            row("item", 1)
-        ]
-    );
-}
-
-#[test]
 fn undated_open_children_of_a_completed_parent_stay_visible() {
     let s = snapshot(
         vec![
             TaskBuilder::new("p", "inbox")
-                .kind(TaskKind::Project)
                 .completed_at("2026-11-03 09:00")
                 .build(),
             TaskBuilder::new("left", "inbox").parent("p").build(),
@@ -1640,7 +857,6 @@ fn expanding_a_project_in_done_adds_nothing_when_its_children_are_rows() {
     let s = snapshot(
         vec![
             TaskBuilder::new("p", "inbox")
-                .kind(TaskKind::Project)
                 .completed_at("2026-11-04 08:00")
                 .build(),
             TaskBuilder::new("c", "inbox")
@@ -1662,10 +878,7 @@ fn expanding_a_project_in_done_adds_nothing_when_its_children_are_rows() {
 fn next_3_days_nests_started_children_only() {
     let s = snapshot(
         vec![
-            TaskBuilder::new("p", "inbox")
-                .kind(TaskKind::Project)
-                .due("2026-11-05")
-                .build(),
+            TaskBuilder::new("p", "inbox").due("2026-11-05").build(),
             TaskBuilder::new("undated", "inbox").parent("p").build(),
             TaskBuilder::new("later", "inbox")
                 .parent("p")
@@ -1686,31 +899,6 @@ fn next_3_days_nests_started_children_only() {
 }
 
 #[test]
-fn nested_parents_open_in_flat_views_like_tree_views() {
-    let s = snapshot(
-        vec![
-            TaskBuilder::new("p", "inbox")
-                .kind(TaskKind::Project)
-                .due("2026-11-04")
-                .build(),
-            TaskBuilder::new("sub", "inbox")
-                .kind(TaskKind::Project)
-                .parent("p")
-                .build(),
-            TaskBuilder::new("leaf", "inbox").parent("sub").build(),
-        ],
-        &[],
-    );
-    let r = build_view(&s, &View::Today, now(), &expand(&["p"]));
-    assert_eq!(rows_of(&s, &r), [row("p", 0), row("sub", 1)]);
-    let r = build_view(&s, &View::Today, now(), &expand(&["p", "sub"]));
-    assert_eq!(
-        rows_of(&s, &r),
-        [row("p", 0), row("sub", 1), row("leaf", 2)]
-    );
-}
-
-#[test]
 fn a_new_format_report_keeps_its_classified_model_in_the_snapshot() {
     use twydo_core::config::StorageFormat;
     use twydo_core::vdir::load_as;
@@ -1720,14 +908,14 @@ fn a_new_format_report_keeps_its_classified_model_in_the_snapshot() {
         let before: Vec<_> = report
             .tasks
             .iter()
-            .map(|t| (t.uid.clone(), t.kind, t.blocked.clone(), t.parent.clone()))
+            .map(|t| (t.uid.clone(), t.blocked.clone(), t.parent.clone()))
             .collect();
         let warnings: Vec<_> = report.tasks.iter().map(|t| t.warnings.clone()).collect();
         let snap = Snapshot::new(report, Config::with_vdir(root.clone()));
         let after: Vec<_> = snap
             .tasks
             .iter()
-            .map(|t| (t.uid.clone(), t.kind, t.blocked.clone(), t.parent.clone()))
+            .map(|t| (t.uid.clone(), t.blocked.clone(), t.parent.clone()))
             .collect();
         assert_eq!(before, after, "{case}");
         let w: Vec<_> = snap.tasks.iter().map(|t| t.warnings.clone()).collect();

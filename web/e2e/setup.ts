@@ -174,39 +174,34 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   }
   writeFileSync(
     join(vdir, "inbox", "chk1.ics"),
-    ics("chk1", "Synthetic packing", undefined, "X-2DOAPP-METADATA:@tasktype:checklist"),
+    ics("chk1", "Synthetic packing"),
   );
-  for (const [uid, title] of [
-    ["chk1a", "Synthetic socks"],
-    ["chk1b", "Synthetic charger"],
-  ]) {
+  for (const [uid, title, order] of [
+    ["chk1a", "Synthetic socks", 1],
+    ["chk1b", "Synthetic charger", 2],
+  ] as const) {
     writeFileSync(
       join(vdir, "inbox", `${uid}.ics`),
-      ics(uid, title, undefined, "RELATED-TO;RELTYPE=PARENT:chk1"),
+      ics(uid, title, undefined, `RELATED-TO;RELTYPE=PARENT:chk1\nX-TWYDO-ORDER:${order}`),
     );
   }
   // Seeds the editing specs change, one set per colour scheme: the daemon is shared by both.
   for (const tag of ["light", "dark"]) {
     writeFileSync(
       join(vdir, "inbox", `e-${tag}.ics`),
-      ics(
-        `e-${tag}`,
-        `Synthetic edit ${tag}`,
-        undefined,
-        'X-2DOAPP-METADATA:<2Do Meta>{"DisplayOrder":1}</2Do Meta>',
-      ),
+      ics(`e-${tag}`, `Synthetic edit ${tag}`),
     );
     writeFileSync(join(vdir, "inbox", `d-${tag}.ics`), ics(`d-${tag}`, `Synthetic delete ${tag}`));
     writeFileSync(
       join(vdir, "inbox", `t-${tag}.ics`),
-      ics(`t-${tag}`, `Synthetic trip ${tag}`, undefined, "X-2DOAPP-METADATA:@tasktype:checklist"),
+      ics(`t-${tag}`, `Synthetic trip ${tag}`),
     );
   }
   writeFileSync(join(vdir, "work", "w1.ics"), ics("w1", "Synthetic due today", t));
   writeFileSync(join(vdir, "work", "w2.ics"), ics("w2", "Synthetic also due today", t));
   writeFileSync(
     join(root, "config/twydo/config.toml"),
-    `vdir = "${vdir}"\nstate_dir = "${join(root, "state")}"\n[writes]\nmode = "test"\n`,
+    `vdir = "${vdir}"\nstate_dir = "${join(root, "state")}"\n[storage]\nformat = "new"\n`,
   );
 
   const port = await freePort();

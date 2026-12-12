@@ -77,7 +77,7 @@ impl Pair {
         fs::write(
             p.root().join("config/twydo/config.toml"),
             format!(
-                "vdir = \"{}\"\ntimezone = \"UTC\"\n[storage]\nformat = \"new\"\n[writes]\nmode = \"test\"\n\
+                "vdir = \"{}\"\ntimezone = \"UTC\"\n[storage]\nformat = \"new\"\n\
                  [sync]\nurl = \"https://dav.example.test/alice/\"\nusername = \"alice\"\n\
                  password_command = [\"true\"]\n{extra}",
                 p.vdir().display(),
@@ -89,16 +89,6 @@ impl Pair {
             twydo_core::store::bind_vdir_state(&p.state().join("twydo"), &p.vdir()).unwrap();
         fs::create_dir_all(state.join("sync")).unwrap();
         fs::write(state.join("sync/off"), "").unwrap();
-        let mut matrix = String::from("matrix_version = 2\n");
-        for id in [
-            "create.task",
-            "edit-title.resource",
-            "edit-notes.resource",
-            "delete.resource",
-        ] {
-            matrix.push_str(&format!("[[contract]]\nid = {id:?}\niphone_baseline = \"pass\"\ntwydo_to_iphone = \"pass\"\niphone_to_twydo = \"pass\"\n"));
-        }
-        fs::write(p.root().join("matrix.toml"), matrix).unwrap();
         for (uid, s) in [("u1", "one"), ("u2", "two"), ("u3", "three")] {
             p.write_vdir(uid, &task(uid, s));
         }
@@ -223,9 +213,8 @@ impl Pair {
     }
 
     fn start_daemon(&self) -> Daemon {
-        let m = self.root().join("matrix.toml");
         let mut cmd = self.base_cmd();
-        cmd.args(["daemon", "--matrix", m.to_str().unwrap()])
+        cmd.args(["daemon"])
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         self.env(&mut cmd);

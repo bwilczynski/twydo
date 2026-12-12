@@ -6,15 +6,12 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Padding, Paragraph, Wrap};
-use twydo_core::config::StorageFormat;
 use twydo_core::details::{alert_lines, repeat_text_in, subtask_count};
 use twydo_core::format::relative_date;
 use twydo_core::model::Status;
 use twydo_core::views::{compare_items, nested_count};
 
-use twydo_core::model::TaskKind;
-
-use super::tasks::{glyph, shown_kind, type_mark};
+use super::tasks::{glyph, type_mark};
 use super::{dim, list_name, pane_block, theme};
 use crate::app::{App, Pane};
 
@@ -40,24 +37,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let tz = app.snapshot.tz();
     let yellow = theme::warning();
 
-    let new = app.snapshot.storage_format() == StorageFormat::New;
     let mut lines = vec![
         Line::styled(t.summary.clone(), Style::new().add_modifier(Modifier::BOLD)),
         Line::raw(""),
         field("List", list_name(&app.snapshot, &t.collection)),
     ];
-    // The new format has no task types.
-    if !new {
-        lines.push(field(
-            "Type",
-            match shown_kind(app, idx) {
-                TaskKind::Task => "Task",
-                TaskKind::Project => "Project",
-                TaskKind::Checklist => "Checklist",
-            }
-            .into(),
-        ));
-    }
     if let Some((done, total)) = subtask_count(&app.snapshot, idx) {
         lines.push(Line::from(vec![
             Span::styled("Subtasks ", dim()),
@@ -83,14 +67,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         lines.push(Line::styled(format!("! {w}"), yellow));
     }
     if let Some(b) = &t.blocked {
-        lines.push(Line::styled(
-            if new {
-                crate::app::read_only(b)
-            } else {
-                format!("! {b}")
-            },
-            yellow,
-        ));
+        lines.push(Line::styled(crate::app::read_only(b), yellow));
     }
     if let Some(c) = app.conflict_for(&t.uid) {
         lines.push(Line::styled(
@@ -148,15 +125,10 @@ fn children(app: &App, idx: usize) -> Vec<Line<'static>> {
         lines.push(Line::from(spans));
     }
     // On the new format the count matches `Subtasks d/n`: no completed copies, no cancelled.
-    let done = if snap.storage_format() == StorageFormat::New {
-        done.iter()
-            .filter(|&&c| {
-                snap.tasks[c].copy_of.is_none() && snap.tasks[c].status == Status::Completed
-            })
-            .count()
-    } else {
-        done.len()
-    };
+    let done = done
+        .iter()
+        .filter(|&&c| snap.tasks[c].copy_of.is_none() && snap.tasks[c].status == Status::Completed)
+        .count();
     if done > 0 {
         lines.push(Line::styled(format!("+ {done} completed"), dim()));
     }

@@ -7,14 +7,9 @@ use std::fs;
 use std::path::Path;
 
 use chrono::{TimeZone, Utc};
-use chrono_tz::Tz;
 use common::import::{binding, fixture, snapshot_from, synthetic};
-use twydo_core::config::StorageFormat;
 use twydo_core::import::snapshot::{SourceCollection, SourceResource, SourceSnapshot, sha256_hex};
 use twydo_core::import::{ImportError, ResourceKey};
-use twydo_core::vdir;
-
-const WARSAW: Tz = chrono_tz::Europe::Warsaw;
 
 fn small(dir: &Path, hrefs: &[&str], id: &str) -> SourceSnapshot {
     let mut bodies = BTreeMap::new();
@@ -196,20 +191,4 @@ fn colliding_hrefs_and_metadata_names_get_distinct_files() {
         .unwrap();
     assert!(!partial.path().join("ok/r2.ics").exists());
     assert!(partial.path().join("ok/r1.ics").exists());
-}
-
-#[test]
-fn staged_snapshot_loads_with_the_legacy_reader() {
-    let direct = vdir::load_as(seed().parent().unwrap(), StorageFormat::Legacy, WARSAW).unwrap();
-    let tmp = snapshot_from(&[("list1", &seed())]);
-    let (snap, _) = SourceSnapshot::load(tmp.path()).unwrap();
-    let staged = tempfile::tempdir().unwrap();
-    snap.stage(tmp.path(), staged.path(), |k| snap.body(tmp.path(), k).ok())
-        .unwrap();
-    let report = vdir::load_as(staged.path(), StorageFormat::Legacy, WARSAW).unwrap();
-    let uids = |r: &vdir::LoadReport| -> BTreeSet<String> {
-        r.tasks.iter().map(|t| t.uid.clone()).collect()
-    };
-    assert!(!uids(&report).is_empty());
-    assert_eq!(uids(&report), uids(&direct));
 }

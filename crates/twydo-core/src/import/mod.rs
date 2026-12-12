@@ -17,6 +17,24 @@ use self::snapshot::SourceSnapshot;
 use crate::config::{Config, StorageFormat};
 use crate::remind::Settings;
 
+mod legacy;
+
+#[cfg(test)]
+#[path = "../../tests/common/import.rs"]
+mod fixture_support;
+
+#[cfg(test)]
+mod test_classify;
+
+#[cfg(test)]
+mod test_compare;
+
+#[cfg(test)]
+mod test_outcome;
+
+#[cfg(test)]
+mod test_snapshot;
+
 pub mod account;
 pub mod classify;
 pub mod command;

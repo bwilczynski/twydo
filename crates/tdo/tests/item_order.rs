@@ -4,16 +4,14 @@ mod common;
 use chrono::{TimeZone, Utc};
 use common::WriteDaemon;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::{fs, path::Path};
+use std::fs;
 use tdo::{
     app::{App, Outcome, Pane},
     write::Request,
 };
 use twydo_core::{
-    compat::Matrix,
     config::Config,
     edit::{Op, Placement},
-    model::TaskKind,
     store::queue,
     views::Snapshot,
 };
@@ -27,45 +25,43 @@ fn code(c: KeyCode) -> KeyEvent {
 fn now() -> chrono::DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 11, 6, 17, 0, 0).unwrap()
 }
-fn matrix() -> Matrix {
-    Matrix::embedded().clone()
-}
 struct Env {
     _tmp: tempfile::TempDir,
     cfg: Config,
     parent: String,
 }
 impl Env {
-    fn new(kind: TaskKind) -> Self {
+    fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let vdir = tmp.path().join("vdir");
         fs::create_dir_all(vdir.join("list1")).unwrap();
-        let scene = if kind == TaskKind::Checklist {
-            "insert/checklist-items"
-        } else {
-            "insert/project-items"
-        };
-        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures")
-            .join(scene)
-            .join("created/list1");
-        for e in fs::read_dir(src).unwrap() {
-            let p = e.unwrap().path();
-            if p.extension().is_some_and(|e| e == "ics") {
-                fs::copy(&p, vdir.join("list1").join(p.file_name().unwrap())).unwrap();
-            }
+        let parent = "parent".to_owned();
+        for (uid, title, extra) in [
+            ("parent", "Parent", "".to_owned()),
+            (
+                "z",
+                "Zulu",
+                "RELATED-TO;RELTYPE=PARENT:parent\r\nX-TWYDO-ORDER:1\r\n".to_owned(),
+            ),
+            (
+                "a",
+                "Alpha",
+                "RELATED-TO;RELTYPE=PARENT:parent\r\nX-TWYDO-ORDER:2\r\n".to_owned(),
+            ),
+            (
+                "m",
+                "Mike",
+                "RELATED-TO;RELTYPE=PARENT:parent\r\nX-TWYDO-ORDER:3\r\n".to_owned(),
+            ),
+        ] {
+            let resource = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:{uid}\r\nSUMMARY:{title}\r\n{extra}END:VTODO\r\nEND:VCALENDAR\r\n"
+            );
+            fs::write(vdir.join("list1").join(format!("{uid}.ics")), resource).unwrap();
         }
         let mut cfg = Config::with_vdir(vdir);
         cfg.timezone = Some("UTC".into());
         cfg.state_dir = Some(tmp.path().join("state"));
-        let s = Snapshot::new(twydo_core::vdir::load(&cfg.vdir).unwrap(), cfg.clone());
-        let parent = s
-            .tasks
-            .iter()
-            .find(|t| t.parent.is_none())
-            .unwrap()
-            .uid
-            .clone();
         Self {
             _tmp: tmp,
             cfg,
@@ -86,7 +82,7 @@ impl Env {
         a
     }
     fn writer(&self) -> WriteDaemon {
-        WriteDaemon::start(self.cfg.clone(), matrix())
+        WriteDaemon::start(self.cfg.clone())
     }
 }
 fn select(a: &mut App, title: &str) {
@@ -114,28 +110,26 @@ fn apply(_env: &Env, a: &mut App, w: &WriteDaemon, out: Outcome) {
 
 #[test]
 fn keys_reorder_and_preserve_selection_with_undo_redo() {
-    for kind in [TaskKind::Checklist, TaskKind::Project] {
-        let env = Env::new(kind);
-        let mut a = env.app();
-        let w = env.writer();
-        select(&mut a, "Mike");
-        let uid = a.snapshot.tasks[a.selected().unwrap()].uid.clone();
-        let out = a.handle_key(key('K'));
-        apply(&env, &mut a, &w, out);
-        assert_eq!(titles(&a), ["Zulu", "Mike", "Alpha"]);
-        assert_eq!(a.snapshot.tasks[a.selected().unwrap()].uid, uid);
-        let out = a.handle_key(key('u'));
-        apply(&env, &mut a, &w, out);
-        assert_eq!(titles(&a), ["Zulu", "Alpha", "Mike"]);
-        let out = a.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
-        apply(&env, &mut a, &w, out);
-        assert_eq!(titles(&a), ["Zulu", "Mike", "Alpha"]);
-    }
+    let env = Env::new();
+    let mut a = env.app();
+    let w = env.writer();
+    select(&mut a, "Mike");
+    let uid = a.snapshot.tasks[a.selected().unwrap()].uid.clone();
+    let out = a.handle_key(key('K'));
+    apply(&env, &mut a, &w, out);
+    assert_eq!(titles(&a), ["Zulu", "Mike", "Alpha"]);
+    assert_eq!(a.snapshot.tasks[a.selected().unwrap()].uid, uid);
+    let out = a.handle_key(key('u'));
+    apply(&env, &mut a, &w, out);
+    assert_eq!(titles(&a), ["Zulu", "Alpha", "Mike"]);
+    let out = a.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    apply(&env, &mut a, &w, out);
+    assert_eq!(titles(&a), ["Zulu", "Mike", "Alpha"]);
 }
 
 #[test]
 fn filtered_move_skips_hidden_siblings_and_contexts_do_not_write() {
-    let env = Env::new(TaskKind::Checklist);
+    let env = Env::new();
     let mut a = env.app();
     let w = env.writer();
     // Search notes shared by Zulu/Mike only, so Alpha is hidden.
@@ -184,38 +178,36 @@ fn filtered_move_skips_hidden_siblings_and_contexts_do_not_write() {
 
 #[test]
 fn insertion_position_survives_row_and_card_and_chain_appends() {
-    for kind in [TaskKind::Checklist, TaskKind::Project] {
-        for card in [false, true] {
-            for (c, want) in [
-                ('o', vec!["Zulu", "Alpha", "Inserted", "Mike"]),
-                ('O', vec!["Zulu", "Inserted", "Alpha", "Mike"]),
-            ] {
-                let env = Env::new(kind);
-                let mut a = env.app();
-                let w = env.writer();
-                select(&mut a, "Alpha");
+    for card in [false, true] {
+        for (c, want) in [
+            ('o', vec!["Zulu", "Alpha", "Inserted", "Mike"]),
+            ('O', vec!["Zulu", "Inserted", "Alpha", "Mike"]),
+        ] {
+            let env = Env::new();
+            let mut a = env.app();
+            let w = env.writer();
+            select(&mut a, "Alpha");
+            a.handle_key(key(c));
+            for c in "Inserted".chars() {
                 a.handle_key(key(c));
-                for c in "Inserted".chars() {
+            }
+            if card {
+                a.handle_key(code(KeyCode::Tab));
+            }
+            let out = a.handle_key(if card {
+                KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)
+            } else {
+                code(KeyCode::Enter)
+            });
+            apply(&env, &mut a, &w, out);
+            assert_eq!(titles(&a), want);
+            if !card {
+                for c in "Append".chars() {
                     a.handle_key(key(c));
                 }
-                if card {
-                    a.handle_key(code(KeyCode::Tab));
-                }
-                let out = a.handle_key(if card {
-                    KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)
-                } else {
-                    code(KeyCode::Enter)
-                });
+                let out = a.handle_key(code(KeyCode::Enter));
                 apply(&env, &mut a, &w, out);
-                assert_eq!(titles(&a), want);
-                if !card {
-                    for c in "Append".chars() {
-                        a.handle_key(key(c));
-                    }
-                    let out = a.handle_key(code(KeyCode::Enter));
-                    apply(&env, &mut a, &w, out);
-                    assert_eq!(titles(&a).last().unwrap(), "Append");
-                }
+                assert_eq!(titles(&a).last().unwrap(), "Append");
             }
         }
     }
@@ -223,7 +215,7 @@ fn insertion_position_survives_row_and_card_and_chain_appends() {
 
 #[test]
 fn queued_move_displays_immediately_and_commits_after_sync() {
-    let env = Env::new(TaskKind::Project);
+    let env = Env::new();
     let mut a = env.app();
     let w = env.writer();
     let state = twydo_core::store::bind_vdir_state(&env.cfg.state_dir(), &env.cfg.vdir).unwrap();
@@ -251,7 +243,7 @@ fn queued_move_displays_immediately_and_commits_after_sync() {
 #[test]
 fn stale_insertion_anchor_keeps_typed_text_in_row_or_card() {
     for card in [false, true] {
-        let env = Env::new(TaskKind::Checklist);
+        let env = Env::new();
         let mut a = env.app();
         let w = env.writer();
         select(&mut a, "Alpha");
@@ -286,7 +278,7 @@ fn stale_insertion_anchor_keeps_typed_text_in_row_or_card() {
 
 #[test]
 fn boundaries_overlays_detached_rows_and_flat_projects_do_not_write() {
-    let env = Env::new(TaskKind::Project);
+    let env = Env::new();
     let mut a = env.app();
     select(&mut a, "Zulu");
     assert_eq!(a.handle_key(key('K')), Outcome::Continue);
@@ -324,7 +316,7 @@ fn boundaries_overlays_detached_rows_and_flat_projects_do_not_write() {
 #[test]
 fn tasks_and_details_render_the_same_reordered_sequence_and_counts() {
     use ratatui::{Terminal, backend::TestBackend};
-    let env = Env::new(TaskKind::Project);
+    let env = Env::new();
     let mut a = env.app();
     let w = env.writer();
     let counts = twydo_core::views::counts(&a.snapshot, &twydo_core::views::View::All, a.now);
@@ -357,32 +349,15 @@ fn tasks_and_details_render_the_same_reordered_sequence_and_counts() {
 }
 
 #[test]
-fn normal_verified_tui_can_reorder_items_of_a_recurring_checklist() {
-    let mut env = Env::new(TaskKind::Checklist);
-    for entry in fs::read_dir(env.cfg.vdir.join("list1")).unwrap() {
-        fs::remove_file(entry.unwrap().path()).unwrap();
-    }
-    let parent = "61ed74be3ba34212ab7476b698de1263";
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/complete/checklist-and-until/first-phone-actions/list1");
-    for entry in fs::read_dir(source).unwrap() {
-        let path = entry.unwrap().path();
-        if !path.extension().is_some_and(|e| e == "ics") {
-            continue;
-        }
-        let cal = twydo_core::ical::parse(&fs::read(&path).unwrap()).unwrap();
-        let todo = cal.root.children_named("VTODO").next().unwrap();
-        if todo.prop("UID").unwrap().value == parent
-            || todo.prop("RELATED-TO").is_some_and(|p| p.value == parent)
-        {
-            fs::copy(
-                &path,
-                env.cfg.vdir.join("list1").join(path.file_name().unwrap()),
-            )
-            .unwrap();
-        }
-    }
-    env.parent = parent.into();
+fn tui_can_reorder_subtasks_of_a_repeating_parent() {
+    let env = Env::new();
+    let parent = env.parent.as_str();
+    let file = env.cfg.vdir.join("list1/parent.ics");
+    let text = fs::read_to_string(&file).unwrap().replace(
+        "END:VTODO",
+        "DUE;VALUE=DATE:20261104\r\nRRULE:FREQ=DAILY\r\nEND:VTODO",
+    );
+    fs::write(file, text).unwrap();
     let mut a = env.app();
     assert!(
         a.snapshot.tasks[a.snapshot.find(parent).unwrap()]
@@ -402,7 +377,7 @@ fn normal_verified_tui_can_reorder_items_of_a_recurring_checklist() {
     let mut want: Vec<_> = nested.iter().map(|(_, uid)| uid.clone()).collect();
     let last = want.len() - 1;
     want.swap(last, last - 1);
-    let writer = WriteDaemon::start(env.cfg.clone(), Matrix::embedded().clone());
+    let writer = WriteDaemon::start(env.cfg.clone());
     let out = a.handle_key(key('K'));
     apply(&env, &mut a, &writer, out);
     let actual: Vec<_> = a

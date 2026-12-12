@@ -30,7 +30,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use twydo_core::config::{Config, StorageFormat};
+use twydo_core::config::Config;
 use twydo_core::conflicts::ConflictStore;
 use twydo_core::ical;
 use twydo_core::model::{Task, own};
@@ -342,16 +342,13 @@ fn held(shared: &Shared, mem: &mut Memory, now: DateTime<Utc>, syncs: u64) -> Op
     wait
 }
 
-/// The versions of conflicted tasks that reminders also plan (new format only): every stored
+/// The versions of conflicted tasks that reminders also plan: every stored
 /// version, local and remote, of an unresolved conflict made under the bound format whose bytes
 /// differ from the current file of the UID (absent when that file was deleted). A record or
 /// version that cannot be read is skipped and logged once per process; the snapshot's own
 /// reminders go on.
 fn conflict_versions(shared: &Shared, snap: &Snapshot, logged: &mut BTreeSet<String>) -> Vec<Task> {
     let format = snap.storage_format();
-    if format != StorageFormat::New {
-        return Vec::new();
-    }
     let mut note = |what: String| {
         if logged.insert(what.clone()) {
             eprintln!("tdo daemon: reminders skip a conflict version: {what}");

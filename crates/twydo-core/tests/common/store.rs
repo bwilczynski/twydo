@@ -7,7 +7,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use twydo_core::compat::Matrix;
 use twydo_core::config::Config;
 use twydo_core::edit::Op;
 use twydo_core::store::journal::{RequestRef, try_recover_as};
@@ -31,25 +30,20 @@ pub struct Store {
 }
 
 impl Store {
-    /// [`Store::open_with`] the embedded compatibility matrix.
-    pub fn open(cfg: &Config) -> Result<(Store, RecoveryReport), WriteError> {
-        Store::open_with(cfg, Matrix::embedded().clone())
-    }
-
     /// Recovers under a lock it does not wait for (a holder recovers first), then opens the
     /// writer. While any entry is stuck, writes return [`WriteError::Stuck`].
-    pub fn open_with(cfg: &Config, matrix: Matrix) -> Result<(Store, RecoveryReport), WriteError> {
+    pub fn open(cfg: &Config) -> Result<(Store, RecoveryReport), WriteError> {
         // Recovery runs before the writer opens the journal: opening creates `journal/`, and a
         // state directory without one is skipped by recovery.
         let state = bind_vdir_state(&cfg.state_dir(), &cfg.vdir)?;
         let report = try_recover_as(&cfg.vdir, &state, cfg.storage.format)?.unwrap_or_default();
-        Ok((Store::without_recovery(cfg, matrix)?, report))
+        Ok((Store::without_recovery(cfg)?, report))
     }
 
     /// A store that skips recovery (the caller holds the vdir lock, or recovers itself).
-    pub fn without_recovery(cfg: &Config, matrix: Matrix) -> Result<Store, WriteError> {
+    pub fn without_recovery(cfg: &Config) -> Result<Store, WriteError> {
         Ok(Store {
-            writer: Writer::open(cfg, matrix)?,
+            writer: Writer::open(cfg)?,
             history: History::new(),
             cfg: cfg.clone(),
             request: None,

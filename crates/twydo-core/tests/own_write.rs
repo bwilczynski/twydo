@@ -6,11 +6,9 @@ mod common;
 use chrono::{DateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use common::own::OwnEnv;
-use twydo_core::compat::Matrix;
-use twydo_core::config::WriteMode;
+use twydo_core::admission;
 use twydo_core::edit::own::{self as edit, Notice, Repeated};
 use twydo_core::edit::{Change, Due, NewTask, Op, Placement};
-use twydo_core::gate;
 use twydo_core::store::journal::{Journal, Stage, new_op_id};
 use twydo_core::store::{Submitted, WriteError};
 use twydo_core::views::{Expansion, Snapshot, View, build_view};
@@ -313,9 +311,7 @@ fn invalid_create_refused_by_check_and_submit() {
             Some("parent-1"),
         )),
     ] {
-        let check = gate::check_at(&snap, Matrix::embedded(), WriteMode::Verified, &op, now())
-            .unwrap_err()
-            .0;
+        let check = admission::check(&snap, &op, now()).unwrap_err().0;
         let before = env.files();
         let mut store = env.store();
         let submitted = store.submit(&snap, &op, "x", "test", now());
@@ -489,11 +485,11 @@ fn edit_refusal_writes_nothing() {
     let mut store = env.store();
     let bad = Op::Edit {
         uid: "sub-2".into(),
-        changes: vec![Change::Kind(twydo_core::model::TaskKind::Checklist)],
+        changes: vec![Change::Summary(" ".into())],
     };
     assert_eq!(
         refusal(store.apply(&env.snap(), &bad, now())),
-        "the new format has no task types"
+        "title must not be empty"
     );
     let after = env
         .files()
@@ -724,7 +720,7 @@ fn check_and_plan_agree() {
         let store = env.store();
         let snap: Snapshot = env.snap();
         for op in ops {
-            let check = gate::check_at(&snap, Matrix::embedded(), WriteMode::Verified, &op, now());
+            let check = admission::check(&snap, &op, now());
             let plan = store.writer.plan(&snap, &op, now());
             match (check, plan) {
                 (Ok(()), Ok(_)) => {}
@@ -1068,7 +1064,7 @@ fn an_invalid_remembered_day_is_read_as_the_model_reads_it() {
         let env = OwnEnv::from_files(&[("work", "t", &ics("t", &body))]);
         let snap = env.snap();
         let op = complete("t");
-        let check = gate::check_at(&snap, Matrix::embedded(), WriteMode::Verified, &op, now());
+        let check = admission::check(&snap, &op, now());
         let plan = env.store().writer.plan(&snap, &op, now());
         assert!(check.is_ok() && plan.is_ok(), "{raw}: {check:?}");
         // Read as no remembered day: the start keeps its own day, 30, clamped to 28 and then
@@ -1194,7 +1190,7 @@ fn completing_a_parent_whose_subtasks_are_all_completed_is_allowed() {
     let env = OwnEnv::from_files(&[("work", "p", &ics("p", "")), ("work", "s", &ics("s", done))]);
     let snap = env.snap();
     let op = complete("p");
-    gate::check_at(&snap, Matrix::embedded(), WriteMode::Verified, &op, now()).unwrap();
+    admission::check(&snap, &op, now()).unwrap();
     env.store().apply(&snap, &op, now()).unwrap();
     assert_eq!(env.task("p").status, twydo_core::model::Status::Completed);
 }
@@ -1249,6 +1245,21 @@ fn unknown_and_2do_properties_are_untouched() {
         .unwrap();
     let text = env.file(&format!("work/{}.ics", journal_uid(&store, &id)));
     assert!(!text.contains("X-2DOAPP"), "{text}");
+}
+
+#[test]
+fn legacy_metadata_refuses_direct_and_family_writes() {
+    let child = ics(
+        "c",
+        "RELATED-TO;RELTYPE=PARENT:p\nX-2DOAPP-METADATA:@startdate:20270117\n",
+    );
+    let env = OwnEnv::from_files(&[("work", "p", &ics("p", "")), ("work", "c", &child)]);
+    let mut store = env.store();
+    let before = every_file(&env);
+    for op in [retitle("c", "Changed"), Op::Delete { uid: "p".into() }] {
+        assert!(refusal(store.apply(&env.snap(), &op, now())).contains("2Do format"));
+        assert_eq!(every_file(&env), before);
+    }
 }
 
 #[test]

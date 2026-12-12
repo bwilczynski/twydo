@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use twydo_core::config::Config;
 use twydo_core::edit::describe::success_message;
 use twydo_core::edit::{Change, Op};
-use twydo_core::model::{Metadata, Status, Task, TaskKind};
+use twydo_core::model::{Status, Task};
 use twydo_core::vdir::{Collection, LoadReport};
 use twydo_core::views::Snapshot;
 
@@ -24,10 +24,10 @@ fn task(uid: &str, summary: &str) -> Task {
         last_modified: None,
         rrule: None,
         parent: None,
-        kind: TaskKind::Task,
+
         alarms: vec![],
         custom_alert: Default::default(),
-        meta: Metadata::default(),
+
         from_completion: false,
         warnings: vec![],
         blocked: None,
@@ -54,8 +54,8 @@ fn snapshot(tasks: Vec<Task>) -> Snapshot {
 }
 
 fn family(statuses: &[Status]) -> Snapshot {
-    let mut parent = task("parent", "Synthetic parent");
-    parent.kind = TaskKind::Checklist;
+    let parent = task("parent", "Synthetic parent");
+
     let mut tasks = vec![parent];
     for (i, status) in statuses.iter().enumerate() {
         let mut child = task(&format!("child-{i}"), "Synthetic item");

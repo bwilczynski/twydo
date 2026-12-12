@@ -7,7 +7,6 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph};
-use twydo_core::model::TaskKind;
 use unicode_width::UnicodeWidthStr;
 
 use super::{bar_color, dim, flatten, list_name, overlay_rect, pad, theme, truncate};
@@ -22,14 +21,6 @@ const LABEL: usize = 8;
 const HINTS: &str = " Ctrl-s save · Tab next · Esc cancel ";
 /// The footer while `Esc` asks whether to discard the card's changes.
 const DISCARD: &str = " Discard changes? y discard · n/Esc keep editing ";
-
-fn kind_name(k: TaskKind) -> &'static str {
-    match k {
-        TaskKind::Task => "Task",
-        TaskKind::Project => "Project",
-        TaskKind::Checklist => "Checklist",
-    }
-}
 
 /// Text width inside a card `width` cells wide: borders and one cell of padding each side.
 fn text_width(width: u16) -> usize {
@@ -126,14 +117,6 @@ fn lines(app: &App, e: &EditForm, w: usize) -> Vec<Line<'static>> {
         ));
         chips.push(Span::styled(format!("{name} ▸"), style));
         chips.push(Span::raw("   "));
-    }
-    if fields.contains(&Field::Type) {
-        let kind = kind_name(e.kind);
-        chips.push(if on(Field::Type) {
-            Span::styled(format!("‹ {kind} ›"), theme::accent())
-        } else {
-            Span::raw(kind)
-        });
     }
     if !chips.is_empty() {
         out.push(Line::from(chips));

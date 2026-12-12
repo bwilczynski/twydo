@@ -283,7 +283,7 @@ fn write_config(fx: &Fixture, enabled: bool) {
     fs::write(
         fx.instance().config,
         format!(
-            "vdir = {:?}\nstate_dir = {:?}\n[writes]\nmode = \"test\"\n[notifications]\nenabled = {enabled}\n",
+            "vdir = {:?}\nstate_dir = {:?}\n[storage]\nformat = \"new\"\n[notifications]\nenabled = {enabled}\n",
             fx.vdir(),
             fx.config().state_dir(),
         ),

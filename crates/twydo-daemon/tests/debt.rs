@@ -11,7 +11,6 @@ use chrono::Utc;
 use common::{
     Fixture, TestDaemon, create, edit_title, empty, queue_op, submit, submit_at, todo_ics,
 };
-use twydo_core::compat::Matrix;
 use twydo_core::store::fsio::VdirLock;
 use twydo_core::store::journal::{Entry, FromQueue, Journal, RequestRef, Stage, Write};
 use twydo_core::store::queue::Queue;
@@ -103,7 +102,7 @@ fn drain_error_is_reported_and_cleared() {
             before: Some(other("Before")),
             after: Some(other("After")),
         }],
-        storage: Default::default(),
+        storage: twydo_core::config::StorageFormat::New,
     };
     Journal::open(&state_dir(&fx))
         .unwrap()
@@ -117,7 +116,7 @@ fn drain_error_is_reported_and_cleared() {
     );
     assert!(!fx.read("inbox/u1.ics").contains("Renamed"));
 
-    let writer = Writer::open(&fx.config(), Matrix::embedded().clone()).unwrap();
+    let writer = Writer::open(&fx.config()).unwrap();
     writer
         .lock_waiting()
         .unwrap()
@@ -183,7 +182,7 @@ fn already_applied_item_drains_as_applied_without_a_second_write() {
         family: None,
         families: Vec::new(),
         writes: Vec::new(),
-        storage: Default::default(),
+        storage: twydo_core::config::StorageFormat::New,
     };
     Journal::open(&state_dir(&fx))
         .unwrap()

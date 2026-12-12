@@ -247,7 +247,6 @@
           },
           {
             "additionalProperties": false,
-            "description": "Set the repeat rule, or `None` to remove it. A task without a due date must get one\nfirst (a `Change::Due` earlier in the same list): 2Do makes the due date today.",
             "properties": {
               "Repeat": {
                 "anyOf": [
@@ -284,19 +283,6 @@
               "Alert"
             ],
             "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "description": "Turn the task into a task, checklist or project. A single-resource edit of the task's\nown metadata: whether its items allow it is the gate's call.",
-            "properties": {
-              "Kind": {
-                "$ref": "#/components/schemas/TaskKind"
-              }
-            },
-            "required": [
-              "Kind"
-            ],
-            "type": "object"
           }
         ]
       },
@@ -312,57 +298,6 @@
         "required": [
           "based_on",
           "op"
-        ],
-        "type": "object"
-      },
-      "CheckReport": {
-        "description": "What `check.report` answers: the lines to print on stdout and the warnings to print on\nstderr (the client adds `tdo: `).",
-        "properties": {
-          "lines": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "warnings": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "lines",
-          "warnings"
-        ],
-        "type": "object"
-      },
-      "CheckReportParams": {
-        "description": "Params of `check.report`: the report `tdo check` prints, or with `uid` the permissions of\none task (`tdo op check`).",
-        "properties": {
-          "matrix": {
-            "default": null,
-            "description": "A compatibility matrix file (a test hook); the daemon's own matrix when absent.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "uid": {
-            "default": null,
-            "description": "Report the one task with this UID instead of the whole collection.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "verbose": {
-            "description": "Include task titles and parse-error paths.",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "verbose"
         ],
         "type": "object"
       },
@@ -386,7 +321,7 @@
       "ChildRow": {
         "properties": {
           "blocked": {
-            "description": "New format only: why edits are off for this child.",
+            "description": "why edits are off for this child.",
             "type": [
               "string",
               "null"
@@ -413,9 +348,6 @@
           "has_note": {
             "type": "boolean"
           },
-          "kind": {
-            "$ref": "#/components/schemas/TaskKind"
-          },
           "overdue": {
             "type": "boolean"
           },
@@ -432,7 +364,6 @@
         "required": [
           "uid",
           "title",
-          "kind",
           "overdue",
           "due_today",
           "completed",
@@ -541,16 +472,6 @@
               "type": "string"
             },
             "type": "array"
-          },
-          "writes": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/Writes"
-              }
-            ],
-            "default": {
-              "mode": "verified"
-            }
           }
         },
         "required": [
@@ -569,7 +490,7 @@
             ]
           },
           "restart_needed": {
-            "description": "Binding settings the file now names differently (`vdir`, `state_dir`, `writes`,\n`sync`); they apply only after the daemon restarts.",
+            "description": "Binding settings the file now names differently (`vdir`, `state_dir`,\n`sync`); they apply only after the daemon restarts.",
             "items": {
               "type": "string"
             },
@@ -772,12 +693,12 @@
           },
           {
             "const": "at-due",
-            "description": "Only 2Do's automatic at-due-time alert: shown as `at due`, removable, not re-added.",
+            "description": "A single editable alert at the due time.",
             "type": "string"
           },
           {
             "additionalProperties": false,
-            "description": "One 2Do alert before the due value.",
+            "description": "One alert before the due value.",
             "properties": {
               "one": {
                 "$ref": "#/components/schemas/AlertOffset"
@@ -790,7 +711,7 @@
           },
           {
             "const": "unsupported",
-            "description": "Absolute, after-due, end-related, several or non-2Do alerts: kept, never edited.",
+            "description": "Alerts outside the supported editable shape.",
             "type": "string"
           }
         ]
@@ -884,7 +805,7 @@
         "type": "object"
       },
       "Due": {
-        "description": "A due date. `Time` is floating local time (`DUE:YYYYMMDDTHHMMSS`, no `TZID`), as 2Do\nwrites it (H8).",
+        "description": "A date or floating local date-time supplied by an editor.",
         "oneOf": [
           {
             "additionalProperties": false,
@@ -1143,10 +1064,10 @@
         "x-open": true
       },
       "ExportResult": {
-        "description": "What `export` answers: the schema v1 document `tdo export-json` prints, and how many\nresources the read could not parse.",
+        "description": "What `export` answers: the schema v2 document `tdo export-json` prints, and how many\nresources the read could not parse.",
         "properties": {
           "document": {
-            "description": "schema v1, as read by tools/reconcile.py"
+            "description": "Schema v2."
           },
           "skipped": {
             "description": "Resources that failed to parse and are missing from `document`.",
@@ -1186,7 +1107,6 @@
         "enum": [
           "title",
           "list",
-          "type",
           "due",
           "start",
           "repeat",
@@ -1241,30 +1161,15 @@
         "type": "object"
       },
       "FormBasis": {
-        "description": "What a form's text cannot show about where it started: the stored rule and alert exactly,\nthe parent kind that decides the fields and the declared kind. Two forms with equal starting\ntext can differ here (a rule with a timed end shows as an empty field). Opaque to clients:\nthey send it back unchanged.",
+        "description": "What a form's text cannot show about where it started: the stored rule and alert exactly,\nand whether the task has a parent. Two forms with equal starting\ntext can differ here (a rule with a timed end shows as an empty field). Opaque to clients:\nthey send it back unchanged.",
         "properties": {
           "alert": {
             "description": "The stored alert: `none`, `at-due`, `<minutes>m` or `unsupported`.",
             "type": "string"
           },
-          "declared": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/TaskKind"
-              }
-            ],
-            "description": "The kind the task's file declares."
-          },
-          "item_of": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/TaskKind"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The kind of the parent the task is an item of."
+          "is_subtask": {
+            "description": "Whether this task has a parent.",
+            "type": "boolean"
           },
           "repeat": {
             "description": "The stored `RRULE` value, with `;FROM-COMPLETION` appended when it repeats from the\ncompletion date; none without a rule.",
@@ -1276,7 +1181,7 @@
         },
         "required": [
           "alert",
-          "declared"
+          "is_subtask"
         ],
         "type": "object"
       },
@@ -1331,9 +1236,6 @@
           "due": {
             "type": "string"
           },
-          "kind": {
-            "$ref": "#/components/schemas/TaskKind"
-          },
           "list": {
             "description": "Collection id.",
             "type": "string"
@@ -1355,7 +1257,6 @@
         "required": [
           "title",
           "list",
-          "kind",
           "due",
           "start",
           "repeat",
@@ -1408,15 +1309,6 @@
       },
       "HelloParams": {
         "properties": {
-          "accepts": {
-            "description": "Other generations this client also speaks; a daemon serves it when its own is listed.",
-            "items": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "type": "array"
-          },
           "client": {
             "type": "string"
           },
@@ -2318,55 +2210,6 @@
         ],
         "type": "object"
       },
-      "MetaFormat": {
-        "description": "Which encoding the metadata used.",
-        "oneOf": [
-          {
-            "enum": [
-              "tokens"
-            ],
-            "type": "string"
-          },
-          {
-            "const": "json",
-            "description": "`<2Do Meta>` JSON. It is the full field set, so a missing field means \"not set\"\n(for example no `StartDate` = no start date, whatever DTSTART says).",
-            "type": "string"
-          }
-        ]
-      },
-      "Metadata": {
-        "description": "Parsed metadata. `tokens` maps key to `Some(value)` or `None` for a bare flag.",
-        "properties": {
-          "format": {
-            "$ref": "#/components/schemas/MetaFormat"
-          },
-          "raw": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "tokens": {
-            "additionalProperties": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "type": "object"
-          },
-          "unreadable": {
-            "description": "The value looked like `<2Do Meta>` JSON but did not decode; `tokens` is empty.",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "tokens",
-          "format",
-          "unreadable"
-        ],
-        "type": "object"
-      },
       "Missed": {
         "description": "Params of the `missed` notification: events were dropped; refetch from these marks.",
         "properties": {
@@ -2415,11 +2258,7 @@
               }
             ]
           },
-          "kind": {
-            "$ref": "#/components/schemas/TaskKind"
-          },
           "parent": {
-            "description": "iCalendar UID of the checklist or project this task is an item of.",
             "type": [
               "string",
               "null"
@@ -2434,7 +2273,7 @@
                 "type": "null"
               }
             ],
-            "description": "Needs a due date (checked when the task is built)."
+            "description": "Recurrence anchored on the due date or start date."
           },
           "start": {
             "anyOf": [
@@ -2452,8 +2291,7 @@
         },
         "required": [
           "collection",
-          "summary",
-          "kind"
+          "summary"
         ],
         "type": "object"
       },
@@ -2472,7 +2310,7 @@
             ]
           },
           "parent": {
-            "description": "UID of the checklist or project the task becomes an item of.",
+            "description": "UID of the parent task.",
             "type": [
               "string",
               "null"
@@ -2698,7 +2536,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Candidate-only explicit membership change; collection is always a list id.",
+            "description": "Explicit membership change; collection is always a list id.",
             "properties": {
               "Reparent": {
                 "properties": {
@@ -3156,7 +2994,7 @@
         "type": "object"
       },
       "RepeatSpec": {
-        "description": "A repeat rule plus 2Do's \"from completion\" flag (which is not part of the RRULE).",
+        "description": "A repeat rule plus the \"from completion\" flag (which is not part of the RRULE).",
         "properties": {
           "from_completion": {
             "type": "boolean"
@@ -3299,7 +3137,6 @@
           "future",
           "done",
           "no_due_date",
-          "scheduled",
           "completed",
           "ungrouped"
         ],
@@ -3968,15 +3805,7 @@
                 "type": "null"
               }
             ],
-            "description": "New format only: what the file's own parent links say."
-          },
-          "kind": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/TaskKind"
-              }
-            ],
-            "description": "The shown kind: a plain task with items is a project."
+            "description": "what the file's own parent links say."
           },
           "list": {
             "$ref": "#/components/schemas/RowList"
@@ -4027,7 +3856,7 @@
                 "type": "null"
               }
             ],
-            "description": "New format only: subtasks done, of all that count."
+            "description": "subtasks done, of all that count."
           },
           "title": {
             "type": "string"
@@ -4046,7 +3875,6 @@
         "required": [
           "uid",
           "title",
-          "kind",
           "list",
           "overdue",
           "due_today",
@@ -4058,19 +3886,8 @@
         ],
         "type": "object"
       },
-      "TaskKind": {
-        "enum": [
-          "Task",
-          "Project",
-          "Checklist"
-        ],
-        "type": "string"
-      },
       "TaskParent": {
         "properties": {
-          "kind": {
-            "$ref": "#/components/schemas/TaskKind"
-          },
           "title": {
             "type": "string"
           },
@@ -4080,8 +3897,7 @@
         },
         "required": [
           "uid",
-          "title",
-          "kind"
+          "title"
         ],
         "type": "object"
       },
@@ -4166,7 +3982,7 @@
             "description": "The form these values make: on `changed_since`, the rebased one."
           },
           "notices": {
-            "description": "New format only: what the editor would write differently from what was typed.",
+            "description": "what the editor would write differently from what was typed.",
             "items": {
               "type": "string"
             },
@@ -4386,7 +4202,6 @@
           "inbox",
           "today",
           "all",
-          "scheduled",
           "done",
           "next_3_days",
           "list",
@@ -4398,7 +4213,7 @@
       "ViewRow": {
         "properties": {
           "blocked": {
-            "description": "New format only: why edits are off for this task.",
+            "description": "why edits are off for this task.",
             "type": [
               "string",
               "null"
@@ -4445,10 +4260,7 @@
                 "type": "null"
               }
             ],
-            "description": "New format only: what the file's own parent links say."
-          },
-          "kind": {
-            "$ref": "#/components/schemas/TaskKind"
+            "description": "what the file's own parent links say."
           },
           "list": {
             "$ref": "#/components/schemas/RowList"
@@ -4487,7 +4299,7 @@
             ]
           },
           "starts": {
-            "description": "New format only: a start still ahead of a task that has a due, relative to daemon time.",
+            "description": "a start still ahead of a task that has a due, relative to daemon time.",
             "type": [
               "string",
               "null"
@@ -4502,7 +4314,7 @@
                 "type": "null"
               }
             ],
-            "description": "New format only: how many of its subtasks are done, of all that count."
+            "description": "how many of its subtasks are done, of all that count."
           },
           "title": {
             "type": "string"
@@ -4518,7 +4330,6 @@
           "overdue",
           "due_today",
           "completed",
-          "kind",
           "repeats",
           "list",
           "pending",
@@ -5031,7 +4842,7 @@
                 "$ref": "#/components/schemas/StorageFormat"
               }
             ],
-            "description": "The vdir's storage format, which is not serialised inside `config` either. Omitted when\nlegacy, so an older client and a legacy snapshot keep their bytes."
+            "description": "Storage tag of the published snapshot."
           },
           "tasks": {
             "items": {
@@ -5051,7 +4862,8 @@
           "config_warnings",
           "collections",
           "tasks",
-          "errors"
+          "errors",
+          "storage"
         ],
         "type": "object"
       },
@@ -5144,13 +4956,10 @@
                 "type": "null"
               }
             ],
-            "description": "New format only: what the file's own parent links say (see `Snapshot::family`)."
+            "description": "What the file's own parent links say (see `Snapshot::family`)."
           },
           "from_completion": {
             "type": "boolean"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/TaskKind"
           },
           "last_modified": {
             "anyOf": [
@@ -5161,9 +4970,6 @@
                 "type": "null"
               }
             ]
-          },
-          "meta": {
-            "$ref": "#/components/schemas/Metadata"
           },
           "order": {
             "description": "Manual order key (`X-TWYDO-ORDER`, new format only).",
@@ -5236,23 +5042,13 @@
           "path",
           "summary",
           "status",
-          "kind",
           "alarms",
-          "meta",
           "from_completion",
           "warnings",
           "rev",
           "pending"
         ],
         "type": "object"
-      },
-      "WriteMode": {
-        "description": "`verified` runs only operations the compatibility matrix passes; `test` also runs\nunverified ones and must only be used against the isolated test account.",
-        "enum": [
-          "verified",
-          "test"
-        ],
-        "type": "string"
       },
       "WriteOutcome": {
         "enum": [
@@ -5314,26 +5110,12 @@
           "message"
         ],
         "type": "object"
-      },
-      "Writes": {
-        "additionalProperties": false,
-        "properties": {
-          "mode": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/WriteMode"
-              }
-            ],
-            "default": "verified"
-          }
-        },
-        "type": "object"
       }
     }
   },
   "info": {
     "title": "tdo",
-    "version": "5"
+    "version": "6"
   },
   "methods": [
     {
@@ -5655,25 +5437,6 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/OpState"
-        }
-      },
-      "x-lifecycle": false
-    },
-    {
-      "name": "check.report",
-      "params": [
-        {
-          "name": "params",
-          "required": true,
-          "schema": {
-            "$ref": "#/components/schemas/CheckReportParams"
-          }
-        }
-      ],
-      "result": {
-        "name": "result",
-        "schema": {
-          "$ref": "#/components/schemas/CheckReport"
         }
       },
       "x-lifecycle": false
@@ -6288,5 +6051,5 @@
       }
     }
   },
-  "x-protocol": 5
+  "x-protocol": 6
 }

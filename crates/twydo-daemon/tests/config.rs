@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 
 use chrono::Weekday;
 use common::{Fixture, TestDaemon, empty, snapshot, wait_event};
-use twydo_core::config::WriteMode;
 use twydo_daemon::protocol::events::{Cause, Event};
 use twydo_daemon::protocol::methods::StatusView;
 
@@ -20,13 +19,13 @@ fn fx() -> Fixture {
 }
 
 /// The text of a config file naming the fixture's vdir and state directory, then `extra`.
-fn config_text(fx: &Fixture, writes: &str, extra: &str) -> String {
+fn config_text(fx: &Fixture, extra: &str) -> String {
     // Top-level keys in `extra` must come first, so they are split off at its first table.
     let (top, tables) = extra
         .split_once('[')
         .map_or((extra, String::new()), |(a, b)| (a, format!("[{b}")));
     format!(
-        "vdir = {:?}\nstate_dir = {:?}\n{top}[writes]\nmode = {writes:?}\n{tables}",
+        "vdir = {:?}\nstate_dir = {:?}\n{top}[storage]\nformat = \"new\"\n{tables}",
         fx.vdir(),
         fx.config().state_dir(),
     )
@@ -57,16 +56,13 @@ fn wait_status(c: &twydo_daemon::client::Client, pred: impl Fn(&StatusView) -> b
 #[test]
 fn list_preference_change_publishes_cause_config() {
     let fx = fx();
-    write_config(&fx, &config_text(&fx, "test", ""));
+    write_config(&fx, &config_text(&fx, ""));
     let td = TestDaemon::start(&fx);
     let c = td.client();
     c.call::<_, twydo_daemon::protocol::methods::SubscribeResult>("events.subscribe", empty())
         .unwrap();
     assert!(snapshot(&c).config.lists.is_empty());
-    write_config(
-        &fx,
-        &config_text(&fx, "test", "[lists.c1]\nhidden = true\n"),
-    );
+    write_config(&fx, &config_text(&fx, "[lists.c1]\nhidden = true\n"));
     let ev = wait_event(&c, BOUND, |e| matches!(e, Event::DataChanged { .. }));
     let Event::DataChanged { cause, .. } = ev else {
         unreachable!()
@@ -76,22 +72,9 @@ fn list_preference_change_publishes_cause_config() {
 }
 
 #[test]
-fn binding_change_needs_a_restart() {
-    let fx = fx();
-    write_config(&fx, &config_text(&fx, "test", ""));
-    let td = TestDaemon::start(&fx);
-    let c = td.client();
-    write_config(&fx, &config_text(&fx, "verified", ""));
-    let st = wait_status(&c, |s| !s.config.restart_needed.is_empty());
-    assert_eq!(st.config.restart_needed, ["writes"]);
-    assert_eq!(st.config.error, None);
-    assert_eq!(snapshot(&c).config.writes.mode, WriteMode::Test);
-}
-
-#[test]
 fn broken_config_keeps_the_last_good_one() {
     let fx = fx();
-    write_config(&fx, &config_text(&fx, "test", ""));
+    write_config(&fx, &config_text(&fx, ""));
     let td = TestDaemon::start(&fx);
     let c = td.client();
     let before = snapshot(&c);
@@ -99,7 +82,7 @@ fn broken_config_keeps_the_last_good_one() {
     let st = wait_status(&c, |s| s.config.error.is_some());
     assert!(st.config.restart_needed.is_empty());
     assert_eq!(snapshot(&c), before);
-    write_config(&fx, &config_text(&fx, "test", "week_start = \"sun\"\n"));
+    write_config(&fx, &config_text(&fx, "week_start = \"sun\"\n"));
     wait_status(&c, |s| s.config.error.is_none());
     let deadline = Instant::now() + BOUND;
     while snapshot(&c).config.week_start != Weekday::Sun {
@@ -111,12 +94,12 @@ fn broken_config_keeps_the_last_good_one() {
 #[test]
 fn config_saved_by_rename_is_seen() {
     let fx = fx();
-    write_config(&fx, &config_text(&fx, "test", ""));
+    write_config(&fx, &config_text(&fx, ""));
     let td = TestDaemon::start(&fx);
     let c = td.client();
     let path = fx.instance().config;
     let tmp = path.with_extension("toml.tmp");
-    fs::write(&tmp, config_text(&fx, "test", "week_start = \"sun\"\n")).unwrap();
+    fs::write(&tmp, config_text(&fx, "week_start = \"sun\"\n")).unwrap();
     fs::rename(&tmp, &path).unwrap();
     let deadline = Instant::now() + BOUND;
     while snapshot(&c).config.week_start != Weekday::Sun {
@@ -129,12 +112,12 @@ fn config_saved_by_rename_is_seen() {
 fn vdir_flag_override_is_kept() {
     let fx = fx();
     // The daemon starts with `--vdir` (the fixture's instance says so); the file names another.
-    write_config(&fx, &config_text(&fx, "test", ""));
+    write_config(&fx, &config_text(&fx, ""));
     let td = TestDaemon::start(&fx);
     let c = td.client();
     let other = fx.instance().config.with_file_name("elsewhere");
     fs::create_dir_all(&other).unwrap();
-    let text = config_text(&fx, "test", "week_start = \"sun\"\n")
+    let text = config_text(&fx, "week_start = \"sun\"\n")
         .replace(&format!("{:?}", fx.vdir()), &format!("{other:?}"));
     write_config(&fx, &text);
     let deadline = Instant::now() + BOUND;
@@ -148,7 +131,7 @@ fn vdir_flag_override_is_kept() {
 #[test]
 fn error_clears_when_the_same_good_text_returns() {
     let fx = fx();
-    let good = config_text(&fx, "test", "");
+    let good = config_text(&fx, "");
     write_config(&fx, &good);
     let td = TestDaemon::start(&fx);
     let c = td.client();
@@ -183,7 +166,7 @@ fn a_symlinked_config_follows_its_target() {
     let dots = path.parent().unwrap().join("dotfiles");
     fs::create_dir_all(&dots).unwrap();
     let target = dots.join("twydo.toml");
-    fs::write(&target, config_text(&fx, "test", "")).unwrap();
+    fs::write(&target, config_text(&fx, "")).unwrap();
     std::os::unix::fs::symlink(&target, &path).unwrap();
     let td = TestDaemon::start(&fx);
     let c = td.client();
@@ -191,7 +174,7 @@ fn a_symlinked_config_follows_its_target() {
         .unwrap();
 
     // Edited in place.
-    fs::write(&target, config_text(&fx, "test", "week_start = \"sun\"\n")).unwrap();
+    fs::write(&target, config_text(&fx, "week_start = \"sun\"\n")).unwrap();
     let ev = wait_event(&c, BOUND, |e| matches!(e, Event::DataChanged { .. }));
     let Event::DataChanged { cause, .. } = ev else {
         unreachable!()
@@ -205,7 +188,7 @@ fn a_symlinked_config_follows_its_target() {
 
     // Saved by rename over the target.
     let tmp = dots.join("twydo.toml.tmp");
-    fs::write(&tmp, config_text(&fx, "test", "week_start = \"tue\"\n")).unwrap();
+    fs::write(&tmp, config_text(&fx, "week_start = \"tue\"\n")).unwrap();
     fs::rename(&tmp, &target).unwrap();
     wait_week_start(
         &c,
@@ -217,19 +200,19 @@ fn a_symlinked_config_follows_its_target() {
     let other_dir = path.parent().unwrap().join("elsewhere");
     fs::create_dir_all(&other_dir).unwrap();
     let other = other_dir.join("other.toml");
-    fs::write(&other, config_text(&fx, "test", "week_start = \"wed\"\n")).unwrap();
+    fs::write(&other, config_text(&fx, "week_start = \"wed\"\n")).unwrap();
     let link_tmp = path.with_extension("link.tmp");
     std::os::unix::fs::symlink(&other, &link_tmp).unwrap();
     fs::rename(&link_tmp, &path).unwrap();
     wait_week_start(&c, Weekday::Wed, "a retargeted link was not seen");
-    fs::write(&other, config_text(&fx, "test", "week_start = \"thu\"\n")).unwrap();
+    fs::write(&other, config_text(&fx, "week_start = \"thu\"\n")).unwrap();
     wait_week_start(&c, Weekday::Thu, "an edit of the new target was not seen");
 }
 
 #[test]
 fn timezone_change_needs_a_restart() {
     let fx = fx();
-    write_config(&fx, &config_text(&fx, "test", ""));
+    write_config(&fx, &config_text(&fx, ""));
     let td = TestDaemon::start(&fx);
     let c = td.client();
     write_config(
@@ -239,7 +222,6 @@ fn timezone_change_needs_a_restart() {
 {}",
             config_text(
                 &fx,
-                "test",
                 "timezone = \"Europe/Berlin\"
 "
             )

@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 use common::{Fixture, TestDaemon, edit_title, empty, submit, wait_event};
 use serde_json::{Value, json};
-use twydo_core::compat::{Matrix, Verdict};
 use twydo_core::config::Config;
 use twydo_daemon::client::{Client, Notification};
 use twydo_daemon::protocol::events::{Cause, Event};
@@ -79,22 +78,6 @@ impl Env {
 
 const COLOR: &str = "#3289d2";
 
-/// The embedded matrix with list metadata edits admitted, as the core's prototype tests load
-/// it (only against the offline server).
-fn matrix() -> Matrix {
-    let mut matrix = Matrix::embedded().clone();
-    let row = matrix
-        .contract
-        .iter_mut()
-        .find(|r| r.id == twydo_core::compat::ContractId::ListMetadata)
-        .unwrap();
-    row.iphone_baseline = Verdict::Pass;
-    row.twydo_to_iphone = Verdict::Pass;
-    row.iphone_to_twydo = Verdict::Pass;
-    row.atomicity = Some(twydo_core::compat::Verdict::Pass);
-    matrix
-}
-
 fn env_with(f: impl FnOnce(&mut Config)) -> Env {
     env_opts(f, |_| {})
 }
@@ -116,7 +99,7 @@ fn env_opts(f: impl FnOnce(&mut Config), o: impl FnOnce(&mut DaemonOptions)) -> 
     fs::write(
         &path,
         format!(
-            "vdir = {:?}\nstate_dir = {:?}\n[writes]\nmode = \"test\"\n[sync]\n\
+            "vdir = {:?}\nstate_dir = {:?}\n[storage]\nformat = \"new\"\n[sync]\n\
              url = {:?}\nusername = \"alice\"\n\
              password_command = [\"printf\", \"secret\"]\ncommand = {:?}\n\
              metasync = false\n",
@@ -129,10 +112,7 @@ fn env_opts(f: impl FnOnce(&mut Config), o: impl FnOnce(&mut DaemonOptions)) -> 
     .unwrap();
     let mut cfg = Config::load(&path).unwrap();
     f(&mut cfg);
-    let td = TestDaemon::start_cfg(&fx, cfg, |opts| {
-        opts.matrix = matrix();
-        o(opts);
-    });
+    let td = TestDaemon::start_cfg(&fx, cfg, o);
     let c = td.client();
     let _: Value = c.call("events.subscribe", empty()).unwrap();
     Env {

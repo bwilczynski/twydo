@@ -15,20 +15,16 @@ use super::journal::{
     ApplyError, Entry, FORMAT, FromQueue, Journal, RecoveryReport, RequestRef, Stage, Write,
     apply_entry, new_op_id, recover_locked_as,
 };
-use super::plan::{self, Policy};
+use super::plan;
 use super::queue::{self, Item, Kind, Prepared, Queue};
 use super::{DrainOutcome, DrainStep, Drained, WriteError, bind_vdir_state, io_error, no_entry};
-use crate::compat::{ContractId, Matrix};
-use crate::config::{Config, WriteMode};
+use crate::admission::{self, Blocked};
+use crate::config::Config;
 use crate::edit::Op;
-use crate::gate::{self, Blocked};
 use crate::views::Snapshot;
 
 /// How often a lock wait retries the vdir lock.
 const LOCK_RETRY: Duration = Duration::from_millis(25);
-
-/// The edge case that must pass before a repeating completion can be undone in verified mode.
-const UNDO_REPEAT_EDGE: &str = "reopen-undo-before-after-sync";
 
 /// The values that belong to one call, not to the writer.
 pub struct Ctx<'a> {
@@ -54,10 +50,8 @@ pub enum Fence {
 pub struct Writer {
     pub(super) vdir: PathBuf,
     pub(super) state: PathBuf,
-    pub(super) mode: WriteMode,
     pub(super) format: crate::config::StorageFormat,
     pub(super) tz: chrono_tz::Tz,
-    pub(super) matrix: Matrix,
     pub(super) journal: Journal,
 }
 
@@ -82,17 +76,15 @@ pub struct Locked<'a> {
 impl Writer {
     /// Binds the vdir's state directory and opens its journal. Runs no recovery and takes no
     /// lock.
-    pub fn open(cfg: &Config, matrix: Matrix) -> Result<Writer, WriteError> {
+    pub fn open(cfg: &Config) -> Result<Writer, WriteError> {
         let vdir = cfg.vdir.clone();
         let state = bind_vdir_state(&cfg.state_dir(), &vdir)?;
         let journal = Journal::open(&state)?;
         Ok(Writer {
             vdir,
             state,
-            mode: cfg.writes.mode,
             format: cfg.storage.format,
             tz: cfg.tz(),
-            matrix,
             journal,
         })
     }
@@ -135,14 +127,6 @@ impl Writer {
         ))))
     }
 
-    /// The write policy operations are gated and planned under.
-    pub fn policy(&self) -> Policy<'_> {
-        Policy {
-            matrix: &self.matrix,
-            mode: self.mode,
-        }
-    }
-
     /// The per-vdir state directory holding the journal, the queue and the lock.
     pub fn state_dir(&self) -> &Path {
         &self.state
@@ -156,7 +140,7 @@ impl Writer {
         op: &Op,
         now: DateTime<Utc>,
     ) -> Result<Prepared, WriteError> {
-        plan::plan_in(&self.vdir, snap, op, self.policy(), now)
+        plan::plan_in(&self.vdir, snap, op, now)
     }
 
     /// The vdir lock, retried every 25 ms for up to `wait`; `None` if it stayed held.
@@ -285,32 +269,6 @@ impl Writer {
     }
 }
 
-/// A completion of a repeating task or project: history copies are created and the live
-/// task advanced, or, for the last occurrence of an ending series, a repeating task is
-/// completed in place (its `RRULE` kept).
-fn is_repeat_completion(e: &Entry) -> bool {
-    e.kind == "complete"
-        && e.writes
-            .iter()
-            .any(|w| w.before.is_none() || ends_repeat_in_place(w))
-}
-
-/// A write that turns an open repeating task into a completed one.
-fn ends_repeat_in_place(w: &Write) -> bool {
-    let todo = |text: &Option<String>| {
-        let cal = crate::ical::parse(text.as_deref()?.as_bytes()).ok()?;
-        cal.root.children_named("VTODO").next().cloned()
-    };
-    let completed = |t: &crate::ical::Component| {
-        t.prop("STATUS")
-            .is_some_and(|p| p.value.trim().eq_ignore_ascii_case("COMPLETED"))
-    };
-    match (todo(&w.before), todo(&w.after)) {
-        (Some(b), Some(a)) => b.prop("RRULE").is_some() && !completed(&b) && completed(&a),
-        _ => false,
-    }
-}
-
 /// `path` must be a plain `<collection>/<file>` vdir-relative path.
 fn check_plain_path(path: &str) -> Result<(), WriteError> {
     let plain = Path::new(path).components().count() == 2
@@ -405,21 +363,6 @@ impl Locked<'_> {
                 io::ErrorKind::InvalidInput,
                 format!("operation {id} was not applied"),
             ));
-        }
-        if w.mode == WriteMode::Verified
-            && e.storage == crate::config::StorageFormat::Legacy
-            && is_repeat_completion(&e)
-        {
-            let ok = w
-                .matrix
-                .require(ContractId::CompleteUndo, WriteMode::Verified)
-                .is_ok();
-            if !ok {
-                return Err(WriteError::Blocked(Blocked(format!(
-                    "undoing the completion of a repeating task is not verified yet \
-                     ({UNDO_REPEAT_EDGE})"
-                ))));
-            }
         }
         for write in &e.writes {
             w.check_holds(&write.path, write.after.as_deref())?;
@@ -590,7 +533,7 @@ impl Locked<'_> {
                     let mut prepared = prepared.clone();
                     prepared.entry.request = item.request.clone();
                     let snap = Snapshot::new(report.clone(), ctx.config.clone());
-                    gate::check_at(&snap, &w.matrix, w.mode, op, prepared.entry.created)
+                    admission::check(&snap, op, prepared.entry.created)
                         .map_err(WriteError::Blocked)
                         .and_then(|()| self.commit_inner(prepared, Some(from_queue), now))
                 }
@@ -725,4 +668,18 @@ fn changes_membership(e: &Entry) -> bool {
         || e.writes
             .iter()
             .any(|w| w.before.is_none() || w.after.is_none())
+}
+
+impl Writer {
+    /// Refuse with [`WriteError::Stale`] (naming the file) if the parent's list now holds an
+    /// item of the parent that was not loaded. The caller holds the lock.
+    pub(super) fn check_family(&self, f: &super::journal::FamilyGuard) -> Result<(), WriteError> {
+        super::journal::check_family(&self.vdir, f).map_err(|err| match err {
+            super::journal::ApplyError::Conflict { path } => {
+                WriteError::Stale(self.vdir.join(path))
+            }
+            super::journal::ApplyError::Io(err) => err.into(),
+            err => super::io_error(std::io::ErrorKind::InvalidInput, err.to_string()),
+        })
+    }
 }

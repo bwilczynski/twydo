@@ -25,7 +25,7 @@ fn run(format: StorageFormat) -> (Result<(), String>, String, String) {
     cfg.storage.format = format;
     let state = bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap();
     let now = Utc.with_ymd_and_hms(2026, 12, 10, 10, 0, 0).unwrap();
-    let store = ConflictStore::open(&state).unwrap();
+    let store = ConflictStore::open_as(&state, StorageFormat::Legacy).unwrap();
     let c = store
         .record(
             NewConflict {

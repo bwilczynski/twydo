@@ -6,12 +6,9 @@ use std::path::Path;
 use chrono::{DateTime, TimeZone};
 use chrono_tz::Tz;
 use twydo_core::config::{Config, ListPrefs, SortField, StorageFormat};
-use twydo_core::details::{shown_kind, subtask_count};
-use twydo_core::model::TaskKind;
+use twydo_core::details::subtask_count;
 use twydo_core::vdir::load_as;
-use twydo_core::views::{
-    Counts, DateGroup, Expansion, Row, SidebarEntry, Snapshot, View, build_view, counts, sidebar,
-};
+use twydo_core::views::{Counts, DateGroup, Expansion, Row, Snapshot, View, build_view, counts};
 
 const WARSAW: Tz = Tz::Europe__Warsaw;
 
@@ -197,17 +194,6 @@ fn all_has_no_start_future() {
 }
 
 #[test]
-fn scheduled_is_gone() {
-    let s = snap();
-    assert!(!sidebar(&s).contains(&SidebarEntry::Item(View::Scheduled)));
-    assert_eq!(counts(&s, &View::Scheduled, now()), Counts::default());
-    let r = build_view(&s, &View::Scheduled, now(), &Expansion::default());
-    assert!(r.groups.is_empty());
-    let legacy = snap_in("views", StorageFormat::Legacy);
-    assert!(sidebar(&legacy).contains(&SidebarEntry::Item(View::Scheduled)));
-}
-
-#[test]
 fn next_3_days_unchanged() {
     let s = snap();
     let early = all_uids(&s, &View::Next3Days, &Expansion::default());
@@ -240,9 +226,6 @@ fn subtask_count_counts_live_subtasks() {
     let p = s.find("parent").unwrap();
     assert_eq!(subtask_count(&s, p), Some((1, 3)));
     assert_eq!(subtask_count(&s, s.find("far").unwrap()), None);
-    assert_eq!(shown_kind(&s, p), TaskKind::Task);
-    let legacy = snap_in("views", StorageFormat::Legacy);
-    assert_eq!(subtask_count(&legacy, legacy.find("parent").unwrap()), None);
 }
 
 #[test]

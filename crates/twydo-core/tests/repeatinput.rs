@@ -1,6 +1,7 @@
 use chrono::{NaiveDate, Weekday};
 use twydo_core::ical::value::IcalDateTime;
-use twydo_core::model::repeat::{End, Freq, parse_rrule, rule_class};
+use twydo_core::model::repeat::{End, Freq};
+use twydo_core::recur::parse_strict as parse_rrule;
 use twydo_core::repeatinput::{RepeatSpec, describe, parse, to_text};
 
 const WORK: [Weekday; 5] = [
@@ -158,18 +159,12 @@ fn parses_every_row_of_the_spec_table() {
     assert_eq!(parse("", today(), &WORK), Ok(None));
     assert_eq!(parse("  ", today(), &WORK), Ok(None));
     assert_eq!(parse("none", today(), &WORK), Ok(None));
-    let anchor = NaiveDate::from_ymd_opt(2026, 11, 3);
-    for (typed, rrule, completion, class) in ROWS {
+    for (typed, rrule, completion, _class) in ROWS {
         let want = parse_rrule(rrule).unwrap();
         for t in *typed {
             let got = spec(t);
             assert_eq!(got.rule, want, "{t}");
             assert_eq!(got.from_completion, *completion, "{t}");
-            assert_eq!(
-                rule_class(&got.rule, anchor, got.from_completion),
-                *class,
-                "{t}"
-            );
         }
     }
 }

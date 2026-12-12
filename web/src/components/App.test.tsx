@@ -18,7 +18,6 @@ const row = (uid: string, title: string, extra: Partial<ViewRow> = {}): ViewRow 
   overdue: false,
   pending: false,
   repeats: false,
-  kind: "Task",
   list: { id: "c1", name: "Inbox" },
   ...extra,
 });
@@ -48,9 +47,11 @@ const viewsListResult = (): ViewsListResult => ({
   ],
 });
 
+const family = (open_subtasks: number, addable = true) => ({ open_subtasks, addable });
+
 const settingsResult = (): SettingsGetResult => ({
   version: "0.7.1",
-  protocol: 4,
+  protocol: 6,
   server: "dav.example.net",
   sync: { attention: false, headline: "Synced", last_success: "2026-11-17T08:42:00Z" },
 });
@@ -67,7 +68,6 @@ const child = (uid: string, title: string, extra: Partial<ChildRow> = {}): Child
   pending: false,
   has_note: false,
   child_count: 0,
-  kind: "Task",
   ...extra,
 });
 
@@ -84,7 +84,6 @@ const taskResult = (
   task: {
     uid,
     title,
-    kind: "Task",
     list: { id: "c1", name: "Inbox" },
     overdue: false,
     due_today: false,
@@ -98,10 +97,10 @@ const taskResult = (
   children,
   form: {
     fields: [],
-    values: { alert: "", due: "", kind: "Task", list: "c1", notes: "", repeat: "", start: "", title },
+    values: { alert: "", due: "", list: "c1", notes: "", repeat: "", start: "", title },
     previews: [],
     alert_editable: true,
-    basis: { repeat: "FREQ=DAILY", alert: "none", item_of: null, declared: "Task" },
+    basis: { repeat: "FREQ=DAILY", alert: "none", is_subtask: false },
   },
 });
 
@@ -676,12 +675,11 @@ describe("task screen", () => {
   it("shows every detail field", () => {
     const { ds, taskSignal } = fake();
     taskSignal("u1").value = taskResult("u1", "Buy milk", {
-      kind: "Project",
       due: "Today 17:00",
       repeat: "Every week",
       alerts: ["At due time", "10 minutes before"],
       start: "Yesterday",
-      parent: { uid: "p1", title: "Groceries", kind: "Project" },
+      parent: { uid: "p1", title: "Groceries" },
       warnings: ["Unknown repeat rule"],
       blocked: "Edits are off",
       conflict: true,
@@ -690,14 +688,14 @@ describe("task screen", () => {
     });
     render(<App ds={ds} />);
     openU1();
-    expect(screen.getByText("Project \u00b7 Inbox")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Inbox" })).toBeTruthy();
     for (const t of ["Due", "Repeat", "Alert", "Start", "In"]) expect(screen.getByText(t)).toBeTruthy();
     for (const t of ["Today 17:00", "Every week", "At due time", "10 minutes before", "Yesterday"]) {
       expect(screen.getByText(t)).toBeTruthy();
     }
     expect(screen.getByRole("button", { name: "Groceries" })).toBeTruthy();
     expect(screen.getByText("! Unknown repeat rule")).toBeTruthy();
-    expect(screen.getByText("! Edits are off")).toBeTruthy();
+    expect(screen.getByText("Read-only: Edits are off")).toBeTruthy();
     expect(screen.getByText("This task has a sync conflict. Resolve it in tdo.")).toBeTruthy();
     const link = screen.getByRole("link", { name: "https://example.com/milk" });
     expect(link.getAttribute("href")).toBe("https://example.com/milk");
@@ -748,7 +746,7 @@ describe("task screen", () => {
   it("opening a child pushes its screen; back returns to the parent", async () => {
     const { ds, taskSignal } = fake();
     taskSignal("u1").value = taskResult("u1", "Buy milk", {}, [child("c1", "Skim")]);
-    taskSignal("c1").value = taskResult("c1", "Skim", { parent: { uid: "u1", title: "Buy milk", kind: "Task" } });
+    taskSignal("c1").value = taskResult("c1", "Skim", { parent: { uid: "u1", title: "Buy milk" } });
     render(<App ds={ds} />);
     openU1();
     fireEvent.click(screen.getByText("Skim"));
@@ -824,7 +822,7 @@ describe("task screen", () => {
     // Saved history state is not trusted on reload: entries before it may not be the app's.
     const { ds, taskSignal } = fake();
     taskSignal("u1").value = taskResult("u1", "Buy milk", {}, [child("c1", "Skim")]);
-    taskSignal("c1").value = taskResult("c1", "Skim", { parent: { uid: "u1", title: "Buy milk", kind: "Task" } });
+    taskSignal("c1").value = taskResult("c1", "Skim", { parent: { uid: "u1", title: "Buy milk" } });
     history.replaceState({ stack: ["u1", "c1"] }, "", taskHash("c1"));
     render(<App ds={ds} />);
     expect(document.querySelector(".back")!.textContent).toBe("Inbox");
@@ -870,7 +868,7 @@ describe("editing", () => {
     return b;
   };
   const project = (taskSignal: (u: string) => any, kids: ChildRow[] = []) => {
-    taskSignal("u1").value = taskResult("u1", "Buy milk", { kind: "Project" }, kids);
+    taskSignal("u1").value = taskResult("u1", "Buy milk", { family: family(kids.length) }, kids);
   };
 
   it("edit opens the form with the task's values", async () => {
@@ -883,8 +881,7 @@ describe("editing", () => {
     expect(ds.checkForm.mock.calls[0][0].opened).toEqual({
       repeat: "FREQ=DAILY",
       alert: "none",
-      item_of: null,
-      declared: "Task",
+      is_subtask: false,
     });
   });
 
@@ -1015,7 +1012,7 @@ describe("editing", () => {
 
   const familyTask = (taskSignal: (u: string) => any, revision: number, kids: ChildRow[]) => {
     taskSignal("u1").value = {
-      ...taskResult("u1", "Buy milk", { kind: "Project", family: { open_subtasks: kids.length, addable: true } }, kids),
+      ...taskResult("u1", "Buy milk", { family: { open_subtasks: kids.length, addable: true } }, kids),
       revision,
     };
   };
@@ -1262,7 +1259,7 @@ describe("settings", () => {
 
   it("settings_without_sync_has_no_server_row", () => {
     const { ds } = fake();
-    settingsOf(ds).value = { version: "0.7.1", protocol: 4 };
+    settingsOf(ds).value = { version: "0.7.1", protocol: 6 };
     render(<App ds={ds} />);
     openSettings();
     expect(screen.queryByText("Server")).toBeNull();
@@ -1323,9 +1320,8 @@ describe("settings", () => {
 
 describe("the new format", () => {
   const withView = (rows: ViewRow[]) => ({ view: () => signal<ViewsGetResult | undefined>(mkView("Inbox", rows)) });
-  const family = (open_subtasks: number, addable = true) => ({ open_subtasks, addable });
   const parentRow = (extra: Partial<ViewRow> = {}) =>
-    row("p1", "Plan trip", { kind: "Project", subtasks: { done: 2, total: 5 }, family: family(3), ...extra });
+    row("p1", "Plan trip", { subtasks: { done: 2, total: 5 }, family: family(3), ...extra });
 
   it("the updated state asks for a reload", () => {
     const { ds, connection } = fake();
@@ -1338,14 +1334,11 @@ describe("the new format", () => {
   it("a Scheduled view that is refused lands on Today and is remembered", async () => {
     localStorage.setItem("twydo.tab", "views");
     localStorage.setItem("twydo.open", JSON.stringify({ view: "scheduled" }));
-    const { ds } = fake({
-      refresh: vi.fn(async (v: unknown) => {
-        if (typeof v === "object" && (v as { view?: string }).view === "scheduled") gone({ view: "scheduled" });
-      }),
-    });
+    const { ds } = fake();
     render(<App ds={ds} />);
     await waitFor(() => expect(localStorage.getItem("twydo.open")).toBe(JSON.stringify({ view: "today" })));
     expect(ds.refresh).toHaveBeenCalledWith({ view: "today" });
+    expect(ds.refresh).not.toHaveBeenCalledWith({ view: "scheduled" });
     expect(screen.queryByText("That list is gone")).toBeNull();
   });
 
@@ -1354,7 +1347,7 @@ describe("the new format", () => {
     localStorage.setItem("twydo.open", JSON.stringify({ view: "all" }));
     const { ds } = fake();
     render(<App ds={ds} />);
-    gone({ view: "scheduled" });
+    gone({ view: "list", list: "c9" });
     expect(localStorage.getItem("twydo.open")).toBe(JSON.stringify({ view: "all" }));
   });
 
@@ -1365,14 +1358,6 @@ describe("the new format", () => {
     expect(marker.textContent).toBe("2/5");
     expect(screen.queryByLabelText("Project")).toBeNull();
     expect(screen.getByText("Today 17:00 · starts Tomorrow")).toBeTruthy();
-  });
-
-  it("a legacy row keeps its icon and its text", () => {
-    const { ds } = fake(withView([row("p1", "Plan trip", { kind: "Project", due: "Today 17:00" })]));
-    render(<App ds={ds} />);
-    expect(screen.getByLabelText("Project")).toBeTruthy();
-    expect(screen.getByText("Today 17:00")).toBeTruthy();
-    expect(screen.queryByText(/starts/i)).toBeNull();
   });
 
   it("a blocked row cannot be ticked", () => {
@@ -1432,10 +1417,10 @@ describe("the new format", () => {
 
   it("the task screen asks first too, and confirms on its own revision", async () => {
     const { ds, taskSignal } = fake();
-    taskSignal("u1").value = taskResult("u1", "Buy milk", { kind: "Project", family: family(2), subtasks: { done: 1, total: 3 } });
+    taskSignal("u1").value = taskResult("u1", "Buy milk", { family: family(2), subtasks: { done: 1, total: 3 } });
     render(<App ds={ds} />);
     fireEvent.click(screen.getByText("Buy milk"));
-    expect(screen.getByText("Project · Inbox · 1 of 3 done")).toBeTruthy();
+    expect(screen.getByText("Inbox · 1 of 3 done")).toBeTruthy();
     fireEvent.click(screen.getByRole("checkbox", { name: "Complete Buy milk" }));
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(ds.complete).not.toHaveBeenCalled();
@@ -1446,26 +1431,18 @@ describe("the new format", () => {
     expect(ds.complete).toHaveBeenCalledTimes(1);
   });
 
-  it("add item follows the family facts, with a legacy fallback", () => {
+  it("add item follows the family facts, for both allowed and blocked parents", () => {
     const a = fake();
-    a.taskSignal("u1").value = taskResult("u1", "Buy milk", { kind: "Task", family: family(0, true) });
+    a.taskSignal("u1").value = taskResult("u1", "Buy milk", { family: family(0, true) });
     const first = render(<App ds={a.ds} />);
     fireEvent.click(screen.getByText("Buy milk"));
     expect(screen.getByRole("button", { name: "+ Add item" })).toBeTruthy();
     first.unmount();
     const b = fake();
-    b.taskSignal("u1").value = taskResult("u1", "Buy milk", { kind: "Project", family: family(0, false) });
+    b.taskSignal("u1").value = taskResult("u1", "Buy milk", { family: family(0, false) });
     render(<App ds={b.ds} />);
     fireEvent.click(screen.getByText("Buy milk"));
     expect(screen.queryByRole("button", { name: "+ Add item" })).toBeNull();
-  });
-
-  it("a legacy project still takes items without family facts", () => {
-    const { ds, taskSignal } = fake();
-    taskSignal("u1").value = taskResult("u1", "Buy milk", { kind: "Project" });
-    render(<App ds={ds} />);
-    fireEvent.click(screen.getByText("Buy milk"));
-    expect(screen.getByRole("button", { name: "+ Add item" })).toBeTruthy();
   });
 
   it("an orphan task screen is read-only with its reason", () => {

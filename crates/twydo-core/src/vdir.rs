@@ -32,7 +32,7 @@ pub struct LoadReport {
     pub sources: HashMap<PathBuf, Vec<u8>>,
     /// The storage format the tasks were read as.
     pub format: StorageFormat,
-    /// The configured zone the new format was classified with (the legacy reader ignores it).
+    /// The configured timezone used for classification.
     pub tz: Tz,
 }
 
@@ -90,11 +90,10 @@ fn entries(dir: &Path) -> io::Result<Vec<(String, PathBuf, io::Result<fs::Metada
 /// Load every collection under `root`. Fails only when `root` itself cannot be read.
 /// Never writes: files are opened for reading only.
 pub fn load(root: &Path) -> io::Result<LoadReport> {
-    load_as(root, StorageFormat::Legacy, Tz::UTC)
+    load_as(root, StorageFormat::New, Tz::UTC)
 }
 
-/// [`load`], reading the tasks in `format`; `tz` is the configured zone the new format reads
-/// floating and unknown-zone times in (the legacy format ignores it).
+/// [`load`] with the configured timezone used for floating or unknown-zone times.
 pub fn load_as(root: &Path, format: StorageFormat, tz: Tz) -> io::Result<LoadReport> {
     let mut report = LoadReport {
         format,
@@ -151,12 +150,9 @@ pub fn load_as(root: &Path, format: StorageFormat, tz: Tz) -> io::Result<LoadRep
     Ok(report)
 }
 
-/// Cross-file checks after loading: duplicate UIDs (legacy) or the new format's own.
+/// Cross-file structural checks on the standard resources.
 fn classify(report: &mut LoadReport) {
-    match report.format {
-        StorageFormat::Legacy => flag_duplicate_uids(&mut report.tasks),
-        StorageFormat::New => own::classify(&mut report.tasks, &report.sources, report.tz),
-    }
+    own::classify(&mut report.tasks, &report.sources, report.tz);
 }
 
 impl LoadReport {
@@ -181,23 +177,6 @@ impl LoadReport {
         }
         // Load order is by path; a stable sort keeps tasks of one file together.
         self.tasks.sort_by(|a, b| a.path.cmp(&b.path));
-        for t in &mut self.tasks {
-            t.warnings.retain(|w| w != DUPLICATE_UID);
-        }
         classify(self);
-    }
-}
-
-const DUPLICATE_UID: &str = "duplicate UID";
-
-fn flag_duplicate_uids(tasks: &mut [Task]) {
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for t in tasks.iter().filter(|t| !t.uid.is_empty()) {
-        *counts.entry(t.uid.clone()).or_default() += 1;
-    }
-    for t in tasks.iter_mut() {
-        if counts.get(&t.uid).is_some_and(|&n| n > 1) {
-            t.warnings.push(DUPLICATE_UID.to_string());
-        }
     }
 }

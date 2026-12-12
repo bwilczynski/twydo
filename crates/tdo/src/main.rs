@@ -31,7 +31,7 @@ enum NotifyCommand {
 enum Command {
     /// Open the terminal UI (default)
     Tui,
-    /// Export all tasks as JSON (schema v1)
+    /// Export all tasks as JSON (schema v2)
     ExportJson,
     /// Write operations on tasks (scriptable)
     Op {
@@ -82,9 +82,6 @@ enum Command {
     },
     /// Run the daemon (it owns the data; clients talk to it over a socket), or manage it
     Daemon {
-        /// Compatibility matrix file (test hook)
-        #[arg(long, value_name = "PATH", hide = true)]
-        matrix: Option<PathBuf>,
         /// Abort after committing a write, before replying (crash tests)
         #[arg(long, hide = true)]
         test_crash_after_commit: bool,
@@ -116,15 +113,6 @@ enum Command {
         /// Download and plan only; write nothing to the new account
         #[arg(long)]
         dry_run: bool,
-    },
-    /// Report data health, recurrence evidence and operation permissions
-    Check {
-        /// Compatibility matrix file (default: the matrix built into tdo)
-        #[arg(long, value_name = "PATH")]
-        matrix: Option<PathBuf>,
-        /// Include task titles and parse-error paths
-        #[arg(long)]
-        verbose: bool,
     },
 }
 
@@ -164,7 +152,6 @@ fn main() {
             std::process::exit(cli::op::run(&target, command))
         }
         Command::Daemon {
-            matrix,
             test_crash_after_commit,
             detach,
             command,
@@ -173,7 +160,6 @@ fn main() {
             None => cli::daemon::run(
                 cli.vdir.as_deref(),
                 cli.socket.as_deref(),
-                matrix.as_ref(),
                 test_crash_after_commit,
                 detach,
             ),
@@ -251,11 +237,6 @@ fn main() {
             let target =
                 tdo::client::Target::from_flags(cli.vdir.as_deref(), cli.socket.as_deref());
             std::process::exit(cli::export::run(&target))
-        }
-        Command::Check { matrix, verbose } => {
-            let target =
-                tdo::client::Target::from_flags(cli.vdir.as_deref(), cli.socket.as_deref());
-            std::process::exit(cli::check::run(&target, matrix.as_deref(), verbose))
         }
     };
     if let Err(e) = result {

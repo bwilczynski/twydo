@@ -7,8 +7,6 @@ use std::time::Instant;
 
 use chrono::{DateTime, TimeZone, Utc};
 
-use twydo_core::compat::Matrix;
-use twydo_core::config::WriteMode;
 use twydo_core::edit::{Change, Op};
 use twydo_core::store::fsio::VdirLock;
 use twydo_core::store::journal::{Entry, Journal, RequestRef};
@@ -27,12 +25,8 @@ fn later() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 11, 4, 15, 5, 0).unwrap()
 }
 
-fn matrix() -> Matrix {
-    common::matrix("unverified", &[])
-}
-
 fn env() -> Env {
-    Env::new(WriteMode::Test, "complete/standalone-lifecycle/edit/list1")
+    Env::new()
 }
 
 fn title(uid: &str, text: &str) -> Op {
@@ -56,7 +50,7 @@ fn journal(env: &Env) -> Journal {
 #[test]
 fn an_applied_entry_records_its_request() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     store.set_request(Some(req("r1")));
     let Submitted::Applied(id) = store
         .submit(&env.snap(), &title(A, "x"), "x", "op", now())
@@ -73,7 +67,7 @@ fn an_applied_entry_records_its_request() {
 #[test]
 fn a_queued_item_and_its_drained_entry_record_the_request() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     store.set_request(Some(req("r2")));
     let lock = VdirLock::exclusive(&env.state).unwrap();
     let Submitted::Queued(item) = store
@@ -110,7 +104,7 @@ fn a_queued_item_and_its_drained_entry_record_the_request() {
 #[test]
 fn a_claimed_item_is_found_by_state() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     store.set_request(Some(req("r3")));
     let _lock = VdirLock::exclusive(&env.state).unwrap();
     let Submitted::Queued(item) = store
@@ -134,7 +128,7 @@ fn a_claimed_item_is_found_by_state() {
 #[test]
 fn a_refused_queued_item_is_found_by_request() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     store.set_request(Some(req("r4")));
     let lock = VdirLock::exclusive(&env.state).unwrap();
     let Submitted::Queued(item) = store
@@ -163,7 +157,7 @@ fn a_refused_queued_item_is_found_by_request() {
 #[test]
 fn undo_entries_and_queued_reverts_record_the_request() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     store.set_request(Some(req("w")));
     store
         .submit(&env.snap(), &title(A, "x"), "x", "op", now())
@@ -198,7 +192,7 @@ fn undo_entries_and_queued_reverts_record_the_request() {
 #[test]
 fn vdir_busy_queues_without_touching_the_lock() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     store.set_vdir_busy(true);
     let before = fs::read(env.file(A)).unwrap();
     let started = Instant::now();
@@ -223,7 +217,7 @@ fn vdir_busy_queues_without_touching_the_lock() {
 #[test]
 fn vdir_busy_queues_undo_of_an_applied_step() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     store
         .submit(&env.snap(), &title(A, "x"), "x", "op", now())
         .unwrap();
@@ -235,7 +229,7 @@ fn vdir_busy_queues_undo_of_an_applied_step() {
 #[test]
 fn entries_without_a_request_still_read() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     store
         .submit(&env.snap(), &title(A, "x"), "x", "op", now())
         .unwrap();
@@ -258,7 +252,7 @@ fn entries_without_a_request_still_read() {
 #[test]
 fn redo_after_a_cancelled_step_carries_the_redo_request() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     store.set_vdir_busy(true);
     store.set_request(Some(req("r1")));
     store
@@ -303,7 +297,7 @@ fn redo_after_a_cancelled_step_carries_the_redo_request() {
 #[test]
 fn a_miss_on_an_indexed_journal_does_not_scan() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     store.set_request(Some(req("r7")));
     let Submitted::Applied(id) = store
         .submit(&env.snap(), &title(A, "x"), "x", "op", now())
@@ -326,7 +320,7 @@ fn a_miss_on_an_indexed_journal_does_not_scan() {
 #[test]
 fn an_unindexed_journal_is_indexed_once() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     store.set_request(Some(req("r8")));
     let Submitted::Applied(id) = store
         .submit(&env.snap(), &title(A, "x"), "x", "op", now())
@@ -350,7 +344,7 @@ fn an_unindexed_journal_is_indexed_once() {
 fn a_journal_write_fails_when_its_request_index_cannot_be_written() {
     use std::os::unix::fs::PermissionsExt;
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     store.set_request(Some(req("r9")));
     store
         .submit(&env.snap(), &title(A, "x"), "x", "op", now())

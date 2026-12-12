@@ -1,6 +1,4 @@
-//! 2Do repeat rules (RFC 5545 RRULE subset): parsing, display text and a rule class.
-//!
-//! Nothing here executes a rule; the class is the key of the compatibility matrix.
+//! Shared recurrence values, property decoding and display text.
 
 use chrono::{Datelike, NaiveDate, NaiveDateTime, Weekday};
 use thiserror::Error;
@@ -50,22 +48,6 @@ pub enum RepeatError {
     #[error("invalid {0} value {1:?}")]
     BadValue(&'static str, String),
 }
-
-/// Every base class [`rule_class`] can return (before `+` modifiers).
-pub const RULE_CLASSES: &[&str] = &[
-    "days",
-    "weeks",
-    "weekdays-set",
-    "months-day-1-28",
-    "months-day-29-31",
-    "months-last-day",
-    "months-nth-weekday",
-    "months-nth-workday",
-    "months-nth-weekend-day",
-    "years",
-    "years-feb-29",
-    "unrecognized",
-];
 
 const WEEKDAYS: [(&str, Weekday); 7] = [
     ("MO", Weekday::Mon),
@@ -129,10 +111,8 @@ fn parse_by_day(v: &str) -> Result<Vec<(Option<i8>, Weekday)>, RepeatError> {
         .collect()
 }
 
-/// Parse an RRULE value (an optional `RRULE:` prefix is accepted).
-pub fn parse_rrule(s: &str) -> Result<RRule, RepeatError> {
-    let s = s.trim();
-    let s = s.strip_prefix("RRULE:").unwrap_or(s);
+/// Decode the fields of a recurrence rule after the reader checks its syntax.
+pub(crate) fn parse_parts<'a>(parts: impl Iterator<Item = &'a str>) -> Result<RRule, RepeatError> {
     let mut freq = None;
     let mut r = RRule {
         freq: Freq::Daily,
@@ -144,7 +124,7 @@ pub fn parse_rrule(s: &str) -> Result<RRule, RepeatError> {
         end: End::Never,
         unknown: vec![],
     };
-    for part in s.split(';').filter(|p| !p.trim().is_empty()) {
+    for part in parts {
         let (k, v) = part.split_once('=').unwrap_or((part, ""));
         let key = k.trim().to_ascii_uppercase();
         let v = v.trim();
@@ -272,96 +252,7 @@ fn month_day(r: &RRule, anchor: Option<NaiveDate>) -> Option<u32> {
     }
 }
 
-/// 2Do's nth-weekday rule covers the 1st..5th and the last (-1) weekday of a month.
-fn is_2do_ordinal(n: i8) -> bool {
-    matches!(n, 1..=5 | -1)
-}
-
-/// A yearly rule repeats on its anchor's day; without an anchor the day is unknown.
-fn yearly_supported(r: &RRule, anchor: Option<NaiveDate>) -> bool {
-    let Some(a) = anchor else { return false };
-    r.by_day.is_empty()
-        && r.by_month_day.is_empty()
-        && r.by_set_pos.is_empty()
-        && match r.by_month.as_slice() {
-            [] => true,
-            [m] => u32::from(*m) == a.month(),
-            _ => false,
-        }
-}
-
-fn base_class(r: &RRule, anchor: Option<NaiveDate>) -> &'static str {
-    if !r.unknown.is_empty() {
-        return "unrecognized";
-    }
-    match r.freq {
-        Freq::Daily => {
-            if r.by_day.is_empty()
-                && r.by_month_day.is_empty()
-                && r.by_month.is_empty()
-                && r.by_set_pos.is_empty()
-            {
-                "days"
-            } else {
-                "unrecognized"
-            }
-        }
-        Freq::Weekly => {
-            if !r.by_month_day.is_empty() || !r.by_month.is_empty() || !r.by_set_pos.is_empty() {
-                "unrecognized"
-            } else if r.by_day.is_empty() {
-                "weeks"
-            } else if r.by_day.iter().all(|(n, _)| n.is_none()) {
-                "weekdays-set"
-            } else {
-                "unrecognized"
-            }
-        }
-        Freq::Monthly => match monthly_shape(r) {
-            None => "unrecognized",
-            Some(Monthly::LastDay) => "months-last-day",
-            Some(Monthly::NthWeekday(n, _)) if is_2do_ordinal(n) => "months-nth-weekday",
-            Some(Monthly::NthWeekday(..)) => "unrecognized",
-            Some(Monthly::SetPos(_, true)) => "months-nth-workday",
-            Some(Monthly::SetPos(_, false)) => "months-nth-weekend-day",
-            // Without BYMONTHDAY or an anchor the day of the month is unknown.
-            Some(Monthly::Plain) => match month_day(r, anchor) {
-                None => "unrecognized",
-                Some(d) if d >= 29 => "months-day-29-31",
-                Some(_) => "months-day-1-28",
-            },
-        },
-        Freq::Yearly => {
-            if !yearly_supported(r, anchor) {
-                "unrecognized"
-            } else if anchor.is_some_and(|a| a.month() == 2 && a.day() == 29) {
-                "years-feb-29"
-            } else {
-                "years"
-            }
-        }
-    }
-}
-
-/// Compatibility-matrix key: base class plus `+from-completion` and `+count`/`+until`.
-/// `unrecognized` carries no modifiers.
-pub fn rule_class(r: &RRule, anchor: Option<NaiveDate>, from_completion: bool) -> String {
-    let mut c = base_class(r, anchor).to_string();
-    if c == "unrecognized" {
-        return c;
-    }
-    if from_completion {
-        c.push_str("+from-completion");
-    }
-    match r.end {
-        End::Never => {}
-        End::Count(_) => c.push_str("+count"),
-        End::Until(_) => c.push_str("+until"),
-    }
-    c
-}
-
-/// Short hint for the task row.
+/// Compact recurrence hint.
 pub fn short_hint(r: &RRule) -> String {
     let n = r.interval;
     let (word, letter) = match r.freq {

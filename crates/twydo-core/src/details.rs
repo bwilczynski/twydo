@@ -6,28 +6,14 @@ use chrono_tz::Tz;
 use crate::config::StorageFormat;
 use crate::format::describe_alarm_in;
 use crate::ical::value::Resolved;
-use crate::model::repeat::{describe, parse_rrule};
-use crate::model::{Status, Task, TaskKind};
+use crate::model::repeat::describe;
+use crate::model::{Status, Task};
+use crate::recur::parse_strict;
 use crate::views::{Snapshot, compare_items};
 
-/// The type a task shows: its own, except that a plain task with items shows as a project.
-pub fn shown_kind(snap: &Snapshot, idx: usize) -> TaskKind {
-    if snap.storage_format() == StorageFormat::New {
-        return TaskKind::Task;
-    }
-    match snap.tasks[idx].kind {
-        TaskKind::Task if !snap.children(idx).is_empty() => TaskKind::Project,
-        k => k,
-    }
-}
-
 /// `(done, total)` of a parent's live subtasks on the new format: those neither completed
-/// copies nor cancelled, and how many of them are completed. `None` on the legacy format or
-/// without any.
+/// copies nor cancelled, and how many of them are completed. `None` without any.
 pub fn subtask_count(snap: &Snapshot, idx: usize) -> Option<(usize, usize)> {
-    if snap.storage_format() != StorageFormat::New {
-        return None;
-    }
     let live = || {
         snap.children(idx)
             .iter()
@@ -41,18 +27,15 @@ pub fn subtask_count(snap: &Snapshot, idx: usize) -> Option<(usize, usize)> {
 
 /// The repeat rule in words; `None` without a rule, `"unsupported rule"` when it does not parse.
 pub fn repeat_text(t: &Task, tz: Tz) -> Option<String> {
-    repeat_text_in(t, tz, StorageFormat::Legacy)
+    repeat_text_in(t, tz, StorageFormat::New)
 }
 
 /// [`repeat_text`] by the rules of `format`: the new format counts a rule without a due from
 /// the start date.
-pub fn repeat_text_in(t: &Task, tz: Tz, format: StorageFormat) -> Option<String> {
+pub fn repeat_text_in(t: &Task, tz: Tz, _format: StorageFormat) -> Option<String> {
     let raw = t.rrule.as_ref()?;
-    let anchor = t
-        .due
-        .as_ref()
-        .or_else(|| t.start.as_ref().filter(|_| format == StorageFormat::New));
-    Some(match parse_rrule(raw) {
+    let anchor = t.due.as_ref().or(t.start.as_ref());
+    Some(match parse_strict(raw) {
         Ok(r) => describe(&r, anchor.map(|d| d.local_date(tz)), t.from_completion),
         Err(_) => "unsupported rule".to_string(),
     })
@@ -110,7 +93,6 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::ical::value::IcalDateTime;
-    use crate::model::Metadata;
     use crate::vdir::{Collection, LoadReport};
 
     fn task(uid: &str) -> Task {
@@ -128,10 +110,8 @@ mod tests {
             last_modified: None,
             rrule: None,
             parent: None,
-            kind: TaskKind::Task,
             alarms: vec![],
             custom_alert: Default::default(),
-            meta: Metadata::default(),
             from_completion: false,
             warnings: vec![],
             blocked: None,
@@ -168,24 +148,11 @@ mod tests {
     }
 
     #[test]
-    fn shown_kind_plain_parent_is_project() {
-        let mut list = task("c");
-        list.kind = TaskKind::Checklist;
-        let mut item = task("i");
-        item.parent = Some("c".into());
-        let snap = snapshot(vec![task("p"), child("k"), list, item, task("solo")]);
-        let at = |u: &str| snap.tasks.iter().position(|t| t.uid == u).unwrap();
-        assert_eq!(shown_kind(&snap, at("p")), TaskKind::Project);
-        assert_eq!(shown_kind(&snap, at("c")), TaskKind::Checklist);
-        assert_eq!(shown_kind(&snap, at("solo")), TaskKind::Task);
-    }
-
-    #[test]
     fn repeat_text_none_and_unsupported() {
         let mut t = task("r");
         assert_eq!(repeat_text(&t, New_York), None);
         t.rrule = Some("RRULE:FREQ=DAILY".into());
-        let want = describe(&parse_rrule("RRULE:FREQ=DAILY").unwrap(), None, false);
+        let want = describe(&parse_strict("RRULE:FREQ=DAILY").unwrap(), None, false);
         assert_eq!(repeat_text(&t, New_York), Some(want));
         t.rrule = Some("RRULE:FREQ=SECONDLY".into());
         assert_eq!(

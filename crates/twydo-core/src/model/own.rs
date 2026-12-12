@@ -5,8 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::alert::{AlertOffset, CustomAlert};
-use super::task::{Task, TaskKind, Trigger, date_field, read_alarms, read_status, text_field};
-use crate::config::StorageFormat;
+use super::task::{Task, Trigger, date_field, read_alarms, read_status, text_field};
 use crate::ical::value::{IcalDateTime, parse_duration, unescape_text};
 use crate::ical::{Calendar, Component};
 use crate::model::repeat::{End, Freq};
@@ -123,10 +122,8 @@ fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
         last_modified,
         rrule: c.prop("RRULE").map(rrule_text),
         parent,
-        kind: TaskKind::Task,
         alarms,
         custom_alert: custom_alert(c),
-        meta: Default::default(),
         from_completion,
         warnings,
         blocked: None,
@@ -553,9 +550,9 @@ fn classify_with(
             .alarms
             .iter()
             .filter_map(|a| match &a.trigger {
-                Trigger::Relative { related_end, .. } => t
-                    .alert_anchor_in(*related_end, StorageFormat::New)
-                    .and_then(|(_, f)| f.warning()),
+                Trigger::Relative { related_end, .. } => {
+                    t.alert_anchor(*related_end).and_then(|(_, f)| f.warning())
+                }
                 Trigger::Absolute(_) => None,
             })
             .collect();

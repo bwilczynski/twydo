@@ -4,7 +4,6 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
 
 use chrono::{TimeZone, Utc};
 use common::{FakeClock, Fixture, TestDaemon};
@@ -108,9 +107,10 @@ fn today_counts_and_sidebar_follow_the_one_predicate() {
 }
 
 #[test]
-fn scheduled_is_refused_on_the_new_format_only() {
+fn scheduled_is_refused_without_writing() {
     let fx = fixture("views");
     let td = start(&fx, StorageFormat::New);
+    let before = common::snapshot(&td.client()).revision;
     let err = td
         .client()
         .call::<_, Value>("views.get", json!({"view": "scheduled"}))
@@ -119,10 +119,7 @@ fn scheduled_is_refused_on_the_new_format_only() {
         common::kind(&err),
         twydo_daemon::protocol::rpc::ErrorKind::Invalid
     );
-    drop(td);
-    let legacy = fixture("views");
-    let td = start(&legacy, StorageFormat::Legacy);
-    let _ = get(&td, "scheduled");
+    assert_eq!(common::snapshot(&td.client()).revision, before);
 }
 
 #[test]
@@ -192,7 +189,7 @@ fn rows_and_task_details_carry_the_family_facts() {
         .call("tasks.get", json!({"uid": "sub-undated"}))
         .unwrap();
     assert_eq!(detail["task"]["family"]["addable"], json!(false));
-    assert_eq!(detail["task"]["kind"], json!("Task"));
+    assert!(detail["task"].get("kind").is_none());
     let detail: Value = td
         .client()
         .call("tasks.get", json!({"uid": "parent"}))
@@ -270,31 +267,6 @@ fn a_repaired_display_keeps_the_files_own_family_on_the_wire() {
     }
 }
 
-#[test]
-fn legacy_results_carry_none_of_the_new_keys() {
-    let fx = fixture("views");
-    let td = start(&fx, StorageFormat::Legacy);
-    let today: Value = td
-        .client()
-        .call("views.get", json!({"view": "all"}))
-        .unwrap();
-    let text = today.to_string();
-    for key in ["\"subtasks\"", "\"starts\"", "\"family\"", "\"blocked\""] {
-        assert!(!text.contains(key), "{key} in a legacy view");
-    }
-    let detail: Value = td
-        .client()
-        .call("tasks.get", json!({"uid": "parent"}))
-        .unwrap();
-    let text = detail.to_string();
-    for key in ["\"subtasks\"", "\"family\""] {
-        assert!(!text.contains(key), "{key} in a legacy task");
-    }
-    let snap: Value = td.client().call("snapshot.get", json!({})).unwrap();
-    assert!(!snap.to_string().contains("\"family\""));
-    let _ = Path::new("");
-}
-
 fn form_call(td: &TestDaemon, params: Value) -> Value {
     td.client().call("tasks.form", params).unwrap()
 }
@@ -304,7 +276,7 @@ fn new_params(values: Value) -> Value {
 }
 
 fn values(title: &str, due: &str, start: &str, repeat: &str) -> Value {
-    json!({"title": title, "list": "work", "kind": "Task", "due": due, "start": start,
+    json!({"title": title, "list": "work", "due": due, "start": start,
            "repeat": repeat, "alert": "", "notes": ""})
 }
 
@@ -396,16 +368,6 @@ fn the_form_refuses_clearing_a_due_an_alert_depends_on() {
 }
 
 #[test]
-fn the_legacy_form_still_makes_a_new_repeat_due_today() {
-    let fx = work_with(&[("anchor", "")]);
-    let td = start(&fx, StorageFormat::Legacy);
-    let r = form_call(&td, new_params(values("Water", "", "", "daily")));
-    assert_eq!(r["error"], Value::Null, "{r}");
-    assert!(!r["op"]["Create"]["due"].is_null(), "{r}");
-    assert_eq!(r["form"]["fields"][2], json!("type"));
-}
-
-#[test]
 fn the_form_returns_the_editors_notices() {
     let fx = work_with(&[("anchor", "")]);
     let td = start(&fx, StorageFormat::New);
@@ -424,17 +386,6 @@ fn the_form_returns_the_editors_notices() {
         new_params(values("Plan", "2027-01-25", "2027-01-20", "")),
     );
     assert!(clean.get("notices").is_none(), "{clean}");
-}
-
-#[test]
-fn the_legacy_form_has_no_notices_key() {
-    let fx = work_with(&[("anchor", "")]);
-    let td = start(&fx, StorageFormat::Legacy);
-    let r = form_call(
-        &td,
-        new_params(values("Plan", "2027-01-25", "2027-01-20 09:00", "")),
-    );
-    assert!(r.get("notices").is_none(), "{r}");
 }
 
 #[test]

@@ -23,7 +23,7 @@ use crate::protocol::lists::{
     PendingListOp,
 };
 use crate::protocol::methods::*;
-use crate::protocol::reports::{CheckReport, CheckReportParams, ExportResult};
+use crate::protocol::reports::ExportResult;
 use crate::protocol::rpc::ErrorKind;
 use crate::protocol::sync::{SyncRunParams, SyncSetAutoParams, SyncSetAutoResult, SyncStopResult};
 use crate::protocol::tasks::{TasksFormParams, TasksFormResult, TasksGetParams, TasksGetResult};
@@ -104,12 +104,6 @@ pub const METHODS: &[MethodSpec] = &[
     m("op.undo", false, of::<UndoParams>, of::<WriteResult>),
     m("op.redo", false, of::<UndoParams>, of::<WriteResult>),
     m("op.get", false, of::<OpGetParams>, of::<OpState>),
-    m(
-        "check.report",
-        false,
-        of::<CheckReportParams>,
-        of::<CheckReport>,
-    ),
     m("export", false, of::<Empty>, of::<ExportResult>),
     m("op.check", false, of::<CheckParams>, of::<CheckResult>),
     m("refusals.ack", false, of::<AckParams>, of::<AckResult>),
@@ -761,6 +755,9 @@ mod tests {
 
     #[test]
     fn info_version_is_the_protocol_generation() {
-        assert_eq!(document()["info"]["version"], json!("5"));
+        assert_eq!(
+            document()["info"]["version"],
+            json!(crate::PROTOCOL.to_string())
+        );
     }
 }

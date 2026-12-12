@@ -6,7 +6,7 @@ import type { DataSource, FormOpen } from "./data";
 /** Fields the daemon replaced or could no longer set when the user reviewed a change. */
 export type Reviewed = { overwritten: Field[]; dropped: Field[] };
 
-const KEYS: (keyof FormValues)[] = ["title", "list", "kind", "due", "start", "repeat", "alert", "notes"];
+const KEYS: (keyof FormValues)[] = ["title", "list", "due", "start", "repeat", "alert", "notes"];
 const same = (a: FormValues, b: FormValues): boolean => KEYS.every((k) => a[k] === b[k]);
 
 export function useFormState(ds: DataSource, open: FormOpen, opts: { debounceMs?: number } = {}) {
@@ -68,8 +68,7 @@ export function useFormState(ds: DataSource, open: FormOpen, opts: { debounceMs?
   const setField = (field: Field, text: string) => {
     const cur = valuesRef.current;
     if (!cur) return;
-    const key = field === "type" ? "kind" : field;
-    const next = { ...cur, [key]: text } as FormValues;
+    const next = { ...cur, [field]: text };
     valuesRef.current = next;
     setValues(next);
     setTyped(true);

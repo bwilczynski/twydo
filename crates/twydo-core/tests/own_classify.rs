@@ -41,9 +41,13 @@ fn a_clean_family_is_writable() {
 }
 
 #[test]
-fn legacy_loading_never_classifies() {
+fn default_loading_classifies_duplicate_uids() {
     let r = load(Path::new(&dir("duplicate-uid"))).unwrap();
-    assert!(r.tasks.iter().all(|t| t.blocked.is_none()));
+    assert!(
+        r.tasks
+            .iter()
+            .any(|t| t.blocked.as_deref() == Some("duplicate UID"))
+    );
 }
 
 #[test]
@@ -422,7 +426,7 @@ fn a_multi_fault_file_shows_its_first_reason_and_is_not_a_parent() {
             .iter()
             .filter(|t| t.uid == "p")
             .all(|t| t.blocked.as_deref() == Some("2Do format")
-                || t.blocked.as_deref() == Some("duplicate UID"))
+                || t.blocked.as_deref().is_some_and(|why| why.contains("UID")))
     );
     let p1 = r.tasks.iter().find(|t| t.path.ends_with("p1.ics")).unwrap();
     assert_eq!(p1.blocked.as_deref(), Some("2Do format"));

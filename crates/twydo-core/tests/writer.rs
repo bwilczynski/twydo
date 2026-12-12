@@ -7,8 +7,6 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
 
-use twydo_core::compat::Matrix;
-use twydo_core::config::WriteMode;
 use twydo_core::edit::{Change, Op};
 use twydo_core::store::fsio::VdirLock;
 use twydo_core::store::journal::{Entry, Journal, RequestRef, Stage};
@@ -23,12 +21,8 @@ fn now() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 11, 4, 15, 0, 0).unwrap()
 }
 
-fn matrix() -> Matrix {
-    common::matrix("unverified", &[])
-}
-
 fn env() -> Env {
-    Env::new(WriteMode::Test, "complete/standalone-lifecycle/edit/list1")
+    Env::new()
 }
 
 fn title(text: &str) -> Op {
@@ -56,7 +50,7 @@ fn ctx(env: &Env) -> Ctx<'_> {
 #[test]
 fn commit_under_the_lock_journals_and_applies() {
     let env = env();
-    let writer = Writer::open(&env.cfg, matrix()).unwrap();
+    let writer = Writer::open(&env.cfg).unwrap();
     let ctx = ctx(&env);
     let prepared = writer.plan(&env.snap(), &title("Planned"), now()).unwrap();
     let lock = writer.lock(Duration::ZERO).unwrap().expect("lock is free");
@@ -76,7 +70,7 @@ fn commit_under_the_lock_journals_and_applies() {
 #[test]
 fn lock_is_none_while_an_outside_holder_has_it() {
     let env = env();
-    let writer = Writer::open(&env.cfg, matrix()).unwrap();
+    let writer = Writer::open(&env.cfg).unwrap();
     let _outside = VdirLock::exclusive(&env.state).unwrap();
     assert!(writer.lock(Duration::from_millis(50)).unwrap().is_none());
 }
@@ -84,7 +78,7 @@ fn lock_is_none_while_an_outside_holder_has_it() {
 #[test]
 fn enqueue_then_drain_applies_the_item_once() {
     let env = env();
-    let writer = Writer::open(&env.cfg, matrix()).unwrap();
+    let writer = Writer::open(&env.cfg).unwrap();
     let ctx = ctx(&env);
     let op = title("Queued");
     let prepared = writer.plan(&env.snap(), &op, now()).unwrap();
@@ -178,7 +172,7 @@ fn is_fence(e: &twydo_core::store::WriteError) -> bool {
 #[test]
 fn commit_refuses_while_a_collection_operation_is_unfinished() {
     let env = env();
-    let writer = Writer::open(&env.cfg, matrix()).unwrap();
+    let writer = Writer::open(&env.cfg).unwrap();
     let prepared = writer.plan(&env.snap(), &title("Fenced"), now()).unwrap();
     fence(&env);
     let lock = writer.lock(Duration::ZERO).unwrap().expect("lock is free");
@@ -191,7 +185,7 @@ fn commit_refuses_while_a_collection_operation_is_unfinished() {
 #[test]
 fn enqueue_at_drain_skips_the_fence_that_enqueue_now_checks() {
     let env = env();
-    let writer = Writer::open(&env.cfg, matrix()).unwrap();
+    let writer = Writer::open(&env.cfg).unwrap();
     let ctx = ctx(&env);
     let op = title("Fenced");
     let kind = |op: &Op| Kind::Op {
@@ -218,14 +212,14 @@ fn opening_a_store_recovers_before_the_journal_exists() {
     // A state directory with no journal is skipped by recovery, even with a fence that would
     // make `recover_locked` fail.
     fence(&env);
-    let (_store, report) = common::store::Store::open_with(&env.cfg, matrix()).unwrap();
+    let (_store, report) = common::store::Store::open(&env.cfg).unwrap();
     assert!(report.stuck.is_empty() && report.resumed.is_empty());
 }
 
 fn new_format_writer(env: &Env) -> Writer {
     let mut cfg = env.cfg.clone();
     cfg.storage.format = twydo_core::config::StorageFormat::New;
-    Writer::open(&cfg, matrix()).unwrap()
+    Writer::open(&cfg).unwrap()
 }
 
 fn file(env: &Env) -> std::path::PathBuf {
@@ -235,10 +229,11 @@ fn file(env: &Env) -> std::path::PathBuf {
 #[test]
 fn a_prepared_entry_is_not_committed_on_the_new_storage_format() {
     let env = env();
-    let prepared = Writer::open(&env.cfg, matrix())
+    let mut prepared = Writer::open(&env.cfg)
         .unwrap()
         .plan(&env.snap(), &title("Planned"), now())
         .unwrap();
+    prepared.entry.storage = twydo_core::config::StorageFormat::Legacy;
     let before = std::fs::read(file(&env)).unwrap();
     let writer = new_format_writer(&env);
     let lock = writer.lock(Duration::ZERO).unwrap().expect("lock is free");
@@ -253,8 +248,11 @@ fn a_prepared_entry_is_not_committed_on_the_new_storage_format() {
 #[test]
 fn a_revert_is_not_applied_on_the_new_storage_format() {
     let env = env();
-    let legacy = Writer::open(&env.cfg, matrix()).unwrap();
-    let prepared = legacy.plan(&env.snap(), &title("Planned"), now()).unwrap();
+    let mut cfg = env.cfg.clone();
+    cfg.storage.format = twydo_core::config::StorageFormat::Legacy;
+    let legacy = Writer::open(&cfg).unwrap();
+    let mut prepared = legacy.plan(&env.snap(), &title("Planned"), now()).unwrap();
+    prepared.entry.storage = twydo_core::config::StorageFormat::Legacy;
     let lock = legacy.lock(Duration::ZERO).unwrap().unwrap();
     let id = lock.commit(prepared, &ctx(&env)).unwrap();
     drop(lock);
@@ -271,8 +269,9 @@ const FINISH_LEGACY: &str = "[storage] format = \"legacy\" first";
 
 /// A prepared entry (planned and journaled, never applied) under the legacy format.
 fn leave_prepared(env: &Env) -> (String, Vec<u8>) {
-    let writer = Writer::open(&env.cfg, matrix()).unwrap();
-    let prepared = writer.plan(&env.snap(), &title("Planned"), now()).unwrap();
+    let writer = Writer::open(&env.cfg).unwrap();
+    let mut prepared = writer.plan(&env.snap(), &title("Planned"), now()).unwrap();
+    prepared.entry.storage = twydo_core::config::StorageFormat::Legacy;
     let before = std::fs::read(file(env)).unwrap();
     Journal::open(writer.state_dir())
         .unwrap()
@@ -297,15 +296,6 @@ fn recovery_leaves_a_prepared_entry_alone_on_the_new_storage_format() {
         .unwrap()
         .unwrap();
     assert_eq!(entry.stage, Stage::Prepared);
-    // Under the legacy format the same entry is finished.
-    let legacy = Writer::open(&env.cfg, matrix()).unwrap();
-    let report = legacy
-        .lock(Duration::ZERO)
-        .unwrap()
-        .unwrap()
-        .recover()
-        .unwrap();
-    assert_eq!(report.resumed, vec![id]);
 }
 
 #[test]
@@ -352,7 +342,7 @@ fn a_pending_retirement_is_not_resumed_on_the_new_storage_format() {
         retired: false,
         recovery: None,
         destination: None,
-        storage: Default::default(),
+        storage: twydo_core::config::StorageFormat::Legacy,
     };
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -371,34 +361,12 @@ fn a_pending_retirement_is_not_resumed_on_the_new_storage_format() {
 }
 
 #[test]
-fn the_shared_gate_checks_the_new_storage_format_on_its_own_rules() {
-    let env = env();
-    let mut snap = env.snap();
-    snap.config.storage.format = twydo_core::config::StorageFormat::New;
-    let m = matrix();
-    let op = twydo_core::edit::Op::Delete {
-        uid: "nobody".into(),
-    };
-    let err = twydo_core::gate::check_at(&snap, &m, WriteMode::Test, &op, now()).unwrap_err();
-    assert_eq!(err.to_string(), "task not found");
-    let err = twydo_core::gate::Checker::at(&snap, &m, WriteMode::Test, now())
-        .check(&op)
-        .unwrap_err();
-    assert_eq!(err.to_string(), "task not found");
-    // A checker built from a date alone has no instant to decide with.
-    let today = now().date_naive();
-    let err = twydo_core::gate::Checker::new(&snap, &m, WriteMode::Test, today)
-        .check(&op)
-        .unwrap_err();
-    assert!(err.to_string().contains("operation instant"), "{err}");
-}
-
-#[test]
 fn a_legacy_planned_entry_is_not_queued_on_the_new_storage_format() {
     let env = env();
-    let legacy = Writer::open(&env.cfg, matrix()).unwrap();
-    let prepared = legacy.plan(&env.snap(), &title("Planned"), now()).unwrap();
+    let legacy = Writer::open(&env.cfg).unwrap();
+    let mut prepared = legacy.plan(&env.snap(), &title("Planned"), now()).unwrap();
     let writer = new_format_writer(&env);
+    prepared.entry.storage = twydo_core::config::StorageFormat::Legacy;
     let kind = Kind::Op {
         op: title("Planned"),
         prepared,

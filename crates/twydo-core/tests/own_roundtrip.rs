@@ -14,7 +14,7 @@ use twydo_core::ical::{parse, serialize};
 use twydo_core::model::alert::CustomAlert;
 use twydo_core::model::own::tasks_from_calendar;
 use twydo_core::model::repeat::{End, Freq, RRule};
-use twydo_core::model::{AlertOffset, Task, TaskKind};
+use twydo_core::model::{AlertOffset, Task};
 use twydo_core::repeatinput::RepeatSpec;
 use twydo_core::vdir::load_as;
 use twydo_core::views::Snapshot;
@@ -619,7 +619,6 @@ fn every_field_edit_round_trips() {
         (c.check)(&raw);
         let shown = published(c.file, &got, c.uid);
         assert_eq!(shown.blocked, None, "{}", c.name);
-        assert_eq!(shown.kind, TaskKind::Task, "{}", c.name);
         (c.check)(&shown);
     }
 }
@@ -663,11 +662,6 @@ fn refused_edits_preserve_the_input() {
             vec![Change::Due(Some(Due::Time(
                 day(2027, 3, 28).and_hms_opt(2, 30, 0).unwrap(),
             )))],
-        ),
-        (
-            "task type",
-            "work/parent.ics",
-            vec![Change::Kind(TaskKind::Project)],
         ),
         (
             "a late refusal undoes the earlier changes",

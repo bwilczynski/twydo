@@ -6,14 +6,12 @@
 //! waits in its queue (`--wait` waits for its outcome instead of returning at once); 1 means
 //! blocked, stale or stuck (reason on stderr); 2 is a usage, daemon or edit error.
 
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use chrono::{NaiveDate, NaiveDateTime, Utc};
-use clap::{Args, Subcommand, ValueEnum};
-use twydo_core::config::{Config, StorageFormat, WriteMode};
+use clap::{Args, Subcommand};
+use twydo_core::config::Config;
 use twydo_core::edit::{Change, Due, NewTask, Op};
-use twydo_core::model::TaskKind;
 use twydo_core::repeatinput::{self, RepeatSpec};
 use twydo_daemon::client::{Client, ClientError, Notification};
 use twydo_daemon::protocol::admin::{
@@ -25,31 +23,11 @@ use twydo_daemon::protocol::methods::{
     AckParams, BasedOn, OpGetParams, OpState, StatusView, SubmitParams, SubscribeResult,
     WriteOutcome, WriteResult,
 };
-use twydo_daemon::protocol::reports::{CheckReport, CheckReportParams};
 use twydo_daemon::protocol::rpc::ErrorKind as RpcKind;
 use twydo_daemon::protocol::wire::{WireSnapshot, from_wire};
 
-use super::check;
 use super::{CliError, EXIT_ERROR};
 use crate::client::{self, CLI_TIMEOUT, Target};
-
-/// A task type, as `--kind` spells it.
-#[derive(Clone, Copy, ValueEnum)]
-pub enum KindArg {
-    Task,
-    Project,
-    Checklist,
-}
-
-impl From<KindArg> for TaskKind {
-    fn from(k: KindArg) -> Self {
-        match k {
-            KindArg::Task => TaskKind::Task,
-            KindArg::Project => TaskKind::Project,
-            KindArg::Checklist => TaskKind::Checklist,
-        }
-    }
-}
 
 /// How often `--wait` asks `op.get` when no event arrives.
 const WAIT_POLL: Duration = Duration::from_secs(5);
@@ -80,10 +58,7 @@ pub enum OpCommand {
         /// YYYY-MM-DD or YYYY-MM-DDTHH:MM
         #[arg(long, value_name = "DATE")]
         start: Option<String>,
-        /// Type of the new task
-        #[arg(long, value_enum, default_value = "task")]
-        kind: KindArg,
-        /// UID of the checklist or project the new task belongs to
+        /// UID of the parent task
         #[arg(long, value_name = "UID")]
         parent: Option<String>,
         /// Repeat rule in words, e.g. "weekly", "2w", "mon thu" (without --due: due today)
@@ -97,7 +72,7 @@ pub enum OpCommand {
     /// Complete a task
     Complete {
         uid: String,
-        /// Also complete the open items of a checklist or project
+        /// Also complete the open subtasks
         #[arg(long)]
         all: bool,
         #[arg(long, help = WAIT_HELP)]
@@ -112,7 +87,7 @@ pub enum OpCommand {
     /// Delete a task
     Delete {
         uid: String,
-        /// Also delete the open subtasks of a parent (new format)
+        /// Also delete the open subtasks of a parent
         #[arg(long)]
         all: bool,
         #[arg(long, help = WAIT_HELP)]
@@ -126,7 +101,7 @@ pub enum OpCommand {
         #[arg(long, help = WAIT_HELP)]
         wait: bool,
     },
-    /// Change one leaf’s parent membership (candidate; dedicated evidence required)
+    /// Change one leaf’s parent membership
     Reparent {
         uid: String,
         #[arg(long, value_name = "ID")]
@@ -142,13 +117,8 @@ pub enum OpCommand {
         #[arg(long, help = WAIT_HELP)]
         wait: bool,
     },
-    /// Show concrete permissions and actions needing proposed input for a task
-    Check {
-        uid: String,
-        /// Compatibility matrix file (test hook)
-        #[arg(long, value_name = "PATH", hide = true)]
-        matrix: Option<PathBuf>,
-    },
+    /// Show whether a task is structurally writable
+    Check { uid: String },
     /// List journal entries
     Journal,
     /// Run journal recovery and report the result
@@ -193,9 +163,6 @@ pub struct EditArgs {
     /// Remove the alert
     #[arg(long)]
     no_alert: bool,
-    /// Change the task's type
-    #[arg(long, value_enum)]
-    kind: Option<KindArg>,
     #[arg(long, help = WAIT_HELP)]
     wait: bool,
 }
@@ -281,17 +248,8 @@ fn parse_repeat(text: &str, today: NaiveDate, cfg: &Config) -> Result<RepeatSpec
     }
 }
 
-/// `has_due` is whether the task will have a due date once the other changes apply. Core never
-/// reads the clock, so a repeat on an undated task gets today's date first (2Do does the same).
-/// `declared` is the type the task's file declares: `--kind` naming it changes nothing, so it
-/// is left out rather than written as new stamps alone.
-fn edit_changes(
-    a: &EditArgs,
-    cfg: &Config,
-    today: NaiveDate,
-    has_due: bool,
-    declared: Option<TaskKind>,
-) -> Result<Vec<Change>, Failure> {
+/// Builds the requested field edits; the daemon validates date and repeat anchors.
+fn edit_changes(a: &EditArgs, cfg: &Config, today: NaiveDate) -> Result<Vec<Change>, Failure> {
     let mut changes = Vec::new();
     if let Some(t) = &a.title {
         changes.push(Change::Summary(t.clone()));
@@ -314,20 +272,8 @@ fn edit_changes(
     if let Some(n) = a.every {
         changes.push(Change::RepeatInterval(n));
     }
-    let mut same_kind = None;
-    if let Some(k) = a.kind {
-        let k: TaskKind = k.into();
-        if declared == Some(k) {
-            same_kind = Some(k);
-        } else {
-            changes.push(Change::Kind(k));
-        }
-    }
     if let Some(text) = &a.repeat {
         let spec = parse_repeat(text, today, cfg)?;
-        if !has_due && a.due.is_none() {
-            changes.push(Change::Due(Some(Due::Date(today))));
-        }
         changes.push(Change::Repeat(Some(spec)));
     } else if a.no_repeat {
         changes.push(Change::Repeat(None));
@@ -339,26 +285,9 @@ fn edit_changes(
         changes.push(Change::Alert(None));
     }
     if changes.is_empty() {
-        if let Some(k) = same_kind {
-            let name = match k {
-                TaskKind::Task => "task",
-                TaskKind::Checklist => "checklist",
-                TaskKind::Project => "project",
-            };
-            return usage(format!("the task is already a {name}; nothing to change"));
-        }
         return usage("nothing to change; pass at least one option");
     }
     Ok(changes)
-}
-
-/// `tdo op check`: the daemon's `check.report` for one task, with `--matrix` for tests.
-/// An unknown UID exits 1.
-pub fn check_command(target: &Target, matrix: Option<&PathBuf>, uid: &str) -> i32 {
-    match check_inner(target, matrix, uid) {
-        Ok(()) => 0,
-        Err(f) => report(f),
-    }
 }
 
 fn report(f: Failure) -> i32 {
@@ -374,35 +303,8 @@ fn report(f: Failure) -> i32 {
     }
 }
 
-fn check_inner(target: &Target, matrix: Option<&PathBuf>, uid: &str) -> Result<(), Failure> {
-    let (c, _) = client::connect(target, CLIENT, None)?;
-    let matrix = matrix.map(|m| std::path::absolute(m).unwrap_or_else(|_| m.clone()));
-    let r: CheckReport = client::call_ready(
-        &c.caller(),
-        "check.report",
-        &CheckReportParams {
-            verbose: false,
-            matrix,
-            uid: Some(uid.to_string()),
-        },
-        CLI_TIMEOUT,
-        STARTUP_WAIT,
-    )
-    .map_err(|e| match &e {
-        ClientError::Rpc(r) if r.data.as_ref().map(|d| d.kind) == Some(RpcKind::NotFound) => {
-            Failure::Blocked(r.message.clone())
-        }
-        _ => e.into(),
-    })?;
-    check::print(&r);
-    Ok(())
-}
-
 /// Run an `op` subcommand; returns the process exit code.
 pub fn run(target: &Target, cmd: OpCommand) -> i32 {
-    if let OpCommand::Check { uid, matrix } = &cmd {
-        return check_command(target, matrix.as_ref(), uid);
-    }
     match run_inner(target, cmd) {
         Ok(()) => 0,
         Err(f) => report(f),
@@ -525,10 +427,17 @@ fn run_inner(target: &Target, cmd: OpCommand) -> Result<(), Failure> {
         revision: wire.revision,
     };
     let snap = from_wire(wire);
-    let cfg = &snap.config;
-    if cfg.writes.mode == WriteMode::Test {
-        eprintln!("tdo: test write mode: unverified operations are enabled");
+    if let OpCommand::Check { uid } = &cmd {
+        let i = snap
+            .find(uid)
+            .ok_or_else(|| Failure::Blocked(format!("no task {uid}")))?;
+        match &snap.tasks[i].blocked {
+            Some(reason) => println!("read-only: {reason}"),
+            None => println!("writable"),
+        }
+        return Ok(());
     }
+    let cfg = &snap.config;
     print_refusals(&client)?;
     let now = Utc::now();
     let today = now.with_timezone(&cfg.tz()).date_naive();
@@ -541,27 +450,20 @@ fn run_inner(target: &Target, cmd: OpCommand) -> Result<(), Failure> {
             notes,
             due,
             start,
-            kind,
             parent,
             repeat,
             wait: w,
         } => {
             wait = w;
-            let mut due = due.as_deref().map(parse_due).transpose()?;
+            let due = due.as_deref().map(parse_due).transpose()?;
             let repeat = repeat
                 .as_deref()
                 .map(|t| parse_repeat(t, today, cfg))
                 .transpose()?;
-            // The new format anchors a repeat on whichever date there is, and the editor says so
-            // when there is none; only the legacy format needs a due date made up.
-            if repeat.is_some() && due.is_none() && snap.storage_format() == StorageFormat::Legacy {
-                due = Some(Due::Date(today));
-            }
             Op::Create(NewTask {
                 description: notes,
                 due,
                 start: start.as_deref().map(parse_start).transpose()?,
-                kind: kind.into(),
                 parent,
                 repeat,
                 ..NewTask::plain(&list, &title)
@@ -569,19 +471,8 @@ fn run_inner(target: &Target, cmd: OpCommand) -> Result<(), Failure> {
         }
         OpCommand::Edit(a) => {
             wait = a.wait;
-            let t = snap.find(&a.uid).map(|i| &snap.tasks[i]);
-            let new_format = snap.storage_format() == StorageFormat::New;
-            let (has_due, declared) = if a.repeat.is_some() || a.kind.is_some() {
-                (
-                    // No made-up due date on the new format.
-                    new_format || (t.is_some_and(|t| t.due.is_some()) && !a.clear_due),
-                    t.map(twydo_core::views::declared_kind),
-                )
-            } else {
-                (true, None)
-            };
             Op::Edit {
-                changes: edit_changes(&a, cfg, today, has_due, declared)?,
+                changes: edit_changes(&a, cfg, today)?,
                 uid: a.uid,
             }
         }
@@ -706,7 +597,7 @@ fn run_inner(target: &Target, cmd: OpCommand) -> Result<(), Failure> {
             }
             return Ok(());
         }
-        OpCommand::Check { .. } => unreachable!("handled by run"),
+        OpCommand::Check { .. } => unreachable!("handled before planning"),
         OpCommand::Status { .. } => unreachable!("handled before the snapshot"),
     };
     let rid = request_id(&client);

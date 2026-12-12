@@ -7,88 +7,14 @@ use std::path::{Path, PathBuf};
 
 use crate::common::store::Store;
 use chrono::{DateTime, Utc};
-use twydo_core::compat::Matrix;
-use twydo_core::config::{Config, WriteMode};
+use twydo_core::config::Config;
 use twydo_core::ical::{Calendar, Component, Param, parse};
 use twydo_core::store::journal::{Entry, Journal};
 use twydo_core::views::Snapshot;
 
 /// Test policy with affirmative operation observations. Admission uses typed contracts; test
 /// policies isolate structural checks from observation availability.
-pub fn matrix(twydo: &str, edges: &[(twydo_core::compat::ContractId, &str)]) -> Matrix {
-    use twydo_core::compat::{ContractId, OperationId, Verdict};
-    let mut matrix = Matrix::embedded().clone();
-    let verdict = verdict(twydo);
-    for row in &mut matrix.contract {
-        row.iphone_baseline =
-            if matches!(row.id, ContractId::ReorderItems | ContractId::InsertItems) {
-                Verdict::Unsupported
-            } else {
-                Verdict::Pass
-            };
-        row.twydo_to_iphone = verdict;
-        row.iphone_to_twydo = verdict;
-    }
-    for class in [
-        "days",
-        "weeks",
-        "weekdays-set",
-        "months-day-1-28",
-        "months-day-29-31",
-        "months-nth-weekday",
-        "years",
-        "years-feb-29",
-        "from-completion",
-        "count",
-        "until",
-    ] {
-        for operation in [OperationId::Complete, OperationId::SetRepeat] {
-            if let Some(id) = ContractId::schedule(operation, class) {
-                set_contract(&mut matrix, id, Verdict::Pass);
-            }
-        }
-    }
-    for id in [
-        ContractId::CompleteUndo,
-        ContractId::CompleteStartOffsets,
-        ContractId::CompleteLateMonthly,
-        ContractId::SetDueItemCleanup,
-    ] {
-        set_contract(&mut matrix, id, Verdict::Unverified);
-    }
-    for (id, value) in edges {
-        set_contract(&mut matrix, *id, self::verdict(value));
-    }
-    matrix
-}
-
-pub fn verdict(value: &str) -> twydo_core::compat::Verdict {
-    use twydo_core::compat::Verdict::*;
-    match value {
-        "pass" => Pass,
-        "fail" => Fail,
-        "unsupported" => Unsupported,
-        "unverified" => Unverified,
-        _ => panic!("unknown test verdict: {value}"),
-    }
-}
-pub fn set_contract(
-    matrix: &mut Matrix,
-    id: twydo_core::compat::ContractId,
-    value: twydo_core::compat::Verdict,
-) {
-    let row = matrix
-        .contract
-        .iter_mut()
-        .find(|r| r.id == id)
-        .expect("test contract exists");
-    row.iphone_baseline = value;
-    row.twydo_to_iphone = value;
-    row.iphone_to_twydo = value;
-}
-
-/// A vdir in a tempdir with lists `list1` (the `.ics` files of fixture step `fixture`, e.g.
-/// `complete/standalone-lifecycle/edit/list1`) and an empty `list2`, and a state dir beside it.
+/// A synthetic vdir with three tasks, an empty destination list and separate state.
 pub struct Env {
     _tmp: tempfile::TempDir,
     pub vdir: PathBuf,
@@ -97,28 +23,27 @@ pub struct Env {
 }
 
 impl Env {
-    pub fn new(mode: WriteMode, fixture: &str) -> Env {
+    pub fn new() -> Env {
         let tmp = tempfile::tempdir().unwrap();
         let vdir = tmp.path().join("vdir");
         let state = tmp.path().join("state");
-        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures")
-            .join(fixture);
         let list1 = vdir.join("list1");
         fs::create_dir_all(&list1).unwrap();
         fs::create_dir_all(vdir.join("list2")).unwrap();
-        for e in fs::read_dir(&src).unwrap() {
-            let p = e.unwrap().path();
-            if p.extension().is_some_and(|x| x == "ics") {
-                fs::copy(&p, list1.join(p.file_name().unwrap())).unwrap();
-            }
+        for (uid, title) in [
+            ("0a04f22aeb294b719633c978fe1975e5", "A2"),
+            ("44123b09407c4ea1adae8f2ecdb64d49", "E2"),
+            ("41b9cdfea48e46fd9da52f9337c3f6c4", "Other task"),
+        ] {
+            fs::write(list1.join(format!("{uid}.ics")), format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:{uid}\r\nSUMMARY:{title}\r\nDESCRIPTION:Synthetic notes\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+            )).unwrap();
         }
         let mut cfg = Config::with_vdir(vdir.clone());
         cfg.timezone = Some("America/New_York".to_string());
         cfg.state_dir = Some(state.clone());
         // The store keeps its journal in the vdir's own state dir.
         let state = twydo_core::store::vdir_state_dir(&state, &vdir).unwrap();
-        cfg.writes.mode = mode;
         Env {
             _tmp: tmp,
             vdir,
@@ -133,8 +58,8 @@ impl Env {
         Snapshot::new(report, self.cfg.clone())
     }
 
-    pub fn store(&self, m: Matrix) -> Store {
-        let (store, report) = Store::open_with(&self.cfg, m).unwrap();
+    pub fn store(&self) -> Store {
+        let (store, report) = Store::open(&self.cfg).unwrap();
         assert!(report.stuck.is_empty(), "{report:?}");
         store
     }
@@ -360,21 +285,7 @@ pub fn check_lines(
 
 pub mod import;
 pub mod own;
-pub mod recurrence;
 pub mod store;
 pub mod sync;
 
-pub mod item_deletion;
 pub mod lists;
-pub mod text_edit;
-
-pub fn only(ids: &[twydo_core::compat::ContractId], baseline: &str, twydo: &str) -> Matrix {
-    let mut matrix = Matrix::embedded().clone();
-    matrix.contract.retain(|r| ids.contains(&r.id));
-    for row in &mut matrix.contract {
-        row.iphone_baseline = verdict(baseline);
-        row.twydo_to_iphone = verdict(twydo);
-        row.iphone_to_twydo = verdict(twydo);
-    }
-    matrix
-}

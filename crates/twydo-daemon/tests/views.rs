@@ -7,7 +7,6 @@ use common::{FakeClock, Fixture, TestDaemon, empty, kind};
 use serde_json::json;
 use twydo_core::conflicts::{ConflictKind, ConflictStore, NewConflict, Side};
 use twydo_core::edit::{Change, Op};
-use twydo_core::model::TaskKind;
 use twydo_core::store::bind_vdir_state;
 use twydo_core::store::fsio::VdirLock;
 use twydo_core::views::{
@@ -169,7 +168,6 @@ fn row_fields() {
     assert!(!late.due_today);
     assert_eq!(late.due.as_deref(), Some("Yesterday"));
     assert_eq!(late.note.as_deref(), Some("Bring the form"));
-    assert_eq!(late.kind, TaskKind::Task);
     assert!(!late.repeats);
     let now = row(&v, "now");
     assert!(now.due_today && !now.overdue);
@@ -263,7 +261,7 @@ fn queued_write_shows_pending() {
 fn conflict_flag_set_for_unresolved_conflict() {
     let fx = fx();
     let text = ics("late", "Late one", "DUE;VALUE=DATE:20261116\r\n");
-    ConflictStore::open(&fx.state())
+    ConflictStore::open_as(&fx.state(), twydo_core::config::StorageFormat::New)
         .unwrap()
         .record(
             NewConflict {
@@ -385,11 +383,7 @@ fn nested_subtask_carries_depth_and_parent() {
     let fx = fx();
     fx.write(
         "inbox/list.ics",
-        &ics(
-            "chk",
-            "Packing",
-            "DUE:20261117T170000\r\nX-2DOAPP-METADATA:@tasktype:checklist\r\n",
-        ),
+        &ics("chk", "Packing", "DUE:20261117T170000\r\n"),
     );
     fx.write(
         "inbox/item.ics",
@@ -489,7 +483,6 @@ fn every_view_matches_build_view() {
         .with_timezone(&snap.tz());
     let cases = [
         (json!({"view": "all"}), View::All),
-        (json!({"view": "scheduled"}), View::Scheduled),
         (json!({"view": "done"}), View::Done),
         (json!({"view": "next_3_days"}), View::Next3Days),
         (
@@ -530,7 +523,7 @@ fn capture_for_new_views() {
         .capture
         .unwrap();
     assert_eq!((c.collection.as_str(), c.due), ("work", None));
-    for view in ["all", "scheduled", "done", "next_3_days"] {
+    for view in ["all", "done", "next_3_days"] {
         let c = get_ref(&td, json!({ "view": view })).capture.unwrap();
         assert_eq!((c.collection.as_str(), c.due), ("inbox", None), "{view}");
     }
@@ -699,7 +692,7 @@ fn settings_without_sync() {
     let s = settings(&td);
     let info: DaemonInfo = td.client().call("daemon.info", json!({})).unwrap();
     assert_eq!(s.version, info.version);
-    assert_eq!(s.protocol, 5);
+    assert_eq!(s.protocol, 6);
     assert_eq!(s.server, None);
     assert_eq!(s.sync, None);
     assert_eq!(s.reminders, None);
@@ -903,7 +896,7 @@ fn dashboard_upcoming_follows_all_order() {
         &ics(
             "s",
             "Synthetic",
-            "DTSTART;VALUE=DATE:20261119\r\nDUE;VALUE=DATE:20261122\r\n",
+            "DTSTART;VALUE=DATE:20261119\r\nDUE;VALUE=DATE:20270122\r\n",
         ),
     );
     let td = start(&fx, |_| {});
@@ -956,11 +949,7 @@ fn dashboard_skips_children() {
     );
     fx.write(
         "inbox/chk.ics",
-        &ics(
-            "chk",
-            "Synthetic checklist",
-            "DUE;VALUE=DATE:20261118\r\nX-2DOAPP-METADATA:@tasktype:checklist\r\n",
-        ),
+        &ics("chk", "Synthetic checklist", "DUE;VALUE=DATE:20261118\r\n"),
     );
     fx.write(
         "inbox/item.ics",

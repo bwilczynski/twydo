@@ -13,20 +13,19 @@ use chrono_tz::Tz;
 
 use super::classify::{Class, Classified};
 use super::convert::{Change, ConvertedTask, describe};
+use super::legacy::{self, End, RRule, Snapshot as LegacySnapshot, Task as LegacyTask, Trigger};
 use super::snapshot::SourceSnapshot;
 use super::{ImportError, ResourceKey};
-use crate::compat::Matrix;
-use crate::config::{Config, StorageFormat, WriteMode};
+use crate::config::{Config, StorageFormat};
 use crate::edit::Op;
 use crate::ical::value::{IcalDateTime, Resolved};
 use crate::ical::{self, Calendar};
-use crate::legacy::{self, End, RRule, Trigger};
 use crate::model::{Status, Task};
 use crate::own;
 use crate::recur::{self, Basis, Dates};
 use crate::remind::{self, Cause, Settings, Timed, timed_in};
 use crate::store::journal::Write;
-use crate::store::plan::{Policy, plan as plan_op};
+use crate::store::plan::plan as plan_op;
 use crate::vdir::LoadReport;
 use crate::views::{Expansion, Snapshot, View, build_view, compare_items};
 
@@ -257,20 +256,12 @@ fn completion(date: NaiveDate, tz: Tz) -> DateTime<Utc> {
     local_at(date, 12, tz).with_timezone(&Utc)
 }
 
-fn read_old(cal: &Calendar, t: &Task) -> Option<Task> {
-    crate::legacy::tasks_from_calendar(cal, &t.collection, &t.path)
-        .into_iter()
-        .next()
-}
-
-// ---------- the comparison ----------
-
 /// A view difference: the UID, 0 for Today and 1 for Next 3 Days, whether it is the old side
 /// that has the task, and the reason it is allowed.
 type ViewKey = (String, u8, bool, Option<Allowed>);
 
 struct Cx<'a> {
-    old: &'a Snapshot,
+    old: &'a LegacySnapshot,
     new: &'a Snapshot,
     /// The changes of each converted task, by UID.
     changes: HashMap<&'a str, &'a [Change]>,
@@ -281,7 +272,7 @@ struct Cx<'a> {
     diffs: Vec<Difference>,
     not_run: Vec<NotRun>,
     /// The old account with only one allowed change applied to one task, by task and reason.
-    counterfactual: RefCell<BTreeMap<(String, Allowed), Option<Snapshot>>>,
+    counterfactual: RefCell<BTreeMap<(String, Allowed), Option<LegacySnapshot>>>,
 }
 
 /// What a checklist item's removal has to explain.
@@ -297,8 +288,8 @@ enum Need<'x> {
 /// Compares what the old and the new snapshot say, over the windows of design call 9.
 /// `keys` names the resource of each UID; a UID of `old` that is not in `converted` is
 /// read-only (deliveries and digest only).
-pub fn compare(
-    old: &Snapshot,
+pub(super) fn compare(
+    old: &LegacySnapshot,
     new: &Snapshot,
     converted: &[ConvertedTask],
     keys: &BTreeMap<String, ResourceKey>,
@@ -367,7 +358,7 @@ impl<'a> Cx<'a> {
         });
     }
 
-    fn old_task(&self, uid: &str) -> Option<&'a Task> {
+    fn old_task(&self, uid: &str) -> Option<&'a LegacyTask> {
         self.old.find(uid).map(|i| &self.old.tasks[i])
     }
 
@@ -379,6 +370,7 @@ impl<'a> Cx<'a> {
         self.old
             .tasks
             .iter()
+            .map(|t| &**t)
             .chain(self.new.tasks.iter())
             .map(|t| t.uid.clone())
             .collect()
@@ -386,7 +378,7 @@ impl<'a> Cx<'a> {
 
     /// Whether the old task is a checklist item whose dates and alerts conversion removed, the
     /// new task has none of them left, and what `need` names derives from a removed value.
-    fn item_removed(&self, uid: &str, old: &Task, new: &Task, need: Need<'_>) -> bool {
+    fn item_removed(&self, uid: &str, old: &LegacyTask, new: &Task, need: Need<'_>) -> bool {
         let Some(i) = self.old.find(uid) else {
             return false;
         };
@@ -398,7 +390,7 @@ impl<'a> Cx<'a> {
             return false;
         }
         let tz = self.tz;
-        let anchors = deliveries(old, tz, StorageFormat::Legacy);
+        let anchors = legacy_deliveries(old, tz);
         self.ch(uid).iter().any(|c| match c {
             Change::ItemDatesRemoved { due, start, alerts } => {
                 let due_hit = due.is_some() && old.due.as_ref().map(describe) == *due;
@@ -438,7 +430,7 @@ impl<'a> Cx<'a> {
 
     /// A dropped start (not 2Do's copy of the due) that the old task really had, at or after
     /// its due (checked from the values, not from the recorded text alone).
-    fn start_dropped(&self, uid: &str, old: &Task, new: &Task) -> bool {
+    fn start_dropped(&self, uid: &str, old: &LegacyTask, new: &Task) -> bool {
         let tz = self.tz;
         new.start.is_none()
             && self.ch(uid).iter().any(|c| match c {
@@ -456,24 +448,31 @@ impl<'a> Cx<'a> {
 
     // ---------- deliveries ----------
 
-    fn timed_window(&self, snap: &Snapshot, uid: &str) -> Vec<Timed> {
+    fn timed_window(&self, timed: Vec<Timed>) -> Vec<Timed> {
         let from = self.now - self.s.catch_up;
         let to = self.now + Duration::days(730);
-        match snap.find(uid) {
-            Some(i) if remind::eligible(snap, i) => {
-                timed_in(&snap.tasks[i], self.tz, snap.storage_format())
-                    .into_iter()
-                    .filter(|t| t.at >= from && t.at <= to)
-                    .collect()
-            }
-            _ => Vec::new(),
-        }
+        timed
+            .into_iter()
+            .filter(|t| t.at >= from && t.at <= to)
+            .collect()
     }
 
     fn deliveries(&mut self) {
         for uid in self.uids() {
-            let old = self.timed_window(self.old, &uid);
-            let new = self.timed_window(self.new, &uid);
+            let old = self.timed_window(
+                self.old
+                    .find(&uid)
+                    .filter(|&i| legacy::eligible(self.old, i))
+                    .map_or_else(Vec::new, |i| legacy::timed(&self.old.tasks[i], self.tz)),
+            );
+            let new = self.timed_window(
+                self.new
+                    .find(&uid)
+                    .filter(|&i| remind::eligible(self.new, i))
+                    .map_or_else(Vec::new, |i| {
+                        timed_in(&self.new.tasks[i], self.tz, StorageFormat::New)
+                    }),
+            );
             let mut merged: BTreeMap<DateTime<Utc>, (Option<&Timed>, Option<&Timed>)> =
                 BTreeMap::new();
             for t in &old {
@@ -559,7 +558,7 @@ impl<'a> Cx<'a> {
         let mut new_only: BTreeMap<String, Vec<NaiveDate>> = BTreeMap::new();
         let mut day = first;
         while day <= last {
-            let o: HashSet<String> = remind::digest_members(self.old, day, tz)
+            let o: HashSet<String> = legacy::digest_members(self.old, day, tz)
                 .into_iter()
                 .collect();
             let n: HashSet<String> = remind::digest_members(self.new, day, tz)
@@ -629,17 +628,15 @@ impl<'a> Cx<'a> {
                 out.insert(local_at(day, h, tz).with_timezone(&Utc));
             }
         }
-        for snap in [self.old, self.new] {
-            for t in &snap.tasks {
-                for v in [&t.due, &t.start].into_iter().flatten() {
-                    if matches!(v, IcalDateTime::Date(_)) {
-                        continue;
-                    }
-                    let at = remind::instant(v, tz);
-                    if at >= self.now && at <= end {
-                        out.insert(at);
-                        out.insert(at - Duration::seconds(1));
-                    }
+        for t in self.old.tasks.iter().map(|t| &**t).chain(&self.new.tasks) {
+            for v in [&t.due, &t.start].into_iter().flatten() {
+                if matches!(v, IcalDateTime::Date(_)) {
+                    continue;
+                }
+                let at = remind::instant(v, tz);
+                if at >= self.now && at <= end {
+                    out.insert(at);
+                    out.insert(at - Duration::seconds(1));
                 }
             }
         }
@@ -653,7 +650,7 @@ impl<'a> Cx<'a> {
         for at in samples {
             let local = at.with_timezone(&tz);
             for (n, view) in [View::Today, View::Next3Days].iter().enumerate() {
-                let o = Self::view_members(self.old, view, local);
+                let o = legacy::view_members(self.old, view, local);
                 let nw = Self::view_members(self.new, view, local);
                 for uid in o.symmetric_difference(&nw) {
                     if !self.converted(uid) {
@@ -724,13 +721,13 @@ impl<'a> Cx<'a> {
             .entry((uid.to_string(), reason))
             .or_insert_with(|| self.counterfactual_snapshot(uid, reason))
             .as_ref()?;
-        Some(Self::view_members(snap, view, at).contains(uid))
+        Some(legacy::view_members(snap, view, at).contains(uid))
     }
 
-    fn counterfactual_snapshot(&self, uid: &str, reason: Allowed) -> Option<Snapshot> {
+    fn counterfactual_snapshot(&self, uid: &str, reason: Allowed) -> Option<LegacySnapshot> {
         let new = self.new_task(uid)?;
-        let mut tasks = self.old.tasks.clone();
-        let t = tasks.iter_mut().find(|t| t.uid == uid)?;
+        let mut snap = self.old.clone();
+        let t = snap.tasks.iter_mut().find(|t| t.uid == uid)?;
         match reason {
             Allowed::ItemDates => {
                 t.due = None;
@@ -741,15 +738,7 @@ impl<'a> Cx<'a> {
             Allowed::StartTimeDropped => t.start = new.start.clone(),
             _ => return None,
         }
-        let report = LoadReport {
-            collections: self.old.collections.clone(),
-            tasks,
-            errors: self.old.errors.clone(),
-            sources: self.old.sources().clone(),
-            format: StorageFormat::Legacy,
-            tz: self.old.tz(),
-        };
-        Some(legacy::snapshot(report, self.old.config.clone()))
+        Some(snap)
     }
 
     /// The call 5 predicate: at the sample the task is open, eligible, overdue or due today,
@@ -794,8 +783,8 @@ impl<'a> Cx<'a> {
             let (Some(i), Some(j)) = (self.old.find(uid), self.new.find(uid)) else {
                 continue;
             };
-            let parent_of = |s: &Snapshot, k: usize| s.parent(k).map(|p| s.tasks[p].uid.clone());
-            let (op, np) = (parent_of(self.old, i), parent_of(self.new, j));
+            let op = self.old.parent(i).map(|p| self.old.tasks[p].uid.clone());
+            let np = self.new.parent(j).map(|p| self.new.tasks[p].uid.clone());
             if op != np {
                 let allowed = self.flattened(uid, i, op.as_deref(), np.as_deref());
                 self.push(
@@ -824,14 +813,14 @@ impl<'a> Cx<'a> {
 
     /// The descendants of `idx` in display order: its children, then each level below in the
     /// order of the level above.
-    fn flat_order(snap: &Snapshot, tz: Tz, idx: usize) -> Vec<String> {
+    fn flat_order(snap: &LegacySnapshot, tz: Tz, idx: usize) -> Vec<String> {
         let mut out = Vec::new();
         let mut level = vec![idx];
         for _ in 0..64 {
             let mut next: Vec<usize> = Vec::new();
             for &p in &level {
                 let mut kids: Vec<usize> = snap.children(p).to_vec();
-                kids.sort_by(|&a, &b| compare_items(snap, tz, a, b));
+                kids.sort_by(|&a, &b| legacy::compare_items(snap, tz, a, b));
                 next.extend(kids);
             }
             if next.is_empty() {
@@ -926,7 +915,7 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn start_difference_allowed(&self, uid: &str, old: &Task, new: &Task) -> Option<Allowed> {
+    fn start_difference_allowed(&self, uid: &str, old: &LegacyTask, new: &Task) -> Option<Allowed> {
         if self.item_removed(uid, old, new, Need::Start) {
             return Some(Allowed::ItemDates);
         }
@@ -1005,7 +994,7 @@ impl<'a> Cx<'a> {
         });
     }
 
-    fn project(&mut self, uid: &str, ot0: &'a Task, nt0: &'a Task) {
+    fn project(&mut self, uid: &str, ot0: &'a LegacyTask, nt0: &'a Task) {
         let tz = self.tz;
         let Some(old_src) = self.old.source(&ot0.path) else {
             self.not_run_blocking(uid, "projections", "no bytes loaded");
@@ -1064,31 +1053,18 @@ impl<'a> Cx<'a> {
                 .map(|v| local_day(v, tz))
             {
                 None => Err("the task has no date".to_string()),
-                Some(oday) => {
-                    let owhen = completion(oday, tz);
-                    match &old_state {
-                        OldState::Cal(cal, t) => {
-                            match legacy::complete_recurring(
-                                cal,
-                                owhen,
-                                oday,
-                                "import-compare-copy",
-                            ) {
-                                Ok((live, Some(_))) => match read_old(&live, t) {
-                                    Some(n) => Ok(Some(OldState::Cal(live, n))),
-                                    None => Err("the old live task does not read back".to_string()),
-                                },
-                                Ok((_, None)) => Ok(None),
-                                Err(e) => {
-                                    note = Some(e.to_string());
-                                    legacy_refusal = note.clone();
-                                    by_date(t, None, oday)
-                                }
-                            }
+                Some(oday) => match &old_state {
+                    OldState::Cal(cal, t) => match legacy::complete_recurring(cal, t, oday) {
+                        Ok(Some(live)) => Ok(Some(OldState::Cal(cal.clone(), live))),
+                        Ok(None) => Ok(None),
+                        Err(e) => {
+                            note = Some(e.to_string());
+                            legacy_refusal = note.clone();
+                            by_date(t, None, oday)
                         }
-                        OldState::Dates(t, rule) => by_date(t, Some(rule), oday),
-                    }
-                }
+                    },
+                    OldState::Dates(t, rule) => by_date(t, Some(rule), oday),
+                },
             };
             if let Some(why) = note
                 && !noted
@@ -1184,12 +1160,8 @@ impl<'a> Cx<'a> {
             .skip(1)
             .map(|m| world.snap.tasks[m.idx].uid.clone())
             .collect();
-        let policy = Policy {
-            matrix: Matrix::embedded(),
-            mode: WriteMode::Verified,
-        };
-        let prepared = plan_op(&world.snap, &op, policy, when)
-            .map_err(|e| format!("new rules refuse: {e}"))?;
+        let prepared =
+            plan_op(&world.snap, &op, when).map_err(|e| format!("new rules refuse: {e}"))?;
         let next = world.apply(&prepared.entry.writes);
         let live = match next.snap.find(uid).map(|i| &next.snap.tasks[i]) {
             None => return Err("the live task does not read back".to_string()),
@@ -1206,7 +1178,7 @@ impl<'a> Cx<'a> {
     /// The legacy and the new last occurrence of the series, each walked to its end
     /// independently of the three projected steps: the same number of occurrences and, apart from
     /// the recorded day return, the same last date.
-    fn last_occurrence(&mut self, uid: &str, ot: &Task, nt: &Task) {
+    fn last_occurrence(&mut self, uid: &str, ot: &LegacyTask, nt: &Task) {
         const CAP: usize = 20_000;
         let tz = self.tz;
         let (Some(a), Some(b)) = (&ot.rrule, &nt.rrule) else {
@@ -1333,8 +1305,8 @@ impl<'a> Cx<'a> {
         &mut self,
         uid: &str,
         step: u8,
-        ot0: &Task,
-        ot: &Task,
+        ot0: &LegacyTask,
+        ot: &LegacyTask,
         nt: &Task,
         dates_only: bool,
     ) {
@@ -1389,17 +1361,17 @@ impl<'a> Cx<'a> {
         &mut self,
         uid: &str,
         field: Field,
-        old: &Task,
+        old: &LegacyTask,
         new: &Task,
         due_allowed: Option<Allowed>,
         start_allowed: Option<Allowed>,
     ) {
         let tz = self.tz;
         let mut groups: BTreeMap<Id, (Vec<Del>, Vec<Del>)> = BTreeMap::new();
-        for d in deliveries(old, tz, StorageFormat::Legacy) {
+        for d in legacy_deliveries(old, tz) {
             groups.entry(d.id.clone()).or_default().0.push(d);
         }
-        for d in deliveries(new, tz, StorageFormat::New) {
+        for d in standard_deliveries(new, tz) {
             groups.entry(d.id.clone()).or_default().1.push(d);
         }
         let anchor_at = |t: &Task, a: Anchor| {
@@ -1409,7 +1381,7 @@ impl<'a> Cx<'a> {
             };
             v.as_ref().map(|v| remind::instant(v, tz))
         };
-        let due_at: BTreeSet<DateTime<Utc>> = deliveries(new, tz, StorageFormat::New)
+        let due_at: BTreeSet<DateTime<Utc>> = standard_deliveries(new, tz)
             .into_iter()
             .filter(|d| d.id == Id::Due)
             .map(|d| d.at)
@@ -1484,7 +1456,7 @@ impl<'a> Cx<'a> {
 
     /// The call 4 shape of a due that returns to its day: the new due is the rule's day in the
     /// month the old one was clamped in.
-    fn due_allowed(&self, uid: &str, old: &Task, new: &Task) -> Option<Allowed> {
+    fn due_allowed(&self, uid: &str, old: &LegacyTask, new: &Task) -> Option<Allowed> {
         let (a, b) = (own_date(old.due.as_ref()?), own_date(new.due.as_ref()?));
         if (a.year(), a.month()) != (b.year(), b.month())
             || a >= b
@@ -1529,7 +1501,13 @@ impl<'a> Cx<'a> {
             .then_some(Allowed::DayReturns)
     }
 
-    fn start_allowed(&self, uid: &str, ot0: &Task, ot: &Task, nt: &Task) -> Option<Allowed> {
+    fn start_allowed(
+        &self,
+        uid: &str,
+        ot0: &LegacyTask,
+        ot: &LegacyTask,
+        nt: &Task,
+    ) -> Option<Allowed> {
         if ot.start.is_some() && self.start_dropped(uid, ot0, nt) {
             return Some(Allowed::DroppedStart);
         }
@@ -1550,7 +1528,7 @@ impl<'a> Cx<'a> {
         &mut self,
         uid: &str,
         step: u8,
-        parent_old: &Task,
+        parent_old: &LegacyTask,
         parent_new: &Task,
         affected: &[String],
         world: &World,
@@ -1590,10 +1568,10 @@ impl<'a> Cx<'a> {
         &mut self,
         uid: &str,
         step: u8,
-        old: &Task,
+        old: &LegacyTask,
         new: &Task,
         selected: bool,
-        parent_old: &Task,
+        parent_old: &LegacyTask,
         parent_new: &Task,
     ) {
         let tz = self.tz;
@@ -1754,7 +1732,11 @@ fn with_date(v: &IcalDateTime, next: NaiveDate) -> IcalDateTime {
 
 /// The next occurrence by date only (`legacy::next_due`): the task with its due moved and the
 /// rule with its count consumed, so the series ends where the real rules end it.
-fn by_date(t: &Task, rule: Option<&RRule>, today: NaiveDate) -> Result<Option<OldState>, String> {
+fn by_date(
+    t: &LegacyTask,
+    rule: Option<&RRule>,
+    today: NaiveDate,
+) -> Result<Option<OldState>, String> {
     let (Some(due), Some(raw)) = (t.due.clone(), &t.rrule) else {
         return Err("no due date".to_string());
     };
@@ -1802,10 +1784,26 @@ struct Del {
     at: DateTime<Utc>,
 }
 
-/// Every reminder of a task with its identity and anchor, by the rules of `format`.
-fn deliveries(t: &Task, tz: Tz, format: StorageFormat) -> Vec<Del> {
+fn legacy_deliveries(t: &LegacyTask, tz: Tz) -> Vec<Del> {
+    deliveries(t, legacy::timed(t, tz), |end| {
+        t.alert_counts_from_start(end)
+    })
+}
+
+fn standard_deliveries(t: &Task, tz: Tz) -> Vec<Del> {
+    deliveries(t, timed_in(t, tz, StorageFormat::New), |end| {
+        if end {
+            t.due.is_none()
+        } else {
+            t.start.is_some()
+        }
+    })
+}
+
+/// Every reminder of a task with its identity and anchor.
+fn deliveries(t: &Task, timed: Vec<Timed>, counts_from_start: impl Fn(bool) -> bool) -> Vec<Del> {
     let mut out = Vec::new();
-    for timed in timed_in(t, tz, format) {
+    for timed in timed {
         for cause in &timed.causes {
             let index = match cause {
                 Cause::Due => None,
@@ -1823,27 +1821,10 @@ fn deliveries(t: &Task, tz: Tz, format: StorageFormat) -> Vec<Del> {
                             offset,
                             related_end,
                         } => {
-                            let anchor = match format {
-                                StorageFormat::Legacy => {
-                                    if legacy::alert_counts_from_start(t, *related_end) {
-                                        Anchor::Start
-                                    } else {
-                                        Anchor::Due
-                                    }
-                                }
-                                StorageFormat::New => {
-                                    if *related_end {
-                                        if t.due.is_some() {
-                                            Anchor::Due
-                                        } else {
-                                            Anchor::Start
-                                        }
-                                    } else if t.start.is_some() {
-                                        Anchor::Start
-                                    } else {
-                                        Anchor::Due
-                                    }
-                                }
+                            let anchor = if counts_from_start(*related_end) {
+                                Anchor::Start
+                            } else {
+                                Anchor::Due
                             };
                             (
                                 Id::Relative {
@@ -1871,12 +1852,12 @@ fn deliveries(t: &Task, tz: Tz, format: StorageFormat) -> Vec<Del> {
 /// task with only its due moved (and the rule with its count consumed) once it fell back to
 /// dates.
 enum OldState {
-    Cal(Calendar, Task),
-    Dates(Task, RRule),
+    Cal(Calendar, LegacyTask),
+    Dates(LegacyTask, RRule),
 }
 
 impl OldState {
-    fn task(&self) -> &Task {
+    fn task(&self) -> &LegacyTask {
         match self {
             OldState::Cal(_, t) | OldState::Dates(t, _) => t,
         }

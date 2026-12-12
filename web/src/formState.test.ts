@@ -36,7 +36,7 @@ describe("useFormState", () => {
   });
 
   it("sends the first answer's basis and starting values with every check of a new form", async () => {
-    const opened = basis({ item_of: "Project" });
+    const opened = basis({ is_subtask: true });
     replies.push(() => Promise.resolve({ ...answer(), form: { ...answer().form, basis: opened } }));
     const { result } = renderHook(() => useFormState(ds, { new: { collection: "c1", parent: "p1" } }));
     await flush();

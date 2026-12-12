@@ -32,7 +32,7 @@ fn allowed(rel: &str, pattern: &str) -> bool {
         // `tdo config init` edits the config file itself (and follows its symlink).
         "cli/config/init.rs" | "cli/config/write.rs" => pattern == "fs::read",
         // `tdo import` reads the two configurations; the state work is in twydo-core.
-        "cli/import.rs" => pattern == "Config::load",
+        "cli/import.rs" | "cli/sync.rs" => pattern == "Config::load",
         "cli/conflicts.rs" => pattern == "resolve_config",
         _ => false,
     }

@@ -10,7 +10,6 @@ use common::{
     Fixture, TestDaemon, count_titled, edit_title, empty, kind, queue_op, snapshot, submit, task,
     todo_ics, undo,
 };
-use twydo_core::compat::Matrix;
 use twydo_core::store::bind_vdir_state;
 use twydo_core::store::fsio::VdirLock;
 use twydo_core::store::journal::RequestRef;
@@ -743,72 +742,7 @@ fn shutdown_does_not_wait_for_a_reload_stuck_behind_an_outside_lock() {
 }
 
 #[test]
-fn a_drain_by_the_sync_runner_uses_the_daemons_matrix() {
-    use twydo_core::compat::{ContractId, Verdict};
-    let fx = fx();
-    let dir = fx.vdir().parent().unwrap().to_path_buf();
-    let gate = dir.join("gate");
-    let entered = dir.join("entered");
-    std::fs::write(&gate, "").unwrap();
-    // The fake vdirsyncer holds the sync open until `gate` is removed.
-    let body = format!(
-        "touch '{}'\nwhile [ -e '{}' ]; do sleep 0.05; done\necho 'Syncing twydo/inbox' >&2\nexit 0",
-        entered.display(),
-        gate.display()
-    );
-    // The embedded matrix admits a title edit; this one refuses it.
-    let mut refusing = Matrix::embedded().clone();
-    refusing
-        .contract
-        .iter_mut()
-        .find(|r| r.id == ContractId::EditTitleResource)
-        .unwrap()
-        .iphone_baseline = Verdict::Fail;
-    let td = TestDaemon::start_cfg(&fx, fx.with_sync(&body), |o| o.matrix = refusing.clone());
-    let c = td.client();
-    let _: serde_json::Value = c.call("events.subscribe", empty()).unwrap();
-    let _: serde_json::Value = c
-        .call(
-            "sync.run",
-            twydo_daemon::protocol::sync::SyncRunParams {
-                request_id: c.next_request_id(),
-                force_delete: Vec::new(),
-                discover: false,
-            },
-        )
-        .unwrap();
-    let t = Instant::now();
-    while !entered.exists() {
-        assert!(t.elapsed() < BOUND, "the sync never started");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    // The daemon's own gate would refuse the edit at once, so queue it as an earlier owner
-    // with the embedded matrix would have: it waits for the runner's drain.
-    queue_op(
-        &fx.config(),
-        &fx.snapshot(),
-        &edit_title("u1", "Renamed"),
-        "One",
-        Some(RequestRef {
-            session: "s-earlier".into(),
-            request_id: "s-earlier-1-1".into(),
-        }),
-        chrono::Utc::now(),
-    );
-    std::fs::remove_file(&gate).unwrap();
-    let t = Instant::now();
-    while queue_len(&fx) > 0 {
-        assert!(t.elapsed() < BOUND, "the edit was never drained");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let state = op_get(&c, None, Some("s-earlier-1-1"));
-    assert!(matches!(state, OpState::Refused { .. }), "{state:?}");
-    assert!(fx.read("inbox/u1.ics").contains("SUMMARY:One"));
-}
-
-#[test]
-fn an_edit_admitted_by_the_daemons_matrix_is_applied_by_the_sync_runners_drain() {
-    use twydo_core::compat::{ContractId, Verdict};
+fn a_last_day_repeat_is_applied_by_the_sync_runners_drain() {
     use twydo_core::edit::{Due, NewTask, Op};
     let fx = fx();
     let dir = fx.vdir().parent().unwrap().to_path_buf();
@@ -820,18 +754,7 @@ fn an_edit_admitted_by_the_daemons_matrix_is_applied_by_the_sync_runners_drain()
         entered.display(),
         gate.display()
     );
-    // The embedded matrix refuses a repeat on the last day of the month; this daemon's admits it.
-    let mut admitting = Matrix::embedded().clone();
-    let row = admitting
-        .contract
-        .iter_mut()
-        .find(|r| r.id == ContractId::SetRepeatLastDay)
-        .unwrap();
-    assert_eq!(row.iphone_baseline, Verdict::Fail);
-    row.iphone_baseline = Verdict::Pass;
-    row.twydo_to_iphone = Verdict::Pass;
-    row.iphone_to_twydo = Verdict::Pass;
-    let td = TestDaemon::start_cfg(&fx, fx.with_sync(&body), |o| o.matrix = admitting.clone());
+    let td = TestDaemon::start_cfg(&fx, fx.with_sync(&body), |_| {});
     let c = td.client();
     let _: serde_json::Value = c.call("events.subscribe", empty()).unwrap();
     let _: serde_json::Value = c

@@ -11,7 +11,6 @@ use tdo::write::Request;
 use twydo_core::config::Config;
 use twydo_core::dateinput::{DueShift, shift_due};
 use twydo_core::edit::{Change, Due, NewTask, Op};
-use twydo_core::model::TaskKind;
 use twydo_core::sync::resolve::Keep;
 use twydo_core::views::{Snapshot, View};
 
@@ -22,8 +21,7 @@ fn now() -> DateTime<Tz> {
 }
 
 fn report() -> twydo_core::vdir::LoadReport {
-    let root =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../twydo-core/tests/data/sample-vdir");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/standard-vdir");
     twydo_core::vdir::load(&root).unwrap()
 }
 
@@ -93,17 +91,15 @@ fn jk_gg_G_move_and_clamp() {
 #[test]
 fn number_keys_switch_views() {
     let mut a = app();
-    a.handle_key(key('2'));
-    assert_eq!(a.view, View::All);
-    a.handle_key(key('5'));
-    assert_eq!(a.view, View::Next3Days);
-    a.handle_key(key('4'));
-    assert_eq!(a.view, View::Done);
-    assert_eq!(titles(&a), vec!["Buy stamps"]);
-    a.handle_key(key('3'));
-    assert_eq!(a.view, View::Scheduled);
-    a.handle_key(key('1'));
-    assert_eq!(a.view, View::Today);
+    for (key_number, view) in [
+        ('2', View::All),
+        ('4', View::Next3Days),
+        ('3', View::Done),
+        ('1', View::Today),
+    ] {
+        a.handle_key(key(key_number));
+        assert_eq!(a.view, view);
+    }
 }
 
 #[test]
@@ -223,7 +219,7 @@ fn x_requests_complete_or_reopen() {
     let mut a = app();
     let uid = selected_uid(&a);
     assert_eq!(write_op(a.handle_key(key('x'))), Op::Complete { uid });
-    a.handle_key(key('4'));
+    a.handle_key(key('3'));
     let uid = selected_uid(&a);
     assert_eq!(
         a.snapshot.tasks[a.selected().unwrap()].status,
@@ -543,7 +539,6 @@ fn sidebar_navigation_opens_views() {
             View::List("inbox".into()),
             View::Today,
             View::All,
-            View::Scheduled,
             View::Done,
             View::List("bills".into()),
             View::List("personal".into()),
@@ -577,7 +572,6 @@ fn inbox_heads_the_focus_lists() {
             item(View::List("inbox".into())),
             item(View::Today),
             item(View::All),
-            item(View::Scheduled),
             item(View::Done),
         ]
     );
@@ -668,7 +662,7 @@ fn reload_keeps_selection_by_uid() {
 fn sidebar_j_from_done_lands_on_first_list() {
     let mut a = app();
     a.handle_key(key('h'));
-    for _ in 0..3 {
+    for _ in 0..2 {
         a.handle_key(key('j'));
     }
     assert_eq!(a.sidebar_items()[a.sidebar_cursor], View::Done);
@@ -689,7 +683,7 @@ fn sidebar_movement_keys_open_the_view_under_the_cursor() {
         assert_eq!(a.focus, Pane::Sidebar);
     };
     a.handle_key(key('j'));
-    assert_eq!(a.view, View::Scheduled);
+    assert_eq!(a.view, View::Done);
     opened(&a);
     a.handle_key(key('k'));
     assert_eq!(a.view, View::All);
@@ -837,7 +831,7 @@ fn reload_keeps_sidebar_cursor() {
     a.handle_key(key('j'));
     a.handle_key(key('j'));
     let before = a.sidebar_cursor;
-    assert_eq!(a.sidebar_items()[before], View::Scheduled);
+    assert_eq!(a.sidebar_items()[before], View::Done);
     a.reload(snapshot_of(report()));
     assert_eq!(a.sidebar_cursor, before);
     assert_eq!(a.focus, tdo::app::Pane::Sidebar);
@@ -932,11 +926,11 @@ fn picker_cursor_clamps() {
     let mut a = app();
     a.handle_key(key('m'));
     let n = a.picker.as_ref().unwrap().targets.len();
-    for _ in 0..5 {
+    for _ in 0..n + 2 {
         a.handle_key(key('j'));
     }
     assert_eq!(a.picker.as_ref().unwrap().cursor, n - 1);
-    for _ in 0..5 {
+    for _ in 0..n + 2 {
         a.handle_key(key('k'));
     }
     assert_eq!(a.picker.as_ref().unwrap().cursor, 0);
@@ -957,7 +951,8 @@ fn m_with_single_list_shows_message() {
     let mut r = report();
     let keep = r.tasks[0].collection.clone();
     r.tasks
-        .retain(|t| t.collection == keep && t.kind == TaskKind::Task && t.parent.is_none());
+        .retain(|t| t.collection == keep && t.parent.is_none());
+    r.tasks.truncate(1);
     r.collections.retain(|c| c.id == keep);
     let mut a = App::new(snapshot_of(r), now());
     a.handle_key(key('2'));
@@ -998,18 +993,14 @@ fn r_opens_repeat_on_a_plain_task() {
     assert_eq!((f.focus, f.repeat.as_str()), (Field::Repeat, ""));
     assert_eq!(a.mode, Mode::Insert);
 
-    // A checklist item has no repeat: say so instead.
+    // A subtask has a repeat field too.
     let mut a = app();
     a.handle_key(key('2'));
     select(&mut a, "Packing list");
     a.handle_key(code(KeyCode::Enter));
     select(&mut a, "Passport");
     a.handle_key(key('r'));
-    assert!(a.form.is_none());
-    assert_eq!(
-        a.message.as_deref(),
-        Some("repeat: checklist items have no dates or repeats")
-    );
+    assert_eq!(a.form.as_ref().unwrap().focus, Field::Repeat);
 }
 
 #[test]
@@ -1027,11 +1018,7 @@ fn capital_a_opens_card_on_alert() {
     a.handle_key(code(KeyCode::Enter));
     select(&mut a, "Passport");
     a.handle_key(key('A'));
-    assert!(a.form.is_none());
-    assert_eq!(
-        a.message.as_deref(),
-        Some("alert: checklist items have no alerts")
-    );
+    assert_eq!(a.form.as_ref().unwrap().focus, Field::Alert);
 }
 
 /// Open the card on the selected task and type `s` into the Repeat field.
@@ -1424,7 +1411,7 @@ fn next3_before_midnight() -> (App, DateTime<Tz>) {
     let before = NY.with_ymd_and_hms(2026, 11, 4, 23, 59, 59).unwrap();
     let after = NY.with_ymd_and_hms(2026, 11, 5, 0, 0, 1).unwrap();
     let mut a = App::new(snapshot_of(report()), before);
-    a.handle_key(key('5'));
+    a.handle_key(key('4'));
     assert_eq!(titles(&a)[a.cursor], "Water plants");
     (a, after)
 }
@@ -1526,7 +1513,7 @@ fn x_on_parent_with_open_items_needs_second_x() {
     assert!(matches!(a.handle_key(key('x')), Outcome::Continue));
     assert_eq!(
         a.message.as_deref(),
-        Some("complete \"Prepare tax return\" and its 2 open items? x to confirm")
+        Some("complete \"Prepare tax return\" and its 2 open subtasks? x to confirm")
     );
     assert_eq!(
         write_op(a.handle_key(key('x'))),
@@ -1634,7 +1621,7 @@ fn x_on_parent_with_one_open_item_uses_the_singular() {
     a.handle_key(key('x'));
     assert_eq!(
         a.message.as_deref(),
-        Some("complete \"Prepare tax return\" and its 1 open item? x to confirm")
+        Some("complete \"Prepare tax return\" and its 1 open subtask? x to confirm")
     );
 }
 
@@ -1730,11 +1717,11 @@ fn create_op(o: Outcome) -> NewTask {
     }
 }
 
-fn target(collection: &str, parent: Option<(&str, TaskKind)>, due_today: bool) -> NewTarget {
+fn target(collection: &str, parent: Option<&str>, due_today: bool) -> NewTarget {
     NewTarget {
         collection: collection.into(),
-        parent: parent.map(|(p, _)| p.to_string()),
-        parent_kind: parent.map(|(_, k)| k),
+        parent: parent.map(str::to_string),
+
         due_today,
     }
 }
@@ -1844,34 +1831,6 @@ fn o_in_today_is_due_today_in_default_list() {
 
 /// Review Focus 1: a new undated task added in Scheduled goes to the default list, the
 /// status line says where, and the cursor stays.
-#[test]
-fn o_in_scheduled_adds_to_inbox_and_says_so() {
-    let mut a = app();
-    a.handle_key(key('3'));
-    a.handle_key(key('j'));
-    let (cursor, uid) = (a.cursor, selected_uid(&a));
-    a.handle_key(key('o'));
-    assert_eq!(
-        a.new_row.as_ref().unwrap().target,
-        target("inbox", None, false)
-    );
-    type_str(&mut a, "x");
-    assert_eq!(
-        create_op(a.handle_key(code(KeyCode::Enter))),
-        NewTask::plain("inbox", "x")
-    );
-    a.reload(snapshot_of(with_task(
-        report(),
-        "new-1",
-        "x",
-        "inbox",
-        None,
-    )));
-    a.write_finished(Ok("added".into()));
-    assert!(a.new_row.is_none());
-    assert_eq!(a.message.as_deref(), Some("Added \"x\" to Inbox"));
-    assert_eq!((a.cursor, selected_uid(&a)), (cursor, uid));
-}
 
 #[test]
 fn o_on_item_targets_parent() {
@@ -1882,10 +1841,7 @@ fn o_on_item_targets_parent() {
     let charger = selected_uid(&a);
     a.handle_key(key('o'));
     let r = a.new_row.as_ref().unwrap();
-    assert_eq!(
-        r.target,
-        target("personal", Some((PACKING, TaskKind::Checklist)), false)
-    );
+    assert_eq!(r.target, target("personal", Some(PACKING), false));
     assert_eq!(r.anchor.as_deref(), Some(charger.as_str()));
     type_str(&mut a, "Socks");
     assert_eq!(
@@ -1946,10 +1902,7 @@ fn enter_in_parent_chains_next_item() {
     let r = a.new_row.as_ref().expect("the next item's row opens");
     assert_eq!(r.title, "");
     assert_eq!((r.below, r.anchor.as_deref()), (true, Some(last.as_str())));
-    assert_eq!(
-        r.target,
-        target("personal", Some((PACKING, TaskKind::Checklist)), false)
-    );
+    assert_eq!(r.target, target("personal", Some(PACKING), false));
     assert_eq!(a.mode, Mode::Insert);
     assert_eq!(
         selected_uid(&a),
@@ -1978,7 +1931,7 @@ fn chain_row_follows_items_that_arrive_after_the_answer() {
     a.write_finished(Ok("added".into()));
     let mut r = with_task(report(), "new-1", "Socks", "personal", Some(PACKING));
     let socks = r.tasks.iter_mut().find(|t| t.uid == "new-1").unwrap();
-    socks.meta = twydo_core::model::parse_metadata("<2Do Meta>{\"DisplayOrder\":99}</2Do Meta>");
+    socks.order = Some(99);
     a.reload(snapshot_of(r));
     let parent = a.snapshot.find(PACKING).unwrap();
     let last = a
@@ -2052,10 +2005,7 @@ fn a_on_parent_opens_row_at_end_and_expands() {
             .map(|r| a.snapshot.tasks[r.task].uid.clone())
     };
     let r = a.new_row.as_ref().unwrap();
-    assert_eq!(
-        r.target,
-        target("bills", Some(("sv-bills-4", TaskKind::Project)), false)
-    );
+    assert_eq!(r.target, target("bills", Some("sv-bills-4"), false));
     assert_eq!((r.below, r.anchor.clone()), (true, last_item(&a)));
     a.handle_key(code(KeyCode::Esc));
 
@@ -2079,76 +2029,6 @@ fn a_on_parent_opens_row_at_end_and_expands() {
     a.handle_key(key('a'));
     let r = a.new_row.as_ref().unwrap();
     assert_eq!((r.below, r.anchor.as_deref()), (true, Some(PACKING)));
-}
-
-#[test]
-fn a_on_plain_task_asks_p_or_c() {
-    const ASK: &str = "Add items: make it a (p)roject or (c)hecklist?";
-    let mut a = app();
-    select(&mut a, "Call the dentist");
-    let uid = selected_uid(&a);
-    assert_eq!(a.handle_key(key('a')), Outcome::Continue);
-    assert_eq!(a.message.as_deref(), Some(ASK));
-    assert!(a.new_row.is_none());
-    assert_eq!(
-        write_op(a.handle_key(key('c'))),
-        Op::Save {
-            uid: uid.clone(),
-            changes: vec![Change::Kind(TaskKind::Checklist)],
-            to: None,
-        }
-    );
-    assert!(a.new_row.is_none(), "the row waits for the conversion");
-    let mut r = report();
-    r.tasks.iter_mut().find(|t| t.uid == uid).unwrap().kind = TaskKind::Checklist;
-    a.reload(snapshot_of(r));
-    a.write_finished(Ok("saved".into()));
-    let row = a.new_row.as_ref().expect("the item row opens");
-    assert_eq!(
-        row.target,
-        target("inbox", Some((uid.as_str(), TaskKind::Checklist)), true)
-    );
-    assert_eq!(
-        (row.below, row.anchor.as_deref()),
-        (true, Some(uid.as_str()))
-    );
-    assert_eq!(a.mode, Mode::Insert);
-
-    // `p` converts to a project; a refused conversion says why and opens no row.
-    let mut a = app();
-    select(&mut a, "Call the dentist");
-    a.handle_key(key('a'));
-    assert_eq!(
-        write_op(a.handle_key(key('p'))),
-        Op::Save {
-            uid: uid.clone(),
-            changes: vec![Change::Kind(TaskKind::Project)],
-            to: None,
-        }
-    );
-    a.write_refused();
-    a.reload(snapshot_of(report()));
-    a.write_finished(Err("task-to-project is not verified yet".into()));
-    assert!(a.new_row.is_none());
-    assert_eq!(a.mode, Mode::Normal);
-    assert_eq!(
-        a.message.as_deref(),
-        Some("task-to-project is not verified yet")
-    );
-
-    // Any other key cancels, and does nothing else.
-    let mut a = app();
-    select(&mut a, "Call the dentist");
-    let cursor = a.cursor;
-    a.handle_key(key('a'));
-    assert_eq!(a.handle_key(key('j')), Outcome::Continue);
-    assert!(a.message.is_none() && a.new_row.is_none());
-    assert_eq!(a.cursor, cursor);
-    assert_eq!(
-        a.handle_key(key('c')),
-        Outcome::Continue,
-        "the question is gone"
-    );
 }
 
 #[test]
@@ -2191,11 +2071,21 @@ fn tab_moves_row_into_card_with_title() {
     type_str(&mut a, "Socks");
     a.handle_key(code(KeyCode::Tab));
     let f = a.form.as_ref().unwrap();
-    assert_eq!(f.fields(), vec![Field::Title, Field::Notes]);
+    assert_eq!(
+        f.fields(),
+        vec![
+            Field::Title,
+            Field::Due,
+            Field::Start,
+            Field::Repeat,
+            Field::Notes
+        ]
+    );
     assert_eq!(
         create_op(a.handle_key(ctrl('s'))),
         NewTask {
             parent: Some(PACKING.into()),
+            due: Some(Due::Date(now().date_naive())),
             ..NewTask::plain("personal", "Socks")
         }
     );
@@ -2310,86 +2200,6 @@ fn row_editing_keys_and_paste() {
     assert_eq!(a.new_row.as_ref().unwrap().title, "Buy milk x dd");
 }
 
-fn kind_save(uid: &str, kind: TaskKind) -> Op {
-    Op::Save {
-        uid: uid.into(),
-        changes: vec![Change::Kind(kind)],
-        to: None,
-    }
-}
-
-#[test]
-fn ct_cp_cc_emit_kind_change() {
-    let mut a = app();
-    select(&mut a, "Call the dentist");
-    let uid = selected_uid(&a);
-    for (keys, kind) in [("cp", TaskKind::Project), ("cc", TaskKind::Checklist)] {
-        let mut a = app();
-        select(&mut a, "Call the dentist");
-        assert_eq!(a.handle_key(key('c')), Outcome::Continue);
-        assert_eq!(
-            write_op(a.handle_key(key(keys.chars().nth(1).unwrap()))),
-            kind_save(&uid, kind)
-        );
-    }
-    // `ct` on a checklist turns it back into a task; the Details pane acts too.
-    let mut a = app();
-    in_all(&mut a, "Packing list");
-    a.handle_key(key('c'));
-    assert_eq!(
-        write_op(a.handle_key(key('t'))),
-        kind_save(PACKING, TaskKind::Task)
-    );
-    let mut a = app();
-    select(&mut a, "Call the dentist");
-    a.focus = Pane::Details;
-    a.handle_key(key('c'));
-    assert_eq!(
-        write_op(a.handle_key(key('p'))),
-        kind_save(&uid, TaskKind::Project)
-    );
-}
-
-#[test]
-fn same_kind_writes_nothing_and_says_so() {
-    let mut rep = report();
-    rep.tasks
-        .retain(|t| t.parent.as_deref() != Some("sv-bills-4"));
-    let mut a = App::new(snapshot_of(rep), now());
-    in_all(&mut a, "Prepare tax return");
-    a.handle_key(key('c'));
-    assert_eq!(a.handle_key(key('p')), Outcome::Continue);
-    assert_eq!(
-        a.message.as_deref(),
-        Some("\"Prepare tax return\" is already a project")
-    );
-    let mut a = app();
-    select(&mut a, "Call the dentist");
-    a.handle_key(key('c'));
-    assert_eq!(a.handle_key(key('t')), Outcome::Continue);
-    assert_eq!(
-        a.message.as_deref(),
-        Some("\"Call the dentist\" is already a task")
-    );
-}
-
-#[test]
-fn cc_on_project_with_items_shows_the_refusal() {
-    let mut a = app();
-    in_all(&mut a, "Prepare tax return");
-    let uid = selected_uid(&a);
-    a.handle_key(key('c'));
-    assert_eq!(
-        write_op(a.handle_key(key('c'))),
-        kind_save(&uid, TaskKind::Checklist)
-    );
-    a.write_finished(Err("project-to-checklist is not supported".into()));
-    assert_eq!(
-        a.message.as_deref(),
-        Some("project-to-checklist is not supported")
-    );
-}
-
 #[test]
 fn c_then_other_key_cancels() {
     let mut a = app();
@@ -2411,38 +2221,6 @@ fn c_is_ignored_under_overlay() {
 
 /// A plain task with an item shows as a project but its file declares a task: `ct` would
 /// write only new stamps, so it says so instead; `cp` writes the declared type.
-#[test]
-fn ct_on_an_untyped_parent_writes_nothing() {
-    let mut rep = report();
-    let d = rep
-        .tasks
-        .iter()
-        .find(|t| t.summary == "Call the dentist")
-        .unwrap();
-    let (dentist, list) = (d.uid.clone(), d.collection.clone());
-    let other = rep
-        .tasks
-        .iter_mut()
-        .find(|t| t.parent.is_none() && t.uid != dentist && t.collection == list)
-        .unwrap();
-    other.parent = Some(dentist.clone());
-    let snap = snapshot_of(rep);
-    let i = snap.find(&dentist).unwrap();
-    assert_eq!(snap.tasks[i].kind, TaskKind::Project, "shown as a project");
-    let mut a = App::new(snap, now());
-    in_all(&mut a, "Call the dentist");
-    a.handle_key(key('c'));
-    assert_eq!(a.handle_key(key('t')), Outcome::Continue);
-    assert_eq!(
-        a.message.as_deref(),
-        Some("\"Call the dentist\" is already a task")
-    );
-    a.handle_key(key('c'));
-    assert_eq!(
-        write_op(a.handle_key(key('p'))),
-        kind_save(&dentist, TaskKind::Project)
-    );
-}
 
 #[test]
 fn list_completion_keeps_its_row_and_reopen_follows_the_task() {
@@ -2521,11 +2299,11 @@ fn completing_the_last_open_row_selects_previous_open_work() {
 #[test]
 fn completing_an_item_selects_the_next_item_instead_of_done() {
     for view in [View::All, View::List("bills".into())] {
-        for kind in [TaskKind::Checklist, TaskKind::Project] {
+        {
+            let kind = "task";
             for c in ['x', ' '] {
                 let mut r = report();
-                let parent = r.tasks.iter_mut().find(|t| t.uid == "sv-bills-4").unwrap();
-                parent.kind = kind;
+
                 for child in r
                     .tasks
                     .iter_mut()
@@ -2595,14 +2373,15 @@ fn refused_item_completion_preserves_selection_after_reordering() {
 #[test]
 fn reopening_detached_child_keeps_selection_under_a_collapsed_parent() {
     for view in [View::All, View::List("bills".into())] {
-        for kind in [TaskKind::Project, TaskKind::Checklist] {
+        {
+            let kind = "task";
             let mut r = report();
             let parent = r
                 .tasks
                 .iter_mut()
                 .find(|t| t.summary == "Prepare tax return")
                 .unwrap();
-            parent.kind = kind;
+
             let parent_uid = parent.uid.clone();
             let child = r
                 .tasks
@@ -2643,59 +2422,28 @@ fn reopening_detached_child_keeps_selection_under_a_collapsed_parent() {
 }
 
 fn structure_app() -> App {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/complete/family-lifecycle/reopen-child/list1");
     let mut report = twydo_core::vdir::LoadReport::default();
-    // Use a synthetic collection while retaining the existing synthetic family captures.
-    for p in std::fs::read_dir(root).unwrap().map(|e| e.unwrap().path()) {
-        if p.extension().is_some_and(|e| e == "ics") {
-            let b = std::fs::read(&p).unwrap();
-            let cal = twydo_core::ical::parse(&b).unwrap();
-            report
-                .tasks
-                .extend(twydo_core::model::tasks_from_calendar(&cal, "list1", &p));
-            report.sources.insert(p, b);
-        }
-    }
-    let original = report
-        .tasks
-        .iter()
-        .find(|t| t.uid == "c57dfd30e9574d6ba195117e73dcc6d9")
-        .unwrap();
-    let mut cal = twydo_core::ical::parse(&report.sources[&original.path]).unwrap();
-    let todo = cal.root.children_named_mut("VTODO").next().unwrap();
-    todo.prop_mut("UID")
-        .unwrap()
-        .set_value("synthetic-structure-leaf");
-    todo.prop_mut("SUMMARY")
-        .unwrap()
-        .set_value("zz Synthetic structure leaf");
-    todo.remove_props("RELATED-TO");
-    for name in ["DUE", "DTSTART"] {
-        todo.remove_props(name);
-        todo.insert_prop(
-            twydo_core::ical::Property::new(
-                name,
-                vec![twydo_core::ical::Param {
-                    name: "VALUE".into(),
-                    values: vec!["DATE".into()],
-                }],
-                "20270101",
-            ),
+    for (uid, title, parent) in [
+        ("parent-one", "A parent", None),
+        ("parent-two", "B parent", None),
+        ("child-one", "C child", Some("parent-one")),
+        (
+            "synthetic-structure-leaf",
+            "zz Synthetic structure leaf",
             None,
+        ),
+    ] {
+        let rel = parent.map_or_else(String::new, |p| format!("RELATED-TO:{p}\r\n"));
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:{uid}\r\nSUMMARY:{title}\r\n{rel}END:VTODO\r\nEND:VCALENDAR\r\n"
         );
+        let cal = twydo_core::ical::parse(raw.as_bytes()).unwrap();
+        let path = PathBuf::from(format!("list1/{uid}.ics"));
+        report
+            .tasks
+            .extend(twydo_core::model::tasks_from_calendar(&cal, "list1", &path));
+        report.sources.insert(path, raw.into_bytes());
     }
-    let prop = todo.prop_mut("X-2DOAPP-METADATA").unwrap();
-    let mut meta = twydo_core::model::meta_edit::MetaJson::parse(&prop.value).unwrap();
-    meta.remove("parentuid");
-    prop.set_value(&meta.encode());
-    let path = PathBuf::from("synthetic-structure-leaf.ics");
-    report
-        .tasks
-        .extend(twydo_core::model::tasks_from_calendar(&cal, "list1", &path));
-    report
-        .sources
-        .insert(path, twydo_core::ical::serialize(&cal));
     report.collections.push(twydo_core::vdir::Collection {
         id: "list1".into(),
         display_name: Some("Synthetic list".into()),
@@ -2716,7 +2464,7 @@ fn structure_keys_indent_to_nearest_parent_in_list() {
         a.snapshot
             .tasks
             .iter()
-            .filter(|t| t.kind != TaskKind::Task)
+            .filter(|t| t.parent.is_none())
             .map(|t| t.uid.clone()),
     );
     let rows = a.visible_rows();
@@ -2729,7 +2477,7 @@ fn structure_keys_indent_to_nearest_parent_in_list() {
         .iter()
         .rev()
         .find(|r| {
-            a.snapshot.tasks[r.task].kind != TaskKind::Task
+            a.snapshot.family(r.task).is_some_and(|f| f.addable)
                 && a.snapshot.tasks[r.task].parent.is_none()
                 && a.snapshot.tasks[r.task].status == twydo_core::model::Status::Open
         })
@@ -2758,74 +2506,12 @@ fn structure_keys_indent_to_nearest_parent_in_list() {
 }
 
 #[test]
-fn structure_keys_outdent_and_checklist_confirmation() {
-    let mut a = structure_app();
-    a.expansion.expanded.extend(
-        a.snapshot
-            .tasks
-            .iter()
-            .filter(|t| t.kind != TaskKind::Task)
-            .map(|t| t.uid.clone()),
-    );
-    a.cursor = a
-        .visible_rows()
-        .iter()
-        .position(|r| a.snapshot.tasks[r.task].uid == "c57dfd30e9574d6ba195117e73dcc6d9")
-        .unwrap();
-    let uid = selected_uid(&a);
-    a.handle_key(key('<'));
-    assert_eq!(
-        write_op(a.handle_key(key('<'))),
-        Op::Reparent {
-            uid: uid.clone(),
-            collection: "list1".into(),
-            parent: None
-        }
-    );
-    // Inbound date loss is explicitly confirmed, and cancelling keeps selection.
-    a.cursor = a
-        .visible_rows()
-        .iter()
-        .position(|r| a.snapshot.tasks[r.task].uid == "synthetic-structure-leaf")
-        .unwrap();
-    let selected = selected_uid(&a);
-    for answer in [KeyCode::Esc, KeyCode::Char('n'), KeyCode::Char('y')] {
-        a.handle_key(key('m'));
-        let p = a.picker.as_mut().unwrap();
-        p.cursor=p.targets.iter().position(|t|matches!(t,tdo::app::PickerTarget::Parent{uid,..} if uid=="a8dcf93bcaa14211a07481eb87af8f11")).unwrap();
-        assert_eq!(a.handle_key(code(KeyCode::Enter)), Outcome::Continue);
-        assert!(
-            a.confirmation
-                .as_ref()
-                .unwrap()
-                .question()
-                .contains("dates")
-        );
-        let outcome = a.handle_key(code(answer));
-        if answer == KeyCode::Char('y') {
-            assert_eq!(
-                write_op(outcome),
-                Op::Reparent {
-                    uid: selected.clone(),
-                    collection: "list1".into(),
-                    parent: Some("a8dcf93bcaa14211a07481eb87af8f11".into())
-                }
-            );
-        } else {
-            assert_eq!(outcome, Outcome::Continue);
-            assert!(a.picker.is_none(), "cancel closes the relocation picker");
-        }
-        assert_eq!(selected_uid(&a), selected);
-    }
-}
-
-#[test]
 fn structure_picker_distinguishes_list_and_parent() {
     let mut a = structure_app();
     a.cursor = a
         .visible_rows()
         .iter()
-        .position(|r| a.snapshot.tasks[r.task].kind == TaskKind::Task)
+        .position(|r| a.snapshot.tasks[r.task].uid == "synthetic-structure-leaf")
         .unwrap();
     a.handle_key(key('m'));
     assert!(
@@ -2847,25 +2533,6 @@ fn structure_picker_distinguishes_list_and_parent() {
     assert_eq!(a.handle_key(code(KeyCode::Enter)), Outcome::Continue);
     a.handle_key(code(KeyCode::Esc));
     assert!(a.picker.is_none());
-}
-
-#[test]
-fn structure_confirmation_is_invalidated_by_reload() {
-    let mut a = structure_app();
-    a.cursor = a
-        .visible_rows()
-        .iter()
-        .position(|r| a.snapshot.tasks[r.task].uid == "synthetic-structure-leaf")
-        .unwrap();
-    a.handle_key(key('m'));
-    let p = a.picker.as_mut().unwrap();
-    p.cursor=p.targets.iter().position(|t|matches!(t,tdo::app::PickerTarget::Parent{uid,..} if uid=="a8dcf93bcaa14211a07481eb87af8f11")).unwrap();
-    assert_eq!(a.handle_key(code(KeyCode::Enter)), Outcome::Continue);
-    assert!(a.confirmation.is_some());
-    a.reload(a.snapshot.clone());
-    assert!(a.confirmation.is_none());
-    assert!(a.picker.is_none());
-    assert_eq!(a.handle_key(key('y')), Outcome::Continue);
 }
 
 /// Captures used only to check client selection and emitted requests; the core suites own
@@ -2900,7 +2567,7 @@ fn done_history_selection_requests_reopen_of_the_selected_uid() {
     let r = captured_report("complete/family-lifecycle", "complete-parent/list1");
     let uid = "14b5a37a52224e8c959b5002e2275fc9";
     let mut a = App::new(snapshot_of(r), now());
-    a.handle_key(key('4'));
+    a.handle_key(key('3'));
     a.cursor = a
         .visible_rows()
         .iter()
@@ -2928,7 +2595,7 @@ fn delete_targets_the_selected_item_and_reload_keeps_its_empty_parent() {
         let at = NY.with_ymd_and_hms(2026, 11, 7, 11, 0, 0).unwrap();
         let mut a = App::new(snapshot_of(r.clone()), at);
         a.expansion.expanded.insert(parent.clone());
-        a.handle_key(key(if done { '4' } else { '2' }));
+        a.handle_key(key(if done { '3' } else { '2' }));
         a.cursor = a
             .visible_rows()
             .iter()

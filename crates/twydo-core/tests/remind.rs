@@ -175,7 +175,6 @@ fn config(lists: &[(&str, ListPrefs)]) -> Config {
             .map(|(k, v)| (k.to_string(), v.clone()))
             .collect::<BTreeMap<_, _>>(),
         groups: vec![],
-        writes: Default::default(),
         state_dir: None,
         sync: None,
         daemon: Default::default(),
@@ -205,9 +204,7 @@ fn eligibility() {
         task_in("open", "proj", ""),
         task_in("open", "child", "RELATED-TO;RELTYPE=PARENT:proj\r\n"),
     ];
-    let mut tasks = tasks;
-    tasks[5].kind = twydo_core::model::TaskKind::Checklist;
-    tasks[7].kind = twydo_core::model::TaskKind::Project;
+
     let mut ids: Vec<String> = tasks.iter().map(|t| t.collection.clone()).collect();
     ids.sort();
     ids.dedup();
@@ -235,7 +232,7 @@ fn eligibility() {
     assert!(!ok("hid"));
     assert!(!ok("arc"));
     assert!(ok("list"));
-    assert!(!ok("item"));
+    assert!(ok("item"));
     assert!(ok("child"));
 }
 
@@ -444,8 +441,8 @@ fn ineligible_tasks_are_silent() {
         archived: true,
         ..ListPrefs::default()
     };
-    let mut list = task_in("c1", "list", "");
-    list.kind = twydo_core::model::TaskKind::Checklist;
+    let list = task_in("c1", "list", "");
+
     let tasks = vec![
         task_in("c1", "done", &format!("STATUS:COMPLETED\r\n{fire}")),
         task_in("hid", "hid", &fire),
@@ -459,7 +456,10 @@ fn ineligible_tasks_are_silent() {
     ];
     let snap = snap_with(tasks, &[("hid", hidden), ("arc", archived)]);
     let p = run(&snap, &no_sent(), "20261116T133000Z");
-    assert!(p.due.is_empty(), "{:?}", p.due);
+    assert_eq!(
+        p.due.iter().map(|d| d.uid.as_deref()).collect::<Vec<_>>(),
+        [Some("item")]
+    );
 }
 
 fn date_task(uid: &str, date: &str) -> Task {
@@ -651,28 +651,6 @@ fn absurd_alert_offset_is_dropped_and_others_still_fire() {
 
 /// A8 from the alerts round: 2Do keeps the real start (2026-11-18) only in its JSON metadata and
 /// mirrors `DUE` into `DTSTART`, so a relative alert counts from the due time, as on the phone.
-#[test]
-fn two_do_task_with_start_counts_relative_alert_from_due() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
-        "../../fixtures/set-alert/phone-encodings/phone-a-batch1/list1/42200c41e91e4e289db9aed8e481d356.ics",
-    );
-    let cal = parse(&std::fs::read(&path).unwrap()).unwrap();
-    let t = tasks_from_calendar(&cal, "list1", &path).pop().unwrap();
-    assert!(t.start.is_some(), "the JSON start date is read");
-    assert_eq!(
-        timed(&t, WARSAW),
-        vec![
-            entry("20261120T084500Z", vec![Cause::Alert { index: 0 }]),
-            entry("20261120T090000Z", vec![Cause::Due]),
-        ]
-    );
-    let tz = WARSAW;
-    assert_eq!(
-        twydo_core::format::describe_alarm(&t.alarms[0], &t, tz),
-        "15 min before due"
-    );
-}
-
 /// B1 from the alerts round, phase B: Twydo set 1h30m and the phone rewrote the task.
 #[test]
 fn plans_twydo_written_alert() {

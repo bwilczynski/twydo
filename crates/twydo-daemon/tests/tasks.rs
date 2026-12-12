@@ -8,7 +8,6 @@ use serde_json::json;
 use twydo_core::conflicts::{ConflictKind, ConflictStore, NewConflict, Side};
 use twydo_core::details;
 use twydo_core::edit::{Change, Op};
-use twydo_core::model::TaskKind;
 use twydo_core::store::bind_vdir_state;
 use twydo_core::store::fsio::VdirLock;
 use twydo_daemon::protocol::methods::{BasedOn, DaemonInfo, WriteOutcome};
@@ -35,7 +34,7 @@ fn fx() -> Fixture {
         &ics(
             "chk",
             "Pack",
-            "X-2DOAPP-METADATA:@tasktype:checklist\r\nDUE:20261117T170000\r\n\
+            "DUE:20261117T170000\r\n\
              DESCRIPTION:Bring the form\r\n",
         ),
     );
@@ -80,11 +79,10 @@ fn get(td: &TestDaemon, uid: &str) -> TasksGetResult {
 }
 
 #[test]
-fn checklist_with_children() {
+fn parent_with_children() {
     let fx = fx();
     let td = start(&fx);
     let r = get(&td, "chk");
-    assert_eq!(r.task.kind, TaskKind::Checklist);
     assert_eq!(r.task.due.as_deref(), Some("Today 17:00"));
     assert!(r.task.due_today);
     assert!(!r.task.overdue);
@@ -110,7 +108,6 @@ fn item_names_its_parent() {
     let p = r.task.parent.expect("parent");
     assert_eq!(p.uid, "chk");
     assert_eq!(p.title, "Pack");
-    assert_eq!(p.kind, TaskKind::Checklist);
     assert!(r.children.is_empty());
 }
 
@@ -135,7 +132,7 @@ fn repeat_and_alerts_worded_like_the_tui() {
 fn conflict_and_pending_flags() {
     let fx = fx();
     let text = ics("rep", "Water plants", "DUE:20261117T180000\r\n");
-    ConflictStore::open(&fx.state())
+    ConflictStore::open_as(&fx.state(), twydo_core::config::StorageFormat::New)
         .unwrap()
         .record(
             NewConflict {
@@ -208,15 +205,17 @@ fn form_block_for_a_task() {
     let fx = Fixture::new(&[]);
     fx.write(
         "inbox/wk.ics",
-        &ics("wk", "Weekly", "DUE:20261118\r\nRRULE:FREQ=WEEKLY\r\n"),
+        &ics(
+            "wk",
+            "Weekly",
+            "DUE;VALUE=DATE:20261118\r\nRRULE:FREQ=WEEKLY\r\n",
+        ),
     );
     let td = start(&fx);
     let r = get(&td, "wk");
     assert_eq!(
         field_names(&r),
-        [
-            "title", "list", "type", "due", "start", "repeat", "alert", "notes"
-        ]
+        ["title", "list", "due", "start", "repeat", "alert", "notes"]
     );
     assert_eq!(r.form.values.due, "2026-11-18");
     assert!(!r.form.values.repeat.is_empty());
@@ -225,11 +224,15 @@ fn form_block_for_a_task() {
 }
 
 #[test]
-fn form_block_for_a_checklist_item() {
+fn form_block_for_a_subtask() {
     let fx = fx();
     let td = start(&fx);
     let r = get(&td, "i1");
-    assert_eq!(field_names(&r), ["title", "notes"]);
+    assert_eq!(
+        field_names(&r),
+        ["title", "due", "start", "repeat", "alert", "notes"]
+    );
+    assert!(r.form.basis.is_subtask);
 }
 
 #[test]
@@ -242,7 +245,7 @@ fn form_block_keeps_unwritable_rule() {
         &ics(
             "kr",
             "Odd rule",
-            &format!("DUE:20261118\r\nRRULE:{rule}\r\n"),
+            &format!("DUE;VALUE=DATE:20261118\r\nRRULE:{rule}\r\n"),
         ),
     );
     let td = start(&fx);
@@ -356,22 +359,6 @@ fn form_errors() {
         .find(|p| serde_json::to_value(p.field).unwrap() == "due")
         .unwrap();
     assert!(!p.text.starts_with('→'));
-}
-
-#[test]
-fn form_type_change_changes_fields() {
-    let td = start(&fx());
-    let g = get(&td, "rep");
-    let r = form_call(
-        &td,
-        json!({ "uid": "rep", "values": typed(&g, json!({"kind": "Checklist"})) }),
-    );
-    assert_eq!(fields_of(&r), field_names(&g));
-    let r = form_call(
-        &td,
-        json!({ "new": {"collection": "inbox", "parent": "chk"} }),
-    );
-    assert_eq!(fields_of(&r), ["title", "notes"]);
 }
 
 #[test]
@@ -495,15 +482,9 @@ fn change_keys(r: &TasksFormResult) -> Vec<String> {
 #[test]
 fn repeat_changed_elsewhere_is_reviewed() {
     let fx = fx();
-    // JSON metadata, which a repeat write needs.
-    const META: &str = "X-2DOAPP-METADATA:<2Do Meta>%7B%22DisplayOrder%22%3A0%7D</2Do Meta>\r\n";
     fx.write(
         "inbox/plain.ics",
-        &ics(
-            "plain",
-            "Sort mail",
-            &format!("DUE:20261117T180000\r\n{META}"),
-        ),
+        &ics("plain", "Sort mail", "DUE:20261117T180000\r\n"),
     );
     let td = start(&fx);
     let g = get(&td, "plain");
@@ -512,7 +493,7 @@ fn repeat_changed_elsewhere_is_reviewed() {
         &ics(
             "plain",
             "Sort mail",
-            &format!("DUE:20261117T180000\r\nRRULE:FREQ=WEEKLY;UNTIL=20261231T170000Z\r\n{META}"),
+            "DUE:20261117T180000\r\nRRULE:FREQ=WEEKLY;UNTIL=20261231T170000\r\n",
         ),
     );
     // The field cannot show a timed end: the starting text is unchanged, the rule is not.
@@ -547,88 +528,33 @@ fn repeat_changed_elsewhere_is_reviewed() {
     assert!(!text.contains("UNTIL"), "{text}");
 }
 
-/// A project `proj` with one item `pi`, for parent-kind changes.
-fn with_project(fx: &Fixture) {
-    fx.write(
-        "inbox/proj.ics",
-        &ics(
-            "proj",
-            "Move house",
-            "X-2DOAPP-METADATA:@tasktype:project\r\n",
-        ),
-    );
-    fx.write(
-        "inbox/pi.ics",
-        &ics("pi", "Book van", "RELATED-TO;RELTYPE=PARENT:proj\r\n"),
-    );
-}
-
-fn project_becomes_checklist(td: &TestDaemon) {
+#[test]
+fn edit_rebases_when_a_task_becomes_a_subtask() {
+    let fx = fx();
+    fx.write("inbox/free.ics", &ics("free", "Book van", ""));
+    fx.write("other/displayname", "Other");
+    let td = start(&fx);
+    let g = get(&td, "free");
+    assert!(!g.form.basis.is_subtask);
     td.touch_outside(
-        "inbox/proj.ics",
-        &ics(
-            "proj",
-            "Move house",
-            "X-2DOAPP-METADATA:@tasktype:checklist\r\n",
-        ),
+        "inbox/free.ics",
+        &ics("free", "Book van", "RELATED-TO;RELTYPE=PARENT:chk\r\n"),
     );
-}
-
-#[test]
-fn new_item_parent_kind_changed_drops_typing() {
-    let fx = fx();
-    with_project(&fx);
-    let td = start(&fx);
-    let target = json!({ "new": {"collection": "inbox", "parent": "proj"} });
-    let r0 = form_call(&td, target.clone());
-    assert!(fields_of(&r0).contains(&"due".to_string()));
-    let mut v = r0.form.values.clone();
-    v.title = "Synthetic item".into();
-    v.due = "tomorrow".into();
-    project_becomes_checklist(&td);
-    let mut p = target.clone();
-    p["initial"] = serde_json::to_value(&r0.form.values).unwrap();
-    p["opened"] = serde_json::to_value(&r0.form.basis).unwrap();
-    p["values"] = serde_json::to_value(&v).unwrap();
-    let r = form_call(&td, p);
-    assert!(r.changed_since);
-    let rb = r.rebased.clone().unwrap();
-    assert_eq!(names(&rb.dropped), ["due"]);
-    assert!(rb.overwritten.is_empty());
-    assert_eq!(fields_of(&r), ["title", "notes"]);
-    assert_eq!(r.form.values.title, "Synthetic item");
-    let r = follow_up(&td, target, &r.form.values, &rb);
-    assert!(!r.changed_since);
-    let op = serde_json::to_value(r.op.unwrap()).unwrap();
-    assert_eq!(op["Create"]["summary"], "Synthetic item");
-    assert_eq!(op["Create"]["parent"], "proj");
-    assert_eq!(op["Create"]["due"], serde_json::Value::Null);
-}
-
-#[test]
-fn edit_parent_kind_changed_drops_typing() {
-    let fx = fx();
-    with_project(&fx);
-    let td = start(&fx);
-    let g = get(&td, "pi");
-    project_becomes_checklist(&td);
-    // The item's own text is unchanged; only its parent's kind (its fields) differs.
-    assert_eq!(get(&td, "pi").form.values, g.form.values);
     let r = form_call(
         &td,
         json!({
-            "uid": "pi",
+            "uid": "free",
             "initial": values_of(&g),
             "opened": g.form.basis,
-            "values": typed(&g, json!({"title": "Book a van", "due": "tomorrow"})),
+            "values": typed(&g, json!({"title": "Book a van", "list": "other"})),
         }),
     );
     assert!(r.changed_since);
-    let rb = r.rebased.clone().unwrap();
-    assert_eq!(names(&rb.dropped), ["due"]);
+    assert!(r.form.basis.is_subtask);
+    let rb = r.rebased.unwrap();
+    assert_eq!(names(&rb.dropped), ["list"]);
     assert!(rb.overwritten.is_empty());
-    assert_eq!(fields_of(&r), ["title", "notes"]);
-    let r = follow_up(&td, json!({ "uid": "pi" }), &r.form.values, &rb);
+    let r = follow_up(&td, json!({"uid": "free"}), &r.form.values, &rb);
     assert!(!r.changed_since);
     assert_eq!(change_keys(&r), ["Summary"]);
 }

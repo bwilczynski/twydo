@@ -24,12 +24,7 @@ pub struct WireSnapshot {
     /// (an older client would reject the key). Absent means `true`.
     #[serde(default = "yes")]
     pub unit_warning: bool,
-    /// The vdir's storage format, which is not serialised inside `config` either. Omitted when
-    /// legacy, so an older client and a legacy snapshot keep their bytes.
-    #[serde(
-        default,
-        skip_serializing_if = "twydo_core::config::StorageFormat::is_legacy"
-    )]
+    /// Storage tag of the published snapshot.
     pub storage: twydo_core::config::StorageFormat,
 }
 
@@ -44,7 +39,7 @@ pub struct WireTask {
     pub task: Task,
     pub rev: String,
     pub pending: bool,
-    /// New format only: what the file's own parent links say (see `Snapshot::family`).
+    /// What the file's own parent links say (see `Snapshot::family`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub family: Option<twydo_core::views::FamilyFacts>,
 }
@@ -160,9 +155,6 @@ pub fn from_wire(w: WireSnapshot) -> Snapshot {
             .map(|e| (vdir.join(e.path), e.message))
             .collect(),
         sources: HashMap::new(),
-        // The published tasks are already normalized: never re-run legacy inference. `New` is
-        // only the "already normalized, do not re-infer" flag here, not the vdir's on-disk
-        // format (the client does not know it yet).
         format: twydo_core::config::StorageFormat::New,
     };
     let snap = Snapshot::new(report, config)

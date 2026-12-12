@@ -28,15 +28,15 @@ pub struct Timed {
     pub causes: Vec<Cause>,
 }
 
-/// Open, list neither hidden nor archived, not a child of a checklist.
+/// Open, on a list that is neither hidden nor archived.
 pub fn eligible(snap: &Snapshot, idx: usize) -> bool {
     let prefs = snap.prefs(idx);
-    snap.tasks[idx].status == Status::Open && !prefs.hidden && !prefs.archived && !snap.is_item(idx)
+    snap.tasks[idx].status == Status::Open && !prefs.hidden && !prefs.archived
 }
 
 /// The instant of a local wall-clock time in `tz`: the earlier of an ambiguous time, one hour
 /// later when the time does not exist (a DST gap).
-fn local_instant(local: NaiveDateTime, tz: Tz) -> DateTime<Utc> {
+pub(crate) fn local_instant(local: NaiveDateTime, tz: Tz) -> DateTime<Utc> {
     tz.from_local_datetime(&local)
         .earliest()
         .or_else(|| {
@@ -63,12 +63,12 @@ pub(crate) fn instant(value: &IcalDateTime, tz: Tz) -> DateTime<Utc> {
 /// The instant of `anchor` moved by `days` nominal days (RFC 5545 section 3.3.6): calendar days
 /// in the anchor's own frame, a `Zoned` value in its `TZID`, a `Floating` or `Date` value in
 /// `tz`, a `Utc` value by 24 h per day. Gaps and folds resolve as [`local_instant`] does.
-fn shifted_instant(anchor: &IcalDateTime, days: i64, tz: Tz) -> DateTime<Utc> {
+fn shifted_instant(anchor: &IcalDateTime, days: i64, tz: Tz) -> Option<DateTime<Utc>> {
     if days == 0 {
-        return instant(anchor, tz);
+        return Some(instant(anchor, tz));
     }
     let shift = |n: NaiveDateTime| Duration::try_days(days).and_then(|d| n.checked_add_signed(d));
-    let moved = match anchor {
+    match anchor {
         IcalDateTime::Utc(t) => Duration::try_days(days)
             .and_then(|d| t.checked_add_signed(d))
             .map(|t| t.with_timezone(&Utc)),
@@ -80,19 +80,16 @@ fn shifted_instant(anchor: &IcalDateTime, days: i64, tz: Tz) -> DateTime<Utc> {
         IcalDateTime::Date(d) => {
             shift(d.and_hms_opt(0, 0, 0).expect("midnight exists")).map(|n| local_instant(n, tz))
         }
-    };
-    moved.unwrap_or_else(|| instant(anchor, tz))
+    }
 }
 
-/// The task's timed triggers, coalesced by instant, ascending (legacy rules).
+/// The task's timed triggers, coalesced by instant, ascending.
 pub fn timed(task: &Task, tz: Tz) -> Vec<Timed> {
-    timed_in(task, tz, StorageFormat::Legacy)
+    timed_in(task, tz, StorageFormat::New)
 }
 
-/// [`timed`] by the rules of `format`. The new format counts a relative alert from the anchor
-/// [`Task::alert_anchor_in`] names and moves it by the trigger's nominal days before adding the
-/// elapsed remainder.
-pub fn timed_in(task: &Task, tz: Tz, format: StorageFormat) -> Vec<Timed> {
+/// Timed triggers using standard anchors, nominal days and elapsed time.
+pub fn timed_in(task: &Task, tz: Tz, _format: StorageFormat) -> Vec<Timed> {
     let mut found: Vec<(DateTime<Utc>, Cause)> = Vec::new();
     if let Some(
         due @ (IcalDateTime::Floating(_) | IcalDateTime::Utc(_) | IcalDateTime::Zoned { .. }),
@@ -106,20 +103,12 @@ pub fn timed_in(task: &Task, tz: Tz, format: StorageFormat) -> Vec<Timed> {
             Trigger::Relative {
                 offset,
                 related_end,
-            } => match format {
-                StorageFormat::Legacy => task
-                    .alert_anchor(*related_end)
-                    .and_then(|a| instant(a, tz).checked_add_signed(*offset)),
-                StorageFormat::New => {
-                    task.alert_anchor_in(*related_end, format)
-                        .and_then(|(a, _)| {
-                            let elapsed = Duration::try_days(alarm.days)
-                                .and_then(|d| offset.checked_sub(&d))
-                                .unwrap_or(*offset);
-                            shifted_instant(a, alarm.days, tz).checked_add_signed(elapsed)
-                        })
-                }
-            },
+            } => task.alert_anchor(*related_end).and_then(|(a, _)| {
+                let elapsed = Duration::try_days(alarm.days)
+                    .and_then(|d| offset.checked_sub(&d))
+                    .unwrap_or(*offset);
+                shifted_instant(a, alarm.days, tz)?.checked_add_signed(elapsed)
+            }),
         };
         if let Some(at) = at {
             found.push((at, Cause::Alert { index: alarm.index }));
@@ -181,7 +170,7 @@ pub struct Plan {
 
 const DIGEST_LINES: usize = 5;
 
-fn title_of(task: &Task) -> String {
+pub(crate) fn title_of(task: &Task) -> String {
     if task.summary.trim().is_empty() {
         "(untitled)".to_string()
     } else {
@@ -280,7 +269,7 @@ fn selection(
             // The new format lists a UID once, whichever file qualifies (duplicate UIDs are
             // read-only, not absent).
             match found.iter_mut().find(|f| f.0 == task.uid) {
-                Some(f) if snap.storage_format() == StorageFormat::New => {
+                Some(f) => {
                     if at < f.1 {
                         *f = (f.0, at, title_of(task), today_);
                     }
@@ -289,20 +278,18 @@ fn selection(
             }
         }
     }
-    if snap.storage_format() == StorageFormat::New {
-        for task in others {
-            let Some(due) = &task.due else { continue };
-            if !other_eligible(snap, task) {
-                continue;
-            }
-            let Some((at, today_)) = classify(due) else {
-                continue;
-            };
-            match found.iter_mut().find(|f| f.0 == task.uid) {
-                Some(f) if at < f.1 => *f = (f.0, at, title_of(task), today_),
-                Some(_) => {}
-                None => found.push((task.uid.as_str(), at, title_of(task), today_)),
-            }
+    for task in others {
+        let Some(due) = &task.due else { continue };
+        if !other_eligible(snap, task) {
+            continue;
+        }
+        let Some((at, today_)) = classify(due) else {
+            continue;
+        };
+        match found.iter_mut().find(|f| f.0 == task.uid) {
+            Some(f) if at < f.1 => *f = (f.0, at, title_of(task), today_),
+            Some(_) => {}
+            None => found.push((task.uid.as_str(), at, title_of(task), today_)),
         }
     }
     let mut due_today: Members = Vec::new();
@@ -361,8 +348,7 @@ pub fn plan(snap: &Snapshot, sent: &Sent, now: DateTime<Utc>, s: &Settings) -> P
     plan_with(snap, &[], sent, now, s)
 }
 
-/// [`plan`] with the other versions of conflicted tasks, new format only (a legacy snapshot
-/// ignores them). Each one that can fire is planned beside the snapshot; an identical timed
+/// [`plan`] with the other versions of conflicted tasks. Each one that can fire is planned beside the snapshot; an identical timed
 /// trigger (same `t:<uid>@<instant>` key) fires once, and the digest lists a UID once.
 pub fn plan_with(
     snap: &Snapshot,
@@ -380,18 +366,16 @@ pub fn plan_with(
         }
         for entry in timed_in(task, s.tz, format) {
             // The new format fires one instant of one UID once, whichever file holds it.
-            if format == StorageFormat::New && !seen.insert((entry.at, task.uid.as_str())) {
+            if !seen.insert((entry.at, task.uid.as_str())) {
                 continue;
             }
             triggers.push((entry.at, task.uid.as_str(), task, entry));
         }
     }
-    if format == StorageFormat::New {
-        for task in others.iter().filter(|t| other_eligible(snap, t)) {
-            for entry in timed_in(task, s.tz, format) {
-                if seen.insert((entry.at, task.uid.as_str())) {
-                    triggers.push((entry.at, task.uid.as_str(), task, entry));
-                }
+    for task in others.iter().filter(|t| other_eligible(snap, t)) {
+        for entry in timed_in(task, s.tz, format) {
+            if seen.insert((entry.at, task.uid.as_str())) {
+                triggers.push((entry.at, task.uid.as_str(), task, entry));
             }
         }
     }

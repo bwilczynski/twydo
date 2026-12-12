@@ -51,7 +51,6 @@ fn group_labels_match_tui_wording() {
     assert_eq!(l(DateGroup::Future).as_deref(), Some("FUTURE"));
     assert_eq!(l(DateGroup::Done).as_deref(), Some("DONE"));
     assert_eq!(l(DateGroup::NoDueDate).as_deref(), Some("NO DUE DATE"));
-    assert_eq!(l(DateGroup::Scheduled).as_deref(), Some("SCHEDULED"));
     assert_eq!(l(DateGroup::CompletedOn(today)).as_deref(), Some("TODAY"));
     assert_eq!(
         l(DateGroup::CompletedOn(d(2026, 11, 16))).as_deref(),

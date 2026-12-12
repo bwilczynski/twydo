@@ -11,8 +11,6 @@ use common::{
     redo, snapshot, submit, submit_at, task, todo_ics, undo, undo_with,
 };
 use serde_json::json;
-use twydo_core::compat::Matrix;
-use twydo_core::config::WriteMode;
 use twydo_core::edit::{NewTask, Op};
 use twydo_core::model::Status;
 use twydo_daemon::protocol::events::{Cause, Event};
@@ -355,34 +353,6 @@ fn a_session_expires_after_its_ttl() {
     let e = undo(&a).unwrap_err();
     assert_eq!(kind(&e), ErrorKind::Invalid);
     assert_eq!(e.to_string(), "nothing to undo");
-}
-
-/// Every operation on a plain task is unverified for Twydo.
-fn unverified_matrix() -> Matrix {
-    let mut matrix = Matrix::embedded().clone();
-    for record in &mut matrix.contract {
-        record.twydo_to_iphone = twydo_core::compat::Verdict::Unverified;
-    }
-    matrix
-}
-
-#[test]
-fn the_gate_refusal_is_blocked_with_the_gates_reason() {
-    let fx = fx();
-    let mut cfg = fx.config();
-    cfg.writes.mode = WriteMode::Verified;
-    let td = TestDaemon::start_cfg(&fx, cfg.clone(), |o| o.matrix = unverified_matrix());
-    let c = td.client();
-    let op = Op::Delete { uid: "u1".into() };
-    let snap = fx.snapshot();
-    let today = chrono::Utc::now().with_timezone(&cfg.tz()).date_naive();
-    let reason = twydo_core::gate::check(&snap, &unverified_matrix(), cfg.writes.mode, &op, today)
-        .unwrap_err()
-        .to_string();
-    let e = submit(&c, op).unwrap_err();
-    assert_eq!(kind(&e), ErrorKind::Blocked);
-    assert_eq!(e.to_string(), reason);
-    assert!(fx.vdir().join("inbox/u1.ics").exists());
 }
 
 #[test]
@@ -953,7 +923,7 @@ fn entry_mid_commit_is_pending_not_stuck() {
                     before: None,
                     after: Some(todo_ics("zz", "Mid commit", None)),
                 }],
-                storage: Default::default(),
+                storage: twydo_core::config::StorageFormat::New,
             })
             .unwrap();
         assert_eq!(
@@ -999,7 +969,7 @@ fn replay_lookup_does_not_scan_the_journal() {
                     before: Some(filler.clone()),
                     after: Some(filler.clone()),
                 }],
-                storage: Default::default(),
+                storage: twydo_core::config::StorageFormat::New,
             })
             .unwrap();
     }
@@ -1107,7 +1077,7 @@ fn a_resend_of_an_entry_mid_commit_is_unavailable_and_pending() {
                 before: None,
                 after: Some(todo_ics("zz", "Mid commit", None)),
             }],
-            storage: Default::default(),
+            storage: twydo_core::config::StorageFormat::New,
         })
         .unwrap();
     for _ in 0..2 {
