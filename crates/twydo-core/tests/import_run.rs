@@ -290,6 +290,15 @@ fn changed_inputs_on_a_rerun_are_refused() {
     other.new_cfg.morning_time = chrono::NaiveTime::from_hms_opt(7, 30, 0).unwrap();
     other.old_cfg.morning_time = other.new_cfg.morning_time;
     assert!(refused(go(&other, false)).contains("inputs changed"));
+    // Only the new configuration's reminder settings.
+    let mut other = World {
+        old_cfg: w.old_cfg.clone(),
+        new_cfg: w.new_cfg.clone(),
+        snapshot: w.snapshot.clone(),
+        ..world_stub(&w)
+    };
+    other.new_cfg.morning_time = chrono::NaiveTime::from_hms_opt(6, 15, 0).unwrap();
+    assert!(refused(go(&other, false)).contains("inputs changed"));
     // Old list preferences.
     let mut other = World {
         old_cfg: w.old_cfg.clone(),
@@ -465,4 +474,28 @@ fn a_start_only_repeat_refused_only_by_legacy_is_listed_not_blocking() {
         RunResult::DryRun { .. } => {}
         other => panic!("expected a dry run, got {other:?}"),
     }
+}
+
+#[test]
+fn a_list_without_a_usable_colour_is_named_in_the_report() {
+    let w = world_with(&|root| add_collection(root, "list3", "Plain", ""));
+    let (report, _) = done(go(&w, false));
+    assert!(
+        report.contains("no colour in the old account; written as #808080"),
+        "{report}"
+    );
+    let rec = record::load(&rec_dir(&w)).unwrap().unwrap();
+    let plain: Vec<_> = rec.lists.iter().filter(|l| l.color_defaulted).collect();
+    assert_eq!(plain.len(), 1);
+    assert_eq!(plain[0].name, "Plain");
+}
+
+#[test]
+fn a_rerun_with_other_accept_keys_is_refused() {
+    let w = world();
+    flag(w.new.root.path(), "fail_put_once");
+    refused(go(&w, false));
+    let m = refused(go_accepting(&w, false, BTreeSet::from(["x".to_string()])));
+    assert!(m.contains("different --accept-quarantine keys"), "{m}");
+    done(go(&w, false));
 }

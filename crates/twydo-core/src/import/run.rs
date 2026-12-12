@@ -87,7 +87,7 @@ fn sync_of<'a>(cfg: &'a Config, which: &str) -> Result<&'a SyncConfig, ImportErr
 /// settings and the old list preferences.
 fn inputs_digest(old: &Config, new: &Config) -> String {
     let text = format!(
-        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}",
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
         old.storage.format,
         new.storage.format,
         old.tz(),
@@ -99,6 +99,12 @@ fn inputs_digest(old: &Config, new: &Config) -> String {
         serde_json::to_string(&old.lists).unwrap_or_default(),
         serde_json::to_string(&old.groups).unwrap_or_default(),
         old.default_list.clone().unwrap_or_default(),
+        new.tz(),
+        new.morning_time,
+        new.work_days,
+        new.week_start,
+        new.notifications.enabled,
+        new.notifications.catch_up_hours,
     );
     sha256_hex(text.as_bytes())
 }
@@ -136,13 +142,13 @@ fn check_unused(new: &Config, state: &Path) -> Result<(), ImportError> {
     Ok(())
 }
 
-fn colour(raw: Option<&str>) -> (String, bool) {
+fn colour(raw: Option<&str>) -> (String, bool, bool) {
     match raw.and_then(|c| canonical_color(c).map(|k| (k, c))) {
         Some((k, c)) => {
             let dropped = c.len() == 9 && !c[7..].eq_ignore_ascii_case("FF");
-            (k, dropped)
+            (k, dropped, false)
         }
-        None => (DEFAULT_COLOR.to_string(), false),
+        None => (DEFAULT_COLOR.to_string(), false, true),
     }
 }
 
@@ -159,6 +165,16 @@ fn extras(lists: &[PlannedList], existing: &[(String, String)], ids: bool) -> St
         out.push_str("\nColours written without their transparency\n");
         for l in dropped {
             out.push_str(&format!("  {} ({})\n", l.name, l.color));
+        }
+    }
+    let defaulted: Vec<&PlannedList> = lists.iter().filter(|l| l.color_defaulted).collect();
+    if !defaulted.is_empty() {
+        out.push_str("\nLists without a usable colour\n");
+        for l in defaulted {
+            out.push_str(&format!(
+                "  {}: no colour in the old account; written as {}\n",
+                l.name, l.color
+            ));
         }
     }
     if !existing.is_empty() {
@@ -191,6 +207,12 @@ pub fn run(inputs: RunInputs) -> Result<RunResult, ImportError> {
             || bind(new_sync)? != rec.new
         {
             return Err(changed());
+        }
+        if rec.accept != inputs.accept {
+            return Err(refused(format!(
+                "the import was planned with different --accept-quarantine keys: {}",
+                rec.accept.iter().cloned().collect::<Vec<_>>().join(", ")
+            )));
         }
         if rec.done {
             return Ok(RunResult::Done {
@@ -237,7 +259,7 @@ pub fn run(inputs: RunInputs) -> Result<RunResult, ImportError> {
     let mut ids = BTreeMap::new();
     for col in &snap.collections {
         let new_id = new_uid();
-        let (color, alpha_dropped) = colour(col.color.as_deref());
+        let (color, alpha_dropped, color_defaulted) = colour(col.color.as_deref());
         lists.push(PlannedList {
             old_id: col.id.clone(),
             href: create_target(&dest.binding.home, &new_id),
@@ -245,6 +267,7 @@ pub fn run(inputs: RunInputs) -> Result<RunResult, ImportError> {
             new_id: new_id.clone(),
             color,
             alpha_dropped,
+            color_defaulted,
         });
         ids.insert(col.id.clone(), new_id);
     }

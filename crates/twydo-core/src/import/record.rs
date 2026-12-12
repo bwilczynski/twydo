@@ -37,6 +37,9 @@ pub struct PlannedList {
     /// `#RRGGBB`.
     pub color: String,
     pub alpha_dropped: bool,
+    /// The old list had no usable colour; a default was written.
+    #[serde(default)]
+    pub color_defaulted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
