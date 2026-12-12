@@ -231,6 +231,11 @@ pub fn connection_digest(sync: &SyncConfig, vdir: &Path) -> Result<String, Refus
         .collect())
 }
 
+/// The href a new list `id` gets below the calendar `home`.
+pub(crate) fn create_target(home: &str, id: &str) -> String {
+    format!("{}/{}/", home.trim_end_matches('/'), quote(id))
+}
+
 /// `quote(value, safe="")`: everything but unreserved characters, percent-encoded.
 fn quote(id: &str) -> String {
     let mut out = String::new();
@@ -443,7 +448,7 @@ fn dispatch(cx: &Cx, mut record: Option<&mut ListOperation>) -> Result<Value, Re
             }
             cx.alive()?;
             let home = dav.home().map_err(unsent)?;
-            format!("{}/{}/", home.trim_end_matches('/'), quote(id))
+            create_target(&home, id)
         }
         None => {
             cx.alive()?;

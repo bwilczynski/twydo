@@ -147,6 +147,9 @@ impl DaemonOptions {
 pub enum StartError {
     #[error("another daemon already serves this vdir or socket")]
     AlreadyRunning,
+    /// An import into this vdir has not finished.
+    #[error("{0}")]
+    Import(String),
     #[error("{0}")]
     Io(#[from] io::Error),
 }
@@ -330,6 +333,19 @@ impl Daemon {
         let state = bind_vdir_state(&cfg.state_dir(), &cfg.vdir)?;
         let vdir = fs::canonicalize(&cfg.vdir)?;
         let lock = DaemonLock::take(&state)?.ok_or(StartError::AlreadyRunning)?;
+        match twydo_core::import::record::load(&twydo_core::import::record::dir_of(&state)) {
+            Ok(Some(rec)) if !rec.done => {
+                return Err(StartError::Import(
+                    "an import into this vdir is unfinished; rerun tdo import".to_string(),
+                ));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                return Err(StartError::Import(format!(
+                    "the import record of this vdir cannot be read ({e}); rerun tdo import"
+                )));
+            }
+        }
         let job_store = jobs::JobStore::open(&state)?;
 
         let listener = bind_socket(&opts.socket, &vdir)?;

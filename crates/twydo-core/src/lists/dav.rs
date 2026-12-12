@@ -342,6 +342,14 @@ pub struct Resource {
     pub sha256: String,
 }
 
+/// What a create-only upload found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PutOutcome {
+    Created,
+    /// The server already holds a resource at that name (a 412).
+    Exists,
+}
+
 /// A list's raw properties and every resource, as a backup stores them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Captured {
@@ -1027,6 +1035,36 @@ impl Collection<'_> {
             }
             Ok(after)
         })
+    }
+
+    /// Uploads `body` as `name` in this list, only when nothing is there yet.
+    pub fn put_new(&self, name: &str, body: &str) -> Result<PutOutcome, Refused> {
+        let url = format!("{}{name}", self.url);
+        let reply = self.dav.send(
+            "PUT",
+            &url,
+            &[
+                ("Content-Type", "text/calendar; charset=utf-8"),
+                ("If-None-Match", "*"),
+            ],
+            Some(body.as_bytes()),
+        )?;
+        match reply.status {
+            200 | 201 | 204 => Ok(PutOutcome::Created),
+            412 => Ok(PutOutcome::Exists),
+            _ => Err(dav()),
+        }
+    }
+
+    /// The text of the resource `name` in this list, `None` when it is absent.
+    pub fn get(&self, name: &str) -> Result<Option<String>, Refused> {
+        let url = format!("{}{name}", self.url);
+        let reply = self.dav.send("GET", &url, &[], None)?;
+        match reply.status {
+            404 => Ok(None),
+            200 => String::from_utf8(reply.body).map(Some).map_err(|_| dav()),
+            _ => Err(dav()),
+        }
     }
 
     /// Best effort: the server enforces no precondition, so the read-back is the only check.

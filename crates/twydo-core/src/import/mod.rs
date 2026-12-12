@@ -24,7 +24,9 @@ pub mod convert;
 pub mod destination;
 pub mod download;
 pub mod inspect;
+pub mod record;
 pub mod report;
+pub mod run;
 pub mod snapshot;
 pub mod verify;
 
