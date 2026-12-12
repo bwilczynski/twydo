@@ -19,6 +19,7 @@ use crate::remind::Settings;
 
 pub mod account;
 pub mod classify;
+pub mod command;
 pub mod compare;
 pub mod convert;
 pub mod destination;

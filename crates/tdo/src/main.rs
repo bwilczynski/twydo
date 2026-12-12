@@ -100,6 +100,21 @@ enum Command {
         #[command(subcommand)]
         command: cli::gateway::GatewayCommand,
     },
+    /// Copy a frozen 2Do-format account into a fresh account (single use)
+    Import {
+        /// Directory the old account is downloaded into (must not exist)
+        #[arg(long, value_name = "DIR")]
+        snapshot: PathBuf,
+        /// The old (legacy-format) configuration file
+        #[arg(long, value_name = "PATH")]
+        old_config: PathBuf,
+        /// Leave a quarantined resource behind (its key, or its UID)
+        #[arg(long, value_name = "KEY")]
+        accept_quarantine: Vec<String>,
+        /// Download and plan only; write nothing to the new account
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Report data health, recurrence evidence and operation permissions
     Check {
         /// Compatibility matrix file (default: the matrix built into tdo)
@@ -220,6 +235,17 @@ fn main() {
                 cli::sync::status(&target)
             })
         }
+        Command::Import {
+            snapshot,
+            old_config,
+            accept_quarantine,
+            dry_run,
+        } => std::process::exit(cli::import::run(
+            snapshot,
+            old_config,
+            accept_quarantine,
+            dry_run,
+        )),
         Command::ExportJson => {
             let target =
                 tdo::client::Target::from_flags(cli.vdir.as_deref(), cli.socket.as_deref());
