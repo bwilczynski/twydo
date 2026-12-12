@@ -77,7 +77,7 @@ fn wrote() {
 #[cfg(not(debug_assertions))]
 fn wrote() {}
 
-fn sync_of<'a>(cfg: &'a Config, which: &str) -> Result<&'a SyncConfig, ImportError> {
+pub(super) fn sync_of<'a>(cfg: &'a Config, which: &str) -> Result<&'a SyncConfig, ImportError> {
     cfg.sync
         .as_ref()
         .ok_or_else(|| refused(format!("the {which} configuration has no [sync] table")))
@@ -109,7 +109,7 @@ fn inputs_digest(old: &Config, new: &Config) -> String {
     sha256_hex(text.as_bytes())
 }
 
-fn check_formats(old: &Config, new: &Config) -> Result<(), ImportError> {
+pub(super) fn check_formats(old: &Config, new: &Config) -> Result<(), ImportError> {
     if old.storage.format != StorageFormat::Legacy {
         return Err(refused(
             "the old configuration must have format = \"legacy\"",
@@ -123,7 +123,7 @@ fn check_formats(old: &Config, new: &Config) -> Result<(), ImportError> {
 
 /// The new vdir must be empty and its state hold nothing but the files binding and locking it
 /// (and a previous import's own directory).
-fn check_unused(new: &Config, state: &Path) -> Result<(), ImportError> {
+pub(super) fn check_unused(new: &Config, state: &Path) -> Result<(), ImportError> {
     if fs::read_dir(&new.vdir)?.next().is_some() {
         return Err(refused(format!(
             "the new vdir {} is not empty",
@@ -196,9 +196,11 @@ pub fn run(inputs: RunInputs) -> Result<RunResult, ImportError> {
 
     if let Some(rec) = record::load(&dir)? {
         if inputs.dry_run {
-            return Err(refused(
-                "an import record exists for the new vdir; rerun tdo import without --dry-run",
-            ));
+            return Err(refused(if rec.done {
+                "the import into the new vdir is done; there is nothing to preview"
+            } else {
+                "an import record exists for the new vdir; rerun tdo import without --dry-run"
+            }));
         }
         let changed = || refused("the import inputs changed");
         if rec.snapshot_hash != hash
@@ -235,10 +237,13 @@ pub fn run(inputs: RunInputs) -> Result<RunResult, ImportError> {
         accept: inputs.accept.clone(),
         now: Utc::now(),
     };
-    let scratch = dir.join("scratch");
-    if scratch.exists() {
-        fs::remove_dir_all(&scratch)?;
+    // No record: whatever `import/` holds is the leftover of a run that stopped before saving.
+    match fs::remove_dir_all(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
     }
+    let scratch = dir.join("scratch");
     let planned = plan_import(
         &snap,
         inputs.snapshot,

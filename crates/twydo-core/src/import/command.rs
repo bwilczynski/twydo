@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 
 use super::download::download;
 use super::record;
-use super::run::{RunInputs, RunResult, lock_new, run};
+use super::run::{RunInputs, RunResult, check_formats, check_unused, lock_new, run, sync_of};
 use super::{ImportError, snapshot::SourceSnapshot};
 use crate::config::Config;
 use crate::store::{bind_vdir_state, existing_vdir_state};
 use crate::sync::freeze;
+use crate::sync::lock::LockFile;
 
 pub struct Request {
     /// The old configuration file (its own path must stay out of the way of the directories).
@@ -150,7 +151,9 @@ pub fn execute(req: Request) -> Result<Finished, ImportError> {
     named.push(("new vdir's state", canonical(&state)?));
     disjoint(&named)?;
 
-    let recorded = record::load(&record::dir_of(&state))?;
+    let dir = record::dir_of(&state);
+    let recorded = record::load(&dir)?;
+    let mut fresh = false;
     if let Some(rec) = &recorded {
         if canonical(&rec.snapshot_dir)? != snapshot {
             return Err(refused(format!(
@@ -159,24 +162,55 @@ pub fn execute(req: Request) -> Result<Finished, ImportError> {
             )));
         }
         if dry_run {
-            return Err(refused(format!(
-                "an import is unfinished; run `tdo import --snapshot {} --old-config {}` \
-                 (without --dry-run) to finish it",
-                rec.snapshot_dir.display(),
-                old_config.display()
-            )));
+            return Err(refused(if rec.done {
+                "the import into the new vdir is done; there is nothing to preview".to_string()
+            } else {
+                format!(
+                    "an import is unfinished; run `tdo import --snapshot {} --old-config {}` \
+                     (without --dry-run) to finish it",
+                    rec.snapshot_dir.display(),
+                    old_config.display()
+                )
+            }));
         }
     } else {
-        if fs::symlink_metadata(&snapshot).is_ok() {
-            return Err(refused(format!(
-                "{} already exists; a fresh import downloads into a directory that does not",
-                snapshot.display()
-            )));
+        match fs::symlink_metadata(&snapshot) {
+            Ok(_) => {
+                return Err(refused(format!(
+                    "{} already exists; a fresh import downloads into a directory that does not",
+                    snapshot.display()
+                )));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
         }
-        let Some(sync) = old.sync.as_ref() else {
-            return Err(refused("the old configuration has no [sync] table"));
-        };
-        let (facts, _old_lock) = match freeze::offline(&old) {
+        // What needs no download is checked first, so a refusal costs no snapshot.
+        check_formats(&old, &new)?;
+        check_unused(&new, &state)?;
+        sync_of(&old, "old")?;
+        sync_of(&new, "new")?;
+        fresh = true;
+    }
+    let result = proceed(&old, &new, &snapshot, accept, dry_run, &lock, fresh);
+    // A snapshot this invocation downloaded is kept only when a record names it.
+    if fresh && !record::exists(&dir) {
+        let _ = fs::remove_dir_all(&snapshot);
+    }
+    result
+}
+
+fn proceed(
+    old: &Config,
+    new: &Config,
+    snapshot: &Path,
+    accept: BTreeSet<String>,
+    dry_run: bool,
+    lock: &LockFile,
+    fresh: bool,
+) -> Result<Finished, ImportError> {
+    if fresh {
+        let sync = sync_of(old, "old")?;
+        let (facts, _old_lock) = match freeze::offline(old) {
             Ok(held) => held,
             Err(e) => {
                 return Ok(Finished::Blocked {
@@ -193,19 +227,19 @@ pub fn execute(req: Request) -> Result<Finished, ImportError> {
             });
         }
         // The old daemon lock is held until the download is done.
-        if let Err(e) = download(sync, &snapshot) {
+        if let Err(e) = download(sync, snapshot) {
             return stop(e);
         }
     }
     // Reading the snapshot first gives a clear error when a rerun's snapshot is gone.
-    SourceSnapshot::load(&snapshot)?;
+    SourceSnapshot::load(snapshot)?;
     let result = run(RunInputs {
-        old: &old,
-        new: &new,
-        snapshot: &snapshot,
+        old,
+        new,
+        snapshot,
         accept,
         dry_run,
-        lock: &lock,
+        lock,
     });
     match result {
         Ok(RunResult::Done { report, config }) => Ok(Finished::Done { report, config }),

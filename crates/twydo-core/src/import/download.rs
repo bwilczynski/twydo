@@ -31,8 +31,10 @@ pub fn download_with_hook(
     dir: &Path,
     between: &dyn Fn(),
 ) -> Result<String, ImportError> {
-    if fs::symlink_metadata(dir).is_ok() {
-        return Err(refused(format!("{} already exists", dir.display())));
+    match fs::symlink_metadata(dir) {
+        Ok(_) => return Err(refused(format!("{} already exists", dir.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
     }
     let name = dir
         .file_name()

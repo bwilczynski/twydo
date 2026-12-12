@@ -137,10 +137,12 @@ fn an_import_creates_every_list_and_uploads_every_payload_once() {
     let w = world();
     let (report, config) = done(go(&w, false));
     assert!(report.contains("Lists"));
-    assert!(config.is_empty() || config.contains("lists."), "{config}");
     let rec = record::load(&rec_dir(&w)).unwrap().unwrap();
     assert!(rec.done);
     assert_eq!(rec.lists.len(), 2);
+    for l in &rec.lists {
+        assert!(config.contains(&l.new_id), "{} not in {config}", l.new_id);
+    }
     let on_server = collections(w.new.root.path());
     assert_eq!(on_server.len(), 2);
     for l in &rec.lists {
@@ -187,7 +189,8 @@ fn a_blocked_plan_or_a_dry_run_writes_nothing() {
     match go(&w, true).unwrap() {
         RunResult::DryRun { report, config } => {
             assert!(report.contains("Lists"));
-            assert!(config.is_empty() || config.contains("lists."), "{config}");
+            assert!(config.contains("[lists.Home]"), "{config}");
+            assert!(config.contains("[lists.Errands]"), "{config}");
         }
         other => panic!("expected a dry run, got {other:?}"),
     }
@@ -471,7 +474,13 @@ fn a_start_only_repeat_refused_only_by_legacy_is_listed_not_blocking() {
     .unwrap();
     let w = world_with(&|root| add_resource(root, "list2", "s1.ics", "\"s1\"", &body));
     match go(&w, true).unwrap() {
-        RunResult::DryRun { .. } => {}
+        RunResult::DryRun { report, .. } => {
+            assert!(report.contains("Checks not run"), "{report}");
+            assert!(
+                report.contains("s1 (list2/") && report.contains("only the old rules refuse"),
+                "{report}"
+            );
+        }
         other => panic!("expected a dry run, got {other:?}"),
     }
 }
@@ -498,4 +507,26 @@ fn a_rerun_with_other_accept_keys_is_refused() {
     let m = refused(go_accepting(&w, false, BTreeSet::from(["x".to_string()])));
     assert!(m.contains("different --accept-quarantine keys"), "{m}");
     done(go(&w, false));
+}
+
+#[test]
+fn leftovers_of_a_run_that_saved_no_record_are_cleared_before_planning() {
+    let w = world();
+    fs::create_dir_all(&w.new_cfg.vdir).unwrap();
+    let dir = rec_dir(&w);
+    fs::create_dir_all(dir.join("payloads")).unwrap();
+    fs::create_dir_all(dir.join("quarantine/list1")).unwrap();
+    fs::write(dir.join("payloads/stale.ics"), "old").unwrap();
+    fs::write(dir.join("quarantine/list1/stale.ics"), "old").unwrap();
+    go(&w, true).unwrap();
+    assert!(!dir.join("payloads/stale.ics").exists());
+    assert!(!dir.join("quarantine/list1/stale.ics").exists());
+}
+
+#[test]
+fn a_dry_run_after_a_done_import_says_it_is_done() {
+    let w = world();
+    done(go(&w, false));
+    let m = refused(go(&w, true));
+    assert!(m.contains("is done"), "{m}");
 }

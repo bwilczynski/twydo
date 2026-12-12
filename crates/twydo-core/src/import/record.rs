@@ -162,6 +162,11 @@ pub fn load(dir: &Path) -> Result<Option<ImportRecord>, ImportError> {
     Ok(Some(rec))
 }
 
+/// Whether `dir` holds a `record.json` at all, readable or not.
+pub fn exists(dir: &Path) -> bool {
+    dir.join(RECORD).symlink_metadata().is_ok()
+}
+
 /// Whether `dir` holds an import record that is not done. Only `record.json` is read (no
 /// payload); a missing record is `false`, an unreadable one an error.
 pub fn unfinished(dir: &Path) -> Result<bool, ImportError> {

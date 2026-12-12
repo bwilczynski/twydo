@@ -308,7 +308,8 @@ fn dry_run_downloads_and_prints_the_report_and_named_config() {
     assert!(text.contains("Lists"), "{text}");
     assert!(text.contains("default_list = \"Home\""), "{text}");
     assert!(text.contains("[lists.Home]"), "{text}");
-    assert!(snap.is_dir());
+    assert!(!snap.exists(), "a dry run keeps no snapshot");
+    assert!(!w.path(".snap.partial").exists());
     assert!(collections(w.new.root.path()).is_empty());
     only_reads(w.new.root.path());
     only_reads(w.old.root.path());
@@ -326,6 +327,12 @@ fn dry_run_exits_one_on_an_unaccepted_quarantine_and_the_printed_key_accepts_it(
     );
     let o = w.import(w.path("snap1").to_str().unwrap(), &["--dry-run"]);
     assert_eq!(code(&o), Some(1), "{}{}", out(&o), err(&o));
+    assert!(!w.path("snap1").exists(), "a blocked run keeps no snapshot");
+    assert!(
+        err(&o).contains("--accept-quarantine") && !err(&o).contains("new snapshot"),
+        "{}",
+        err(&o)
+    );
     let line = err(&o)
         .lines()
         .find(|l| l.contains(": quarantined"))
@@ -378,7 +385,8 @@ fn relative_paths_work_and_a_snapshot_inside_a_vdir_is_refused() {
         .output()
         .unwrap();
     assert_eq!(code(&o), Some(0), "{}{}", out(&o), err(&o));
-    assert!(w.path("snap").is_dir());
+    assert!(!w.path("snap").exists());
+    assert!(calls(w.old.root.path()).iter().any(|c| c == "GET"));
     let old_state = bind_vdir_state(&w.path("old/state"), &w.path("old/vdir")).unwrap();
     for inside in [
         w.path("old/vdir/snap"),
@@ -424,6 +432,10 @@ fn a_kill_after_each_server_write_resumes_without_duplicates() {
             err(&first)
         );
         aborted += 1;
+        assert!(
+            snap.is_dir(),
+            "write {n}: a saved record keeps its snapshot"
+        );
         // A normal daemon start refuses while the import is unfinished.
         let d = w.tdo().arg("daemon").output().unwrap();
         assert_eq!(code(&d), Some(11), "write {n}: {}", err(&d));
@@ -604,7 +616,8 @@ fn a_snapshot_reached_through_a_symlink_into_a_vdir_is_refused() {
         &["--dry-run"],
     );
     assert_eq!(code(&o), Some(0), "{}{}", out(&o), err(&o));
-    assert!(w.path("viaparent").is_dir());
+    assert!(!w.path("viaparent").exists());
+    assert!(out(&o).contains("Dry run"), "{}", out(&o));
     // `..` inside a missing path cannot be resolved.
     let o = w.import(w.path("missing/../x").to_str().unwrap(), &["--dry-run"]);
     assert_eq!(code(&o), Some(2), "{}{}", out(&o), err(&o));
@@ -675,4 +688,80 @@ fn a_done_import_with_a_lost_payload_still_lets_the_daemon_start() {
     assert!(up, "the daemon never answered (exit {exited:?})");
     stop_daemon_at(&w.socket());
     let _ = daemon.wait();
+}
+
+#[test]
+fn a_refusal_before_the_download_exits_two_and_downloads_nothing() {
+    let w = World::new();
+    // A new configuration that is still legacy.
+    let text = fs::read_to_string(w.new_config()).unwrap();
+    fs::write(
+        w.new_config(),
+        text.replace("format = \"new\"", "format = \"legacy\""),
+    )
+    .unwrap();
+    let o = w.import(w.path("snap").to_str().unwrap(), &["--dry-run"]);
+    assert_eq!(code(&o), Some(2), "{}{}", out(&o), err(&o));
+    assert!(err(&o).contains("format = \"new\""), "{}", err(&o));
+    assert!(calls(w.old.root.path()).is_empty());
+    assert!(!w.path("snap").exists());
+
+    // A new vdir that is not empty.
+    w.write_new_config("");
+    fs::create_dir_all(w.path("new-vdir/inbox")).unwrap();
+    let o = w.import(w.path("snap").to_str().unwrap(), &["--dry-run"]);
+    assert_eq!(code(&o), Some(2), "{}{}", out(&o), err(&o));
+    assert!(err(&o).contains("not empty"), "{}", err(&o));
+    assert!(calls(w.old.root.path()).is_empty());
+    assert!(!w.path("snap").exists());
+}
+
+#[test]
+fn a_dry_run_after_a_finished_import_says_it_is_done() {
+    let w = World::new();
+    let snap = w.path("snap");
+    let o = w.import(snap.to_str().unwrap(), &[]);
+    assert_eq!(code(&o), Some(0), "{}{}", out(&o), err(&o));
+    assert!(snap.is_dir());
+    let o = w.import(snap.to_str().unwrap(), &["--dry-run"]);
+    assert_eq!(code(&o), Some(2), "{}{}", out(&o), err(&o));
+    assert!(err(&o).contains("is done"), "{}", err(&o));
+    assert!(!err(&o).contains("unfinished"), "{}", err(&o));
+}
+
+#[test]
+fn a_new_state_inside_the_old_vdirs_state_is_refused() {
+    let w = World::new();
+    let old_state = bind_vdir_state(&w.path("old/state"), &w.path("old/vdir")).unwrap();
+    let text = fs::read_to_string(w.new_config()).unwrap();
+    fs::write(
+        w.new_config(),
+        text.replace(
+            &w.path("new-state").display().to_string(),
+            &old_state.join("sub").display().to_string(),
+        ),
+    )
+    .unwrap();
+    let o = w.import(w.path("snap").to_str().unwrap(), &["--dry-run"]);
+    assert_eq!(code(&o), Some(2), "{}{}", out(&o), err(&o));
+    assert!(err(&o).contains("old vdir's state"), "{}", err(&o));
+    assert!(calls(w.old.root.path()).is_empty());
+    assert!(!w.path("snap").exists());
+}
+
+#[test]
+fn a_daemon_running_for_the_new_vdir_refuses_the_import() {
+    let w = World::new();
+    let held = LockFile::take(&w.new_state().join(DAEMON_LOCK_FILE), true)
+        .unwrap()
+        .expect("free");
+    let o = w.import(w.path("snap").to_str().unwrap(), &["--dry-run"]);
+    assert_eq!(code(&o), Some(2), "{}{}", out(&o), err(&o));
+    assert!(
+        err(&o).contains("a daemon is running for the new vdir"),
+        "{}",
+        err(&o)
+    );
+    assert!(calls(w.old.root.path()).is_empty());
+    drop(held);
 }

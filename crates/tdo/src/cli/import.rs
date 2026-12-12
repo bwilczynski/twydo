@@ -57,7 +57,7 @@ pub fn run(snapshot: PathBuf, old_config: PathBuf, accept: Vec<String>, dry_run:
         }
         Ok(Finished::DryRun { report, config }) => {
             println!("{report}");
-            println!("\nDry run: nothing was written to the new account.");
+            println!("\nDry run: nothing was written to the new account; no snapshot was kept.");
             config_text(&config);
             0
         }
@@ -79,8 +79,9 @@ pub fn run(snapshot: PathBuf, old_config: PathBuf, accept: Vec<String>, dry_run:
             }
             if reasons.iter().any(|r| r.contains("quarantined")) {
                 eprintln!(
-                    "To leave a quarantined resource behind, run again with a new snapshot \
-                     directory and --accept-quarantine <key> (the text before \": quarantined\")."
+                    "To leave a quarantined resource behind, run the same command again with \
+                     --accept-quarantine <key> (the text before \": quarantined\"). The snapshot \
+                     was removed; the next run downloads again."
                 );
             }
             EXIT_BLOCKED
