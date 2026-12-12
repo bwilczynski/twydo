@@ -588,6 +588,18 @@ fn import_leaves_the_old_side_untouched_and_a_normal_start_is_allowed() {
 fn the_first_normal_sync_reads_the_imported_tasks_and_reminders() {
     require_vdirsyncer!();
     let w = World::new();
+    // A task whose alarm is 15 minutes before its due time, apart from the fixture's alarm at
+    // the due time.
+    add_resource(
+        w.old.root.path(),
+        "list2",
+        "alarm.ics",
+        "\"alarm\"",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\nBEGIN:VTODO\r\n\
+         UID:synthetic-alarm\r\nSUMMARY:synthetic-alarm\r\nDUE:20270121T090000\r\n\
+         BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:x\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n\
+         END:VTODO\r\nEND:VCALENDAR\r\n",
+    );
     let o = w.import(w.path("snap").to_str().unwrap(), &[]);
     assert_eq!(code(&o), Some(0), "{}{}", out(&o), err(&o));
     let printed = out(&o);
@@ -622,28 +634,73 @@ fn the_first_normal_sync_reads_the_imported_tasks_and_reminders() {
     assert_eq!(code(&o), Some(0), "{}", err(&o));
     assert!(out(&o).contains(ALERT_UID), "{}", out(&o));
 
-    // The notifier plan holds the reminder at the task's due time.
     let cfg = Config::load(&w.new_config()).unwrap();
     let tz = cfg.tz();
     let report = twydo_core::vdir::load_as(&cfg.vdir, StorageFormat::New, tz).unwrap();
     let snap = twydo_core::views::Snapshot::new(report, cfg.clone());
-    let due = chrono::NaiveDate::from_ymd_opt(2027, 1, 20)
-        .unwrap()
-        .and_hms_opt(9, 0, 30)
-        .unwrap()
-        .and_local_timezone(tz)
-        .unwrap()
-        .with_timezone(&chrono::Utc);
-    let plan = twydo_core::remind::plan(
-        &snap,
-        &Default::default(),
-        due,
-        &twydo_core::remind::Settings::from_config(&cfg),
+
+    // Exactly the old tasks arrived, the fixture list's in one new list and the other list's
+    // two in another.
+    let mut expected: std::collections::BTreeSet<String> = fixture_bodies()
+        .iter()
+        .flat_map(|(_, body)| body.lines())
+        .filter_map(|l| l.strip_prefix("UID:").map(str::to_string))
+        .collect();
+    let fixture_uids = expected.clone();
+    expected.extend(["synthetic-a".to_string(), "synthetic-alarm".to_string()]);
+    let found: std::collections::BTreeSet<String> =
+        snap.tasks.iter().map(|t| t.uid.clone()).collect();
+    assert_eq!(found, expected);
+    let list_of = |uid: &str| {
+        snap.tasks
+            .iter()
+            .find(|t| t.uid == uid)
+            .map(|t| t.collection.clone())
+            .unwrap()
+    };
+    let fixture_list = list_of(ALERT_UID);
+    assert!(
+        fixture_uids.iter().all(|u| list_of(u) == fixture_list),
+        "the fixture tasks are not in one list"
+    );
+    assert_eq!(list_of("synthetic-a"), list_of("synthetic-alarm"));
+    assert_ne!(list_of("synthetic-a"), fixture_list);
+
+    // Each reminder is planned at its exact instant: the fixture's alarm at its due time
+    // (09:00 in Warsaw), the synthetic one 15 minutes before its due time.
+    let keys = |now: chrono::DateTime<chrono::Utc>| -> Vec<String> {
+        twydo_core::remind::plan(
+            &snap,
+            &Default::default(),
+            now,
+            &twydo_core::remind::Settings::from_config(&cfg),
+        )
+        .due
+        .into_iter()
+        .map(|d| d.key)
+        .filter(|k| k.starts_with("t:"))
+        .collect()
+    };
+    let at = |y, m, d, h, min, sec| {
+        chrono::NaiveDate::from_ymd_opt(y, m, d)
+            .unwrap()
+            .and_hms_opt(h, min, sec)
+            .unwrap()
+            .and_local_timezone(tz)
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+    };
+    let fixture_key = format!("t:{ALERT_UID}@2027-01-20T08:00:00Z");
+    let alarm_key = "t:synthetic-alarm@2027-01-21T07:45:00Z".to_string();
+    assert!(
+        keys(at(2027, 1, 20, 9, 0, 30)).contains(&fixture_key),
+        "{:?}",
+        keys(at(2027, 1, 20, 9, 0, 30))
     );
     assert!(
-        plan.due.iter().any(|d| d.uid.as_deref() == Some(ALERT_UID)),
+        keys(at(2027, 1, 21, 8, 45, 30)).contains(&alarm_key),
         "{:?}",
-        plan.due
+        keys(at(2027, 1, 21, 8, 45, 30))
     );
 }
 

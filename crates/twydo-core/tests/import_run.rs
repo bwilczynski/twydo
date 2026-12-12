@@ -228,7 +228,23 @@ fn a_lost_put_reply_is_found_equal_on_the_rerun() {
     let w = world();
     flag(w.new.root.path(), "fail_put_once");
     refused(go(&w, false));
-    assert!(!record::load(&rec_dir(&w)).unwrap().unwrap().done);
+    let rec = record::load(&rec_dir(&w)).unwrap().unwrap();
+    assert!(!rec.done);
+    // The write whose reply was lost is on the server with exactly the recorded payload, and
+    // no other resource is: the rerun meets it as an equal resource.
+    let has = |r: &record::PlannedResource| {
+        resources(w.new.root.path(), &r.list)
+            .iter()
+            .any(|(name, _)| *name == r.file)
+    };
+    let first = &rec.resources[0];
+    let stored = resources(w.new.root.path(), &first.list);
+    let body = record::payload(&rec_dir(&w), &first.sha256).unwrap();
+    assert!(
+        stored.iter().any(|(n, b)| *n == first.file && *b == body),
+        "{stored:?}"
+    );
+    assert!(rec.resources.iter().skip(1).all(|r| !has(r)));
     done(go(&w, false));
     let rec = record::load(&rec_dir(&w)).unwrap().unwrap();
     assert!(rec.done);
