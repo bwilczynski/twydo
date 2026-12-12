@@ -595,7 +595,7 @@ so the old notifier resumes. The switch must also finish before the next daily d
    edit the config (the user's production config is managed in dotfiles).
 
 `--dry-run` runs the snapshot download and steps 1–4 and 7 without writing anything else, and
-prints the config changes with lists named instead of ids.
+prints the config changes with lists named instead of ids; it keeps no snapshot.
 
 **Rollout**
 1. Freeze the source (above).

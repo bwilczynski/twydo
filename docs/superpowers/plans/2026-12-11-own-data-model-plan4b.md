@@ -64,7 +64,12 @@ The roadmap's and earlier plans' constraints apply unchanged. In particular:
    The old config must be `format = "legacy"`, the new one `format = "new"`, and the new vdir and
    its state must be unused (no collection directory, journal entry, queue item, conflict, sync
    or vdirsyncer status). A rerun refuses when the formats, the reminder settings, the old list
-   preferences (a digest recorded in the plan) or either account binding changed.
+   preferences (a digest recorded in the plan) or either account binding changed. The checks
+   that need no download (formats, unused new vdir and state, both `[sync]` tables) come before
+   the freeze check and the download and refuse with exit 2. A snapshot is kept only when a
+   `record.json` names it: an invocation that ends without a record (a dry run, a blocked plan,
+   a crash before the record) removes the snapshot it downloaded itself, and the next run
+   downloads again. A directory the invocation did not create is never removed.
 8. **Exact account listing.** Each account is listed at exactly its bound calendar home (from the
    principal's `calendar-home-set`); a failed or ambiguous row, or an href outside the home,
    refuses. The new config's `[sync].url` must be that home (so the first normal sync discovers
@@ -76,7 +81,8 @@ The roadmap's and earlier plans' constraints apply unchanged. In particular:
 10. Exit codes of `tdo import`: 0 done or clean dry run; 1 blocked (freeze, differences,
    unaccepted quarantine, server state not as planned, reconcile mismatch); 2 usage or I/O error.
    A normal `tdo daemon` start with an unfinished import exits 11. `--dry-run` with an
-   unfinished record refuses (exit 2) and prints the plain rerun command.
+   unfinished record refuses (exit 2) and prints the plain rerun command; with a done record it
+   says the import is done.
 
 ## Review Focus
 
@@ -379,9 +385,11 @@ pub fn mark_done(dir: &Path) -> io::Result<()>;
      the old config file are equal or nested.
   2. Take the new vdir's daemon lock (bind the new state; held → "a daemon is running for the
      new vdir; stop it first", exit 2) and hold it to the end.
-  3. If no record exists: the snapshot dir must not exist (decision 7); `freeze::offline(old)`
-     (problems → print, exit 1), keeping the old daemon lock until the download ends;
-     `download(old [sync], dir)`. A dry run does the same (the snapshot is its only artifact).
+  3. If no record exists: the snapshot dir must not exist (decision 7); the format, unused-new-
+     vdir/state and `[sync]` checks (exit 2); `freeze::offline(old)` (problems → print, exit 1),
+     keeping the old daemon lock until the download ends; `download(old [sync], dir)`. A dry run
+     does the same, and when the invocation ends without a `record.json` the snapshot it
+     downloaded is removed (a dry run keeps no snapshot).
   4. `import::run::run`; print the report, then the blockers or the config. Exit per decision 10.
 - The config and state work lives in core (`import::run`, `freeze`); `cli/import.rs` gets the
   same narrow exception in `tests/no_direct_reads.rs` that other offline commands have, and is
