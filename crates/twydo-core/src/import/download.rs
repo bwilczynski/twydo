@@ -73,8 +73,7 @@ fn changed() -> ImportError {
 fn fetch(sync: &SyncConfig, into: &Path, between: &dyn Fn()) -> Result<String, ImportError> {
     let what = "cannot download the old account";
     let dav = client(sync, what)?;
-    let binding = binding_of(&dav, sync, what)?;
-    let (_, listed) = dav.list_home_exact().map_err(|e| refusal(what, e))?;
+    let (binding, listed) = binding_of(&dav, sync, what)?;
     let mut tasks = Vec::new();
     for item in &listed {
         let collection = dav
@@ -152,6 +151,23 @@ fn verify_unchanged(
     let what = "cannot download the old account";
     let (_, now) = dav.list_home_exact().map_err(|e| refusal(what, e))?;
     if now != before {
+        return Err(changed());
+    }
+    // The calendars that hold tasks must be the ones that were downloaded.
+    let mut qualifying = Vec::new();
+    for item in &now {
+        let collection = dav
+            .collection(&item.url, &item.id)
+            .map_err(|e| refusal(what, e))?;
+        let components = collection.components().map_err(|e| refusal(what, e))?;
+        if holds_tasks(&components) {
+            qualifying.push(item.id.as_str());
+        }
+    }
+    let mut taken: Vec<&str> = snapshot.collections.iter().map(|c| c.id.as_str()).collect();
+    qualifying.sort();
+    taken.sort();
+    if qualifying != taken {
         return Err(changed());
     }
     for c in &snapshot.collections {

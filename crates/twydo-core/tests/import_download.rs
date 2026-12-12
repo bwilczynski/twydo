@@ -218,6 +218,39 @@ fn a_failed_row_or_an_href_outside_the_home_refuses() {
 }
 
 #[test]
+fn an_ambiguous_listing_or_principal_refuses_instead_of_dropping_a_calendar() {
+    for (name, value) in [
+        ("row_without_resourcetype:list2", ""),
+        ("bad_component_set:list2", ""),
+        ("home_rows", "0"),
+        ("home_rows", "2"),
+        ("two_principals", ""),
+    ] {
+        let s = server();
+        old_account(&s);
+        let out = tempfile::tempdir().unwrap();
+        flag_value(s.root.path(), name, value);
+        refused(download(&sync(&s), &target(out.path())));
+        assert!(!target(out.path()).exists(), "{name}");
+    }
+}
+
+#[test]
+fn a_calendar_that_stops_holding_tasks_during_the_download_refuses() {
+    let s = server();
+    old_account(&s);
+    let out = tempfile::tempdir().unwrap();
+    let m = match download_with_hook(&sync(&s), &target(out.path()), &|| {
+        flag(s.root.path(), "vevent_only:list2");
+    }) {
+        Err(ImportError::Refused(m)) => m,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    assert!(m.contains("changed"), "{m}");
+    assert!(!target(out.path()).exists());
+}
+
+#[test]
 fn a_new_account_whose_url_is_not_its_home_is_refused() {
     let s = server();
     let mut config = sync(&s);
@@ -296,6 +329,20 @@ fn the_same_or_a_nested_account_is_refused() {
     };
     different(&a, &sibling).unwrap();
 
+    // The same account spelled differently: a default port, a host in capitals, escapes.
+    let alias = Binding {
+        principal: "https://A.test:443/dav/principals/%61lice".into(),
+        home: "https://a.test:443/dav/%61lice/".into(),
+        ..other.clone()
+    };
+    refused(different(&a, &alias));
+    let alias_nested = Binding {
+        principal: "https://b.test/dav/principals/bob/".into(),
+        home: "https://A.TEST/dav/%61lice/sub/".into(),
+        ..other.clone()
+    };
+    refused(different(&a, &alias_nested));
+
     let s = server();
     let b = bind(&sync(&s)).unwrap();
     refused(different(&b, &b));
@@ -312,7 +359,7 @@ fn a_new_account_with_a_task_is_refused_and_empty_calendars_are_recorded() {
         "events",
         "e.ics",
         "\"e\"",
-        "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
+        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:e\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
     );
     let d = inspect(&sync(&s)).unwrap();
     let ids: Vec<&str> = d.existing.iter().map(|(id, _)| id.as_str()).collect();
@@ -329,6 +376,35 @@ fn a_new_account_with_a_task_is_refused_and_empty_calendars_are_recorded() {
     );
     let m = refused(inspect(&sync(&s)));
     assert!(m.contains("default"), "{m}");
+}
+
+#[test]
+fn a_task_inside_a_calendar_advertised_as_events_only_is_refused() {
+    let s = server();
+    add_collection(s.root.path(), "events", "Events", "#000000");
+    flag(s.root.path(), "vevent_only:events");
+    add_resource(
+        s.root.path(),
+        "events",
+        "t.ics",
+        "\"t\"",
+        "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:t\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
+    );
+    let m = refused(inspect(&sync(&s)));
+    assert!(m.contains("events"), "{m}");
+    // A body whose type cannot be established is refused as well.
+    let s = server();
+    add_collection(s.root.path(), "odd", "Odd", "#000000");
+    flag(s.root.path(), "vevent_only:odd");
+    add_resource(
+        s.root.path(),
+        "odd",
+        "o.ics",
+        "\"o\"",
+        "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
+    );
+    let m = refused(inspect(&sync(&s)));
+    assert!(m.contains("odd"), "{m}");
 }
 
 #[test]

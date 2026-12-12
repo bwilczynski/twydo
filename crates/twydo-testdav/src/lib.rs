@@ -8,6 +8,7 @@
 //! - `collections.txt`: the collection ids, one per line, for the shell script.
 //! - `flags/<name>`: presence means set, the content is the value. `_once` flags are deleted
 //!   when used.
+//! - `home_rows` (0 or 2): the depth-1 listing of the home answers for the home that many times.
 //! - `slow_write` (a flag with the seconds as its value): a PROPPATCH sleeps that long, after
 //!   it is logged and before it is applied.
 //! - `calls.log`: one line per authenticated request method, plus `DISCOVER`, `SYNC` and
@@ -418,6 +419,24 @@ impl Server {
         flag_get(&self.root, "lowercase_vtodo").is_some()
     }
 
+    /// The flags `row_without_resourcetype:<id>` and `bad_component_set:<id>` break one
+    /// calendar's properties in every answer, as a faulty server might.
+    fn tampered(&self, id: &str, props: String) -> String {
+        let props = if flag_get(&self.root, &format!("row_without_resourcetype:{id}")).is_some() {
+            props.replace(
+                "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>",
+                "",
+            )
+        } else {
+            props
+        };
+        if flag_get(&self.root, &format!("bad_component_set:{id}")).is_some() {
+            props.replace("<c:comp name=\"VTODO\"/>", "<c:comp/>")
+        } else {
+            props
+        }
+    }
+
     fn vevent_only(&self, id: &str) -> bool {
         flag_get(&self.root, &format!("vevent_only:{id}")).is_some()
     }
@@ -475,7 +494,14 @@ impl Server {
                             "200 OK",
                             &format!(
                                 "<d:current-user-principal><d:href>{PRINCIPAL}</d:href>\
-                                 </d:current-user-principal>"
+                                 </d:current-user-principal>{}",
+                                // A second answer, as an ambiguous server might give.
+                                if flag_get(&self.root, "two_principals").is_some() {
+                                    "<d:current-user-principal><d:href>/dav/principals/bob/\
+                                     </d:href></d:current-user-principal>"
+                                } else {
+                                    ""
+                                }
                             )
                         )
                     ))
@@ -500,6 +526,11 @@ impl Server {
 
     fn home_listing(&self) -> Reply {
         let state = read_state(&self.root);
+        let home_rows = match flag_get(&self.root, "home_rows").as_deref() {
+            Some("0") => 0,
+            Some("2") => 2,
+            _ => 1,
+        };
         let mut rows = format!(
             "<d:response><d:href>{HOME}</d:href>{}</d:response>",
             propstat(
@@ -511,6 +542,7 @@ impl Server {
                 }
             )
         );
+        rows = rows.repeat(home_rows);
         for (id, c) in state["collections"].as_object().into_iter().flatten() {
             rows.push_str(&format!(
                 "<d:response><d:href>{HOME}{id}/</d:href>{}</d:response>",
@@ -520,7 +552,10 @@ impl Server {
                     } else {
                         "200 OK"
                     },
-                    &collection_props(c, self.vevent_only(id), self.lower_case(),)
+                    &self.tampered(
+                        id,
+                        collection_props(c, self.vevent_only(id), self.lower_case())
+                    )
                 )
             ));
         }
@@ -660,7 +695,10 @@ impl Server {
                 }
                 let mut ok = propstat(
                     "200 OK",
-                    &collection_props(&collection, self.vevent_only(id), self.lower_case()),
+                    &self.tampered(
+                        id,
+                        collection_props(&collection, self.vevent_only(id), self.lower_case()),
+                    ),
                 );
                 if !request.body.contains("allprop") {
                     let mut absent = String::new();

@@ -9,7 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use chrono::Utc;
 
-use super::account::{bind, client, different, holds_tasks, refusal};
+use super::account::{bind, binding_of, blocks_import, client, different, refusal};
 use super::destination::{Destination, inspect};
 use super::record::{self, ImportRecord, PlannedList, PlannedResource};
 use super::snapshot::{SourceSnapshot, sha256_hex};
@@ -361,10 +361,14 @@ fn same(a: &str, b: &str) -> bool {
 fn apply(rec: &ImportRecord, dir: &Path, new: &SyncConfig) -> Result<RunResult, ImportError> {
     let what = "cannot write to the new account";
     let dav = client(new, what)?;
-    let (home, _) = dav.list_home_exact().map_err(|e| refusal(what, e))?;
-    if !same(&home, &rec.new.home) {
-        return Err(refused("the new account's calendar home changed"));
+    // The client that writes is the one that is checked: the same principal and home.
+    let (bound, _) = binding_of(&dav, new, what)?;
+    if bound != rec.new {
+        return Err(refused(
+            "the new account's principal or calendar home changed",
+        ));
     }
+    let home = bound.home;
     for l in &rec.lists {
         if l.href != create_target(&home, &l.new_id) {
             return Err(refused(format!(
@@ -454,7 +458,11 @@ fn reconcile(
 ) -> Result<Vec<String>, ImportError> {
     let what = "cannot check the new account";
     let mut reasons = Vec::new();
-    let (_, listed) = dav.list_home_exact().map_err(|e| refusal(what, e))?;
+    let (home, listed) = dav.list_home_exact().map_err(|e| refusal(what, e))?;
+    if !same(&home, &rec.new.home) {
+        reasons.push("the new account's calendar home changed".to_string());
+        return Ok(reasons);
+    }
     let trimmed = |id: &str, url: &str| (id.to_string(), url.trim_end_matches('/').to_string());
     let mut want: Vec<(String, String)> = rec
         .lists
@@ -516,8 +524,7 @@ fn reconcile(
     }
     for (id, url) in &rec.existing {
         let list = dav.collection(url, id).map_err(|e| refusal(what, e))?;
-        let components = list.components().map_err(|e| refusal(what, e))?;
-        if holds_tasks(&components) && !list.entries().map_err(|e| refusal(what, e))?.is_empty() {
+        if blocks_import(&list, what)? {
             reasons.push(format!("{url}: an existing calendar now holds resources"));
         }
     }

@@ -158,6 +158,30 @@ fn unquote(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// A URL as `(origin, path)` for comparing accounts: lowercase scheme and host, the default port
+/// dropped, the path percent-decoded once without a trailing slash. `None` for a URL that cannot
+/// be compared safely (no scheme or host, user info, dot segments, a second level of escaping).
+pub fn normalized(url: &str) -> Option<(String, String)> {
+    let u = split(url);
+    let default = match u.scheme.as_str() {
+        "https" => ":443",
+        "http" => ":80",
+        _ => return None,
+    };
+    let host = u.netloc.to_ascii_lowercase();
+    if host.is_empty() || host.contains('@') {
+        return None;
+    }
+    let host = host.strip_suffix(default).unwrap_or(&host).to_string();
+    let path = unquote(u.path);
+    let path = path.trim_end_matches('/').to_string();
+    if path.contains('%') || path.contains('\\') || path.split('/').any(|p| matches!(p, "." | ".."))
+    {
+        return None;
+    }
+    Some((format!("{}://{host}", u.scheme), path))
+}
+
 /// Whether `id` is a plain collection identity that is safe in a request path.
 pub(crate) fn plain(id: &str) -> bool {
     super::plain_id(id) && id.len() <= 255 && !id.chars().any(|c| "/\\%?#:\0\r\n".contains(c))
@@ -638,11 +662,29 @@ impl Dav {
         }
         let text = utf8(&reply.body, "dav").map_err(|_| Soft::Failed)?;
         let doc = parse(text, "dav").map_err(|_| Soft::Failed)?;
-        let href = doc
+        // Only a successful property counts; two of them, or two hrefs in one, are ambiguous.
+        let found: Vec<_> = doc
             .root_element()
             .descendants()
             .filter(|n| is(n, D, "current-user-principal"))
-            .find_map(|n| kid(n, D, "href"));
+            .filter(|n| {
+                n.parent()
+                    .and_then(|prop| prop.parent())
+                    .is_some_and(|ps| is(&ps, D, "propstat") && status_code(ps) == Some("200"))
+            })
+            .collect();
+        let href = match found.as_slice() {
+            [] => None,
+            [one] => {
+                let hrefs: Vec<_> = kids(*one, D, "href").collect();
+                match hrefs.as_slice() {
+                    [] => None,
+                    [h] => Some(*h),
+                    _ => return Err(Soft::Hard(dav())),
+                }
+            }
+            _ => return Err(Soft::Hard(dav())),
+        };
         match href {
             None => Ok(url.to_string()),
             Some(href) => {
@@ -737,7 +779,14 @@ impl Dav {
     /// listing of it must succeed, be unique and sit directly under the home. Rows that are not
     /// calendars are left out, as is the home itself; a home that is itself a calendar is refused.
     pub fn list_home_exact(&self) -> Result<(String, Vec<Listed>), Refused> {
-        let principal = self.principal()?;
+        self.list_home_of(&self.principal()?)
+    }
+
+    /// [`Dav::list_home_exact`] for a principal already looked up, so one binding and its
+    /// inventory come from one principal lookup. The home must answer exactly once, and every
+    /// row must state its `resourcetype` exactly once.
+    pub fn list_home_of(&self, principal: &str) -> Result<(String, Vec<Listed>), Refused> {
+        let principal = principal.to_string();
         let body = "<propfind xmlns=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">\
                     <prop><c:calendar-home-set /></prop></propfind>";
         let reply = self.propfind(&principal, "0", body)?;
@@ -769,7 +818,11 @@ impl Dav {
         let home_path = unquote(split(&home).path);
         let mut seen = HashSet::new();
         let mut listed = Vec::new();
+        let mut home_rows = 0;
         for row in kids(root, D, "response") {
+            if kids(row, D, "href").count() != 1 {
+                return Err(dav());
+            }
             let href = findtext(row, D, "href")
                 .filter(|h| !h.is_empty())
                 .ok_or_else(dav)?;
@@ -791,13 +844,17 @@ impl Dav {
             }
             let path = unquote(split(&url).path);
             let below = path.trim_end_matches('/').to_string();
-            let calendar = propstats
+            let kinds: Vec<_> = propstats
                 .iter()
                 .filter_map(|ps| kid(*ps, D, "prop"))
-                .any(|prop| {
-                    kids(prop, D, "resourcetype").any(|kind| kid(kind, C, "calendar").is_some())
-                });
+                .flat_map(|prop| kids(prop, D, "resourcetype"))
+                .collect();
+            let [kind] = kinds.as_slice() else {
+                return Err(dav());
+            };
+            let calendar = kid(*kind, C, "calendar").is_some();
             if below == home_path.trim_end_matches('/') {
+                home_rows += 1;
                 if calendar {
                     return Err(Refused::new("home_calendar"));
                 }
@@ -813,6 +870,9 @@ impl Dav {
                     url: format!("{}/", url.trim_end_matches('/')),
                 });
             }
+        }
+        if home_rows != 1 {
+            return Err(dav());
         }
         Ok((home, listed))
     }
@@ -961,14 +1021,20 @@ impl Collection<'_> {
         }
         let doc = parse(utf8(&reply.body, "dav")?, "dav")?;
         let props = successful_properties(&doc, &self.url)?;
-        Ok(props
-            .get(&(C, "supported-calendar-component-set"))
-            .map(|set| {
-                set.children()
-                    .filter(Node::is_element)
-                    .filter_map(|c| c.attribute("name").map(str::to_string))
-                    .collect()
-            }))
+        let Some(set) = props.get(&(C, "supported-calendar-component-set")) else {
+            return Ok(None);
+        };
+        // A set with a child that is not a named component is malformed, not "no tasks".
+        let mut names = Vec::new();
+        for child in set.children().filter(Node::is_element) {
+            match child.attribute("name") {
+                Some(name) if is(&child, C, "comp") && !name.is_empty() => {
+                    names.push(name.to_string());
+                }
+                _ => return Err(dav()),
+            }
+        }
+        Ok(Some(names))
     }
 
     /// The name and colour, without requiring the list to hold tasks.

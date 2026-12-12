@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::ImportError;
 use crate::config::SyncConfig;
 use crate::lists::call::{Refused, wording};
-use crate::lists::dav::{Dav, connect};
+use crate::lists::dav::{Collection, Dav, Listed, connect, normalized};
 
 /// How long one import step may talk to a server.
 const STEP: Duration = Duration::from_secs(30 * 60);
@@ -30,6 +30,29 @@ pub(super) fn holds_tasks(components: &Option<Vec<String>>) -> bool {
         .is_none_or(|c| c.iter().any(|name| name.eq_ignore_ascii_case("VTODO")))
 }
 
+/// Whether an existing calendar of the new account blocks the import: a calendar that can hold
+/// tasks must be empty; one advertised as holding none is checked by its actual bodies, which
+/// must be recognisable events, journals or free-busy data without any task.
+pub(super) fn blocks_import(list: &Collection<'_>, what: &str) -> Result<bool, ImportError> {
+    let components = list.components().map_err(|e| refusal(what, e))?;
+    if holds_tasks(&components) {
+        return Ok(!list.entries().map_err(|e| refusal(what, e))?.is_empty());
+    }
+    let captured = list.capture().map_err(|e| refusal(what, e))?;
+    for r in &captured.resources {
+        let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &r.bytes)
+            .map_err(|_| ImportError::Refused("a resource body is not valid".into()))?;
+        let text = String::from_utf8_lossy(&bytes).to_ascii_uppercase();
+        let known = ["BEGIN:VEVENT", "BEGIN:VJOURNAL", "BEGIN:VFREEBUSY"]
+            .iter()
+            .any(|k| text.contains(k));
+        if text.contains("BEGIN:VTODO") || !known {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn refusal(what: &str, error: Refused) -> ImportError {
     ImportError::Refused(format!("{what}: {}", wording(error.code)))
 }
@@ -41,41 +64,56 @@ pub(super) fn client(sync: &SyncConfig, what: &str) -> Result<Dav, ImportError> 
 /// Connects to `sync` and records its principal and calendar home.
 pub fn bind(sync: &SyncConfig) -> Result<Binding, ImportError> {
     let dav = client(sync, "cannot connect")?;
-    binding_of(&dav, sync, "cannot bind the account")
+    Ok(binding_of(&dav, sync, "cannot bind the account")?.0)
 }
 
-pub(super) fn binding_of(dav: &Dav, sync: &SyncConfig, what: &str) -> Result<Binding, ImportError> {
+/// The binding and the calendars of its home, both from one principal lookup.
+pub(super) fn binding_of(
+    dav: &Dav,
+    sync: &SyncConfig,
+    what: &str,
+) -> Result<(Binding, Vec<Listed>), ImportError> {
     let principal = dav.principal().map_err(|e| refusal(what, e))?;
-    let (home, _) = dav.list_home_exact().map_err(|e| refusal(what, e))?;
-    Ok(Binding {
-        url: sync.url.clone(),
-        username: sync.username.clone(),
-        principal,
-        home,
+    let (home, listed) = dav.list_home_of(&principal).map_err(|e| refusal(what, e))?;
+    Ok((
+        Binding {
+            url: sync.url.clone(),
+            username: sync.username.clone(),
+            principal,
+            home,
+        },
+        listed,
+    ))
+}
+
+/// A URL as origin and decoded path; one that cannot be compared safely is refused.
+fn parts(url: &str) -> Result<(String, String), ImportError> {
+    normalized(url).ok_or_else(|| {
+        ImportError::Refused(format!(
+            "cannot compare the account URL {url} with the other"
+        ))
     })
 }
 
-fn same(a: &str, b: &str) -> bool {
-    a.trim_end_matches('/') == b.trim_end_matches('/')
+fn same(a: &(String, String), b: &(String, String)) -> bool {
+    a == b
 }
 
-fn nested(a: &str, b: &str) -> bool {
-    let (a, b) = (
-        format!("{}/", a.trim_end_matches('/')),
-        b.trim_end_matches('/'),
-    );
-    format!("{b}/").starts_with(&a)
+fn nested(a: &(String, String), b: &(String, String)) -> bool {
+    a.0 == b.0 && format!("{}/", b.1).starts_with(&format!("{}/", a.1))
 }
 
 /// Refuses an old and a new account that are the same: equal principals, or homes that are equal
-/// or where one lies below the other.
+/// or where one lies below the other, comparing the normalized origin and decoded path.
 pub fn different(old: &Binding, new: &Binding) -> Result<(), ImportError> {
-    if same(&old.principal, &new.principal) {
+    let (op, np) = (parts(&old.principal)?, parts(&new.principal)?);
+    let (oh, nh) = (parts(&old.home)?, parts(&new.home)?);
+    if same(&op, &np) {
         return Err(ImportError::Refused(
             "the old and the new account have the same principal".into(),
         ));
     }
-    if same(&old.home, &new.home) || nested(&old.home, &new.home) || nested(&new.home, &old.home) {
+    if same(&oh, &nh) || nested(&oh, &nh) || nested(&nh, &oh) {
         return Err(ImportError::Refused(
             "the old and the new account share a calendar home".into(),
         ));
