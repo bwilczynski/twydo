@@ -413,6 +413,11 @@ impl Server {
         }
     }
 
+    /// The flag `lowercase_vtodo` makes every calendar report its component as `vtodo`.
+    fn lower_case(&self) -> bool {
+        flag_get(&self.root, "lowercase_vtodo").is_some()
+    }
+
     fn vevent_only(&self, id: &str) -> bool {
         flag_get(&self.root, &format!("vevent_only:{id}")).is_some()
     }
@@ -497,7 +502,14 @@ impl Server {
         let state = read_state(&self.root);
         let mut rows = format!(
             "<d:response><d:href>{HOME}</d:href>{}</d:response>",
-            propstat("200 OK", "<d:resourcetype><d:collection/></d:resourcetype>")
+            propstat(
+                "200 OK",
+                if flag_get(&self.root, "home_is_calendar").is_some() {
+                    "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>"
+                } else {
+                    "<d:resourcetype><d:collection/></d:resourcetype>"
+                }
+            )
         );
         for (id, c) in state["collections"].as_object().into_iter().flatten() {
             rows.push_str(&format!(
@@ -508,7 +520,7 @@ impl Server {
                     } else {
                         "200 OK"
                     },
-                    &collection_props(c, self.vevent_only(id))
+                    &collection_props(c, self.vevent_only(id), self.lower_case(),)
                 )
             ));
         }
@@ -520,7 +532,11 @@ impl Server {
                 escape(&origin),
                 propstat(
                     "200 OK",
-                    &collection_props(&json!({"name": "Elsewhere", "color": "#112233"}), false)
+                    &collection_props(
+                        &json!({"name": "Elsewhere", "color": "#112233"}),
+                        false,
+                        false
+                    )
                 )
             ));
         }
@@ -644,7 +660,7 @@ impl Server {
                 }
                 let mut ok = propstat(
                     "200 OK",
-                    &collection_props(&collection, self.vevent_only(id)),
+                    &collection_props(&collection, self.vevent_only(id), self.lower_case()),
                 );
                 if !request.body.contains("allprop") {
                     let mut absent = String::new();
@@ -937,7 +953,7 @@ fn multistatus(rows: &str) -> Reply {
 }
 
 /// The properties a collection has; absent ones are left out, never emitted empty.
-fn collection_props(collection: &Value, vevent_only: bool) -> String {
+fn collection_props(collection: &Value, vevent_only: bool, lower: bool) -> String {
     let mut props = String::new();
     if let Some(name) = collection["name"].as_str() {
         props.push_str(&format!("<d:displayname>{}</d:displayname>", escape(name)));
@@ -948,7 +964,11 @@ fn collection_props(collection: &Value, vevent_only: bool) -> String {
             escape(color)
         ));
     }
-    let comp = if vevent_only { "VEVENT" } else { "VTODO" };
+    let comp = match (vevent_only, lower) {
+        (true, _) => "VEVENT",
+        (false, true) => "vtodo",
+        (false, false) => "VTODO",
+    };
     props.push_str(&format!(
         "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>\
          <c:supported-calendar-component-set><c:comp name=\"{comp}\"/>\

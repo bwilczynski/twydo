@@ -735,7 +735,7 @@ impl Dav {
     /// The calendar home and the collections directly under it. The home comes from the
     /// principal's `calendar-home-set` (exactly one successful href); every row of a depth-1
     /// listing of it must succeed, be unique and sit directly under the home. Rows that are not
-    /// calendars are left out, as is the home itself.
+    /// calendars are left out, as is the home itself; a home that is itself a calendar is refused.
     pub fn list_home_exact(&self) -> Result<(String, Vec<Listed>), Refused> {
         let principal = self.principal()?;
         let body = "<propfind xmlns=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">\
@@ -791,19 +791,22 @@ impl Dav {
             }
             let path = unquote(split(&url).path);
             let below = path.trim_end_matches('/').to_string();
-            if below == home_path.trim_end_matches('/') {
-                continue;
-            }
-            let last = match below.strip_prefix(&home_path) {
-                Some(last) if !last.is_empty() && !last.contains('/') => last,
-                _ => return Err(Refused::new("mapping")),
-            };
             let calendar = propstats
                 .iter()
                 .filter_map(|ps| kid(*ps, D, "prop"))
                 .any(|prop| {
                     kids(prop, D, "resourcetype").any(|kind| kid(kind, C, "calendar").is_some())
                 });
+            if below == home_path.trim_end_matches('/') {
+                if calendar {
+                    return Err(Refused::new("home_calendar"));
+                }
+                continue;
+            }
+            let last = match below.strip_prefix(&home_path) {
+                Some(last) if !last.is_empty() && !last.contains('/') => last,
+                _ => return Err(Refused::new("mapping")),
+            };
             if calendar {
                 listed.push(Listed {
                     id: last.to_string(),

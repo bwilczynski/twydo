@@ -8,7 +8,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use chrono::Utc;
 
-use super::account::{binding_of, client, refusal};
+use super::account::{binding_of, client, holds_tasks, refusal};
 use super::snapshot::{FORMAT, SourceCollection, SourceResource, SourceSnapshot, sync_dir};
 use super::{ImportError, ResourceKey};
 use crate::config::SyncConfig;
@@ -76,7 +76,7 @@ fn fetch(sync: &SyncConfig, into: &Path, between: &dyn Fn()) -> Result<String, I
             .collection(&item.url, &item.id)
             .map_err(|e| refusal(what, e))?;
         let components = collection.components().map_err(|e| refusal(what, e))?;
-        if components.is_none_or(|c| c.iter().any(|name| name == "VTODO")) {
+        if holds_tasks(&components) {
             tasks.push(item);
         }
     }

@@ -22,6 +22,14 @@ pub struct Binding {
     pub home: String,
 }
 
+/// Whether a collection with these supported component names can hold tasks: the server states
+/// no restriction, or lists `VTODO` in any letter case.
+pub(super) fn holds_tasks(components: &Option<Vec<String>>) -> bool {
+    components
+        .as_ref()
+        .is_none_or(|c| c.iter().any(|name| name.eq_ignore_ascii_case("VTODO")))
+}
+
 pub(super) fn refusal(what: &str, error: Refused) -> ImportError {
     ImportError::Refused(format!("{what}: {}", wording(error.code)))
 }

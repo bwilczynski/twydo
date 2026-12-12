@@ -330,3 +330,41 @@ fn a_new_account_with_a_task_is_refused_and_empty_calendars_are_recorded() {
     let m = refused(inspect(&sync(&s)));
     assert!(m.contains("default"), "{m}");
 }
+
+#[test]
+fn a_lowercase_component_name_still_counts_as_a_task_calendar() {
+    let s = server();
+    old_account(&s);
+    flag(s.root.path(), "lowercase_vtodo");
+    let out = tempfile::tempdir().unwrap();
+    download(&sync(&s), &target(out.path())).unwrap();
+    let (snap, _) = SourceSnapshot::load(&target(out.path())).unwrap();
+    assert_eq!(snap.collections.len(), 2);
+}
+
+#[test]
+fn a_new_account_calendar_with_a_lowercase_component_name_is_checked_for_tasks() {
+    let s = server();
+    add_collection(s.root.path(), "default", "Calendar", "#000000");
+    flag(s.root.path(), "lowercase_vtodo");
+    add_resource(
+        s.root.path(),
+        "default",
+        "t.ics",
+        "\"t\"",
+        "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
+    );
+    let m = refused(inspect(&sync(&s)));
+    assert!(m.contains("default"), "{m}");
+}
+
+#[test]
+fn a_home_that_is_itself_a_calendar_is_refused() {
+    let s = server();
+    old_account(&s);
+    flag(s.root.path(), "home_is_calendar");
+    let out = tempfile::tempdir().unwrap();
+    let m = refused(download(&sync(&s), &target(out.path())));
+    assert!(m.contains("calendar home is itself a calendar"), "{m}");
+    assert!(!target(out.path()).exists());
+}

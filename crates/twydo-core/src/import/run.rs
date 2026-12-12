@@ -9,7 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use chrono::Utc;
 
-use super::account::{bind, client, different, refusal};
+use super::account::{bind, client, different, holds_tasks, refusal};
 use super::destination::{Destination, inspect};
 use super::record::{self, ImportRecord, PlannedList, PlannedResource};
 use super::snapshot::{SourceSnapshot, sha256_hex};
@@ -508,10 +508,7 @@ fn reconcile(
     for (id, url) in &rec.existing {
         let list = dav.collection(url, id).map_err(|e| refusal(what, e))?;
         let components = list.components().map_err(|e| refusal(what, e))?;
-        let tasks = components
-            .as_ref()
-            .is_none_or(|c| c.iter().any(|n| n == "VTODO"));
-        if tasks && !list.entries().map_err(|e| refusal(what, e))?.is_empty() {
+        if holds_tasks(&components) && !list.entries().map_err(|e| refusal(what, e))?.is_empty() {
             reasons.push(format!("{url}: an existing calendar now holds resources"));
         }
     }

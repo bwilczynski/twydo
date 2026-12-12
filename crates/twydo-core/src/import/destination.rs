@@ -1,7 +1,7 @@
 //! The new account as the import finds it before writing anything.
 
 use super::ImportError;
-use super::account::{Binding, binding_of, client, refusal};
+use super::account::{Binding, binding_of, client, holds_tasks, refusal};
 use crate::config::SyncConfig;
 
 /// The new account's binding and every calendar already in its home, as `(id, absolute href)`.
@@ -30,10 +30,7 @@ pub fn inspect(sync: &SyncConfig) -> Result<Destination, ImportError> {
             .collection(&item.url, &item.id)
             .map_err(|e| refusal(what, e))?;
         let components = collection.components().map_err(|e| refusal(what, e))?;
-        let tasks = components
-            .as_ref()
-            .is_none_or(|c| c.iter().any(|name| name == "VTODO"));
-        if tasks
+        if holds_tasks(&components)
             && !collection
                 .entries()
                 .map_err(|e| refusal(what, e))?
