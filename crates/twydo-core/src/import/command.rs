@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use super::download::download;
 use super::record;
@@ -41,35 +41,34 @@ pub enum Finished {
     },
 }
 
-/// An absolute path with `.` and `..` resolved; a missing tail is resolved through the nearest
-/// existing ancestor, so symlinks above it count.
+/// An absolute path with symlinks resolved; a missing tail is appended to the resolved nearest
+/// existing ancestor (a `..` in the missing tail is refused), so symlinks above it count.
 pub fn canonical(path: &Path) -> io::Result<PathBuf> {
     let abs = if path.is_absolute() {
         path.to_path_buf()
     } else {
         std::env::current_dir()?.join(path)
     };
-    let mut clean = PathBuf::new();
-    for c in abs.components() {
-        match c {
-            Component::ParentDir => {
-                clean.pop();
-            }
-            Component::CurDir => {}
-            other => clean.push(other),
-        }
-    }
     let mut tail = Vec::new();
-    let mut head = clean.as_path();
+    let mut head = abs.as_path();
     loop {
+        // `canonicalize` follows `..` through symlinks as the filesystem does.
         match fs::canonicalize(head) {
             Ok(mut found) => {
-                found.extend(tail.iter().rev());
+                for part in tail.iter().rev() {
+                    found.push(part);
+                }
                 return Ok(found);
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let (Some(name), Some(parent)) = (head.file_name(), head.parent()) else {
-                    return Ok(clean);
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "{} cannot be resolved ('..' in a missing path)",
+                            abs.display()
+                        ),
+                    ));
                 };
                 tail.push(name.to_os_string());
                 head = parent;

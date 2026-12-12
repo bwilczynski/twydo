@@ -69,6 +69,14 @@ pub fn run(snapshot: PathBuf, old_config: PathBuf, accept: Vec<String>, dry_run:
             for r in &reasons {
                 eprintln!("  {r}");
             }
+            if reasons
+                .iter()
+                .any(|r| r.contains("different --accept-quarantine keys"))
+            {
+                eprintln!(
+                    "Run again with exactly the recorded keys, each as --accept-quarantine <key>."
+                );
+            }
             if reasons.iter().any(|r| r.contains("quarantined")) {
                 eprintln!(
                     "To leave a quarantined resource behind, run again with a new snapshot \

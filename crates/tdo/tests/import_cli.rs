@@ -308,7 +308,7 @@ fn dry_run_downloads_and_prints_the_report_and_named_config() {
     assert!(text.contains("Lists"), "{text}");
     assert!(text.contains("default_list = \"Home\""), "{text}");
     assert!(text.contains("[lists.Home]"), "{text}");
-    assert!(snap.join("snapshot.json").exists() || snap.is_dir());
+    assert!(snap.is_dir());
     assert!(collections(w.new.root.path()).is_empty());
     only_reads(w.new.root.path());
     only_reads(w.old.root.path());
@@ -364,12 +364,13 @@ fn a_running_old_daemon_fails_the_freeze_check() {
 #[test]
 fn relative_paths_work_and_a_snapshot_inside_a_vdir_is_refused() {
     let w = World::new();
+    fs::create_dir_all(w.path("sub")).unwrap();
     let o = w
         .tdo()
         .args([
             "import",
             "--snapshot",
-            "rel/../snap",
+            "sub/../snap",
             "--old-config",
             "old/config.toml",
         ])
@@ -586,4 +587,66 @@ fn the_first_normal_sync_reads_the_imported_tasks_and_reminders() {
         "{:?}",
         plan.due
     );
+}
+
+#[test]
+fn a_snapshot_reached_through_a_symlink_into_a_vdir_is_refused() {
+    let w = World::new();
+    fs::create_dir_all(w.path("new-vdir")).unwrap();
+    std::os::unix::fs::symlink(w.path("new-vdir"), w.path("link")).unwrap();
+    let o = w.import(w.path("link/snap").to_str().unwrap(), &["--dry-run"]);
+    assert_eq!(code(&o), Some(2), "{}{}", out(&o), err(&o));
+    assert!(err(&o).contains("inside"), "{}", err(&o));
+    assert!(!w.path("new-vdir/snap").exists());
+    // `link/../x` is next to the link's target's parent... which is the root: allowed.
+    let o = w.import(
+        w.path("link/../viaparent").to_str().unwrap(),
+        &["--dry-run"],
+    );
+    assert_eq!(code(&o), Some(0), "{}{}", out(&o), err(&o));
+    assert!(w.path("viaparent").is_dir());
+    // `..` inside a missing path cannot be resolved.
+    let o = w.import(w.path("missing/../x").to_str().unwrap(), &["--dry-run"]);
+    assert_eq!(code(&o), Some(2), "{}{}", out(&o), err(&o));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_rerun_repeats_the_recorded_accept_keys() {
+    let w = World::new();
+    add_resource(
+        w.old.root.path(),
+        "list2",
+        "bad.ics",
+        "\"b\"",
+        "not a calendar",
+    );
+    let o = w.import(w.path("probe").to_str().unwrap(), &["--dry-run"]);
+    let key = err(&o)
+        .lines()
+        .find(|l| l.contains(": quarantined"))
+        .unwrap()
+        .trim()
+        .split(": quarantined")
+        .next()
+        .unwrap()
+        .to_string();
+    let snap = w.path("snap");
+    let first = w
+        .tdo()
+        .args(["import", "--snapshot"])
+        .arg(&snap)
+        .arg("--old-config")
+        .arg(w.old_config())
+        .args(["--accept-quarantine", &key])
+        .env("TWYDO_TEST_IMPORT_ABORT", "1")
+        .output()
+        .unwrap();
+    assert_eq!(code(&first), None, "{}{}", out(&first), err(&first));
+    let o = w.import(snap.to_str().unwrap(), &[]);
+    assert_eq!(code(&o), Some(1), "{}{}", out(&o), err(&o));
+    assert!(err(&o).contains(&key), "{}", err(&o));
+    assert!(err(&o).contains("exactly the recorded keys"), "{}", err(&o));
+    let o = w.import(snap.to_str().unwrap(), &["--accept-quarantine", &key]);
+    assert_eq!(code(&o), Some(0), "{}{}", out(&o), err(&o));
 }
