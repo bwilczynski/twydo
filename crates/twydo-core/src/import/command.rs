@@ -11,7 +11,7 @@ use super::record;
 use super::run::{RunInputs, RunResult, check_formats, check_unused, lock_new, run, sync_of};
 use super::{ImportError, snapshot::SourceSnapshot};
 use crate::config::Config;
-use crate::store::{bind_vdir_state, existing_vdir_state};
+use crate::store::{bind_vdir_state, vdir_state_path};
 use crate::sync::freeze;
 use crate::sync::lock::LockFile;
 
@@ -141,15 +141,20 @@ pub fn execute(req: Request) -> Result<Finished, ImportError> {
         ("new vdir", new.vdir.clone()),
         ("old configuration file", old_config.clone()),
     ];
-    if let Some(state) = existing_vdir_state(&old.state_dir(), &old.vdir)? {
-        named.push(("old vdir's state", state));
-    }
+    // Both bound states are computed, not created, and resolved through their nearest existing
+    // ancestor (so a symlink above them counts) before anything is written.
+    named.push((
+        "old vdir's state",
+        canonical(&vdir_state_path(&old.state_dir(), &old.vdir))?,
+    ));
+    named.push((
+        "new vdir's state",
+        canonical(&vdir_state_path(&new.state_dir(), &new.vdir))?,
+    ));
     disjoint(&named)?;
 
     let lock = lock_new(&new)?;
     let state = bind_vdir_state(&new.state_dir(), &new.vdir)?;
-    named.push(("new vdir's state", canonical(&state)?));
-    disjoint(&named)?;
 
     let dir = record::dir_of(&state);
     let recorded = record::load(&dir)?;
@@ -160,6 +165,11 @@ pub fn execute(req: Request) -> Result<Finished, ImportError> {
                 "the import was started with snapshot {}",
                 rec.snapshot_dir.display()
             )));
+        }
+        if !rec.done {
+            // A vdir or state that gained data since the interruption would be synced
+            // against the new account.
+            check_unused(&new, &state)?;
         }
         if dry_run {
             return Err(refused(if rec.done {
@@ -191,12 +201,17 @@ pub fn execute(req: Request) -> Result<Finished, ImportError> {
         sync_of(&new, "new")?;
         fresh = true;
     }
-    let result = proceed(&old, &new, &snapshot, accept, dry_run, &lock, fresh);
-    // A snapshot this invocation downloaded is kept only when a record names it.
-    if fresh && !record::exists(&dir) {
-        let _ = fs::remove_dir_all(&snapshot);
-    }
+    let (result, downloaded) = proceed(&old, &new, &snapshot, accept, dry_run, &lock, fresh);
+    discard_unrecorded(&snapshot, downloaded, &dir);
     result
+}
+
+/// Removes a snapshot this invocation downloaded unless a record names it. When the record
+/// cannot be checked the snapshot stays.
+fn discard_unrecorded(snapshot: &Path, downloaded: bool, record_dir: &Path) {
+    if downloaded && matches!(record::exists(record_dir), Ok(false)) {
+        let _ = fs::remove_dir_all(snapshot);
+    }
 }
 
 fn proceed(
@@ -207,6 +222,31 @@ fn proceed(
     dry_run: bool,
     lock: &LockFile,
     fresh: bool,
+) -> (Result<Finished, ImportError>, bool) {
+    let mut downloaded = false;
+    let result = proceed_inner(
+        old,
+        new,
+        snapshot,
+        accept,
+        dry_run,
+        lock,
+        fresh,
+        &mut downloaded,
+    );
+    (result, downloaded)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn proceed_inner(
+    old: &Config,
+    new: &Config,
+    snapshot: &Path,
+    accept: BTreeSet<String>,
+    dry_run: bool,
+    lock: &LockFile,
+    fresh: bool,
+    downloaded: &mut bool,
 ) -> Result<Finished, ImportError> {
     if fresh {
         let sync = sync_of(old, "old")?;
@@ -230,6 +270,7 @@ fn proceed(
         if let Err(e) = download(sync, snapshot) {
             return stop(e);
         }
+        *downloaded = true;
     }
     // Reading the snapshot first gives a clear error when a rerun's snapshot is gone.
     SourceSnapshot::load(snapshot)?;
@@ -246,5 +287,44 @@ fn proceed(
         Ok(RunResult::DryRun { report, config }) => Ok(Finished::DryRun { report, config }),
         Ok(RunResult::Blocked { report, reasons }) => Ok(Finished::Blocked { report, reasons }),
         Err(e) => stop(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot_with_file(root: &Path) -> PathBuf {
+        let snap = root.join("snap");
+        fs::create_dir_all(&snap).unwrap();
+        fs::write(snap.join("manifest.json"), "{}").unwrap();
+        snap
+    }
+
+    #[test]
+    fn a_snapshot_this_run_did_not_download_is_never_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let snap = snapshot_with_file(tmp.path());
+        discard_unrecorded(&snap, false, &tmp.path().join("import"));
+        assert!(snap.join("manifest.json").exists());
+    }
+
+    #[test]
+    fn a_downloaded_snapshot_goes_unless_a_record_names_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let snap = snapshot_with_file(tmp.path());
+        let dir = tmp.path().join("import");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("record.json"), "{").unwrap();
+        discard_unrecorded(&snap, true, &dir);
+        assert!(snap.exists());
+        // Looking for the record fails (not NotFound): the snapshot stays.
+        fs::remove_file(dir.join("record.json")).unwrap();
+        let blocked = tmp.path().join("blocked");
+        fs::write(&blocked, "x").unwrap();
+        discard_unrecorded(&snap, true, &blocked);
+        assert!(snap.exists());
+        discard_unrecorded(&snap, true, &dir);
+        assert!(!snap.exists());
     }
 }

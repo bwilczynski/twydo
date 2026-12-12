@@ -431,6 +431,13 @@ fn a_kill_after_each_server_write_resumes_without_duplicates() {
             out(&first),
             err(&first)
         );
+        {
+            use std::os::unix::process::ExitStatusExt;
+            assert_eq!(first.status.signal(), Some(6), "write {n}: not a SIGABRT");
+        }
+        // The first two writes create the lists, the rest upload one resource each.
+        assert_eq!(collections(w.new.root.path()).len(), n.min(2), "write {n}");
+        assert_eq!(w.new_resources(), n.saturating_sub(2), "write {n}");
         aborted += 1;
         assert!(
             snap.is_dir(),
@@ -456,6 +463,28 @@ fn a_kill_after_each_server_write_resumes_without_duplicates() {
         assert_eq!(mk, 2, "write {n}");
     }
     assert_eq!(aborted, 2 + tasks, "every write was a kill point");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_rerun_refuses_a_vdir_that_gained_data_since_the_interruption() {
+    let w = World::new();
+    let first = w
+        .tdo()
+        .args(["import", "--snapshot"])
+        .arg(w.path("snap"))
+        .arg("--old-config")
+        .arg(w.old_config())
+        .env("TWYDO_TEST_IMPORT_ABORT", "1")
+        .output()
+        .unwrap();
+    assert_eq!(code(&first), None);
+    fs::create_dir_all(w.path("new-vdir/inbox")).unwrap();
+    let o = w.import(w.path("snap").to_str().unwrap(), &[]);
+    assert_eq!(code(&o), Some(2), "{}{}", out(&o), err(&o));
+    assert!(err(&o).contains("not empty"), "{}", err(&o));
+    assert_eq!(w.new_resources(), 0);
+    assert!(w.path("snap").is_dir());
 }
 
 #[test]
@@ -730,9 +759,10 @@ fn a_dry_run_after_a_finished_import_says_it_is_done() {
 }
 
 #[test]
-fn a_new_state_inside_the_old_vdirs_state_is_refused() {
+fn a_new_state_inside_the_old_vdirs_state_is_refused_and_writes_nothing() {
     let w = World::new();
     let old_state = bind_vdir_state(&w.path("old/state"), &w.path("old/vdir")).unwrap();
+    let before = tree_hash(&old_state);
     let text = fs::read_to_string(w.new_config()).unwrap();
     fs::write(
         w.new_config(),
@@ -747,6 +777,33 @@ fn a_new_state_inside_the_old_vdirs_state_is_refused() {
     assert!(err(&o).contains("old vdir's state"), "{}", err(&o));
     assert!(calls(w.old.root.path()).is_empty());
     assert!(!w.path("snap").exists());
+    assert_eq!(tree_hash(&old_state), before, "the old state was written");
+    assert!(!w.path("new-vdir").exists(), "the new vdir was created");
+}
+
+#[test]
+fn an_old_state_reached_through_a_symlink_still_counts() {
+    let w = World::new();
+    let old_state = bind_vdir_state(&w.path("old/state"), &w.path("old/vdir")).unwrap();
+    // The hash directory becomes a symlink to a directory elsewhere.
+    let real = w.path("old/real");
+    fs::rename(&old_state, &real).unwrap();
+    std::os::unix::fs::symlink(&real, &old_state).unwrap();
+    let before = tree_hash(&real);
+    let text = fs::read_to_string(w.new_config()).unwrap();
+    fs::write(
+        w.new_config(),
+        text.replace(
+            &w.path("new-state").display().to_string(),
+            &real.join("sub").display().to_string(),
+        ),
+    )
+    .unwrap();
+    let o = w.import(w.path("snap").to_str().unwrap(), &["--dry-run"]);
+    assert_eq!(code(&o), Some(2), "{}{}", out(&o), err(&o));
+    assert!(err(&o).contains("old vdir's state"), "{}", err(&o));
+    assert_eq!(tree_hash(&real), before, "the old state was written");
+    assert!(!w.path("new-vdir").exists(), "the new vdir was created");
 }
 
 #[test]

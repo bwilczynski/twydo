@@ -51,14 +51,17 @@ pub fn download_with_hook(
         }
         Err(e) => return Err(e.into()),
     }
+    let mut renamed = false;
     let done = fetch(sync, &partial, between).and_then(|hash| {
         sync_dir(&partial)?;
         fs::rename(&partial, dir)?;
+        renamed = true;
         sync_dir(&parent)?;
         Ok(hash)
     });
     if done.is_err() {
-        let _ = fs::remove_dir_all(&partial);
+        // What this call created is removed: the staging directory, or the snapshot it became.
+        let _ = fs::remove_dir_all(if renamed { dir } else { &partial });
     }
     done
 }

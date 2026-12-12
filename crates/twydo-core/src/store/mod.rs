@@ -120,6 +120,12 @@ fn check_identity(dir: &Path, canonical: &Path) -> io::Result<bool> {
     ))
 }
 
+/// [`vdir_state_dir`] for a vdir path that is already canonical, even one that does not exist
+/// yet. Creates nothing.
+pub fn vdir_state_path(state_dir: &Path, canonical_vdir: &Path) -> PathBuf {
+    state_dir_for(state_dir, canonical_vdir)
+}
+
 /// The state directory for `vdir` under `state_dir`: `<state_dir>/vdirs/<id>`, where `<id>`
 /// is the 16-hex-digit FNV-1a 64 hash of the canonical vdir path. The journal and the vdir
 /// lock live there, so each vdir has its own. Creates nothing; fails if `vdir` cannot be

@@ -18,8 +18,8 @@ use crate::config::{Config, StorageFormat, SyncConfig};
 use crate::edit::create::new_uid;
 use crate::lists::dav::{PutOutcome, canonical_color};
 use crate::lists::engine::create_target;
-use crate::store::fsio::LOCK_FILE;
-use crate::store::{DAEMON_LOCK_FILE, VDIR_ID_FILE, bind_vdir_state};
+use crate::store::fsio::{LOCK_FILE, create_dirs_durable};
+use crate::store::{DAEMON_LOCK_FILE, VDIR_ID_FILE, bind_vdir_state, vdir_state_path};
 use crate::sync::lock::LockFile;
 
 /// The colour of a list whose old colour is missing or unreadable.
@@ -58,7 +58,11 @@ fn refused(msg: impl Into<String>) -> ImportError {
 /// Binds the new vdir's state (creating the vdir if missing) and takes its daemon lock without
 /// waiting. Refuses while a daemon holds it.
 pub fn lock_new(new: &Config) -> Result<LockFile, ImportError> {
-    fs::create_dir_all(&new.vdir)?;
+    // Every new directory is durable before the first server write: the record that fences a
+    // rerun must not be lost to a missing directory entry.
+    create_dirs_durable(&new.vdir)?;
+    let vdir = fs::canonicalize(&new.vdir)?;
+    create_dirs_durable(&vdir_state_path(&new.state_dir(), &vdir))?;
     let state = bind_vdir_state(&new.state_dir(), &new.vdir)?;
     LockFile::take(&state.join(DAEMON_LOCK_FILE), true)?
         .ok_or_else(|| refused("a daemon is running for the new vdir; stop it first"))

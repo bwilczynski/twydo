@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::ImportError;
 use super::account::Binding;
 use super::snapshot::sha256_hex;
-use crate::store::fsio::{sync_dir, write_atomic};
+use crate::store::fsio::{create_dirs_durable, sync_dir, write_atomic};
 
 /// The record format.
 pub const FORMAT: u32 = 1;
@@ -80,29 +80,9 @@ fn refused(msg: impl Into<String>) -> ImportError {
     ImportError::Refused(msg.into())
 }
 
-/// Creates `dir` and every missing ancestor, fsyncing each new directory into its parent.
-fn create_dirs(dir: &Path) -> io::Result<()> {
-    if dir.is_dir() {
-        return Ok(());
-    }
-    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
-        create_dirs(parent)?;
-    }
-    match fs::create_dir(dir) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => {}
-        Err(e) => return Err(e),
-    }
-    sync_dir(dir)?;
-    match dir.parent().filter(|p| !p.as_os_str().is_empty()) {
-        Some(parent) => sync_dir(parent),
-        None => Ok(()),
-    }
-}
-
 fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
-        create_dirs(parent)?;
+        create_dirs_durable(parent)?;
     }
     write_atomic(path, bytes)
 }
@@ -125,7 +105,12 @@ pub fn save_quarantined(dir: &Path, collection: &str, file: &str, body: &[u8]) -
 /// Writes the payloads, then the record, which is written last: a record that exists is
 /// complete. A payload that is not UTF-8 is refused.
 pub fn save(dir: &Path, rec: &ImportRecord, payloads: &[(String, String)]) -> io::Result<()> {
-    create_dirs(dir)?;
+    create_dirs_durable(dir)?;
+    // A directory that already existed (a failed attempt's `import/`) may not be durable yet.
+    sync_dir(dir)?;
+    if let Some(parent) = dir.parent() {
+        sync_dir(parent)?;
+    }
     for (sha, body) in payloads {
         let bytes = text(body.clone().into_bytes(), "a payload")?;
         if &sha256_hex(&bytes) != sha {
@@ -162,9 +147,14 @@ pub fn load(dir: &Path) -> Result<Option<ImportRecord>, ImportError> {
     Ok(Some(rec))
 }
 
-/// Whether `dir` holds a `record.json` at all, readable or not.
-pub fn exists(dir: &Path) -> bool {
-    dir.join(RECORD).symlink_metadata().is_ok()
+/// Whether `dir` holds a `record.json` at all, readable or not. Only `NotFound` means no; any
+/// other error is an error.
+pub fn exists(dir: &Path) -> io::Result<bool> {
+    match dir.join(RECORD).symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Whether `dir` holds an import record that is not done. Only `record.json` is read (no
@@ -208,4 +198,21 @@ pub fn mark_done(dir: &Path) -> io::Result<()> {
     rec.done = true;
     let json = serde_json::to_vec_pretty(&rec).map_err(io::Error::other)?;
     write_atomic(&dir.join(RECORD), &json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_missing_record_counts_as_absent() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(!exists(tmp.path()).unwrap());
+        fs::write(tmp.path().join(RECORD), "{").unwrap();
+        assert!(exists(tmp.path()).unwrap());
+        // A directory that is a file: looking inside fails with something other than NotFound.
+        let file = tmp.path().join("file");
+        fs::write(&file, "x").unwrap();
+        assert!(exists(&file).is_err());
+    }
 }
