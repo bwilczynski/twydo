@@ -602,11 +602,11 @@ mod sync {
 
     /// A refusal for a queued edit-titled `label`, not yet shown.
     fn record_refusal(fx: &Fx, label: &str) {
-        use chrono::{TimeZone, Utc};
+        use chrono::Utc;
         use twydo_core::edit::Op;
         use twydo_core::store::journal::{Entry, Stage};
         use twydo_core::store::queue::{FORMAT, Item, Kind, Prepared, Queue, new_id, origin};
-        let at = Utc.with_ymd_and_hms(2026, 11, 6, 12, 0, 0).unwrap();
+        let at = Utc::now();
         let item = Item {
             format: FORMAT,
             id: new_id(at),

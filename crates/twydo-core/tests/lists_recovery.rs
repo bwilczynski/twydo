@@ -7,6 +7,9 @@ use twydo_core::{
 };
 use twydo_testdav::{add_collection, add_resource, calls, collections, flag, flag_value};
 
+const REMOTE_TASK: &str = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:local\r\nSUMMARY:Synthetic remote\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+const SECOND_TASK: &str = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:remote-2\r\nSUMMARY:Second remote task\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+
 fn offline() -> (tempfile::TempDir, twydo_testdav::FakeDav, Config) {
     let (d, server, cfg) = common::lists::offline();
     fs::create_dir_all(cfg.vdir.join("synthetic")).unwrap();
@@ -22,25 +25,13 @@ fn offline() -> (tempfile::TempDir, twydo_testdav::FakeDav, Config) {
     )
     .unwrap();
     add_collection(d.path(), "synthetic", "Before", "#3289D2");
-    add_resource(
-        d.path(),
-        "synthetic",
-        "remote.ics",
-        "\"v0\"",
-        "malformed synthetic VTODO\0",
-    );
-    add_resource(
-        d.path(),
-        "synthetic",
-        "unknown.bin",
-        "\"v1\"",
-        "opaque synthetic resource",
-    );
+    add_resource(d.path(), "synthetic", "remote.ics", "\"v0\"", REMOTE_TASK);
+    add_resource(d.path(), "synthetic", "second.ics", "\"v1\"", SECOND_TASK);
     (d, server, cfg)
 }
 
 #[test]
-fn preview_preserves_remote_only_malformed_and_local_raw_content_without_deleting() {
+fn preview_preserves_remote_and_local_raw_content_without_deleting() {
     let (d, _server, cfg) = offline();
     let before = twydo_core::lists::operation::snapshot(&cfg.vdir.join("synthetic")).unwrap();
     let mut service = ListService::open(&cfg, None).unwrap();
@@ -50,11 +41,11 @@ fn preview_preserves_remote_only_malformed_and_local_raw_content_without_deletin
     assert_eq!(saved.local, before.unwrap());
     assert_eq!(
         saved.remote.resources[0].data().unwrap(),
-        b"malformed synthetic VTODO\0"
+        REMOTE_TASK.as_bytes()
     );
     assert_eq!(
         saved.remote.resources[1].data().unwrap(),
-        b"opaque synthetic resource"
+        SECOND_TASK.as_bytes()
     );
     assert!(
         twydo_core::lists::operation::active(&cfg)
@@ -66,7 +57,7 @@ fn preview_preserves_remote_only_malformed_and_local_raw_content_without_deletin
     backup::export(&cfg, &preview.backup, &export).unwrap();
     assert_eq!(
         fs::read(export.join("remote/0000.bin")).unwrap(),
-        b"malformed synthetic VTODO\0"
+        REMOTE_TASK.as_bytes()
     );
     assert!(backup::export(&cfg, &preview.backup, &export).is_err());
     assert!(backup::export(&cfg, &preview.backup, &cfg.vdir.join("export")).is_err());
@@ -780,4 +771,55 @@ fn delete_list_refuses_an_unreadable_resource_on_the_new_format() {
     assert_eq!(calls(d.path()).len(), sent, "no remote request");
     assert_eq!(deletes(d.path()), 0);
     assert!(cfg.vdir.join("synthetic/bad.ics").exists());
+}
+
+#[test]
+fn delete_preview_refuses_remote_only_read_only_resources() {
+    for (body, reason) in [
+        (
+            REMOTE_TASK.replace("END:VTODO", "RDATE;VALUE=DATE:20270101\r\nEND:VTODO"),
+            "extra dates",
+        ),
+        (
+            REMOTE_TASK.replace("END:VTODO", "X-2DOAPP-METADATA:synthetic\r\nEND:VTODO"),
+            "2Do format",
+        ),
+        ("malformed synthetic VTODO".into(), "unreadable"),
+    ] {
+        let (d, _server, cfg) = offline();
+        add_resource(
+            d.path(),
+            "synthetic",
+            "unsafe.ics",
+            "\"unsafe\"",
+            &body.replace("UID:local", "UID:unsafe"),
+        );
+        let before = twydo_testdav::resources(d.path(), "synthetic");
+        let mut service = ListService::open(&cfg, None).unwrap();
+        let error = service.preview_delete("synthetic").unwrap_err().to_string();
+        assert!(
+            error.contains("unsafe.ics") && error.contains(reason),
+            "{error}"
+        );
+        assert_eq!(deletes(d.path()), 0);
+        assert!(cfg.vdir.join("synthetic/local.ics").is_file());
+        assert_eq!(twydo_testdav::resources(d.path(), "synthetic"), before);
+        no_active(&cfg);
+    }
+}
+
+#[test]
+fn check_deletable_refuses_a_vdir_root_load_error() {
+    let (d, _server, cfg) = offline();
+    let mut service = ListService::open(&cfg, None).unwrap();
+    fs::remove_dir_all(&cfg.vdir).unwrap();
+    assert_eq!(
+        twydo_core::retired::check_deletable(&cfg, "synthetic")
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::NotFound,
+    );
+    let sent = calls(d.path());
+    assert!(service.preview_delete("synthetic").is_err());
+    assert_eq!(calls(d.path()), sent);
 }

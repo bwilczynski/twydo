@@ -177,9 +177,7 @@ struct Facts {
     invalid_date: Option<String>,
     /// The trimmed `STATUS` value, as written.
     status: Option<String>,
-    /// The first parent link, as the reader takes it.
-    parent: Option<String>,
-    parent_links: usize,
+    parent_links: Vec<String>,
     /// Every `UID` property of every task component of the resource, trimmed.
     uids: Vec<String>,
 }
@@ -214,8 +212,7 @@ fn facts(cal: &Calendar) -> Option<Facts> {
         .map(|p| p.value.trim().to_string())
         .collect();
     Some(Facts {
-        parent: links.first().cloned(),
-        parent_links: links.len(),
+        parent_links: links,
         has_2do_metadata: master.prop("X-2DOAPP-METADATA").is_some(),
         extra_uids: master_uids.len() > 1,
         repeated,
@@ -352,8 +349,12 @@ fn unknown_zone_warning(v: &IcalDateTime) -> Option<String> {
 /// Identity exclusion (a duplicate or multiple `UID` is nobody's parent) and the structural
 /// fixes to `parent` apply regardless of the reason shown, so the tree stays displayable.
 /// Earlier results are discarded first, so this can run again after a change.
-pub fn classify(tasks: &mut [Task], sources: &HashMap<PathBuf, Vec<u8>>, tz: Tz) {
-    classify_with(tasks, sources, tz, false);
+pub fn classify(
+    tasks: &mut [Task],
+    sources: &HashMap<PathBuf, Vec<u8>>,
+    tz: Tz,
+) -> HashMap<PathBuf, Vec<String>> {
+    classify_with(tasks, sources, tz, false)
 }
 
 /// [`classify`] with reason 6 left out for `CANCELLED`: a cancelled task reads as an open one,
@@ -372,10 +373,11 @@ fn classify_with(
     sources: &HashMap<PathBuf, Vec<u8>>,
     tz: Tz,
     ignore_cancelled: bool,
-) {
+) -> HashMap<PathBuf, Vec<String>> {
     let mut reasons: Vec<Option<String>> = vec![None; tasks.len()];
     let mut paths_of: HashMap<String, HashSet<PathBuf>> = HashMap::new();
     let mut multi_uid: HashSet<String> = HashSet::new();
+    let mut resource_facts = HashMap::with_capacity(sources.len());
     for (path, bytes) in sources {
         let Some(f) = crate::ical::parse(bytes).ok().and_then(|c| facts(&c)) else {
             continue;
@@ -383,9 +385,10 @@ fn classify_with(
         if f.uids.len() > 1 {
             multi_uid.extend(f.uids.iter().cloned());
         }
-        for u in f.uids {
-            paths_of.entry(u).or_default().insert(path.clone());
+        for u in &f.uids {
+            paths_of.entry(u.clone()).or_default().insert(path.clone());
         }
+        resource_facts.insert(path.clone(), f);
     }
     for t in tasks.iter().filter(|t| !t.uid.is_empty()) {
         paths_of
@@ -403,18 +406,14 @@ fn classify_with(
     // Facts that come from each task's own file.
     for (t, reason) in tasks.iter_mut().zip(&mut reasons) {
         t.blocked = None;
-        let f = sources
-            .get(&t.path)
-            .and_then(|b| crate::ical::parse(b).ok())
-            .and_then(|c| facts(&c));
-        let Some(f) = f else {
+        let Some(f) = resource_facts.get(&t.path) else {
             // Fail closed: nothing is known about this task, so it is not written.
             t.parent = None;
             *reason = Some("unreadable".to_string());
             continue;
         };
         // Display fixes of an earlier run are undone.
-        t.parent = f.parent.clone();
+        t.parent = f.parent_links.first().cloned();
         *reason = if f.has_2do_metadata {
             Some("2Do format".to_string())
         } else if f.extra_components {
@@ -435,7 +434,7 @@ fn classify_with(
             };
             match status {
                 None | Some("NEEDS-ACTION" | "COMPLETED") => {
-                    if f.parent_links > 1 {
+                    if f.parent_links.len() > 1 {
                         Some("more than one parent".to_string())
                     } else {
                         None
@@ -570,4 +569,8 @@ fn classify_with(
     for (t, reason) in tasks.iter_mut().zip(reasons) {
         t.blocked = reason;
     }
+    resource_facts
+        .into_iter()
+        .map(|(path, f)| (path, f.parent_links))
+        .collect()
 }

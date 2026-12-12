@@ -1652,6 +1652,7 @@ impl World {
             sources: snap.sources().clone(),
             format: StorageFormat::New,
             tz: snap.tz(),
+            ..LoadReport::default()
         };
         World::build(report, snap.config.clone(), vdir)
     }

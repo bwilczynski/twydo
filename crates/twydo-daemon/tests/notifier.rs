@@ -1104,6 +1104,63 @@ fn a_queued_recurring_completion_silences_the_completed_occurrences_versions() {
 }
 
 #[test]
+fn drained_completion_updates_conflict_reminder_eligibility() {
+    let fx = fx();
+    let live = fx.read("inbox/u1.ics").replace(
+        "DUE:20300110T050000",
+        "DUE:20300110T050000\r\nRRULE:FREQ=DAILY",
+    );
+    fx.write("inbox/u1.ics", &live);
+    seed(
+        &fx,
+        StorageFormat::New,
+        Some(live),
+        Some(version("20300110T043000")),
+    );
+    let clock = FakeClock::at(t(4, 0, 0));
+    let sink = Arc::new(RecordingSink::default());
+    let mut cfg = new_cfg(&fx);
+    cfg.notifications.catch_up_hours = 2;
+    let td = start_cfg(&fx, cfg, &clock, Some(&sink), |_| {});
+    let c = td.client();
+    let job = td.handle().hold_long(LongKind::Test);
+    let response = submit(&c, Op::Complete { uid: "u1".into() }).unwrap();
+    assert_eq!(response.outcome, WriteOutcome::Queued);
+    until("queued completion was not published", || {
+        task(&snapshot(&c), "u1").pending
+    });
+    move_to(&td, &clock, t(4, 30, 0));
+    std::thread::sleep(QUIET);
+    assert!(keys(&sink).is_empty());
+
+    drop(job);
+    until("completion did not drain", || {
+        !task(&snapshot(&c), "u1").pending
+    });
+    until("unresolved alternative did not deliver after drain", || {
+        keys(&sink).contains(&KEY_EARLY.to_string())
+    });
+    assert_eq!(
+        keys(&sink).iter().filter(|key| *key == KEY_EARLY).count(),
+        1
+    );
+
+    let next = t(5, 0, 0) + chrono::Duration::days(1);
+    let next_key = "t:u1@2030-01-11T05:00:00Z";
+    move_to(&td, &clock, next);
+    until("next occurrence did not deliver", || {
+        keys(&sink).contains(&next_key.to_string())
+    });
+    td.handle().poke_notifier();
+    std::thread::sleep(QUIET);
+    assert_eq!(keys(&sink).iter().filter(|key| *key == next_key).count(), 1);
+    assert_eq!(
+        keys(&sink).iter().filter(|key| *key == KEY_EARLY).count(),
+        1
+    );
+}
+
+#[test]
 fn today_open_is_the_views_count_over_the_fixture() {
     let fx = Fixture::new(&[]);
     let src = format!(

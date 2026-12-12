@@ -155,6 +155,7 @@ pub fn from_wire(w: WireSnapshot) -> Snapshot {
             .map(|e| (vdir.join(e.path), e.message))
             .collect(),
         sources: HashMap::new(),
+        parent_links: HashMap::new(),
         format: twydo_core::config::StorageFormat::New,
     };
     let snap = Snapshot::new(report, config)

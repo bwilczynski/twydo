@@ -44,6 +44,7 @@ pub struct Snapshot {
     parents: Vec<Option<usize>>,
     children: Vec<Vec<usize>>,
     sources: HashMap<PathBuf, Vec<u8>>,
+    parent_links: HashMap<PathBuf, Vec<String>>,
     /// UIDs of tasks with a queued edit laid over them.
     pending: HashSet<String>,
     /// UIDs a queued completion touches, including a series the overlay advanced to its next
@@ -88,15 +89,15 @@ impl ParentIndex {
         let mut by_parent: HashMap<String, Vec<usize>> = HashMap::new();
         let mut unsure = Vec::new();
         for (j, t) in snap.tasks.iter().enumerate() {
-            let source = match snap.source(&t.path) {
-                None => Source::Absent,
-                Some(bytes) => match crate::ical::parse(bytes)
+            let source = if let Some(links) = snap.parent_links.get(&t.path) {
+                Source::Links(links.clone())
+            } else if let Some(bytes) = snap.source(&t.path) {
+                crate::ical::parse(bytes)
                     .ok()
                     .and_then(|cal| crate::model::own::master_todo(&cal).map(parent_links))
-                {
-                    None => Source::Unparseable,
-                    Some(l) => Source::Links(l),
-                },
+                    .map_or(Source::Unparseable, Source::Links)
+            } else {
+                Source::Absent
             };
             if let Source::Links(l) = &source {
                 for p in l {
@@ -182,6 +183,7 @@ impl Snapshot {
             parents,
             children,
             sources: report.sources,
+            parent_links: report.parent_links,
             pending: HashSet::new(),
             completing: HashSet::new(),
             revs,
@@ -284,6 +286,7 @@ impl Snapshot {
     #[cfg(test)]
     pub(crate) fn set_source(&mut self, path: &Path, bytes: Vec<u8>) {
         self.sources.insert(path.to_path_buf(), bytes);
+        self.parent_links.remove(path);
         self.links = OnceLock::new();
     }
 
