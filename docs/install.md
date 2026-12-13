@@ -47,7 +47,8 @@ From a clone, generate a vdir of made-up tasks with today's dates and open it:
 
 ```sh
 python3 tools/demo_vdir.py /tmp/twydo-demo
-tdo --vdir /tmp/twydo-demo
+XDG_CONFIG_HOME=/tmp/twydo-demo/config XDG_STATE_HOME=/tmp/twydo-demo/state \
+  TWYDO_SOCKET=/tmp/twydo-demo.sock tdo --vdir /tmp/twydo-demo
 ```
 
 This is the data the demo at the top of the README was recorded with. Change it freely;
@@ -55,26 +56,29 @@ regenerate it into an empty folder to start over.
 
 ## Use it with your tasks
 
+Twydo now uses its own task format and does not share a vdir with 2Do or an older Twydo
+configuration. If you have existing 2Do-shaped data, do not point a new-format setup at that
+vdir: follow the one-time [import guide](import.md), which keeps the old account untouched.
+
 1. **Set up.** Run `tdo config init`. It asks where the vdir goes (Enter takes
    `~/.local/share/twydo/vdir`) and whether to sync with a CalDAV server; if so, the server URL,
    the username and a command that prints the password. It writes
    `~/.config/twydo/config.toml` (or under `$XDG_CONFIG_HOME`), creates the vdir and checks the
-   setup. Syncing needs [vdirsyncer](https://vdirsyncer.pimutils.org/) 0.21.x installed; Twydo
-   writes its config itself ([sync.md](sync.md)). If you use 2Do, it must sync over CalDAV first:
-   see [compatibility.md](compatibility.md) for moving from Dropbox. All keys:
+   setup. It sets `[storage]` and `format = "new"` for a fresh vdir. Syncing needs
+   [vdirsyncer](https://vdirsyncer.pimutils.org/) 0.21.x installed; Twydo writes its config
+   itself ([sync.md](sync.md)). All keys:
    [config.md](config.md). Without a config, `tdo` prints how to create one; `--vdir <path>`
    works without one.
 2. **Optional settings.** Add keys such as `timezone = "Europe/Berlin"` (defaults to the system
    zone) to the file by hand.
-3. **Check your data.** `tdo check` reports each kind of repeat in your data, whether Twydo has
-   verified it against 2Do, and any task it cannot read.
-4. **Open it.** `tdo`. Keys: [tui.md](tui.md).
-5. **Sync.** If you set up sync in step 1, `tdo sync` and the TUI's `:sync` run vdirsyncer:
+3. **Open it.** Run `tdo`. Read-only tasks show a reason. Use `tdo op check <uid>` to
+   check a task or `:errors` in the TUI to see files it could not read. See [TUI keys](tui.md).
+4. **Sync.** If you set up sync in step 1, `tdo sync` and the TUI's `:sync` run vdirsyncer:
    [sync.md](sync.md). To add or change it later, run `tdo config init` again.
 
 ## The daemon
 
-`tdo` starts its daemon the first time it needs it (the TUI, `tdo op`, `tdo sync`, `tdo check`,
+`tdo` starts its daemon the first time it needs it (the TUI, `tdo op`, `tdo sync`,
 `tdo export-json`, `tdo status`, `tdo conflicts`), in the background; it keeps running when you
 close the TUI, syncs, and is started again on demand. Its log is
 `$XDG_STATE_HOME/twydo/daemon-<id>.log`. Setups that must not share the usual daemon (a test
@@ -162,7 +166,7 @@ platform commands ([config.md](config.md#notifications)). While a reminder canno
 
 After upgrading `tdo` (`mise up`) the old daemon keeps running until the next `tdo` that is newer
 than it asks it to stop once it is idle and starts its own version, through the unit when there
-is one. After changing `timezone`, `vdir`, `[writes]` or `[sync]` in the config, run
+is one. After changing `timezone`, `vdir`, `[storage]` or `[sync]` in the config, run
 `tdo daemon stop`; the next `tdo` (or the unit's restart) starts a new daemon.
 
 ## Where Twydo keeps things

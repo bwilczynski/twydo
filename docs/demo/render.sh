@@ -55,6 +55,9 @@ cat > "$demo_dir/config/twydo/config.toml" <<TOML
 vdir = "$demo_dir/vdir"
 timezone = "America/New_York"
 
+[storage]
+format = "new"
+
 [daemon]
 unit_warning = false
 

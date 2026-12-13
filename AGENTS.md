@@ -1,75 +1,46 @@
 # Agent handoff
 
-Continue building Twydo (`tdo`), a terminal task app sharing CalDAV tasks with 2Do.
+Continue building Twydo (`tdo`), a terminal task app that stores tasks as iCalendar on CalDAV.
+Twydo's own data model has replaced 2Do compatibility. The one-time migration process is in
+[docs/import.md](docs/import.md); never use ordinary sync to convert an old account.
 
 ## Read in this order
 
-1. [Main design](docs/superpowers/specs/2026-10-31-terminal-tasks-design.md): fixed user
-   decisions and preservation, compatibility, conflict, recovery and notification contracts.
-2. [Current documentation](docs/README.md): update the matching page when behavior changes;
+1. [Main design](docs/superpowers/specs/2026-10-31-terminal-tasks-design.md) for fixed user
+   decisions and preservation, conflict, recovery and notification contracts.
+2. [Own data model design](docs/superpowers/specs/2026-12-09-own-data-model-design.md), which
+   takes precedence wherever it differs from the main design.
+3. [Current documentation](docs/README.md), updating the matching page when behavior changes.
    `python3 tools/check_links.py` must pass.
-3. [Evidence guide](docs/reference/evidence.md): operation cases, known failures, unresolved
-   questions and device consent boundaries. Consult [2Do format references](docs/reference/2do/README.md)
-   for exact encodings; observed/inferred/unknown labels remain significant. The spec wins.
+4. [Import guide](docs/import.md) before changing import or account-switch behavior.
+
+The 2Do format reference and compatibility evidence are retained historical material under
+`docs/reference/2do/` and `docs/reference/evidence.md`. Their observed/inferred/unknown labels
+remain significant as historical claims; they are not current compatibility rules or permission
+to access a device or service.
 
 ## Current work and roadmap
 
-The [operation-evidence plan](docs/superpowers/plans/2026-11-11-operation-evidence.md)
-implemented the approved [operation-contract design](docs/superpowers/specs/2026-11-11-operation-evidence-design.md)
-and is complete; do not start another plan over it. This is breaking `tdo` version `0.2.0`:
-custom matrices use version 2. Fixtures live under `fixtures/<operation>/<case>/`, with
-complete named states and case metadata. Do not revive numbered session snapshots, inherited
-states, stored diffs or the old global rule/edge gate.
+Twydo uses the new iCalendar task model: one task type, at most one level of subtasks, typed due
+and start dates, RFC 5545 repeats, VALARM alerts, and read-only handling for unsupported
+structures. The daemon owns configuration, data, sync and scheduling; TUI/CLI clients use its
+Unix socket. The import CLI copies a frozen old account into a separate new account and is
+resumable. Follow the current own-data-model plan and as-is documentation before choosing new
+work. Do not revive the retired operation compatibility matrix as a write-policy gate.
 
-The [single-writer refactor](docs/superpowers/plans/2026-11-13-single-writer.md) is done. The
-stateful `Store` is gone: `store::plan` is a pure planner, one `Writer` per daemon
-(`store/writer.rs`) owns the journal, the queue and the vdir lock, and each session keeps a
-`History` (`store/history.rs`). Store-style core tests use the test wrapper
-`crates/twydo-core/tests/common/store.rs`.
-
-The phase-0 gate passed and was approved on 2026-11-01. Writable task operations, TUI editing,
-flat families/recurrence, ordering, list management, the durable write queue and daemon plans
-1–4 are implemented. The daemon owns configuration, data, sync and scheduling; TUI/CLI clients
-use its Unix socket. Tests must isolate both `XDG_CONFIG_HOME` and `TWYDO_SOCKET`. Stop only
-an isolated test daemon with `tdo daemon stop`. A custom write-policy matrix is supplied to
-`tdo daemon --matrix`; per-report overrides do not alter the daemon's write policy.
-
-The notifier (Plan 2, [design](docs/superpowers/specs/2026-11-14-notifier-design.md)) is
-implemented: a daemon thread over the pure planner `remind::plan`. Alert editing (issue #111,
-[plan](docs/superpowers/plans/2026-11-14-alert-editing.md)) is implemented; the alerts round is
-complete. List operations no longer use a Python helper: issue #86 phase 1 (the Rust list
-client in the daemon, [design](docs/superpowers/specs/2026-11-15-rust-list-client-design.md),
-[plan](docs/superpowers/plans/2026-11-15-rust-list-client.md)) is implemented, and
-`[sync].list_python` is gone. The spec's "Server check" (one bounded round on the isolated test list: create a list,
-rename and recolour it, preview its deletion, delete it, run one discovery) has not been run
-against the real server. It needs the user's explicit approval, and must pass before release.
-The phone companion MVP (issue #39, [design](docs/superpowers/specs/2026-11-17-phone-companion-mvp-design.md),
-[plan](docs/superpowers/plans/2026-11-17-phone-companion-mvp.md)) is implemented: `views.get` in
-the daemon, `tdo gateway` and the web app in `web/`, with Inbox and Today. Web Push reminders are
-implemented ([design](docs/superpowers/specs/2026-11-22-web-push-design.md),
-[plan](docs/superpowers/plans/2026-11-22-web-push.md)): `tdo gateway push` as the server's notifier
-command and a Reminders switch in the app's Views tab; neither the app nor push has been checked on
-the user's phone against real data. Start times (issue #98,
-[design](docs/superpowers/specs/2026-11-21-start-time-design.md),
-[plan](docs/superpowers/plans/2026-11-21-start-time.md)) are implemented and phone-verified
-(protocol generation 4). The repeat round (#172, #174, part of #29,
-[design](docs/superpowers/specs/2026-11-23-repeat-unblock-design.md),
-[plan](docs/superpowers/plans/2026-11-23-repeat-unblock.md)) ran and passed on 2026-11-23: project
-repeat changes, from-completion projects and checklist variants are verified. The unlock round (#181, #188, #176 round 1;
-[design](docs/superpowers/specs/2026-12-02-unlock-round-design.md),
-[plan](docs/superpowers/plans/2026-12-02-unlock-round.md)) ran and passed on 2026-12-02.
-Next: write-queue plan 3 (rebasing inside the daemon, re-planning with `store::plan`).
-Later features include indent/outdent, yank/paste, list management, Project View and natural
-language input. Read the current plan and as-is documentation before choosing new work.
+Tests must isolate `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `TWYDO_SOCKET`. Stop only an isolated test daemon
+with `tdo daemon stop`. A new-format config must explicitly use `[storage] format = "new"` and
+must point to its own fresh account and vdir.
 
 ## Device and data boundaries
 
-No new phone/server rounds are authorized by this handoff. Plan 8 batch 1, RF/RA, item deletion
-and both item-reordering/insertion rounds, the alerts round, the start-time round and the repeat round are complete; do not repeat them. Saved phone ranks
-require **Manually**. Preserve the synthetic lists/families and private backups/session state
-outside git. Do not change accounts, global write mode or other data. Any further device scope
-needs a bounded unresolved question and fresh approval; ask before production 2Do, NAS or iPhone
-access. Existing captures and local preservation tests should be reused first.
+The [§13 server check](docs/superpowers/specs/2026-12-09-own-data-model-design.md#13-server-check-needs-the-users-approval)
+requires separate user approval before release. No phone/server rounds are authorized by this handoff. Preserve synthetic lists/families and
+private backups/session state outside git. Do not change accounts, global write mode or other
+data. Any further device scope needs a bounded unresolved question and fresh approval; ask before
+production 2Do, NAS or iPhone access. Existing captures and local preservation tests should be
+reused first. The import rollout and any production account switch also require the user's
+separate authorization.
 
 ## Ground rules
 
@@ -90,17 +61,16 @@ access. Existing captures and local preservation tests should be reused first.
   No trailing full stop, header at most 100 characters, a blank line before the body, and body
   lines at most 100 characters. Before pushing, run
   `npx --yes -p @commitlint/cli -p @commitlint/config-conventional commitlint --from=origin/main --to=HEAD`
-  and pipe the PR title through the same command (`printf '%s\n' "<title>" | npx … commitlint`).
+  and pipe the PR title through the same command.
 - Code lives in this repository as a Cargo workspace at the root:
   - `crates/twydo-core/`: core library (data model, storage, views)
   - `crates/tdo/`: the `tdo` binary (CLI and TUI)
   - `web/`: the phone web app (TypeScript in `web/src/`); also the `twydo-web` Cargo package,
-    whose `build.rs` embeds `web/dist` for the gateway, so that release-plz releases web commits
-  - `compat/`: the phase-0 compatibility matrix (`matrix.toml`)
+    whose `build.rs` embeds `web/dist` for the gateway
+  - `fixtures/`: synthetic historical cases used by importer tests
   - `contrib/`: example configuration for external tools (vdirsyncer, systemd, launchd)
   - `tools/`: helper scripts (tests in `tools/tests/`)
-  - `docs/`: the as-is pages at its root, `docs/demo/` (VHS demo), `docs/reference/` (2Do reference
-    and the phase-0 checklist and session logs), `docs/superpowers/` (spec and plans)
-- The spec's "decisions made by the user" (§4) are fixed; "decisions made by me" (§5) are proposals
-  you may refine with justification, except where §11 says they cannot be overridden (compatibility
-  gate, preservation, conflict, recovery and notification contracts).
+  - `docs/`: current as-is pages, historical references, demo, specs and plans
+- User decisions in the applicable design spec are fixed. Proposals may be refined with
+  justification except where the spec marks them binding, including preservation, conflict,
+  recovery and notification contracts.

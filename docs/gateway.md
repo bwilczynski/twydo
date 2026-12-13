@@ -60,11 +60,13 @@ gateway itself. Set `TWYDO_GATEWAY_LISTEN` or `--listen` to change the address, 
 ## The server's configuration
 
 The server has its own `config.toml`, in the same format as the desktop's
-([config.md](config.md)). `[writes]` has the same mode and matrix, so the phone gets exactly the
-operations the desktop would. In the image the path is `/data/config/twydo/config.toml`:
+([config.md](config.md)). In the image the path is `/data/config/twydo/config.toml`:
 
 ```toml
 vdir = "/data/vdir"
+
+[storage]
+format = "new"
 
 [sync]
 url = "https://dav.example.test/dav/"
@@ -112,13 +114,13 @@ every screen change is instant; Safari's own swipe back keeps its own animation.
 ## Views
 
 The app has three tabs: Inbox, Today and Views. Views lists what the desktop sidebar shows,
-from `views.list`: Inbox, Today, All, Scheduled and Done, then your lists (under their group
+from `views.list`: Inbox, Today, All and Done, then your lists (under their group
 headings, or "Lists") and the Next 3 Days smart list, each a button with its colour or icon, the
 number due today and the number open. Tapping one opens that view in the same tab, with a
 **Views** button above the title to go back; tapping the Views tab again also goes back. The
 phone remembers the opened view in this browser (not on the server) and shows it again next
 time. If that list is deleted, the phone returns to the Views list and says "That list is
-gone". Tapping a task opens its screen with its items (a checklist or subtasks); items
+gone". Tapping a task opens its screen with its subtasks; subtasks
 can be ticked and unticked there, with the same Undo banner. A done task or item shows a grey
 tick in an unfilled circle and a grey, struck-through title.
 
@@ -140,14 +142,14 @@ The sync and reminders warnings also stay on the task views.
 
 ## Editing on the phone
 
-A task's screen has **Edit** in its top bar. The form has Title, List, Type, Due, Start,
+A task's screen has **Edit** in its top bar. The form has Title, List, Due, Start,
 Repeat, Alert and Notes, and each date, repeat or alert you type shows what Twydo understood
 (`→ every week`) as you type, using the same rules as the TUI form. Save turns on once the
-daemon has checked the form and found something to change. A project or checklist has **+ Add
-item**, and every task has a red **Delete task**, which asks first; both a save and a delete
+daemon has checked the form and found something to change. A task has **+ Add
+subtask**, and every task has a red **Delete task**, which asks first; both a save and a delete
 come with an Undo banner. **+** creates a task with the same form, with a list, type, dates,
 repeat, alert and notes. Saving a task someone else changed meanwhile asks you to review the
-changes first, as does adding an item whose parent's type changed. While a save is out the form
+changes first, as does adding an item whose parent changed. While a save is out the form
 is frozen, so nothing typed is lost when it closes.
 
 Not on the phone, by design: reordering, indent and outdent, list management, resolving a
@@ -159,7 +161,7 @@ that view's capture list, as in the desktop; the New task sheet opens full scree
 screen's versions, server host and sync state) are phone-only. Only the phone role may
 write: through `op.submit` it may create (any list, kind, due, start, repeat and parent), save,
 complete, reopen and delete; `edit`, `move`, `create_at`, `reorder` and `reparent` stay refused.
-The daemon's gate and write policy decide each write as for `tdo`.
+The daemon applies the same structural checks to phone and desktop writes.
 
 | Role | Methods | `op.submit` ops |
 |---|---|---|
@@ -167,12 +169,11 @@ The daemon's gate and write policy decide each write as for `tdo`.
 | `display` | `views.get`, `views.list`, `tasks.get`, `events.subscribe`, `events.unsubscribe` | none |
 
 The display device reads `views.get` with `{"view": "dashboard"}` (see
-[the protocol](protocol.md)). A matched old stack (old gateway and old daemon) refuses that
-view as invalid params. A mixed stack whose hello fails closes the WebSocket before dispatch,
-and a newer gateway may also restart an older daemon automatically; upgrade the gateway and
-the daemon together. An upgraded gateway keeps
-serving the existing views to phones unchanged. Unix-socket clients (the TUI and the CLI)
-must match the daemon's protocol generation exactly, as always; they ship in the same binary.
+[the protocol](protocol.md)). The gateway, its embedded page and the daemon use
+protocol generation 6. A page left open through an upgrade gets WebSocket close code
+4006 before it sends task requests. Use **Reload** when the page says Twydo was
+updated. Existing pairing and push subscriptions remain available when the gateway's
+origin and state directory stay the same.
 
 Done is not paged: `views.get` returns every completed task in one result. Measured on the
 test fixture, a completed row is about 270 bytes of JSON, plus a few hundred bytes for the
@@ -193,7 +194,7 @@ Requirements and steps:
 
 - Push needs an HTTPS origin: the gateway must run with `--origin https://...`, not
   `--insecure`. The first start with an origin creates the push key.
-- On an iPhone, iOS 16.4 or later, and the app added to the Home Screen.
+- On an iPhone running iOS 16.4 or later, with the app added to the Home Screen.
 - The daemon must find `tdo` on its `PATH`. `push` resolves the gateway state directory like
   `serve` does (`--state-dir`, `TWYDO_GATEWAY_STATE`, `$XDG_STATE_HOME/twydo/gateway`), so the
   daemon needs the same environment as the gateway; the Docker image already shares it.
@@ -201,7 +202,6 @@ Requirements and steps:
 - Turn reminders on in Settings on the phone (the gear on the Views list).
 - Check the path with `tdo notify test` (in Docker: `docker compose exec twydo tdo notify test`).
 - A failed push shows as a banner on the phone, and the daemon retries with a backoff.
-- Turn 2Do's own notifications off only after a test reminder has arrived.
 
 ### The icon badge
 

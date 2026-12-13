@@ -42,7 +42,7 @@ jobs:
         run: |
           set -eu
           mkdir -p data/config/twydo data/vdir/inbox
-          printf 'vdir = "/data/vdir"\n' > data/config/twydo/config.toml
+          printf 'vdir = "/data/vdir"\n\n[storage]\nformat = "new"\n' > data/config/twydo/config.toml
           sudo chown -R 1000:1000 data
           docker run -d --name twydo-smoke -p 127.0.0.1:8787:8787 \
             -e TWYDO_GATEWAY_ORIGIN=https://tasks.example.test \

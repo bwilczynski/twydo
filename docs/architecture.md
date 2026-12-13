@@ -6,7 +6,7 @@ their files. For what a task looks like on disk, see [data-model.md](data-model.
 ## The pieces
 
 ```
- iPhone (2Do) ──CalDAV──▶ CalDAV server ◀──CalDAV── vdirsyncer ──files──▶ vdir
+                        CalDAV server ◀──CalDAV── vdirsyncer ──files──▶ vdir
                                                          ▲                  ▲
                                                          └─ runs it ─ tdo daemon ◀──socket── tdo (TUI, CLI)
                                                                               ▲
@@ -15,9 +15,7 @@ their files. For what a task looks like on disk, see [data-model.md](data-model.
 
 - **The vdir** is the source of truth on your machine: a folder with one subfolder per list
   and one `.ics` file per task, kept in step with the CalDAV server by
-  [vdirsyncer](https://vdirsyncer.pimutils.org/). Task data moves only through vdirsyncer; the
-  daemon talks CalDAV itself only for list operations (create, rename, recolour, delete,
-  discovery).
+  [vdirsyncer](https://vdirsyncer.pimutils.org/). Normal task sync uses vdirsyncer. The daemon talks CalDAV directly for list operations.
 - **The daemon** (`tdo daemon`) owns the vdir: it reads it, writes changes back as files, runs
   vdirsyncer with recovery before and conflict handling after ([sync.md](sync.md)), and
   decides when to sync. See [The daemon](#the-daemon).
@@ -26,8 +24,9 @@ their files. For what a task looks like on disk, see [data-model.md](data-model.
 - **The gateway** (`tdo gateway serve`) is the only part that listens on the network. It serves
   the phone web app and relays device requests to the daemon over the socket like any other
   client; it keeps only its paired-device state ([gateway.md](gateway.md)).
-- **2Do on the iPhone** syncs with the same server. Twydo writes every change the way 2Do itself
-  writes it, so the phone reads Twydo's changes as its own ([compatibility.md](compatibility.md)).
+- **The importer** is a separate process for a frozen source account and a fresh destination.
+  Its private legacy module owns the old reader and comparison semantics. It uses CalDAV
+  directly for the one-time transfer. See [import.md](import.md).
 
 Twydo keeps its own state (the operation journal, sync status, conflicts) outside the vdir, under
 `state_dir` ([config.md](config.md)). Task data stays iCalendar; nothing in the state directory
@@ -41,7 +40,7 @@ collection are abandoned locally, with originals kept in the backup; entries spa
 retain their surviving writes without claiming archived writes synced. Archived conflicts
 cannot write into the old collection through the normal resolver.
 
-Recovery plans the archive's local snapshot using existing gated moves, retains destination
+Recovery plans the archive's local snapshot using the standard move planner, retains destination
 writes only, and journals them together. The backup records the chosen destination and exact
 operation/identity mapping before it applies, so retries reuse identities and never duplicate
 the import. Known family/history references follow the remapped identities. Backups survive
@@ -63,7 +62,7 @@ reconnects when it is back and says `daemon restarted`.
 - **Who reads the configuration.** Only the daemon. A client sends the path of its config file
   (and `--vdir`) in `hello`; a daemon that serves another configuration refuses it, so a
   misdirected command never reads or writes the wrong data. Changes to `vdir`, `state_dir`,
-  `[writes]` and `[sync]`, and to `timezone` and `work_days`, take effect after a daemon
+  `[storage]` and `[sync]`, and to `timezone` and `work_days`, take effect after a daemon
   restart ([config.md](config.md)); the rest is reloaded live.
 - **What it does.** It holds the loaded snapshot and tells clients when it changes (an edit, a
   sync, a change made outside, a reloaded configuration). It applies every write through the
@@ -71,14 +70,10 @@ reconnects when it is back and says `daemon restarted`.
   operations. It syncs at startup, every 60 s, after edits (in batches), after a recorded
   conflict choice, when automatic sync is switched on and after the machine wakes
   ([sync.md](sync.md#when-edits-sync)).
-- **Nothing else reads files.** No client opens the vdir, the state directory or the
-  configuration. The read-only commands are methods too: `check.report` (the text of `tdo check`
-  and `tdo op check`, from the snapshot with queued edits applied), `export` (the schema-v1
-  document, from the vdir as last read, without queued edits), `conflicts.show` (the fields of
-  the local, remote and current copies and their file paths) and `status.get`, `snapshot.get` and
-  `conflicts.list` for `tdo status`. When a read-only command cannot reach a daemon because the
-  vdir is missing or the configuration is invalid, the error comes from the daemon start
-  (`daemon not running: …`) with exit 2.
+- **Read commands.** Normal clients ask the daemon to read task and state files. The read
+  methods include `op.check` (structural reason), `export` (schema 2), `conflicts.show` and
+  `status.get`. When normal startup fails, the client reports the error with exit 2.
+  `tdo status --freeze-check` is an offline source check for account cutover.
 - **Starting it.** A client that finds no daemon starts it. With a service unit installed
   (`tdo daemon install`) it asks the service manager (`systemctl --user start`, or `launchctl
   bootstrap` and `kickstart`), and falls back to a detached start if that fails. Without a unit
@@ -106,7 +101,7 @@ reconnects when it is back and says `daemon restarted`.
 The daemon speaks JSON-RPC over the socket, one message per line; see
 [protocol.md](protocol.md) for people writing their own client.
 
-Its protocol is described by `schema/tdo.openrpc.json`, generated from the Rust types; a test
+The current protocol generation is 6. Its protocol is described by `schema/tdo.openrpc.json`, generated from the Rust types; a test
 compares it with `schema/released.openrpc.json` and fails on a change that would break a
 released client. The release PR refreshes `released.openrpc.json`. The protocol's own enums that
 clients receive (outcomes, operation states,
@@ -118,22 +113,22 @@ The design is [here](superpowers/specs/2026-11-09-daemon-design.md).
 
 ## Crates
 
-The repository is a Cargo workspace with three crates.
+The repository is a Cargo workspace.
 
 **`twydo-core`**, the library. Nothing in it draws to a terminal.
 
 | Module | Responsibility |
 |---|---|
 | `ical` | A lossless iCalendar line layer: every line keeps its original bytes (folds and line endings included), so an unchanged file is written back byte for byte |
-| `model` | Reading a `VTODO` into a `Task`: dates, status, parent links, repeat rules and their class, 2Do's `X-2DOAPP-METADATA` in both encodings |
+| `model` | Reading a `VTODO` into a `Task`: dates, status, parent links, repeat rules and structural classification |
 | `vdir` | Loading a vdir into a snapshot (read only) |
-| `views` | Today, All, Scheduled, Done, lists and smart lists: membership, date groups, sorting and counts. Pure functions of a snapshot and "now" |
+| `views` | Today, Next 3 Days, All, Done, lists and smart lists: membership, date groups, sorting and counts. Pure functions of a snapshot and "now" |
 | `dateinput` | The date grammar of the edit card (`fri 5pm`, `3d`, `15th`, …) |
 | `repeatinput` | The typed repeat grammar (`daily`, `2w`, `mon thu`, `last day`, `2nd tue`, `after done`) and its preview line |
-| `edit` | Each operation as a change to one file, the way the 2Do iPhone app makes it |
-| `gate` | Whether an operation may run, and the exact reason when not ("verified mode") |
-| `compat` | The compatibility matrix, `compat/matrix.toml`, built into the binary |
-| `store` | Applying operations: `plan` (the pure gate-and-plan step), `writer` (the one `Writer` per daemon: the vdir lock, the journal, the queue and atomic file writes), `history` (a session's undo and redo list), the operation journal and crash recovery, family operations on projects and checklists |
+| `edit::own` | Standard task file edits with lossless preservation of untouched properties |
+| `own::effects` | Structural admission and affected resources shared by checks and planning |
+| `store` | Pure planning, one writer, a durable queue and journal, and per-session undo and redo |
+| `import` | Frozen account snapshot, conversion, verification and restartable upload |
 | `sync` | The sync runner around vdirsyncer: output parsing, the conflict hook and store, reconciliation, status and backoff |
 | `config` | `config.toml` |
 
@@ -144,19 +139,8 @@ lane, the write queue's scheduling, sync jobs, events) and the client library.
 edit card's state (`form.rs`), the terminal loop and its link to the daemon (`term.rs`,
 `term/link.rs`), and rendering (`ui/`).
 
-## Permission reports
-
-`tdo check` separates data health, repeat-class evidence and effective operation
-admission. It and `tdo op check <uid>` share concrete title/notes/lifecycle/delete
-probes that call `gate::check` in the configured write mode. Both read under the
-existing reader lock and apply `queue::view` after loading, matching the CLI write
-path's view of pending changes. Startup journal recovery remains in place; reporting
-does not drain the queue or schedule sync. Export and TUI loading are unchanged.
-
-These are gate probes, not store plans: actual values, destinations, conflicts,
-recovery status and stale dependencies can still affect a subsequent save.
-Parameterized actions are explicitly marked as needing input. Rule-level pass
-verdicts never imply that every operation is allowed.
+**`twydo-gateway`** serves the phone app embedded by **`twydo-web`** and forwards current
+generation client requests. **`twydo-testdav`** supplies the synthetic CalDAV fixture.
 
 ## The write path
 
@@ -165,33 +149,28 @@ sends the operation to the daemon, together with the snapshot revision it planne
 request id (a resent request gets the same answer, never a second write); the daemon runs these
 steps and answers:
 
-1. **Gate.** `gate::check` selects typed operation contracts for the fields/resources
-   being changed, validates structure and identities, and checks their observations in
-   the embedded version-2 matrix. Mixed saves need each field contract and the combined
-   shape checks. Held schedules require preservation, while execution or rewriting needs
-   the relevant operation profiles. Missing contracts refuse before any write. Collection
-   metadata/deletion also require passing atomicity in their own contract, or the explicit
-   `accepted_risk = "best-effort"` for those two list contracts.
-2. **Edit.** The `edit` functions produce the new file contents. Only the properties the
-   operation is about change, plus `DTSTAMP`, `LAST-MODIFIED` and their counterparts in 2Do's
-   metadata; every other line keeps its bytes.
+1. **Admission.** The standard task classifier reports unreadable and read-only resources.
+   The planner uses their structure, source links, affected family members and proposed
+   values to determine whether it can construct the write.
+2. **Edit.** The edit functions change the requested properties and required bookkeeping
+   such as `DTSTAMP` and `LAST-MODIFIED`. Untouched lines retain their bytes.
 3. **Writer.** The daemon takes the lane and the commit gate, checks the collection fence
-   (`Writer::check_fence`), then plans the operation with `Writer::plan` (gate and plan, a pure
+   (`Writer::check_fence`), then plans the operation with `Writer::plan` (a pure
    function of the snapshot the client planned against with queued writes laid over it, see
-   [The write queue](#the-write-queue)). The order is fence, plan (gate), vdir lock, drain,
+   [The write queue](#the-write-queue)). The order is fence, plan, vdir lock, drain,
    commit. It tries the exclusive vdir lock for 250 ms. With the lock it drains the queue and commits; if a long job
    (a sync or a list job) holds the lane, or something outside the daemon holds the lock, the
    planned operation is queued instead and a drain is requested. There is one `Writer` per daemon,
-   so every session, the sync runner and the drain share its journal, queue and write policy.
+   so every session, the sync runner and the drain share its journal and queue.
    Committing: under the lock, the writer checks that every file it is about to
    write still holds the bytes the caller loaded (otherwise: "changed on disk; reload and try
    again"), records the operation in the journal, applies it, and marks it applied. Files the
    operation relies on but does not write are checked the same way: the parent of a new item,
    and the family members it leaves as they are. An operation whose result depends on a task's
-   items (a family operation, a checklist's date change, a change of type) also rescans the
+   members also rescans the
    list and is refused if an item arrived after the load.
 
-An operation that touches a family (a project or checklist and its items) writes the parent and
+An operation that touches a family (a parent task and its subtasks) writes the parent and
 every affected child in one journal entry, so it is applied completely or not at all.
 
 ## The write queue
@@ -217,8 +196,8 @@ refused, so a submit never reports "busy". The queue lives under `<vdir-state>/q
 Draining (oldest id first) happens in the daemon: after each write that gets the lock, in the
 sync runner (after recovery and after reconcile), when a sync or list job ends, and at startup
 ([sync.md](sync.md#what-tdo-sync-does)). The sync runner drains through the daemon's `Writer`, so
-it applies the daemon's write policy (matrix and mode). A client is told when its item was applied
-or refused. Each item has the gate re-checked on the current files and its
+a client is told when its item was applied or refused. Each item is planned again against the
+current files and its
 base compared strictly, whole file by whole file; a mismatch refuses the item. A stuck journal
 stops the drain and the items stay queued. An I/O failure also stops the drain without
 recording a refusal: a prepared journal entry may still recover. A later drain finishes
@@ -250,8 +229,7 @@ the configured `ca_file` or the system trust store, no redirects, and only the c
 server. The daemon takes the exclusive sync run lock and a shared vdir lock itself and holds
 both for the whole operation. It validates the bound operation and held bytes before its remote
 phase, and persists the receipt before releasing the locks. Readers remain responsive during
-network requests; local finalization takes the exclusive vdir lock. The list card exposes
-explicit service actions without enabling unverified writes in verified mode.
+network requests. Local finalization takes the exclusive vdir lock.
 A list operation is not interrupted by a stop request: the operation deadline
 (`[sync].timeout_secs`) ends it, checked before each server request and bounding each one.
 Timeout retains an uncertain/prepared operation for reconciliation; it never assumes
@@ -277,26 +255,22 @@ unrelated files and changed task bytes remain protected.
 Reconciliation does not repeat MKCALENDAR or PROPPATCH. If the
 server's values differ, accepting them requires the explicit Keep server choice.
 The metadata writer's read/PROPPATCH/read sequence has a remote-writer race that the server
-cannot close. It is admitted only as a best-effort write: the `list-metadata.collection`
-contract must either declare passing `atomicity`, or carry the user's explicit
-`accepted_risk = "best-effort"` (see [compatibility](compatibility.md#collection-management-capabilities)).
-Missing atomicity defaults to unverified and refuses; phone verdicts alone cannot admit a
-known unsafe write.
-Offline protocol/reconciliation tests use a synthetic matrix override; the application
-and proposed device round cannot load that override.
+cannot close. Collection metadata changes therefore use a best-effort write and check the
+server values again after the update.
 
 Deletion previews are read-only collection operations. Under the same fence, the daemon
 captures all returned Depth-1 resources with strong ETags, conditional GETs, SHA-256
 hashes and a second matching inventory/property read. Rust publishes a private version-1
 backup under `lists/backups/<id>/backup.json` with raw local files and relevant state before
-releasing the fence and showing confirmation. A failed preview can be cancelled safely
+releasing the fence and showing confirmation. The preview refuses unreadable or
+read-only resources in the local list or remote inventory. A failed preview can be cancelled safely
 without another network request. Only complete manifests appear in the collection-backup
 browser; raw export checks resource/local hashes and creates a new directory outside the
 vdir. There is no collection restore path.
 
 `ListService::delete_list` is best-effort: nothing on the server enforces the previewed
-state at DELETE time. It requires the `list-delete` capability, a valid backup naming the
-previewed list and unchanged local bytes, then prepares a `delete` operation (refused for
+state at DELETE time. It requires a valid backup naming the previewed list, writable resources and unchanged
+local bytes, then prepares a `delete` operation (refused for
 pending or queued task edits and unresolved conflicts). The daemon revalidates the server
 against the backup's remote inventory and sends one unconditional DELETE; only 200, 202,
 204 or 404 count as deleted. Any refusal or failure while revalidating, including a changed
@@ -309,14 +283,8 @@ collection finishes retirement, a still-present one releases the fence without a
 A collection that keeps only some of the backed-up resources, with nothing else changed,
 was partly deleted: the local copy is retired first (it may hold edits made after the
 backup), then the fence is released and the user is told which backup holds every task.
-The approved lifecycle probe demonstrated that a changing calendar-export ETag was
-insufficient: the server ignored a stale `If-Match` on DELETE. Only that disposable
-test collection was removed. All three resources, including the remote-only task, were
-retained in the service backup and verified through its local raw-export API. The
-isolated test sync profile was sealed; that probe itself did not enable a product DELETE
-path. The product path is the best-effort `delete_list` above, admitted by the user's
-accepted risk. The daemon reports it as the `list_deleted` job result and the TUI
-removes the list from the sidebar; restoring a backup into CalDAV is not implemented (#75).
+The daemon reports the `list_deleted` result and the TUI removes the list from its sidebar.
+The backup supports raw export for recovery.
 
 ## The operation journal
 
@@ -401,9 +369,8 @@ target, and the directory is fsynced. Removals unlink and then fsync the directo
   one.
 - `synced` (optional): when a sync confirmed that the server holds the result.
 - `holds` (optional): read dependencies as `[relative path, full contents]` pairs.
-  Recurring-checklist item edits retain parent bytes; individual checklist/project item
-  deletion retains parent and sibling bytes. Ordering and item creation also retain their
-  family dependencies. Apply, recovery, undo and redo require these bytes to remain
+  Subtask deletion retains parent and sibling bytes. Ordering and subtask creation also
+  retain their family dependencies. Apply, recovery, undo and redo require these bytes to remain
   unchanged. They are never written or treated as sync mutations. Older entries
   without this field have no durable read dependencies.
 - `family` (optional): the collection, parent UID and loaded family paths for item
@@ -413,13 +380,9 @@ target, and the directory is fsynced. Removals unlink and then fsync the directo
   is included and may be present/absent for idempotent recovery. Item creation records
   sibling byte dependencies because its append position depends on the loaded sibling
   set. The guard is retained by inverse entries and absent from older journal entries.
-  Membership is checked on parsed, unfolded calendar links, so folding cannot hide a
-  newly joined item. New guards also record `parent_aliases`: the RFC UID and internal JSON
-  identity. The scanner checks JSON `parentuid` as well as standard links, so a missing
-  `RELATED-TO` cannot hide a new reference after the parent file is removed. Older guards
-  without aliases still decode and retain their standard UID checks. An unreadable calendar
-  resource outside the recorded member paths
-  cannot safely be excluded from the family and makes the operation refuse.
+  Membership is checked on parsed, unfolded `RELATED-TO` links, so folding cannot hide
+  a newly joined subtask. An unreadable calendar resource outside the recorded member
+  paths makes the operation refuse when its family membership cannot be determined.
 
 Writes are ordered so that a completed occurrence is created before its live task advances: if
 an operation stops halfway, there is never a live task that has moved on without its history
@@ -514,28 +477,17 @@ reloads and tells every client, and the TUI fetches the new snapshot. Once a min
 its clock on, so "today" and the date groups stay current. A file that cannot be parsed is listed under `:errors` and left untouched; it does not
 stop the rest from loading.
 
-### How long edit and lifecycle checks last
+### How long dependency checks last
 
-A prepared operation carries the read dependencies that the writer must check before
-commit, including when it drains the queue. The planner also declares which of those
-checks go into the journal for crash recovery, undo and redo.
-
-| Operation | Checks before commit | Checks retained in the journal |
-|---|---|---|
-| Complete | Check the target's loaded family membership and hold the bytes of members read but left untouched. Recurring history copies are new writes. | The writes retain their before/after bytes. The membership and read-only byte checks end at commit. |
-| Reopen | Check the target's loaded family membership and the bytes of members left untouched. | Keep both membership and byte holds. |
-| Edit only title or notes | Check the family head and its children, including their identity aliases. Hold unwritten members. | Keep both membership and byte holds. |
-| Edit a checklist schedule | Check the checklist and its children. Hold the children whose files stay as loaded. | Keep both membership and byte holds. |
-| Change task type | Check the loaded membership because admission depends on the children present. | For a type change alone, the membership check ends at commit. |
-
-An edit to an item in a recurring checklist also keeps its parent byte hold. A save
-without a move uses the same plan as the underlying edit and records it as one save.
+The operation plan describes the byte and family dependencies that the writer checks
+before commit and again when it drains queued work. Durable dependencies go into
+the journal for recovery and inverse operations.
 
 ### Family dependencies for task creation and deletion
 
 The create, delete and ordering planners use the same rule for a single family:
 every path they write or hold belongs in the durable membership guard. The guard
-also records the family head's resource UID and internal identity. The planner
+also records the family head's UID. The planner
 chooses the head and records byte holds for members whose contents it relied on.
 
 | Operation | Membership and byte dependencies |
@@ -549,10 +501,10 @@ chooses the head and records byte holds for members whose contents it relied on.
 
 Reordering and anchored insertion use one family journal entry, submitted through the same
 write queue as other edits. They rank the resulting complete sibling sequence with shared
-`DisplayOrder` integers, changing only differing ranks. Queued moves are visible in the
+`X-TWYDO-ORDER` integers, changing only differing ranks. Queued moves are visible in the
 overlay and subsequent moves plan against it.
 
-The [ordering planner](../crates/twydo-core/src/store/order.rs) records the exact bytes
+The [ordering planner](../crates/twydo-core/src/own/effects.rs) records the exact bytes
 of the parent and each sibling whose rank stays the same. Together with the paths it
 writes, these paths form the family membership guard. An anchored insertion includes
 the new child's path, so recovery after a partial write recognizes that child while
@@ -560,10 +512,8 @@ still detecting an unexpected sibling. The planner marks the guard and byte chec
 durable. The queue item and journal entry both carry them through commit, queue drain,
 recovery and undo.
 
-The ordering gate validates family structure and editable JSON, then checks the verified
-DisplayOrder operation by declared parent kind. It does not classify recurrence, dates,
-alarms or completion state: they are preserved fields. Anchored insertion separately
-passes the existing complete Create gate before applying its saved placement.
+The structural checks cover the parent and sibling resources. Anchored insertion
+also checks whether the proposed task can be created.
 
 ### Relocation dependencies
 
@@ -573,30 +523,11 @@ bytes, then builds the guards from the original snapshot, the final write paths 
 the destination UID allocated for that move. Queue and journal assembly copies these
 declared dependencies for every task operation.
 
-List relocation and candidate single-leaf reparenting persist additive `families`
-guards alongside the legacy optional `family`. Old journal/queue JSON remains
-readable. Each guard records resource/internal parent aliases and known paths;
-commit, queue drain, undo/redo and recovery check all guards. Membership rescans
-cover other lists too, so a new cross-list standard or JSON-only reference cannot
-bypass a loaded family. Exact unchanged parent/sibling bytes remain held.
-
-Candidate reparenting plans new identity and destination rank once, then journals
-destination creation before source removal. A partially applied entry reuses that
-identity on recovery; it cannot create a second candidate. Both leaf identity guards
-recognize the old and new paths, so a retained internal JSON identity does not
-conflict with the operation's own source or destination. Destination UID checks
-also detect duplicates under other filenames. The separate membership gate keeps
-unproven encodings disabled in the shipping matrix.
-
-### Permission report snapshots
-
-Aggregate `tdo check` reports reuse one gate checker for the loaded immutable
-snapshot. It indexes resource/internal identity owners, standard/JSON references,
-and raw-source metadata ambiguity once, then validates each family against the
-same admission rules used for writes. It does not rescan and reparse the entire
-collection for every reported task. A reload or post-edit snapshot gets a fresh
-checker; no permission or source facts are cached across snapshot changes.
-Live commit, queue, recovery and inverse file guards are unchanged.
+Relocation guards carry source and destination family membership. Commit, queue drain,
+undo/redo and recovery check those guards against the original links, including links
+from other lists. Parent and sibling holds use exact bytes. A partially applied move
+reuses its planned destination UID on recovery, and checks for duplicates under other
+filenames.
 
 ## Reminders on the phone
 
