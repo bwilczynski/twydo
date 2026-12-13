@@ -91,8 +91,14 @@ fn env_opts(f: impl FnOnce(&mut Config), o: impl FnOnce(&mut DaemonOptions)) -> 
         fx.write(&format!("{id}/displayname"), name);
         fx.write(&format!("{id}/color"), COLOR);
         twydo_testdav::add_collection(&root, id, name, COLOR);
-        twydo_testdav::add_resource(&root, id, "remote.ics", "\"v0\"", "synthetic resource");
-        twydo_testdav::add_resource(&root, id, "unknown.bin", "\"v1\"", "opaque resource");
+        let uid = if id == "c1" { "u1" } else { "u2" };
+        twydo_testdav::add_resource(
+            &root,
+            id,
+            "remote.ics",
+            "\"v0\"",
+            &fx.read(&format!("{id}/{uid}.ics")),
+        );
     }
     let vdirsyncer = twydo_testdav::fake_vdirsyncer(&root);
     let path = fx.instance().config;

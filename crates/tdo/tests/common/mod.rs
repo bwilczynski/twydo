@@ -537,22 +537,14 @@ pub fn list_env() -> ListEnv {
     let server = twydo_testdav::FakeDav::start(root.path());
     for (id, name) in [("c1", "Synthetic one"), ("c2", "Synthetic two")] {
         fs::create_dir_all(vdir.join(id)).unwrap();
-        fs::write(
-            vdir.join(id).join(format!("u-{id}.ics")),
-            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//synthetic//EN\r\nBEGIN:VTODO\r\nUID:u-{id}\r\nSUMMARY:One\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"),
-        )
-        .unwrap();
+        let body = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//synthetic//EN\r\nBEGIN:VTODO\r\nUID:u-{id}\r\nSUMMARY:One\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+        );
+        fs::write(vdir.join(id).join(format!("u-{id}.ics")), &body).unwrap();
         fs::write(vdir.join(id).join("displayname"), name).unwrap();
         fs::write(vdir.join(id).join("color"), COLOR).unwrap();
         twydo_testdav::add_collection(root.path(), id, name, COLOR);
-        twydo_testdav::add_resource(
-            root.path(),
-            id,
-            "remote.ics",
-            "\"v0\"",
-            "synthetic resource",
-        );
-        twydo_testdav::add_resource(root.path(), id, "unknown.bin", "\"v1\"", "opaque resource");
+        twydo_testdav::add_resource(root.path(), id, "remote.ics", "\"v0\"", &body);
     }
     let vdirsyncer = twydo_testdav::fake_vdirsyncer(root.path());
     let config = root.path().join("config.toml");
