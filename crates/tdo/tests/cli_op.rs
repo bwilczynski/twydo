@@ -105,8 +105,7 @@ impl Env {
         self.cmd().args(args).output().expect("run tdo")
     }
 
-    /// Starts `tdo daemon --matrix <env matrix>` unless one answers already; waits for its
-    /// socket.
+    /// Starts the isolated daemon unless one answers already, then waits for its socket.
     fn ensure_daemon(&self) {
         self.ensure_daemon_with();
     }
@@ -177,7 +176,6 @@ impl Env {
     /// Stops whatever daemon answers on this env's socket and waits for it to go.
     fn stop_daemon(&self) {
         use twydo_daemon::client::Client;
-        // Stops a daemon any `tdo` started on demand; the matrix one is killed by its Proc.
         if let Ok(raw) = Client::connect_raw(&self.socket()) {
             let _ = raw.caller().call_timeout::<_, serde_json::Value>(
                 "daemon.shutdown",
@@ -190,6 +188,9 @@ impl Env {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
+        // The socket closes before the daemon releases its vdir lock. Reap the
+        // process we spawned before any caller tries to start a replacement.
+        drop(self.daemon.borrow_mut().take());
     }
 }
 
