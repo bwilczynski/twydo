@@ -7,34 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.8.0]
-
-### Breaking changes
-
-- Twydo now runs exclusively on its own iCalendar task format. Existing
-  2Do-format accounts require a separate CalDAV account and a one-time import.
-  Finish a clean sync with 0.7.x on every source device, stop the daemons, and
-  check the stopped state with 0.8.0 before making the old account read-only.
-  Follow the [import and rollback guide](docs/import.md) for the full sequence
-  and notification deadlines.
-- The compatibility matrix, write modes, permission reports, task type
-  conversion and Scheduled view are removed. `tdo op check` reports
-  structural read-only reasons. Supported tasks can have one level of
-  subtasks and use the standard repeat and alert encodings.
-- The daemon, gateway and embedded phone app use protocol generation 6.
-  Reload a cached app page after the upgrade. JSON task exports use schema 2.
-
-### Added
-
-- `tdo import` snapshots a frozen source account, verifies the conversion,
-  and resumes an interrupted create-only upload. `tdo status --freeze-check`
-  verifies stopped 0.7.x source state offline.
-
-### Fixed
-
-- Collection deletion refuses unreadable or read-only resources, including
-  resources present only on the server.
-
 ## [0.7.5](https://github.com/bwilczynski/twydo/compare/v0.7.4...v0.7.5) - 2026-12-02
 
 ### Added
