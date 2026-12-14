@@ -30,8 +30,11 @@ when they have yet to reach its local vdir.
 2. On **every desktop and the NAS**, use the installed **0.7.x** binary to drain
    queued writes, resolve pending operations and conflicts, and finish one clean
    sync with the intended old account. Run `tdo daemon stop` with that binary,
-   including under an installed unit. Other normal commands can restart it. Keep each old config,
-   vdir, state and generated vdirsyncer pairing together.
+   including under an installed unit. Other normal commands can restart it.
+   Keep each old config, vdir, state and generated vdirsyncer pairing together.
+   Preserve modification times when copying or restoring the state directory
+   (for example, with `cp -a`). If a copy changed the times and the freeze check
+   refuses, run another clean 0.7.x sync on the old account and stop again.
 3. Upgrade each stopped device, then run this command with its old config.
 
    ```sh
@@ -76,17 +79,24 @@ docker compose run --rm --no-deps twydo tdo status --freeze-check --config /data
 ```
 
 The image entrypoint executes the supplied command directly. Require exit 0.
-If it reports work still pending, switch back to the old image, drain and stop
-it again before retrying the check.
+If stopping interrupted a periodic sync or the check otherwise exits 1, switch
+back to the old image, resolve the reported problem, finish a clean sync and
+stop again before retrying the check.
 
 ## Review and import
 
-On the importing desktop, move the active old file or symlink aside once its
-private copy is in place. Create a separate fresh config at
+### Install the destination config
+
+On every desktop, move the active old file or symlink aside once its private copy
+is in place. Do this on the importing desktop before the dry run and on each
+other desktop when switching it after import. Create a separate fresh config at
 `$XDG_CONFIG_HOME/twydo/config.toml` (normally `~/.config/twydo/config.toml`) with
 its own new vdir and state directory. `tdo config init` refuses while the active
 old file is in place. If the old config is managed by Stow or another dotfile
 tool, replace the active link or use a separate config root for the cutover.
+
+### Run the import on one desktop
+
 Use the private old config copy for the dry run and write run. With the destination
 daemon stopped, use a fresh snapshot path outside both vdirs and state directories.
 
@@ -125,12 +135,17 @@ unfinished.
 Finish import, first destination sync and notifier startup within both planned
 deadlines. Apply the printed list, group and default-list settings to the
 destination config. Start the new daemon on the import desktop and let the first
-sync finish and the notifier catch up. Point each other updated device at the
-new account, with a fresh vdir and state, and apply the same mapping before
-starting its daemon. Complete the switch in one sitting.
+sync finish and the notifier catch up. On each other desktop, follow the
+[config move-aside steps](#install-the-destination-config), point the fresh config
+at the new account, and apply the same mapping before starting its daemon.
+Complete the switch in one sitting.
 
 For Docker, put the new config at `./data/config/twydo/config.toml` in the
-example bind mount. Set its vdir and state to fresh container paths such as
+example bind mount. Create a separate password secret file for the new account.
+In the example Compose file, point `secrets.caldav_password.file` at that file
+so the new config's `password_command` reads it at
+`/run/secrets/caldav_password`. Keep the old secret file for rollback.
+Set the new config's vdir and state to fresh container paths such as
 `/data/new-vdir` and `/data/new-state`. Keep the old paths and the separate
 gateway state on the same volume. Apply the printed mapping and run
 `docker compose up -d twydo` with the new image. Reopen gateway access after
@@ -146,12 +161,12 @@ produce duplicate catch-up reminders. See [gateway operation](gateway.md).
 If either deadline is at risk, roll back while the old notifier still has time
 to deliver. Stop the new services, restore the previous binaries and original
 configs and state, restore write access to the old account, and restart the
-old daemons and gateway. On Docker, restore the old image reference and active
-config on the volume before starting the service again. Reconnect 2Do to the old
-account if you intend to resume using it. The restored notifier may repeat
-catch-up reminders already delivered by the new notifier. Changes made to the new account stay there. Keep the
-old account, snapshot, quarantine, state and binaries until the user chooses
-when to retire them.
+old daemons and gateway. On Docker, restore the old image reference, active
+config and Compose password secret source before starting the service again.
+Reconnect 2Do to the old account if you intend to resume using it. The restored
+notifier may repeat catch-up reminders already delivered by the new notifier.
+Changes made to the new account stay there. Keep the old account, snapshot,
+quarantine, state and binaries until the user chooses when to retire them.
 
 The [release server check](superpowers/specs/2026-12-09-own-data-model-design.md#13-server-check-needs-the-users-approval)
 is a separate approval step. It uses synthetic data and happens before release.
