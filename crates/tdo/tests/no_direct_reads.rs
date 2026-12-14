@@ -35,7 +35,7 @@ fn allowed(rel: &str, pattern: &str) -> bool {
         // `tdo import` reads the two configurations; the state work is in twydo-core.
         "cli/import.rs" | "cli/sync.rs" => pattern == "Config::load",
         "cli/conflicts.rs" => pattern == "resolve_config",
-        "client/mod.rs" => pattern == "resolve_config",
+        "client/mod.rs" | "cli/service.rs" => pattern == "resolve_config",
         _ => false,
     }
 }
