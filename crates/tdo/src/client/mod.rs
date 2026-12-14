@@ -1,6 +1,6 @@
 //! Connecting to the daemon from `tdo`: finds it, starts it on demand and applies the
-//! upgrade rule (daemon spec §6.1, §10.3). Nothing here reads the configuration file; only
-//! its path matters, so a missing configuration is reported without starting anything.
+//! upgrade rule (daemon spec §6.1, §10.3). Automatic replacement checks the configuration
+//! before shutting down a daemon.
 
 pub mod start;
 
@@ -206,7 +206,6 @@ pub fn hello_params(
         client: client.to_string(),
         version: VERSION.to_string(),
         protocol: twydo_daemon::PROTOCOL,
-
         session,
         instance,
     })
@@ -326,6 +325,8 @@ fn restart_on(
             drop(raw);
             return wait_for_daemon(t, hello, log, false);
         }
+        crate::cli::resolve_config(t.vdir.as_deref())
+            .map_err(|e| ConnectError::Unavailable(e.to_string()))?;
         let _: Result<serde_json::Value, _> = raw.caller().call_timeout(
             "daemon.shutdown",
             ShutdownParams { when_idle: true },
