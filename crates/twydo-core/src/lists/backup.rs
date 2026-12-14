@@ -232,7 +232,12 @@ fn check_remote_deletable(cfg: &Config, collection: &str, remote: &Remote) -> io
             .rsplit('/')
             .next()
             .filter(|name| plain_id(name))
-            .ok_or_else(|| invalid("invalid remote collection resource name"))?;
+            .ok_or_else(|| {
+                invalid(format!(
+                    "invalid remote collection resource name: {}",
+                    resource.href
+                ))
+            })?;
         report.add_resource(collection, dir.join(name), resource.data()?);
     }
     vdir::classify(&mut report);

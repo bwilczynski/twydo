@@ -447,6 +447,34 @@ fn undo_during_a_list_job_is_queued() {
 }
 
 #[test]
+fn deletion_preview_reports_a_remote_resource_refusal_without_deleting() {
+    let e = env();
+    let root = e.root();
+    twydo_testdav::add_resource(&root, "c1", "unknown.bin", "\"opaque\"", "opaque body");
+    let before = twydo_testdav::resources(&root, "c1");
+    let job = call(
+        &e.c,
+        "lists.preview_delete",
+        ListPreviewDeleteParams {
+            request_id: e.c.next_request_id(),
+            id: "c1".into(),
+        },
+    );
+    let (kind, message) = failed(finished(&e.c, &job));
+    assert_eq!(kind, ErrorKind::Blocked);
+    assert!(
+        message.contains("unknown.bin") && message.contains("unreadable"),
+        "{message}"
+    );
+    assert_eq!(twydo_testdav::resources(&root, "c1"), before);
+    assert!(
+        !twydo_testdav::calls(&root)
+            .iter()
+            .any(|method| method == "DELETE")
+    );
+}
+
+#[test]
 fn export_writes_the_backup_file() {
     let e = env();
     let p = preview(&e, "c1");

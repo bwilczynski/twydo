@@ -775,32 +775,45 @@ fn delete_list_refuses_an_unreadable_resource_on_the_new_format() {
 
 #[test]
 fn delete_preview_refuses_remote_only_read_only_resources() {
-    for (body, reason) in [
+    for (file, body, reason) in [
         (
+            "unsafe.ics",
             REMOTE_TASK.replace("END:VTODO", "RDATE;VALUE=DATE:20270101\r\nEND:VTODO"),
             "extra dates",
         ),
         (
+            "unsafe.ics",
             REMOTE_TASK.replace("END:VTODO", "X-2DOAPP-METADATA:synthetic\r\nEND:VTODO"),
             "2Do format",
         ),
-        ("malformed synthetic VTODO".into(), "unreadable"),
+        (
+            "unsafe.ics",
+            "malformed synthetic VTODO".into(),
+            "unreadable",
+        ),
+        (
+            "event.ics",
+            REMOTE_TASK.replace("VTODO", "VEVENT"),
+            "holds no task",
+        ),
+        (
+            "unknown.bin",
+            "opaque synthetic resource".into(),
+            "unreadable",
+        ),
     ] {
         let (d, _server, cfg) = offline();
         add_resource(
             d.path(),
             "synthetic",
-            "unsafe.ics",
+            file,
             "\"unsafe\"",
             &body.replace("UID:local", "UID:unsafe"),
         );
         let before = twydo_testdav::resources(d.path(), "synthetic");
         let mut service = ListService::open(&cfg, None).unwrap();
         let error = service.preview_delete("synthetic").unwrap_err().to_string();
-        assert!(
-            error.contains("unsafe.ics") && error.contains(reason),
-            "{error}"
-        );
+        assert!(error.contains(file) && error.contains(reason), "{error}");
         assert_eq!(deletes(d.path()), 0);
         assert!(cfg.vdir.join("synthetic/local.ics").is_file());
         assert_eq!(twydo_testdav::resources(d.path(), "synthetic"), before);
@@ -820,6 +833,8 @@ fn check_deletable_refuses_a_vdir_root_load_error() {
         std::io::ErrorKind::NotFound,
     );
     let sent = calls(d.path());
-    assert!(service.preview_delete("synthetic").is_err());
+    let root_error = twydo_core::vdir::load(&cfg.vdir).unwrap_err();
+    let error = service.preview_delete("synthetic").unwrap_err().to_string();
+    assert!(error.contains(&root_error.to_string()), "{error}");
     assert_eq!(calls(d.path()), sent);
 }
