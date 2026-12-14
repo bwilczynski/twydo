@@ -3,7 +3,6 @@
 use chrono::{DateTime, Datelike, Duration, Utc};
 use chrono_tz::Tz;
 
-use crate::config::StorageFormat;
 use crate::ical::value::{IcalDateTime, Resolved};
 use crate::model::{Alarm, Fallback, Task, Trigger};
 
@@ -44,15 +43,8 @@ pub fn relative_date(d: &IcalDateTime, now: DateTime<Tz>) -> String {
 }
 
 /// One alert in words: `15 min before due`, `at start`, `at 09:00 6 Nov` (absolute, in `tz`).
-/// A relative alert is anchored to the end (due) when marked so, or when the task has no start;
-/// otherwise to the start.
+/// Relative alerts use the anchor selected by [`Task::alert_anchor`].
 pub fn describe_alarm(a: &Alarm, task: &Task, tz: Tz) -> String {
-    describe_alarm_in(a, task, tz, StorageFormat::New)
-}
-
-/// [`describe_alarm`] for a task in `format`; the new format names the anchor it actually
-/// counts from (see [`Task::alert_anchor_in`]).
-pub fn describe_alarm_in(a: &Alarm, task: &Task, tz: Tz, _format: StorageFormat) -> String {
     match &a.trigger {
         Trigger::Absolute(t) => t.with_timezone(&tz).format("at %H:%M %-d %b").to_string(),
         Trigger::Relative {

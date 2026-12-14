@@ -17,7 +17,7 @@ use twydo_core::import::compare::{
 };
 use twydo_core::import::convert::{Change, ConvertedTask, convert};
 use twydo_core::import::snapshot::SourceSnapshot;
-use twydo_core::remind::{Settings, timed_in};
+use twydo_core::remind::{Settings, timed};
 use twydo_core::views::Snapshot;
 
 struct Report {
@@ -132,16 +132,9 @@ fn legacy_instants(snap: &legacy::Snapshot, uid: &str) -> Vec<DateTime<Utc>> {
         .collect()
 }
 
-fn instants(
-    snap: &Snapshot,
-    uid: &str,
-    from: twydo_core::config::StorageFormat,
-) -> Vec<DateTime<Utc>> {
+fn instants(snap: &Snapshot, uid: &str) -> Vec<DateTime<Utc>> {
     let t = &snap.tasks[snap.find(uid).unwrap()];
-    timed_in(t, snap.tz(), from)
-        .into_iter()
-        .map(|x| x.at)
-        .collect()
+    timed(t, snap.tz()).into_iter().map(|x| x.at).collect()
 }
 
 fn with_alarms(uid: &str, lines: &[&str], alarms: &[&[&str]]) -> Vec<u8> {
@@ -344,7 +337,7 @@ fn a1_alert_instant_is_unchanged() {
     let uid = named(&r, "A1 alert").uid.clone();
     let at = utc(2026, 11, 20, 9, 0) - Duration::minutes(30);
     let old = legacy_instants(&r.c.legacy, &uid);
-    let new = instants(&r.new, &uid, twydo_core::config::StorageFormat::New);
+    let new = instants(&r.new, &uid);
     assert!(old.contains(&at), "{old:?}");
     assert!(new.contains(&at), "{new:?}");
 }
@@ -361,7 +354,7 @@ fn nominal_alert_across_the_spring_change_keeps_its_instant() {
     let at = utc(2027, 3, 27, 7, 0);
     let uid = "n1";
     let old = legacy_instants(&r.c.legacy, uid);
-    let new = instants(&r.new, uid, twydo_core::config::StorageFormat::New);
+    let new = instants(&r.new, uid);
     assert!(old.contains(&at), "{old:?}");
     assert!(new.contains(&at), "{new:?}");
 }

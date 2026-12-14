@@ -3,8 +3,7 @@
 use chrono::TimeZone;
 use chrono_tz::Tz;
 
-use crate::config::StorageFormat;
-use crate::format::describe_alarm_in;
+use crate::format::describe_alarm;
 use crate::ical::value::Resolved;
 use crate::model::repeat::describe;
 use crate::model::{Status, Task};
@@ -27,12 +26,6 @@ pub fn subtask_count(snap: &Snapshot, idx: usize) -> Option<(usize, usize)> {
 
 /// The repeat rule in words; `None` without a rule, `"unsupported rule"` when it does not parse.
 pub fn repeat_text(t: &Task, tz: Tz) -> Option<String> {
-    repeat_text_in(t, tz, StorageFormat::New)
-}
-
-/// [`repeat_text`] by the rules of `format`: the new format counts a rule without a due from
-/// the start date.
-pub fn repeat_text_in(t: &Task, tz: Tz, _format: StorageFormat) -> Option<String> {
     let raw = t.rrule.as_ref()?;
     let anchor = t.due.as_ref().or(t.start.as_ref());
     Some(match parse_strict(raw) {
@@ -42,11 +35,8 @@ pub fn repeat_text_in(t: &Task, tz: Tz, _format: StorageFormat) -> Option<String
 }
 
 /// One line per alarm, in order.
-pub fn alert_lines(t: &Task, tz: Tz, format: StorageFormat) -> Vec<String> {
-    t.alarms
-        .iter()
-        .map(|a| describe_alarm_in(a, t, tz, format))
-        .collect()
+pub fn alert_lines(t: &Task, tz: Tz) -> Vec<String> {
+    t.alarms.iter().map(|a| describe_alarm(a, t, tz)).collect()
 }
 
 /// A parent's children: the open ones in sibling order, then the finished ones, newest

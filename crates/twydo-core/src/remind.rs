@@ -7,8 +7,8 @@ use chrono::{
 };
 use chrono_tz::Tz;
 
-use crate::config::{Config, StorageFormat};
-use crate::format::{describe_alarm_in, relative_date};
+use crate::config::Config;
+use crate::format::{describe_alarm, relative_date};
 use crate::ical::value::{IcalDateTime, Resolved};
 use crate::model::{Status, Task, Trigger};
 use crate::views::Snapshot;
@@ -63,12 +63,12 @@ pub(crate) fn instant(value: &IcalDateTime, tz: Tz) -> DateTime<Utc> {
 /// The instant of `anchor` moved by `days` nominal days (RFC 5545 section 3.3.6): calendar days
 /// in the anchor's own frame, a `Zoned` value in its `TZID`, a `Floating` or `Date` value in
 /// `tz`, a `Utc` value by 24 h per day. Gaps and folds resolve as [`local_instant`] does.
-fn shifted_instant(anchor: &IcalDateTime, days: i64, tz: Tz) -> Option<DateTime<Utc>> {
+fn shifted_instant(anchor: &IcalDateTime, days: i64, tz: Tz) -> DateTime<Utc> {
     if days == 0 {
-        return Some(instant(anchor, tz));
+        return instant(anchor, tz);
     }
     let shift = |n: NaiveDateTime| Duration::try_days(days).and_then(|d| n.checked_add_signed(d));
-    match anchor {
+    let moved = match anchor {
         IcalDateTime::Utc(t) => Duration::try_days(days)
             .and_then(|d| t.checked_add_signed(d))
             .map(|t| t.with_timezone(&Utc)),
@@ -80,16 +80,12 @@ fn shifted_instant(anchor: &IcalDateTime, days: i64, tz: Tz) -> Option<DateTime<
         IcalDateTime::Date(d) => {
             shift(d.and_hms_opt(0, 0, 0).expect("midnight exists")).map(|n| local_instant(n, tz))
         }
-    }
+    };
+    moved.unwrap_or_else(|| instant(anchor, tz))
 }
 
 /// The task's timed triggers, coalesced by instant, ascending.
 pub fn timed(task: &Task, tz: Tz) -> Vec<Timed> {
-    timed_in(task, tz, StorageFormat::New)
-}
-
-/// Timed triggers using standard anchors, nominal days and elapsed time.
-pub fn timed_in(task: &Task, tz: Tz, _format: StorageFormat) -> Vec<Timed> {
     let mut found: Vec<(DateTime<Utc>, Cause)> = Vec::new();
     if let Some(
         due @ (IcalDateTime::Floating(_) | IcalDateTime::Utc(_) | IcalDateTime::Zoned { .. }),
@@ -107,7 +103,7 @@ pub fn timed_in(task: &Task, tz: Tz, _format: StorageFormat) -> Vec<Timed> {
                 let elapsed = Duration::try_days(alarm.days)
                     .and_then(|d| offset.checked_sub(&d))
                     .unwrap_or(*offset);
-                shifted_instant(a, alarm.days, tz)?.checked_add_signed(elapsed)
+                shifted_instant(a, alarm.days, tz).checked_add_signed(elapsed)
             }),
         };
         if let Some(at) = at {
@@ -187,7 +183,7 @@ fn timed_body(snap: &Snapshot, task: &Task, entry: &Timed, now: DateTime<Utc>, t
             Cause::Due => None,
         });
         if let Some(alarm) = first {
-            parts.push(describe_alarm_in(alarm, task, tz, snap.storage_format()));
+            parts.push(describe_alarm(alarm, task, tz));
         }
     }
     if let Some(due) = &task.due {
@@ -357,14 +353,13 @@ pub fn plan_with(
     now: DateTime<Utc>,
     s: &Settings,
 ) -> Plan {
-    let format = snap.storage_format();
     let mut triggers: Vec<(DateTime<Utc>, &str, &Task, Timed)> = Vec::new();
     let mut seen: HashSet<(DateTime<Utc>, &str)> = HashSet::new();
     for (idx, task) in snap.tasks.iter().enumerate() {
         if !eligible(snap, idx) {
             continue;
         }
-        for entry in timed_in(task, s.tz, format) {
+        for entry in timed(task, s.tz) {
             // The new format fires one instant of one UID once, whichever file holds it.
             if !seen.insert((entry.at, task.uid.as_str())) {
                 continue;
@@ -373,7 +368,7 @@ pub fn plan_with(
         }
     }
     for task in others.iter().filter(|t| other_eligible(snap, t)) {
-        for entry in timed_in(task, s.tz, format) {
+        for entry in timed(task, s.tz) {
             if seen.insert((entry.at, task.uid.as_str())) {
                 triggers.push((entry.at, task.uid.as_str(), task, entry));
             }

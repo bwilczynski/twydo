@@ -1829,9 +1829,6 @@ fn o_in_today_is_due_today_in_default_list() {
     assert_eq!(default_list(&snapshot_of(r)), "bills");
 }
 
-/// Review Focus 1: a new undated task added in Scheduled goes to the default list, the
-/// status line says where, and the cursor stays.
-
 #[test]
 fn o_on_item_targets_parent() {
     let mut a = app();

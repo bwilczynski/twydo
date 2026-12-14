@@ -9,7 +9,7 @@ use chrono_tz::Tz;
 
 use crate::config::StorageFormat;
 use crate::ical;
-use crate::model::{Task, own, read_tasks};
+use crate::model::{Task, own, tasks_from_calendar};
 use crate::store::journal::Write;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,7 +160,7 @@ impl LoadReport {
             Err(e) => self.errors.push((path.clone(), e.to_string())),
             Ok(cal) => self
                 .tasks
-                .extend(read_tasks(&cal, collection, &path, self.format)),
+                .extend(tasks_from_calendar(&cal, collection, &path)),
         }
         self.sources.insert(path, bytes);
     }

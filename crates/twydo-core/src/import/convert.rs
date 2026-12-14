@@ -15,14 +15,13 @@ use super::legacy::Task;
 use super::legacy::{End, Freq, RRule};
 use super::snapshot::SourceSnapshot;
 use super::{ImportError, ResourceKey};
-use crate::config::StorageFormat;
 use crate::edit::own::{PRODID, fit_until, is_before, reconcile_form, rule_text};
 use crate::edit::set_date_prop;
 use crate::ical::value::{IcalDateTime, escape_text, parse_date_time};
 use crate::ical::{self, Component, Param, Property};
 use crate::model::Trigger;
 use crate::recur;
-use crate::remind::{Cause, timed_in};
+use crate::remind::{Cause, timed};
 
 /// What conversion does with a task's start (the design's section 4 table).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -567,7 +566,7 @@ fn convert_one(
                 now.days = 0;
             }
         }
-        let timed = timed_in(&now_task, tz, StorageFormat::New);
+        let timed = timed(&now_task, tz);
         let mut remove: Vec<usize> = Vec::new();
         for (i, valarm) in todo.children_named("VALARM").enumerate() {
             if legacy::is_auto_alarm(valarm)

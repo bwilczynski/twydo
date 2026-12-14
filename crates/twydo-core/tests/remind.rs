@@ -620,7 +620,7 @@ fn repeating_task_notifies_for_the_next_occurrence() {
 }
 
 #[test]
-fn absurd_alert_offset_is_dropped_and_others_still_fire() {
+fn overflowing_alert_shift_falls_back_and_other_alarms_still_fire() {
     let bad = task_in(
         "l",
         "bad",
@@ -630,12 +630,16 @@ fn absurd_alert_offset_is_dropped_and_others_still_fire() {
             alarm("TRIGGER;RELATED=END:PT0S")
         ),
     );
-    // Only the due time and the normal alert survive; the overflowing one is dropped.
+    // The overflowing shift falls back to the due time and coalesces with the other causes.
     assert_eq!(
         timed(&bad, WARSAW),
         vec![entry(
             "20261116T133000Z",
-            vec![Cause::Due, Cause::Alert { index: 1 }]
+            vec![
+                Cause::Due,
+                Cause::Alert { index: 0 },
+                Cause::Alert { index: 1 }
+            ]
         )]
     );
     let other = task_in(

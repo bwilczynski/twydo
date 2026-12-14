@@ -23,7 +23,7 @@ use crate::ical::{self, Calendar};
 use crate::model::{Status, Task};
 use crate::own;
 use crate::recur::{self, Basis, Dates};
-use crate::remind::{self, Cause, Settings, Timed, timed_in};
+use crate::remind::{self, Cause, Settings, Timed, timed};
 use crate::store::journal::Write;
 use crate::store::plan::plan as plan_op;
 use crate::vdir::LoadReport;
@@ -469,9 +469,7 @@ impl<'a> Cx<'a> {
                 self.new
                     .find(&uid)
                     .filter(|&i| remind::eligible(self.new, i))
-                    .map_or_else(Vec::new, |i| {
-                        timed_in(&self.new.tasks[i], self.tz, StorageFormat::New)
-                    }),
+                    .map_or_else(Vec::new, |i| timed(&self.new.tasks[i], self.tz)),
             );
             let mut merged: BTreeMap<DateTime<Utc>, (Option<&Timed>, Option<&Timed>)> =
                 BTreeMap::new();
@@ -1792,7 +1790,7 @@ fn legacy_deliveries(t: &LegacyTask, tz: Tz) -> Vec<Del> {
 }
 
 fn standard_deliveries(t: &Task, tz: Tz) -> Vec<Del> {
-    deliveries(t, timed_in(t, tz, StorageFormat::New), |end| {
+    deliveries(t, timed(t, tz), |end| {
         if end {
             t.due.is_none()
         } else {

@@ -61,7 +61,7 @@ pub enum OpCommand {
         /// UID of the parent task
         #[arg(long, value_name = "UID")]
         parent: Option<String>,
-        /// Repeat rule in words, e.g. "weekly", "2w", "mon thu" (without --due: due today)
+        /// Repeat rule in words, e.g. "weekly", "2w", "mon thu" (requires --due or --start)
         #[arg(long, value_name = "TEXT")]
         repeat: Option<String>,
         #[arg(long, help = WAIT_HELP)]
