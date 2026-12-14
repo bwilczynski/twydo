@@ -59,8 +59,9 @@ reconnects when it is back and says `daemon restarted`.
   (under `$TMPDIR` on macOS). Another setup that must not meet the usual daemon, such as a
   test setup with its own `XDG_CONFIG_HOME`, sets `TWYDO_SOCKET` as well. Both sides check
   that the other end is the same user.
-- **Who reads the configuration.** Only the daemon. A client sends the path of its config file
-  (and `--vdir`) in `hello`; a daemon that serves another configuration refuses it, so a
+- **Who reads the configuration.** The daemon owns the runtime configuration. An upgrading
+  client validates it before asking an older daemon to shut down. A client sends its config
+  path (and `--vdir`) in `hello`; a daemon that serves another configuration refuses it, so a
   misdirected command never reads or writes the wrong data. Changes to `vdir`, `state_dir`,
   `[storage]` and `[sync]`, and to `timezone` and `work_days`, take effect after a daemon
   restart ([config.md](config.md)); the rest is reloaded live.

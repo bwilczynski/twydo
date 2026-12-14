@@ -25,8 +25,8 @@ Twydo uses the new iCalendar task model: one task type, at most one level of sub
 and start dates, RFC 5545 repeats, VALARM alerts, and read-only handling for unsupported
 structures. The daemon owns configuration, data, sync and scheduling; TUI/CLI clients use its
 Unix socket. The import CLI copies a frozen old account into a separate new account and is
-resumable. Follow the current own-data-model plan and as-is documentation before choosing new
-work. Do not revive the retired operation compatibility matrix as a write-policy gate.
+resumable. Follow the [own-data-model roadmap](docs/superpowers/plans/2026-12-10-own-data-model.md)
+and as-is documentation before choosing new work. Do not revive the retired operation compatibility matrix as a write-policy gate.
 
 Tests must isolate `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `TWYDO_SOCKET`. Stop only an isolated test daemon
 with `tdo daemon stop`. A new-format config must explicitly use `[storage] format = "new"` and
@@ -39,7 +39,7 @@ requires separate user approval before release. No phone/server rounds are autho
 private backups/session state outside git. Do not change accounts, global write mode or other
 data. Any further device scope needs a bounded unresolved question and fresh approval; ask before
 production 2Do, NAS or iPhone access. Existing captures and local preservation tests should be
-reused first. The import rollout and any production account switch also require the user's
+reused first. Do not repeat completed device or server rounds. The import rollout and any production account switch also require the user's
 separate authorization.
 
 ## Ground rules
@@ -61,14 +61,16 @@ separate authorization.
   No trailing full stop, header at most 100 characters, a blank line before the body, and body
   lines at most 100 characters. Before pushing, run
   `npx --yes -p @commitlint/cli -p @commitlint/config-conventional commitlint --from=origin/main --to=HEAD`
-  and pipe the PR title through the same command.
+  and check the PR title with
+  `printf '%s\n' "<title>" | npx --yes -p @commitlint/cli -p @commitlint/config-conventional commitlint`.
 - Code lives in this repository as a Cargo workspace at the root:
   - `crates/twydo-core/`: core library (data model, storage, views)
+    Store-style core tests use `crates/twydo-core/tests/common/store.rs`.
   - `crates/tdo/`: the `tdo` binary (CLI and TUI)
   - `web/`: the phone web app (TypeScript in `web/src/`); also the `twydo-web` Cargo package,
     whose `build.rs` embeds `web/dist` for the gateway
   - `fixtures/`: synthetic historical cases used by importer tests
-  - `contrib/`: example configuration for external tools (vdirsyncer, systemd, launchd)
+  - `contrib/`: example configuration for external tools (vdirsyncer, systemd, launchd, Docker)
   - `tools/`: helper scripts (tests in `tools/tests/`)
   - `docs/`: current as-is pages, historical references, demo, specs and plans
 - User decisions in the applicable design spec are fixed. Proposals may be refined with

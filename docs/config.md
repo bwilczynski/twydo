@@ -20,6 +20,11 @@ directly. See the [import guide](import.md).
 | `default_list` | list id | none | The Inbox: the list shown first in the TUI sidebar (key `0`), and where new tasks go when added in the TUI outside a list (Today, All, …). Unset or unknown: the list named Inbox; without one, new tasks go to the first list and the sidebar shows no Inbox. `tdo op add` takes `--list` instead. |
 | `state_dir` | path | `$XDG_STATE_HOME/twydo`, else `~/.local/state/twydo` | Where Twydo keeps its write journal and other state, per vdir under `vdirs/<id>/` (see [architecture.md](architecture.md#the-operation-journal)). A leading `~` expands to `$HOME`. |
 
+With no config file, `tdo --vdir <path>` opens a local-only Twydo vdir.
+Use it for fresh or known Twydo-format data. Plain standard tasks in an
+archived 2Do vdir can be writable in this mode. Keep archived vdirs out of
+normal runtime and use the [import procedure](import.md) for old accounts.
+
 ## `[storage]`
 
 | Key | Type | Default | Meaning |

@@ -80,7 +80,8 @@ or duplicate UID, repeated singleton or Twydo properties, invalid dates or incom
 start and due, unsupported status or repeat rules, and ambiguous or broken parent links.
 Tasks with these properties can still appear in views and deliver reminders based on
 the standard fields Twydo can read. A family write that needs an unwritable member is
-refused. An unparseable file stays on disk and appears in the TUI's `:errors` panel.
+refused. The details panel may show an unsupported repeat rule for a preserved 2Do task.
+An unparseable file stays on disk and appears in the TUI's `:errors` panel.
 
 ## Families
 

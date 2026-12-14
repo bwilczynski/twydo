@@ -62,7 +62,7 @@ reason. If no service unit is installed, the status line says once per run `daem
 at login; run tdo daemon install` (turn it off with `[daemon] unit_warning = false`,
 [config.md](config.md#daemon)). `tdo was upgraded; restart it` means a newer `tdo` replaced the daemon; quit and
 start `tdo` again (the TUI does not retry then). After you change `timezone`, `work_days`,
-`vdir`, `state_dir`, `[writes]` or `[sync]` in the config, it says
+`vdir`, `state_dir`, `[storage]` or `[sync]` in the config, it says
 `restart the daemon (tdo daemon stop) and reopen tdo`; other settings apply live. If a save
 gets no answer within 8 seconds, it says
 `daemon did not answer; the save may still apply — check before retrying`. (`tdo op status
