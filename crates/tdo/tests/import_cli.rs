@@ -153,11 +153,7 @@ impl World {
         let state = bind_vdir_state(&self.path("old/state"), &vdir).unwrap();
         drop(LockFile::take(&state.join(DAEMON_LOCK_FILE), true).unwrap());
         let cfg = Config::load(&self.old_config()).unwrap();
-        let generated =
-            twydo_core::sync::vdirsyncer::render(&vdir, cfg.sync.as_ref().unwrap(), &state, None);
-        let path = twydo_core::sync::vdirsyncer::config_path(&state);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, generated).unwrap();
+        common::write_released_pairing(&state, &cfg);
         let now = chrono::Utc::now();
         SyncStatus {
             last_attempt: Some(now),
@@ -596,16 +592,23 @@ fn import_leaves_the_old_side_untouched_and_a_normal_start_is_allowed() {
 fn the_second_desktops_final_upload_is_in_the_frozen_snapshot() {
     require_vdirsyncer!();
     let w = World::new();
-    let freeze = |config: &std::path::Path| {
+    let freeze = |config: &std::path::Path, expected| {
         let output = w
             .tdo()
             .args(["status", "--freeze-check", "--config"])
             .arg(config)
             .output()
             .unwrap();
-        assert_eq!(code(&output), Some(0), "{}{}", out(&output), err(&output));
+        assert_eq!(
+            code(&output),
+            Some(expected),
+            "{}{}",
+            out(&output),
+            err(&output)
+        );
+        out(&output)
     };
-    freeze(&w.old_config());
+    freeze(&w.old_config(), 0);
     let cfg = Config::load(&w.old_config()).unwrap();
     let vdir = w.path("second/vdir");
     let state_base = w.path("second/state");
@@ -623,13 +626,8 @@ fn the_second_desktops_final_upload_is_in_the_frozen_snapshot() {
     fs::write(&config, source).unwrap();
     let state = bind_vdir_state(&state_base, &vdir).unwrap();
     drop(LockFile::take(&state.join(DAEMON_LOCK_FILE), true).unwrap());
-    let generated = twydo_core::sync::vdirsyncer::config_path(&state);
-    fs::create_dir_all(generated.parent().unwrap()).unwrap();
-    fs::write(
-        &generated,
-        twydo_core::sync::vdirsyncer::render(&vdir, cfg.sync.as_ref().unwrap(), &state, None),
-    )
-    .unwrap();
+    let second_cfg = Config::load(&config).unwrap();
+    let generated = common::write_released_pairing(&state, &second_cfg);
     let run = |subcommand| {
         let output = Command::new("vdirsyncer")
             .env("HOME", w.root.path())
@@ -656,6 +654,7 @@ fn the_second_desktops_final_upload_is_in_the_frozen_snapshot() {
     let at = calls(w.old.root.path()).len();
     run("sync");
     assert!(calls(w.old.root.path())[at..].iter().any(|m| m == "PUT"));
+    assert!(freeze(&config, 1).contains("no successful sync"));
     let now = chrono::Utc::now();
     SyncStatus {
         last_attempt: Some(now),
@@ -668,7 +667,7 @@ fn the_second_desktops_final_upload_is_in_the_frozen_snapshot() {
     }
     .save(&state)
     .unwrap();
-    freeze(&config);
+    freeze(&config, 0);
     flag(w.old.root.path(), "read_only");
     assert_eq!(
         fs::read_to_string(w.path("old/vdir/list1/x.ics")).unwrap(),
@@ -779,6 +778,15 @@ fn the_first_normal_sync_reads_the_imported_tasks_and_reminders() {
         .iter()
         .map(|t| (t.uid.clone(), t.collection.clone()))
         .collect();
+    assert_eq!(found["synthetic-a"], found["synthetic-alarm"]);
+    assert_ne!(found["synthetic-a"], found[ALERT_UID]);
+    for (_, body) in fixture_bodies() {
+        let uid = body
+            .lines()
+            .find_map(|line| line.strip_prefix("UID:"))
+            .unwrap();
+        assert_eq!(found[uid], found[ALERT_UID]);
+    }
     assert_eq!(found, expected);
     assert_eq!(snap.tasks.len(), record.resources.len());
     let status = SyncStatus::load(&state).unwrap();

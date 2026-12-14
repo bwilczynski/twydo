@@ -8,7 +8,7 @@ use twydo_core::store::{DAEMON_LOCK_FILE, bind_vdir_state};
 use twydo_core::sync::freeze::{FreezeFacts, facts, offline};
 use twydo_core::sync::lock::LockFile;
 use twydo_core::sync::status::{CollState, SyncStatus};
-use twydo_core::sync::vdirsyncer::{config_path, render};
+use twydo_core::sync::vdirsyncer::config_path;
 
 struct Env {
     _d: tempfile::TempDir,
@@ -34,7 +34,7 @@ fn env() -> Env {
     let state = bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap();
     let path = config_path(&state);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, render(&cfg.vdir, &sync, &state, None)).unwrap();
+    fs::write(path, include_str!("data/freeze/vdirsyncer-0.7.5.conf")).unwrap();
     cfg.sync = Some(sync);
     let e = Env { _d: d, cfg, state };
     journal(
@@ -271,4 +271,19 @@ fn a_clean_sync_of_another_account_or_of_none_known_is_not_frozen() {
     fs::remove_file(e.state.join("sync/rediscover")).unwrap();
     e.cfg.sync = None;
     assert!(offline(&e.cfg).unwrap().0.other_account);
+}
+
+#[test]
+fn pairing_written_after_sync_status_is_not_frozen() {
+    let e = env();
+    let status = e.state.join("sync/status.json");
+    let later =
+        fs::metadata(status).unwrap().modified().unwrap() + std::time::Duration::from_secs(2);
+    fs::File::options()
+        .write(true)
+        .open(config_path(&e.state))
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(later))
+        .unwrap();
+    assert!(facts(&e.cfg, &e.state).unwrap().other_account);
 }

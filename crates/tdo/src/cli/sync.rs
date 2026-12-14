@@ -392,7 +392,12 @@ pub fn freeze_check(path: &std::path::Path) -> i32 {
     }
     let (facts, _lock) = match twydo_core::sync::freeze::offline(&cfg) {
         Ok(held) => held,
-        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::NotFound
+            ) =>
+        {
             println!("{e}");
             return 1;
         }

@@ -32,6 +32,36 @@ pub fn short_socket_dir() -> tempfile::TempDir {
     dir
 }
 
+/// Install the released 0.7.5 pairing layout with paths and credentials for the fake.
+pub fn write_released_pairing(state: &Path, cfg: &Config) -> PathBuf {
+    let sync = cfg.sync.as_ref().unwrap();
+    let fixture = include_str!("../../../twydo-core/tests/data/freeze/vdirsyncer-0.7.5.conf");
+    let quote = |value: &str| serde_json::to_string(value).unwrap();
+    let path_quote = |value: &Path| quote(&format!("{}/", value.display()));
+    let mut command = vec!["command"];
+    command.extend(sync.password_command.iter().map(String::as_str));
+    let body = fixture
+        .replace(
+            "\"/synthetic/state/vdirsyncer/status/\"",
+            &path_quote(&state.join("vdirsyncer/status")),
+        )
+        .replace("\"/synthetic/vdir/\"", &path_quote(&cfg.vdir))
+        .replace("\"https://dav.example/alice/\"", &quote(&sync.url))
+        .replace(
+            "username = \"alice\"",
+            &format!("username = {}", quote(&sync.username)),
+        )
+        .replace(
+            "[\"command\", \"secret-tool\", \"lookup\", \"service\", \"twydo\"]",
+            &serde_json::to_string(&command).unwrap(),
+        )
+        .replace("verify = \"/synthetic/ca.pem\"\n", "");
+    let path = twydo_core::sync::vdirsyncer::config_path(state);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, body).unwrap();
+    path
+}
+
 /// The one place that builds a `tdo` command: it always names its own socket, config and state
 /// directories, and never inherits `TWYDO_SOCKET`. Callers add their own variables (`HOME`,
 /// `XDG_RUNTIME_DIR`, ...); a test that never reaches a daemon passes a socket path that

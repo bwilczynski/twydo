@@ -41,7 +41,7 @@ pub struct SyncStatus {
     pub discovery_error: Option<String>,
 }
 
-fn status_path(state: &Path) -> PathBuf {
+pub(super) fn status_path(state: &Path) -> PathBuf {
     state.join("sync").join("status.json")
 }
 

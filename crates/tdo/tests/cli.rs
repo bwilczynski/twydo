@@ -350,6 +350,7 @@ mod sync {
         let cfg = twydo_core::config::Config::load(&fx.config_path()).unwrap();
         let state = twydo_core::store::bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap();
         fs::write(state.join("daemon.lock"), "").unwrap();
+        crate::common::write_released_pairing(&state, &cfg);
         let now = chrono::Utc::now();
         SyncStatus {
             last_attempt: Some(now),
@@ -385,9 +386,34 @@ mod sync {
         assert!(!fx.socket().exists());
         let lock = state.join("daemon.lock");
         fs::remove_file(&lock).unwrap();
-        assert!(!frozen(&fx).status.success());
+        assert_eq!(frozen(&fx).status.code(), Some(1));
         assert!(!lock.exists());
+        fs::remove_dir_all(&state).unwrap();
+        assert_eq!(frozen(&fx).status.code(), Some(1));
         assert_eq!(fx.tdo(&["status", "--freeze-check"]).status.code(), Some(2));
+    }
+
+    #[test]
+    fn freeze_check_never_runs_the_password_command() {
+        let (fx, _) = stopped_source();
+        let marker = fx.path("password-ran");
+        let path = fx.config_path();
+        let config = fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|line| {
+                if line.starts_with("password_command") {
+                    format!("password_command = [\"touch\", {:?}]", marker)
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(path, config).unwrap();
+        let o = frozen(&fx);
+        assert_eq!(o.status.code(), Some(0), "{}{}", stdout(&o), stderr(&o));
+        assert!(!marker.exists());
     }
 
     #[test]

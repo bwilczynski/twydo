@@ -145,6 +145,10 @@ pub fn facts(cfg: &Config, state: &Path) -> io::Result<FreezeFacts> {
         Some(sync) => {
             state.join("sync/rediscover").try_exists()?
                 || !vdirsyncer::matches_account(state, sync)?
+                // A killed run may have replaced the pairing without saving its status.
+                || (status.last_success.is_some()
+                    && std::fs::metadata(vdirsyncer::config_path(state))?.modified()?
+                        > std::fs::metadata(super::status::status_path(state))?.modified()?)
         }
         None => true,
     };
@@ -179,9 +183,10 @@ fn local_collections(vdir: &Path) -> io::Result<Vec<String>> {
 pub fn offline(cfg: &Config) -> io::Result<(FreezeFacts, LockFile)> {
     let vdir = cfg.vdir.display();
     let Some(state) = existing_vdir_state(&cfg.state_dir(), &cfg.vdir)? else {
-        return Err(io::Error::other(format!(
-            "no state for {vdir}; was a daemon ever run?"
-        )));
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no state for {vdir}; was a daemon ever run?"),
+        ));
     };
     let path = state.join(DAEMON_LOCK_FILE);
     let lock = match LockFile::take_existing(&path) {
