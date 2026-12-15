@@ -31,8 +31,7 @@ fn snapshot_at(root: &std::path::Path) -> Snapshot {
 }
 
 fn app() -> App {
-    let root =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../twydo-core/tests/data/sample-vdir");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/standard-vdir");
     App::new(snapshot_at(&root), now())
 }
 
@@ -225,20 +224,10 @@ fn glyphs_and_counts() {
     assert!(t.contains('↺'), "{t}");
     assert!(t.contains('○'), "{t}");
     assert!(t.contains("monthly"), "{t}");
-    let project = row_text(&buf, "Prepare tax return");
-    assert!(
-        project.contains('▤') && project.contains("[2]"),
-        "{project}"
-    );
-    let checklist = row_text(&buf, "Packing list");
-    assert!(
-        checklist.contains('≡') && checklist.contains("[3]"),
-        "{checklist}"
-    );
     let water = row_text(&buf, "Water plants");
     assert!(water.contains('↺') && water.contains("weekly"), "{water}");
     assert!(!water.contains('▤') && !water.contains('≡'), "{water}");
-    for v in [View::Today, View::All, View::Scheduled] {
+    for v in [View::Today, View::All, View::Next3Days] {
         let c = counts(&a.snapshot, &v, now());
         let want = if c.due_or_overdue > 0 {
             format!("{}│{}", c.due_or_overdue, c.total)
@@ -256,7 +245,7 @@ fn selected_row_has_palette_background_without_reversing_colors() {
     let mut a = app();
     a.view = View::All;
     a.cursor = 1;
-    let buf = render(&mut a, 120, 30);
+    let buf = render(&mut a, 180, 40);
     let rows = a.visible_rows();
     let sel = &a.snapshot.tasks[rows[1].task].summary;
     let (x, y) = find_in_tasks(&buf, sel);
@@ -372,25 +361,6 @@ fn wide_titles_truncate_by_display_width() {
     assert!(ends.windows(2).all(|w| w[0] == w[1]), "{ends:?}");
 }
 
-#[test]
-fn legacy_date_column_truncates_long_timed_dates() {
-    let dir = tempfile::tempdir().unwrap();
-    let col = dir.path().join("late");
-    fs::create_dir(&col).unwrap();
-    fs::write(col.join("color"), "#3B82F6\n").unwrap();
-    fs::write(
-        col.join("t0.ics"),
-        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//synthetic//EN\r\nBEGIN:VTODO\r\nUID:late-0\r\nSUMMARY:Late one\r\nDUE;TZID=America/New_York:20261025T143000\r\nSTATUS:NEEDS-ACTION\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
-    )
-    .unwrap();
-    let mut a = App::new(snapshot_at(dir.path()), now());
-    a.view = View::All;
-    let t = text(&render(&mut a, 100, 20));
-    let row = t.lines().find(|l| l.contains("Late one")).unwrap();
-    assert!(!row.contains("10 days ago 14:30"), "{row}");
-    assert!(row.contains("10 days ago 14:"), "{row}");
-}
-
 fn sidebar_lines(buf: &Buffer) -> Vec<String> {
     (0..buf.area.height)
         .map(|y| (1..19).map(|x| buf[(x, y)].symbol()).collect::<String>())
@@ -407,7 +377,7 @@ fn sidebar_renders_in_navigation_order() {
         let name = match &v {
             View::Today => "Today".to_string(),
             View::All => "All".to_string(),
-            View::Scheduled => "Scheduled".to_string(),
+
             View::Done => "Done".to_string(),
             View::Next3Days => "Next 3 Days".to_string(),
             View::List(id) => {
@@ -510,8 +480,7 @@ fn rows_with_warnings_or_blocks_are_marked() {
 fn overdue_red_is_decided_per_row() {
     // Nested: at Nov 10 the project child "Collect receipts" (due Nov 8) is overdue while its
     // undated project sits under NO DUE DATE.
-    let root =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../twydo-core/tests/data/sample-vdir");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/standard-vdir");
     let later = NY.with_ymd_and_hms(2026, 11, 10, 10, 0, 0).unwrap();
     let mut a = App::new(snapshot_at(&root), later);
     a.view = View::All;
@@ -729,17 +698,16 @@ fn select(a: &mut App, title: &str) -> String {
 #[test]
 fn conflicted_row_has_marker() {
     let mut a = app();
+    a.view = View::All;
     let uid = select(&mut a, "Pay water bill");
     a.set_sync(Some(summary(
         Default::default(),
         0,
         vec![conflict_on(&uid)],
     )));
-    let buf = render(&mut a, 80, 20);
-    let l = (0..buf.area.height)
-        .map(|y| line(&buf, y))
-        .find(|l| l.contains("Pay water bill"))
-        .unwrap();
+    let buf = render(&mut a, 140, 40);
+    let (_, y) = find_in_tasks(&buf, "Pay water bill");
+    let l = line(&buf, y);
     assert!(l.contains("! Pay water bill"), "{l}");
 }
 
@@ -906,7 +874,7 @@ fn view_name_at_cursor(a: &App) -> &'static str {
     match &a.sidebar_items()[a.sidebar_cursor] {
         View::Today => "Today",
         View::All => "All",
-        View::Scheduled => "Scheduled",
+
         View::Done => "Done",
         View::Next3Days => "Next 3 Days",
         View::List(id) => panic!("cursor unexpectedly on list {id}"),
@@ -1102,15 +1070,11 @@ fn todo(uid: &str, summary: &str, extra: &str) -> String {
 
 /// A project with two open children (one repeating) and one completed child.
 fn project_vdir() -> tempfile::TempDir {
-    let parent = todo(
-        "p",
-        "Synthetic project",
-        "X-2DOAPP-METADATA:@tasktype:project\r\nSTATUS:NEEDS-ACTION\r\n",
-    );
+    let parent = todo("p", "Synthetic project", "STATUS:NEEDS-ACTION\r\n");
     let later = todo(
         "c1",
         "Later child",
-        "RELATED-TO:p\r\nDUE;VALUE=DATE:20261120\r\nRRULE:FREQ=MONTHLY\r\nSTATUS:NEEDS-ACTION\r\n",
+        "RELATED-TO:p\r\nDUE;VALUE=DATE:20261120\r\nRRULE:FREQ=MONTHLY;BYMONTHDAY=4\r\nSTATUS:NEEDS-ACTION\r\n",
     );
     let sooner = todo(
         "c2",
@@ -1142,48 +1106,6 @@ fn details_lines(buf: &Buffer) -> Vec<String> {
                 .collect::<String>()
         })
         .collect()
-}
-
-#[test]
-fn details_and_task_list_share_captured_checklist_and_project_item_order() {
-    for (scenario, title) in [
-        ("insert/checklist-items", "Order 35"),
-        ("insert/project-items", "Project Order 35"),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let list = dir.path().join("test");
-        fs::create_dir(&list).unwrap();
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures")
-            .join(scenario);
-        for step in ["created/list1", "appended/list1"] {
-            for entry in fs::read_dir(root.join(step)).unwrap() {
-                let p = entry.unwrap().path();
-                if p.extension().is_some_and(|ext| ext == "ics") {
-                    fs::copy(&p, list.join(p.file_name().unwrap())).unwrap();
-                }
-            }
-        }
-        let mut a = App::new(snapshot_at(dir.path()), now());
-        let parent = select(&mut a, title);
-        a.expansion.expanded.insert(parent);
-        let buf = render(&mut a, 160, 30);
-        let details = details_lines(&buf);
-        let mut previous = 0;
-        for title in ["Zulu", "Alpha", "Mike", "Bravo"] {
-            let row = details
-                .iter()
-                .position(|line| line.contains(title))
-                .unwrap();
-            assert!(row > previous, "{scenario}: {}", details.join("\n"));
-            previous = row;
-        }
-        let list_order: Vec<_> = ["Zulu", "Alpha", "Mike", "Bravo"]
-            .into_iter()
-            .map(|title| find_in_tasks(&buf, title).1)
-            .collect();
-        assert!(list_order.windows(2).all(|pair| pair[0] < pair[1]));
-    }
 }
 
 #[test]
@@ -1233,7 +1155,7 @@ fn details_in_a_flat_view_offer_enter_like_tree_views() {
     let parent = todo(
         "p",
         "Synthetic project",
-        "X-2DOAPP-METADATA:@tasktype:project\r\nDUE;VALUE=DATE:20261104\r\nSTATUS:NEEDS-ACTION\r\n",
+        "DUE;VALUE=DATE:20261104\r\nSTATUS:NEEDS-ACTION\r\n",
     );
     let child = todo(
         "c",
@@ -1246,10 +1168,10 @@ fn details_in_a_flat_view_offer_enter_like_tree_views() {
     let t = details_lines(&render(&mut a, 140, 30)).join("\n");
     assert!(t.contains("Synthetic project"), "{t}");
     assert!(t.contains("Undated child"), "{t}");
-    assert!(t.contains("Enter: expand"), "{t}");
+    assert!(t.contains("Enter: collapse"), "{t}");
     a.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     let t = details_lines(&render(&mut a, 140, 30)).join("\n");
-    assert!(t.contains("Enter: collapse"), "{t}");
+    assert!(t.contains("Enter: expand"), "{t}");
 }
 
 /// A project due today with child "c" (`child_extra` adds its fields) and, if `undated`, an
@@ -1258,7 +1180,7 @@ fn family_app(child_extra: &str, undated: bool) -> (tempfile::TempDir, App) {
     let parent = todo(
         "p",
         "Synthetic project",
-        "X-2DOAPP-METADATA:@tasktype:project\r\nDUE;VALUE=DATE:20261104\r\nSTATUS:NEEDS-ACTION\r\n",
+        "DUE;VALUE=DATE:20261104\r\nSTATUS:NEEDS-ACTION\r\n",
     );
     let child = todo(
         "c",
@@ -1308,9 +1230,10 @@ fn rows_nested_under_their_parent_have_no_parent_hint() {
     assert_eq!(a.view, View::Today);
     a.expansion.open("p");
     let t = text(&render(&mut a, 140, 30));
-    let row = |title: &str| {
-        let task = format!("○   {title}");
-        t.lines().find(|l| l.contains(&task)).unwrap().to_string()
+    let mut row = |title: &str| {
+        let buf = render(&mut a, 140, 30);
+        let (_, y) = find_in_tasks(&buf, title);
+        line(&buf, y)
     };
     assert!(!row("Undated child").contains('↳'), "{t}");
     assert!(
@@ -1334,11 +1257,7 @@ fn new_item_row_follows_nested_items_not_detached_children() {
 /// empty row is still drawn after the last item once it does.
 #[test]
 fn chain_row_is_drawn_after_an_item_that_arrives_after_the_answer() {
-    let checklist = todo(
-        "cl",
-        "Synthetic checklist",
-        "X-2DOAPP-METADATA:@tasktype:checklist\r\nSTATUS:NEEDS-ACTION\r\n",
-    );
+    let checklist = todo("cl", "Synthetic checklist", "STATUS:NEEDS-ACTION\r\n");
     let item = |uid: &str, title: &str, order: u32| {
         todo(
             uid,
@@ -1515,6 +1434,18 @@ fn new_row_draws_under_cursor() {
 fn all_shows_future_and_done_sections_while_today_stays_focused() {
     let mut a = app();
     a.view = View::All;
+    let future = a
+        .snapshot
+        .tasks
+        .iter_mut()
+        .find(|t| t.summary == "Water plants")
+        .unwrap();
+    future.start = None;
+    future.status = twydo_core::model::Status::Open;
+    future.completed = None;
+    future.due = Some(twydo_core::ical::value::IcalDateTime::Date(
+        chrono::NaiveDate::from_ymd_opt(2027, 6, 1).unwrap(),
+    ));
     let buf = render(&mut a, 120, 60);
     let (_, future_y) = find_in_tasks(&buf, "FUTURE");
     let (_, done_y) = find_in_tasks(&buf, "DONE");
@@ -1528,7 +1459,7 @@ fn all_shows_future_and_done_sections_while_today_stays_focused() {
 }
 
 #[test]
-fn detached_children_show_parent_context_in_all_and_ordinary_lists() {
+fn completed_children_show_parent_context_in_all_and_ordinary_lists() {
     let base = app().snapshot;
     let mut tasks = base.tasks.clone();
     let p = tasks
@@ -1544,11 +1475,6 @@ fn detached_children_show_parent_context_in_all_and_ordinary_lists() {
     done.summary = "Done child".into();
     done.status = twydo_core::model::Status::Completed;
     done.completed = Some(twydo_core::ical::value::IcalDateTime::Utc(now().to_utc()));
-    let future = children.next().unwrap();
-    future.summary = "Future child".into();
-    future.start = Some(twydo_core::ical::value::IcalDateTime::Date(
-        chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
-    ));
     let snapshot = Snapshot::new(
         twydo_core::vdir::LoadReport {
             tasks,
@@ -1561,10 +1487,8 @@ fn detached_children_show_parent_context_in_all_and_ordinary_lists() {
         let mut a = App::new(snapshot.clone(), now());
         a.view = view;
         let buf = render(&mut a, 180, 60);
-        for title in ["Done child", "Future child"] {
-            let (_, y) = find_in_tasks(&buf, title);
-            assert!(line(&buf, y).contains("↳ Parent"), "{}", line(&buf, y));
-        }
+        let (_, y) = find_in_tasks(&buf, "Done child");
+        assert!(line(&buf, y).contains("↳ Parent"), "{}", line(&buf, y));
     }
 }
 
@@ -1629,29 +1553,13 @@ fn row_text(buf: &Buffer, title: &str) -> String {
     (start..end).map(|x| buf[(x, y)].symbol()).collect()
 }
 
-#[test]
-fn type_marks_are_the_same_in_every_view() {
-    for view in [View::Today, View::All, View::List("personal".into())] {
-        let mut a = app();
-        a.view = view.clone();
-        let buf = render(&mut a, 160, 40);
-        if !text(&buf).contains("Packing list") {
-            continue;
-        }
-        let row = row_text(&buf, "Packing list");
-        assert!(row.contains("○ ≡"), "{view:?}: {row}");
-        assert!(row.contains("[3]"), "{view:?}: {row}");
-        assert!(!row.contains("checklist"), "{view:?}: {row}");
-    }
-}
-
 /// A monthly checklist due today with one item.
 fn repeating_checklist_vdir() -> tempfile::TempDir {
     let parent = todo(
         "rc",
         "Monthly checks",
-        "X-2DOAPP-METADATA:@tasktype:checklist\r\nDUE;VALUE=DATE:20261104\r\n\
-         RRULE:FREQ=MONTHLY\r\nSTATUS:NEEDS-ACTION\r\n",
+        "DUE;VALUE=DATE:20261104\r\n\
+         RRULE:FREQ=MONTHLY;BYMONTHDAY=4\r\nSTATUS:NEEDS-ACTION\r\n",
     );
     let item = todo(
         "rc1",
@@ -1667,27 +1575,9 @@ fn repeating_parent_shows_repeat_and_mark() {
     let mut a = App::new(snapshot_at(dir.path()), now());
     a.view = View::All;
     let row = row_text(&render(&mut a, 160, 40), "Monthly checks");
-    for want in ["↺ ≡", "[1]", "monthly"] {
+    for want in ["↺", "[0/1]", "monthly"] {
         assert!(row.contains(want), "{want:?} not in {row}");
     }
-}
-
-#[test]
-fn empty_project_is_marked() {
-    let dir = vdir_with(&[(
-        "e.ics",
-        &todo(
-            "e",
-            "Empty plan",
-            "X-2DOAPP-METADATA:@tasktype:project\r\nSTATUS:NEEDS-ACTION\r\n",
-        ),
-    )]);
-    let mut a = App::new(snapshot_at(dir.path()), now());
-    a.view = View::All;
-    let row = row_text(&render(&mut a, 160, 40), "Empty plan");
-    assert!(row.contains("○ ▤"), "{row}");
-    assert!(!row.contains('['), "{row}");
-    assert!(!row.contains("project"), "{row}");
 }
 
 #[test]
@@ -1705,8 +1595,8 @@ fn plain_task_with_items_shows_as_project() {
     let mut a = App::new(snapshot_at(dir.path()), now());
     a.view = View::All;
     let row = row_text(&render(&mut a, 160, 40), "Plain parent");
-    assert!(row.contains("○ ▤"), "{row}");
-    assert!(row.contains("[1]"), "{row}");
+    assert!(row.contains("○"), "{row}");
+    assert!(row.contains("[0/1]"), "{row}");
 }
 
 #[test]
@@ -1722,8 +1612,8 @@ fn finished_parent_keeps_status_and_mark() {
     a.expansion.expanded.insert("p".into());
     let buf = render(&mut a, 160, 40);
     let parent = row_text(&buf, "Synthetic project");
-    assert!(parent.contains("✓ ▤"), "{parent}");
-    assert!(parent.contains("[3]"), "{parent}");
+    assert!(parent.contains("✓"), "{parent}");
+    assert!(parent.contains("[3/3]"), "{parent}");
     let child = row_text(&buf, "Finished child");
     assert!(child.contains('✓'), "{child}");
     assert!(!child.contains('▤') && !child.contains('≡'), "{child}");
@@ -1781,53 +1671,7 @@ fn narrow_pane_drops_hint_before_count() {
         }
         let row = row_text(&buf, "Monthly");
         if row.contains("monthly") {
-            assert!(row.contains("[1]"), "width {w}: {row}");
+            assert!(row.contains("[0/1]"), "width {w}: {row}");
         }
     }
-}
-
-/// The value on the Details line labelled `Type`, and whether it follows the `List` line.
-fn details_type(a: &mut App) -> (String, bool) {
-    let lines = details_lines(&render(a, 140, 30));
-    let at = lines
-        .iter()
-        .position(|l| l.contains("Type    "))
-        .unwrap_or_else(|| panic!("no Type line:\n{}", lines.join("\n")));
-    let after_list = at > 0 && lines[at - 1].contains("List    ");
-    let value = lines[at].split("Type").nth(1).unwrap().trim();
-    (value.trim_end_matches('│').trim().to_string(), after_list)
-}
-
-#[test]
-fn details_show_the_type() {
-    for (title, want) in [
-        ("Prepare tax return", "Project"),
-        ("Packing list", "Checklist"),
-        ("Pay water bill", "Task"),
-    ] {
-        let mut a = app();
-        a.view = View::All;
-        render(&mut a, 140, 30);
-        cursor_on(&mut a, title);
-        assert_eq!(details_type(&mut a), (want.to_string(), true), "{title}");
-    }
-}
-
-#[test]
-fn details_type_of_plain_task_with_items_is_project() {
-    let dir = vdir_with(&[
-        (
-            "t.ics",
-            &todo("t", "Plain parent", "STATUS:NEEDS-ACTION\r\n"),
-        ),
-        (
-            "t1.ics",
-            &todo("t1", "Its item", "RELATED-TO:t\r\nSTATUS:NEEDS-ACTION\r\n"),
-        ),
-    ]);
-    let mut a = App::new(snapshot_at(dir.path()), now());
-    a.view = View::All;
-    render(&mut a, 140, 30);
-    cursor_on(&mut a, "Plain parent");
-    assert_eq!(details_type(&mut a).0, "Project");
 }

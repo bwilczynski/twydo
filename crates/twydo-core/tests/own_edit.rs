@@ -3,8 +3,8 @@ use chrono_tz::Tz;
 use twydo_core::edit::own::{Notice, apply_changes};
 use twydo_core::edit::{Change, Due};
 use twydo_core::ical::{Calendar, parse, serialize};
+use twydo_core::model::AlertOffset;
 use twydo_core::model::repeat::{End, Freq, RRule};
-use twydo_core::model::{AlertOffset, TaskKind};
 use twydo_core::repeatinput::RepeatSpec;
 
 const TZ: Tz = chrono_tz::Europe::Warsaw;
@@ -274,12 +274,6 @@ fn a_same_alert_keeps_its_bytes() {
 }
 
 #[test]
-fn no_task_types() {
-    let mut c = task(&[]);
-    assert!(edit(&mut c, Change::Kind(TaskKind::Checklist)).is_err());
-}
-
-#[test]
 fn untouched_lines_keep_their_bytes() {
     let src = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Synthetic//EN\r\nBEGIN:VTODO\r\nUID:own-e2\r\n\
 SUMMARY:Old\r\nDESCRIPTION:A long note that is folded\r\n  across two lines\r\nX-OTHER-APP;FOO=bar:keep\r\n\x20me\r\nDTSTAMP:20260101T000000Z\r\nLAST-MODIFIED:20260101T000000Z\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
@@ -430,10 +424,6 @@ fn creates_plain_and_subtask_files() {
     assert!(has(&rep, "RRULE:FREQ=MONTHLY;BYMONTHDAY=-1"));
     let r = &tasks_from_calendar(&rep, "l", Path::new("u3.ics"))[0];
     assert!(r.due.is_some() && r.rrule.is_some());
-
-    let mut proj = NewTask::plain("l", "P");
-    proj.kind = TaskKind::Project;
-    assert!(new_task(&proj, "u4", None, now(), TZ).is_err());
 }
 
 fn read_back(c: &Calendar) -> twydo_core::model::Task {

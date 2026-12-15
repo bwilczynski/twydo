@@ -6,7 +6,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use twydo_core::edit::Op;
 use twydo_core::form::{Field, FormBasis, FormValues};
-use twydo_core::model::TaskKind;
 
 use super::views::{RowList, SubtaskCount};
 use twydo_core::views::FamilyFacts;
@@ -53,8 +52,6 @@ pub struct FormState {
 pub struct TaskDetail {
     pub uid: String,
     pub title: String,
-    /// The shown kind: a plain task with items is a project.
-    pub kind: TaskKind,
     pub list: RowList,
     /// The due value relative to daemon time (`Yesterday`, `Today 17:00`).
     pub due: Option<String>,
@@ -78,10 +75,10 @@ pub struct TaskDetail {
     /// A queued edit is laid over this task.
     pub pending: bool,
     pub parent: Option<TaskParent>,
-    /// New format only: subtasks done, of all that count.
+    /// subtasks done, of all that count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtasks: Option<SubtaskCount>,
-    /// New format only: what the file's own parent links say.
+    /// what the file's own parent links say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub family: Option<FamilyFacts>,
 }
@@ -90,14 +87,12 @@ pub struct TaskDetail {
 pub struct TaskParent {
     pub uid: String,
     pub title: String,
-    pub kind: TaskKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ChildRow {
     pub uid: String,
     pub title: String,
-    pub kind: TaskKind,
     pub due: Option<String>,
     pub overdue: bool,
     pub due_today: bool,
@@ -106,7 +101,7 @@ pub struct ChildRow {
     pub has_note: bool,
     /// How many children this child has.
     pub child_count: u32,
-    /// New format only: why edits are off for this child.
+    /// why edits are off for this child.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<String>,
 }
@@ -115,7 +110,7 @@ pub struct ChildRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NewTaskTarget {
     pub collection: String,
-    /// UID of the checklist or project the task becomes an item of.
+    /// UID of the parent task.
     pub parent: Option<String>,
     /// Only today starts the form with a Due; any other date is ignored.
     pub due: Option<NaiveDate>,
@@ -162,7 +157,7 @@ pub struct TasksFormResult {
     /// client sent.
     pub changed_since: bool,
     pub rebased: Option<RebasedForm>,
-    /// New format only: what the editor would write differently from what was typed.
+    /// what the editor would write differently from what was typed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notices: Vec<String>,
 }

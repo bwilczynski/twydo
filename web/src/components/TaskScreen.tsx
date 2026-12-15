@@ -1,6 +1,6 @@
 import { Fragment } from "preact";
 import type { ChildRow, TasksGetResult } from "../gen/protocol";
-import { ChecklistIcon, ChevronLeftIcon, NoteIcon, ProjectIcon } from "./Icons";
+import { ChevronLeftIcon, NoteIcon } from "./Icons";
 
 const URL_RE = /(https?:\/\/[^\s<>]+)/g;
 
@@ -89,11 +89,8 @@ export function TaskScreen({
   const finished = (uid: string, completed: boolean) => ticked.get(uid) ?? completed;
   const done = finished(task.uid, task.completed);
   const open = children.filter((c) => !finished(c.uid, c.completed)).length;
-  // New format: the daemon says (family facts); legacy: only a project or checklist takes items.
-  const addable = task.family?.addable ?? (task.kind === "Project" || task.kind === "Checklist");
-  // New format only (it has `family`): a blocked task is read-only; legacy keeps its warning line.
-  const readOnly = !!task.blocked && !!task.family;
-  const kind = task.kind === "Task" ? "" : `${task.kind} · `;
+  const addable = task.family?.addable ?? false;
+  const readOnly = !!task.blocked;
   return (
     <>
       <div class="task-bar">
@@ -116,7 +113,6 @@ export function TaskScreen({
         {(task.pending || busy.has(task.uid)) && <span class="pending-dot" aria-label="Waiting to sync" />}
       </header>
       <p class="task-meta">
-        {kind}
         {task.list.color && <span class="list-dot" style={{ background: task.list.color }} />}
         {task.list.name}
         {task.subtasks && ` \u00b7 ${task.subtasks.done} of ${task.subtasks.total} done`}
@@ -162,9 +158,7 @@ export function TaskScreen({
           ! {w}
         </p>
       ))}
-      {task.blocked && (
-        <p class="urgent">{readOnly ? `Read-only: ${task.blocked}` : `! ${task.blocked}`}</p>
-      )}
+      {task.blocked && <p class="urgent">Read-only: {task.blocked}</p>}
       {task.conflict && <p class="urgent">This task has a sync conflict. Resolve it in tdo.</p>}
       {(children.length > 0 || addable) && (
         <section class="group">
@@ -235,16 +229,6 @@ function ItemRow({
         {child.has_note && (
           <span class="marker" aria-label="Has a note">
             <NoteIcon />
-          </span>
-        )}
-        {child.kind === "Project" && (
-          <span class="marker" aria-label="Project">
-            <ProjectIcon />
-          </span>
-        )}
-        {child.kind === "Checklist" && (
-          <span class="marker" aria-label="Checklist">
-            <ChecklistIcon />
           </span>
         )}
         {(child.pending || busy) && <span class="pending-dot" aria-label="Waiting to sync" />}

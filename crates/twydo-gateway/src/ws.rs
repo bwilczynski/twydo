@@ -143,9 +143,9 @@ enum End {
 
 /// Serve one upgraded connection until it ends. `key` is the device's credential.
 ///
-/// `page` is the protocol generation the page opened the socket for. A daemon on a newer
-/// generation than the page closes it (code 4006) before anything is forwarded: a page cached
-/// before the daemon was upgraded must reload. A page that names no generation is a legacy one.
+/// `page` is the protocol generation the page opened the socket for. A different or missing
+/// generation closes it (code 4006) before anything is forwarded: a page cached
+/// before the daemon was upgraded must reload.
 pub(crate) fn run(stream: TcpStream, ctx: &Ctx, device: Device, key: &str, page: Option<u32>) {
     let _ = stream.set_read_timeout(Some(POLL));
     let _ = stream.set_nodelay(true);
@@ -161,7 +161,7 @@ pub(crate) fn run(stream: TcpStream, ctx: &Ctx, device: Device, key: &str, page:
             return;
         }
     };
-    if page.unwrap_or(twydo_daemon::PROTOCOL) < hello.protocol {
+    if page != Some(hello.protocol) {
         close(
             &mut ws,
             close_frame(CloseCode::Library(RELOAD), RELOAD_REASON),

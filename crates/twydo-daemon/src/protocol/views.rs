@@ -4,7 +4,6 @@
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use twydo_core::model::TaskKind;
 use twydo_core::views::{DateGroup, FamilyFacts};
 
 /// The views a thin client can ask for. `List` names one list in `ViewsGetParams::list`.
@@ -15,7 +14,6 @@ pub enum ViewName {
     Inbox,
     Today,
     All,
-    Scheduled,
     Done,
     #[serde(rename = "next_3_days")]
     Next3Days,
@@ -163,7 +161,6 @@ pub enum SectionKey {
     Future,
     Done,
     NoDueDate,
-    Scheduled,
     Completed,
     Ungrouped,
     /// A value this client does not know: a newer daemon sent it.
@@ -187,7 +184,6 @@ impl From<DateGroup> for SectionKey {
             DateGroup::Future => SectionKey::Future,
             DateGroup::Done => SectionKey::Done,
             DateGroup::NoDueDate => SectionKey::NoDueDate,
-            DateGroup::Scheduled => SectionKey::Scheduled,
             DateGroup::CompletedOn(_) => SectionKey::Completed,
             DateGroup::Ungrouped => SectionKey::Ungrouped,
         }
@@ -226,23 +222,22 @@ pub struct ViewRow {
     /// The task is completed or cancelled: shown done, not tappable on a phone.
     pub completed: bool,
     pub note: Option<String>,
-    pub kind: TaskKind,
     pub repeats: bool,
     pub list: RowList,
     /// A queued edit is laid over this row.
     pub pending: bool,
     /// The task has an unresolved sync conflict.
     pub conflict: bool,
-    /// New format only: how many of its subtasks are done, of all that count.
+    /// how many of its subtasks are done, of all that count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtasks: Option<SubtaskCount>,
-    /// New format only: a start still ahead of a task that has a due, relative to daemon time.
+    /// a start still ahead of a task that has a due, relative to daemon time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starts: Option<String>,
-    /// New format only: what the file's own parent links say.
+    /// what the file's own parent links say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub family: Option<FamilyFacts>,
-    /// New format only: why edits are off for this task.
+    /// why edits are off for this task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<String>,
 }

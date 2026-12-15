@@ -82,22 +82,6 @@ pub struct Group {
     pub lists: Vec<String>,
 }
 
-/// `verified` runs only operations the compatibility matrix passes; `test` also runs
-/// unverified ones and must only be used against the isolated test account.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum WriteMode {
-    #[default]
-    Verified,
-    Test,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields, default)]
-pub struct Writes {
-    pub mode: WriteMode,
-}
-
 /// Which on-disk task format a vdir uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -234,8 +218,6 @@ pub struct Config {
     #[serde(default)]
     pub groups: Vec<Group>,
     #[serde(default)]
-    pub writes: Writes,
-    #[serde(default)]
     pub state_dir: Option<PathBuf>,
     #[serde(default)]
     pub sync: Option<SyncConfig>,
@@ -353,22 +335,46 @@ impl Config {
             default_list: None,
             lists: BTreeMap::new(),
             groups: Vec::new(),
-            writes: Writes::default(),
             state_dir: None,
             sync: None,
             daemon: DaemonPrefs::default(),
             notifications: Notifications::default(),
-            storage: Storage::default(),
+            storage: Storage {
+                format: StorageFormat::New,
+            },
         }
     }
 
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
+        Self::read(path, false)
+    }
+
+    /// The stopped source may still carry the retired write policy.
+    pub fn load_old(path: &Path) -> Result<Config, ConfigError> {
+        Self::read(path, true)
+    }
+
+    fn read(path: &Path, old: bool) -> Result<Config, ConfigError> {
         let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
             path: path.to_path_buf(),
             source,
         })?;
         check_removed_sync_keys(path, &text)?;
-        let mut cfg: Config = toml::from_str(&text).map_err(|source| ConfigError::Parse {
+        let mut table: toml::Table =
+            toml::from_str(&text).map_err(|source| ConfigError::Parse {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        if old {
+            table.remove("writes");
+        } else if table.contains_key("writes") {
+            return Err(ConfigError::Invalid {
+                path: path.to_path_buf(),
+                message: "[writes] was removed. Use tdo import with a separate new configuration"
+                    .into(),
+            });
+        }
+        let mut cfg: Config = table.try_into().map_err(|source| ConfigError::Parse {
             path: path.to_path_buf(),
             source,
         })?;

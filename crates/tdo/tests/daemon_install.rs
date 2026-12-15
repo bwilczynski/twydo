@@ -136,6 +136,29 @@ fn reinstall_stops_the_loaded_unit_before_enabling_it() {
 }
 
 #[test]
+fn reinstall_with_a_legacy_config_leaves_the_running_unit_alone() {
+    let s = Setup::new();
+    let installed = s.run(&["install"]);
+    assert_eq!(installed.status.code(), Some(0), "{}", err(&installed));
+    let epoch = s.env.info().epoch;
+    let unit = fs::read(s.unit_file()).unwrap();
+    let manager_log = s.manager_log();
+
+    let path = s.env.config_path();
+    let config = fs::read_to_string(&path).unwrap();
+    let old = config.replace("[storage]\nformat = \"new\"\n", "");
+    assert_ne!(old, config);
+    fs::write(&path, old).unwrap();
+
+    let refused = s.run(&["install"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", err(&refused));
+    assert_eq!(s.manager_log(), manager_log);
+    assert_eq!(s.env.info().epoch, epoch);
+    assert_eq!(fs::read(s.unit_file()).unwrap(), unit);
+    assert!(err(&refused).contains("tdo import"), "{}", err(&refused));
+}
+
+#[test]
 fn install_stops_a_detached_daemon_first() {
     let s = Setup::new();
     let o = s.run(&["--detach"]);

@@ -39,9 +39,6 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
                     "Enter edit in $EDITOR  Tab next field  Ctrl-s save  Esc cancel"
                 }
                 Some(Field::List) => "Enter pick a list  Tab next field  Ctrl-s save  Esc cancel",
-                Some(Field::Type) => {
-                    "Space/h/l change type  Tab next field  Enter save  Esc cancel"
-                }
                 _ => "Tab next field  Enter save  Esc cancel",
             };
             ("INSERT", Some(hint.to_string()))

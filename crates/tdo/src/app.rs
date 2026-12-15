@@ -25,10 +25,9 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::form::{EditForm, Field, FormAction, NO_CHANGES};
 use crate::write::Request;
-use twydo_core::config::StorageFormat;
 use twydo_core::dateinput::{DueShift, shift_due};
 use twydo_core::edit::{Change, Op};
-use twydo_core::model::{Status, TaskKind};
+use twydo_core::model::Status;
 use twydo_core::sync::resolve::Keep;
 use twydo_core::views::{Expansion, Row, Snapshot, View, build_view, nested_count};
 use twydo_daemon::protocol::admin::ConflictView;
@@ -65,29 +64,17 @@ pub fn read_only(reason: &str) -> String {
     format!("Read-only: {reason}")
 }
 
-/// The views behind the number keys 1-5 on the legacy format.
-const LEGACY_NUMBERED_VIEWS: [View; 5] = [
-    View::Today,
-    View::All,
-    View::Scheduled,
-    View::Done,
-    View::Next3Days,
-];
-
 /// The views behind the number keys 1-4 on the new format, which has no Scheduled.
 const NUMBERED_VIEWS: [View; 4] = [View::Today, View::All, View::Done, View::Next3Days];
 
 /// The views behind the number keys, in order, on storage format `f`.
-pub fn numbered_views(f: StorageFormat) -> &'static [View] {
-    match f {
-        StorageFormat::Legacy => &LEGACY_NUMBERED_VIEWS,
-        StorageFormat::New => &NUMBERED_VIEWS,
-    }
+pub fn numbered_views() -> &'static [View] {
+    &NUMBERED_VIEWS
 }
 
 /// The help line of the number keys: the keys and the views they open, from the same table.
 pub fn numbered_help(snap: &Snapshot) -> (String, String) {
-    let views = numbered_views(snap.storage_format());
+    let views = numbered_views();
     let names: Vec<String> = views
         .iter()
         .map(|v| twydo_core::views::view_name(snap, v))
@@ -231,8 +218,6 @@ pub struct App {
     pub new_row: Option<NewRow>,
     /// A create sent to the store, to follow the new task after the reload.
     adding: Option<newrow::Adding>,
-    /// A task `a` is converting into a parent; its item row opens when that write succeeds.
-    converting: Option<String>,
     pub now: DateTime<Tz>,
     /// Half-page rows for Ctrl-d / Ctrl-u.
     pub page: usize,
@@ -300,7 +285,6 @@ impl App {
             snapshot_revision: 0,
             new_row: None,
             adding: None,
-            converting: None,
             now,
             page: 10,
             pending: None,
@@ -429,7 +413,6 @@ impl App {
         let asked = match self.pending.take() {
             Some('x') => |m: &str| m.ends_with(CONFIRM_X),
             Some('D') => |m: &str| m.ends_with(CONFIRM_D),
-            Some('a') => |m: &str| m == newrow::ASK_ITEMS,
             _ => return,
         };
         if self.message.as_deref().is_some_and(asked) {
@@ -730,9 +713,6 @@ impl App {
             }
         }
         let pending = self.pending.take();
-        if pending == Some('a') {
-            return self.answer_items(k);
-        }
         if pending == Some('x') && !matches!(k.code, KeyCode::Char('x' | ' ')) {
             self.message = None;
         }
@@ -871,9 +851,7 @@ impl App {
                 None => self.message = Some("no Inbox list".into()),
             },
             '1'..='5' => {
-                if let Some(v) =
-                    numbered_views(self.snapshot.storage_format()).get(c as usize - '1' as usize)
-                {
+                if let Some(v) = numbered_views().get(c as usize - '1' as usize) {
                     self.open(v.clone());
                 }
             }
@@ -972,7 +950,6 @@ impl App {
         let uid = task.uid.clone();
         // On the new format a read-only row takes no completion: say why, write nothing.
         if matches!(c, 'x' | ' ')
-            && self.snapshot.storage_format() == StorageFormat::New
             && let Some(reason) = &task.blocked
         {
             self.message = Some(format!("\"{}\" is read-only: {reason}", task.summary));
@@ -1019,25 +996,8 @@ impl App {
                 return None;
             }
             't' | 'p' | 'c' if pending == Some('c') => {
-                if self.snapshot.storage_format() == StorageFormat::New {
-                    self.message = Some(NO_TYPES.into());
-                    return None;
-                }
-                let (kind, name) = match c {
-                    't' => (TaskKind::Task, "task"),
-                    'p' => (TaskKind::Project, "project"),
-                    _ => (TaskKind::Checklist, "checklist"),
-                };
-                // The type the file declares: an untyped parent shows as a project.
-                if twydo_core::views::declared_kind(task) == kind {
-                    self.message = Some(format!("\"{}\" is already a {name}", task.summary));
-                    return None;
-                }
-                return Some(Op::Save {
-                    uid,
-                    changes: vec![Change::Kind(kind)],
-                    to: None,
-                });
+                self.message = Some(NO_TYPES.into());
+                return None;
             }
             't' => DueShift::Today,
             'T' => DueShift::Tomorrow,
@@ -1062,12 +1022,9 @@ impl App {
     /// The card for task `idx` of the current snapshot.
     fn card_for(&self, idx: usize) -> EditForm {
         let s = &self.snapshot;
-        let item_of = s.parent(idx).map(|p| s.tasks[p].kind);
-        let mut card =
-            EditForm::open(&s.tasks[idx], item_of, s.tz()).with_format(s.storage_format());
-        if s.storage_format() == StorageFormat::New {
-            card.error = s.tasks[idx].blocked.as_deref().map(read_only);
-        }
+        let is_subtask = s.parent(idx).is_some();
+        let mut card = EditForm::open(&s.tasks[idx], is_subtask, s.tz());
+        card.error = s.tasks[idx].blocked.as_deref().map(read_only);
         card
     }
 
@@ -1239,7 +1196,7 @@ impl App {
         let mut targets = Vec::new();
         let selected = uid.as_deref().and_then(|u| self.snapshot.find(u));
         let leaf = selected.is_some_and(|i| {
-            self.snapshot.tasks[i].kind == TaskKind::Task && self.snapshot.children(i).is_empty()
+            self.snapshot.tasks[i].blocked.is_none() && self.snapshot.children(i).is_empty()
         });
         for view in self.sidebar_items() {
             let View::List(id) = view else { continue };
@@ -1396,7 +1353,6 @@ impl App {
     pub fn write_finished(&mut self, result: Result<String, String>) {
         self.picker = None;
         let adding = self.adding.take();
-        let converting = self.converting.take();
         // A refused edit keeps the form and its typing (over the saved version if the task
         // changed meanwhile), with the reason in it; a refused row keeps its text too.
         if let Err(e) = &result {
@@ -1438,9 +1394,6 @@ impl App {
         self.message = Some(text);
         if ok && let Some(added) = adding {
             self.follow_created(added);
-        }
-        if ok && let Some(uid) = converting {
-            self.converted(&uid);
         }
     }
 

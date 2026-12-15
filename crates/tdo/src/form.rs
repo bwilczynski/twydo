@@ -12,7 +12,7 @@ use chrono_tz::Tz;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use twydo_core::form::Form;
 pub use twydo_core::form::{ALERT_READ_ONLY, Field, NO_CHANGES, NewTarget, Rebased};
-use twydo_core::model::{Task, TaskKind};
+use twydo_core::model::Task;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormAction {
@@ -60,15 +60,9 @@ impl EditForm {
         }
     }
 
-    /// This card on storage format `f` (see [`Form::with_format`]).
-    pub fn with_format(mut self, f: twydo_core::config::StorageFormat) -> EditForm {
-        self.form = self.form.with_format(f);
-        self
-    }
-
-    /// The card for an existing task; `item_of` is its parent's kind, if it is an item.
-    pub fn open(task: &Task, item_of: Option<TaskKind>, tz: Tz) -> EditForm {
-        EditForm::wrap(Form::open(task, item_of, tz))
+    /// The card for an existing task, with its current parent membership.
+    pub fn open(task: &Task, is_subtask: bool, tz: Tz) -> EditForm {
+        EditForm::wrap(Form::open(task, is_subtask, tz))
     }
 
     /// The card for a task not written yet, starting with `title` (see [`Form::new_task`]).
@@ -127,12 +121,6 @@ impl EditForm {
             (KeyCode::Enter, _) => return FormAction::Save,
             (KeyCode::Tab | KeyCode::Down, _) => self.step(1),
             (KeyCode::BackTab | KeyCode::Up, _) => self.step(-1),
-            (KeyCode::Char(' ' | 'l') | KeyCode::Right, false) if self.focus == Field::Type => {
-                self.cycle_kind(1)
-            }
-            (KeyCode::Char('h') | KeyCode::Left, false) if self.focus == Field::Type => {
-                self.cycle_kind(-1)
-            }
             _ if self.focus == Field::Alert && !self.alert_editable() => {
                 self.error = Some(ALERT_READ_ONLY.into());
             }

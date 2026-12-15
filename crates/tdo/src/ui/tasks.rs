@@ -5,10 +5,10 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Padding, Paragraph};
-use twydo_core::config::StorageFormat;
 use twydo_core::format::{relative_date, start_ahead};
-use twydo_core::model::repeat::{parse_rrule, short_hint};
-use twydo_core::model::{Status, Task, TaskKind};
+use twydo_core::model::repeat::short_hint;
+use twydo_core::model::{Status, Task};
+use twydo_core::recur::parse_strict;
 use twydo_core::views::{DateGroup, Row, View, build_view, date_group, group_label};
 use unicode_width::UnicodeWidthStr;
 
@@ -43,38 +43,22 @@ pub(super) fn glyph(app: &App, idx: usize) -> &'static str {
     }
 }
 
-/// The type a row shows: its own, except that a plain task with items shows as a project.
-pub(super) fn shown_kind(app: &App, idx: usize) -> TaskKind {
-    twydo_core::details::shown_kind(&app.snapshot, idx)
-}
-
-/// The type mark after the status glyph; blank for a plain task.
-pub(super) fn type_mark(app: &App, idx: usize) -> &'static str {
-    match shown_kind(app, idx) {
-        TaskKind::Project => "▤",
-        TaskKind::Checklist => "≡",
-        TaskKind::Task => "",
-    }
+pub(super) fn type_mark(_app: &App, _idx: usize) -> &'static str {
+    ""
 }
 
 /// `[done/n]` for a parent with subtasks on the new format, `[n]` for a parent with n items
 /// on the legacy one, else nothing.
 fn count(app: &App, idx: usize) -> String {
-    if app.snapshot.storage_format() == StorageFormat::New {
-        return twydo_core::details::subtask_count(&app.snapshot, idx)
-            .map_or_else(String::new, |(d, n)| format!("[{d}/{n}]"));
-    }
-    match app.snapshot.children(idx).len() {
-        0 => String::new(),
-        n => format!("[{n}]"),
-    }
+    twydo_core::details::subtask_count(&app.snapshot, idx)
+        .map_or_else(String::new, |(d, n)| format!("[{d}/{n}]"))
 }
 
 /// The repeat hint, or nothing.
 fn hint(t: &Task) -> String {
     t.rrule
         .as_deref()
-        .and_then(|r| parse_rrule(r).ok())
+        .and_then(|r| parse_strict(r).ok())
         .map(|r| short_hint(&r))
         .unwrap_or_default()
 }
@@ -91,10 +75,8 @@ fn date_text(app: &App, t: &Task) -> String {
 /// with a start only already shows it as its date.
 fn start_hint(app: &App, t: &Task) -> Option<String> {
     let start = t.start.as_ref()?;
-    (app.snapshot.storage_format() == StorageFormat::New
-        && t.due.is_some()
-        && start_ahead(start, app.now))
-    .then(|| format!("starts {}", relative_date(start, app.now)))
+    (t.due.is_some() && start_ahead(start, app.now))
+        .then(|| format!("starts {}", relative_date(start, app.now)))
 }
 
 /// The date column's text: the date, then the start hint when `starts`.
@@ -214,13 +196,9 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
     } else {
         0
     };
-    let new_format = app.snapshot.storage_format() == StorageFormat::New;
     // The new format's `[d/n]` markers get the width they show; a narrow pane drops the
     // column below instead of cutting the numbers.
-    let mut count_w = col(
-        &|r| count(app, r.task),
-        if new_format { usize::MAX } else { 6 },
-    );
+    let mut count_w = col(&|r| count(app, r.task), usize::MAX);
     let mut hint_w = col(&|r| hint(&app.snapshot.tasks[r.task]), MAX_HINT);
     let date_cap = |starts: bool| {
         let width = |r: &Row| {
@@ -232,11 +210,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
             .map(|r| width(r))
             .max()
             .unwrap_or(0)
-            .min(if starts && new_format {
-                MAX_DATE_STARTS
-            } else {
-                MAX_DATE
-            })
+            .min(if starts { MAX_DATE_STARTS } else { MAX_DATE })
     };
     let mut starts = true;
     let mut date_w = date_cap(true);

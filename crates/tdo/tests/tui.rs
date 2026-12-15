@@ -35,7 +35,7 @@ fn link_to(socket: PathBuf, instance: Instance) -> Link {
             client: "tui-test".into(),
             version: "0".into(),
             protocol: twydo_daemon::PROTOCOL,
-            accepts: vec![twydo_daemon::PROTOCOL_NEW],
+
             session,
             instance: instance.clone(),
         };
@@ -152,7 +152,7 @@ fn a_binding_change_tells_the_user_to_restart_the_daemon() {
     let text = fs::read_to_string(env.config_path()).unwrap();
     fs::write(
         env.config_path(),
-        text.replace("mode = \"test\"", "mode = \"verified\""),
+        text.replace("/state\"", "/other-state\""),
     )
     .unwrap();
 
@@ -166,7 +166,7 @@ fn a_binding_change_tells_the_user_to_restart_the_daemon() {
         shown.contains("restart the daemon (tdo daemon stop) and reopen tdo"),
         "{shown}"
     );
-    assert!(shown.contains("writes"), "{shown}");
+    assert!(shown.contains("state_dir"), "{shown}");
 }
 
 #[test]

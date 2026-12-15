@@ -4,7 +4,6 @@ import type { DataSource, FormOpen } from "../data";
 import { useFormState } from "../formState";
 import { ConfirmSheet } from "./ConfirmSheet";
 
-const KINDS = ["Task", "Project", "Checklist"] as const;
 const CHIPS: [string, string][] = [["15m", "15m"], ["1h", "1h"], ["1d", "1d"], ["none", "none"]];
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
@@ -169,27 +168,6 @@ export function TaskForm({
               ))}
             </select>
           </label>
-        );
-      case "type":
-        return (
-          <div class="field" key={field}>
-            <span class="label">Type</span>
-            <div class="segmented" role="radiogroup" aria-label="Type">
-              {KINDS.map((k) => (
-                <button
-                  type="button"
-                  role="radio"
-                  key={k}
-                  aria-checked={values.kind === k}
-                  class={values.kind === k ? "on" : ""}
-                  disabled={busy}
-                  onClick={() => set("type", k)}
-                >
-                  {k}
-                </button>
-              ))}
-            </div>
-          </div>
         );
       case "notes":
         return (

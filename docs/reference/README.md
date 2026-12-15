@@ -4,12 +4,14 @@ For current behavior, read [the documentation](../README.md). This directory con
 
 | Reference | Purpose |
 |---|---|
-| [2Do formats](2do/README.md) | Observed/inferred encodings, task semantics, metadata and sync behavior |
-| [Compatibility evidence](evidence.md) | Focused operation cases, known failures, unresolved work and capture/promotion workflow |
+| [2Do formats](2do/README.md) | Historical observed and inferred formats, task semantics, metadata, and sync behavior |
+| [Compatibility evidence](evidence.md) | Historical operation evidence from the retired 2Do compatibility gate |
 | [Designs and plans](../superpowers/) | Design history and implementation decisions |
 
-Python helpers in [tools](../../tools/) use the standard library. `capture_fixture.py`
-captures explicitly selected resources into complete named states and scans staging for private
-data; `check_evidence.py` validates cases and references. `seed_fixture.py` prepares synthetic
-resources for separately approved test rounds. `decode_2do_dropbox.py` and `reconcile.py`
-support private migration inventory/reconciliation; their real-data output stays outside git.
+The current data model is described in the [data model page](../data-model.md). The one-time
+account migration procedure is in the [import guide](../import.md). Historical reference pages
+remain historical; they are not current compatibility claims or device authorization.
+
+The retained 2Do reference corpus is not being rewritten as part of the new-format documentation.
+Personal data and raw production exports must stay outside the repository; see
+[`AGENTS.md`](../../AGENTS.md) for the project handling rules.

@@ -7,7 +7,7 @@ use chrono_tz::Tz;
 
 use twydo_core::format::{describe_alarm, relative_date};
 use twydo_core::ical::value::IcalDateTime;
-use twydo_core::model::{Alarm, Metadata, Status, Task, TaskKind, Trigger};
+use twydo_core::model::{Alarm, Status, Task, Trigger};
 
 const NY: Tz = chrono_tz::America::New_York;
 
@@ -87,10 +87,10 @@ fn task(start: Option<IcalDateTime>) -> Task {
         last_modified: None,
         rrule: None,
         parent: None,
-        kind: TaskKind::Task,
+
         alarms: vec![],
         custom_alert: Default::default(),
-        meta: Metadata::default(),
+
         from_completion: false,
         warnings: vec![],
         blocked: None,
@@ -124,7 +124,7 @@ fn alarm_descriptions() {
     assert_eq!(describe_alarm(&rel(-90, true), &t, NY), "90 min before due");
     assert_eq!(
         describe_alarm(&rel(-2 * 1440, true), &t, NY),
-        "2 d before due"
+        "48 h before due"
     );
     assert_eq!(describe_alarm(&rel(30, true), &t, NY), "30 min after due");
     let s = task(Some(timed("2026-11-05T09:00")));

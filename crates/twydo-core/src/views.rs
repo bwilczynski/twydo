@@ -18,13 +18,10 @@ use sha2::{Digest, Sha256};
 use crate::config::{Config, ListPrefs, Sort, SortField, StorageFormat};
 use crate::ical::value::{IcalDateTime, Resolved};
 use crate::model::own::parent_links;
-use crate::model::repeat::{parse_rrule, rule_class};
-use crate::model::{Status, Task, TaskKind};
+use crate::model::{Status, Task};
 use crate::vdir::{Collection, LoadReport};
 
 const BROKEN_PARENT: &str = "broken parent link";
-const UNTYPED_PARENT: &str = "parent type not encoded; shown as project";
-const UNSUPPORTED_REPEAT: &str = "unsupported repeat rule";
 
 /// What a family needs a client to know about a task, read from the files' own parent links
 /// (new format only). Computed by the daemon; a client rebuilt from the wire carries it.
@@ -47,6 +44,7 @@ pub struct Snapshot {
     parents: Vec<Option<usize>>,
     children: Vec<Vec<usize>>,
     sources: HashMap<PathBuf, Vec<u8>>,
+    parent_links: HashMap<PathBuf, Vec<String>>,
     /// UIDs of tasks with a queued edit laid over them.
     pending: HashSet<String>,
     /// UIDs a queued completion touches, including a series the overlay advanced to its next
@@ -91,15 +89,15 @@ impl ParentIndex {
         let mut by_parent: HashMap<String, Vec<usize>> = HashMap::new();
         let mut unsure = Vec::new();
         for (j, t) in snap.tasks.iter().enumerate() {
-            let source = match snap.source(&t.path) {
-                None => Source::Absent,
-                Some(bytes) => match crate::ical::parse(bytes)
+            let source = if let Some(links) = snap.parent_links.get(&t.path) {
+                Source::Links(links.clone())
+            } else if let Some(bytes) = snap.source(&t.path) {
+                crate::ical::parse(bytes)
                     .ok()
                     .and_then(|cal| crate::model::own::master_todo(&cal).map(parent_links))
-                {
-                    None => Source::Unparseable,
-                    Some(l) => Source::Links(l),
-                },
+                    .map_or(Source::Unparseable, Source::Links)
+            } else {
+                Source::Absent
             };
             if let Source::Links(l) = &source {
                 for p in l {
@@ -132,8 +130,7 @@ pub fn rev_of(bytes: &[u8]) -> String {
 
 impl Snapshot {
     /// Resolve parent links once. A link to a missing UID, and every link on a cycle, is cut
-    /// and the task gets the warning `"broken parent link"`. Untyped tasks with children become
-    /// projects; tasks whose repeat rule does not parse are blocked from editing.
+    /// and the task gets the warning `"broken parent link"`.
     pub fn new(report: LoadReport, config: Config) -> Snapshot {
         let mut tasks = report.tasks;
         let mut by_uid: HashMap<String, usize> = HashMap::new();
@@ -163,38 +160,9 @@ impl Snapshot {
             }
         }
 
-        let tz = config.tz();
-        // Only the legacy read path infers kinds and blocks; a new-format report was classified
-        // by `model::own::classify` and keeps its kind, blocked reason and warnings as they are.
-        let legacy = report.format == StorageFormat::Legacy;
         for (i, t) in tasks.iter_mut().enumerate() {
-            // Record timezone fallbacks (e.g. an unknown TZID read in local time) once.
-            // A new-format task already carries `classify`'s warning; skip it there.
-            for v in [&t.due, &t.start, &t.completed]
-                .into_iter()
-                .flatten()
-                .filter(|_| legacy)
-            {
-                if let (_, Some(w)) = v.resolve(tz)
-                    && !t.warnings.contains(&w)
-                {
-                    t.warnings.push(w);
-                }
-            }
             if broken[i] && !t.warnings.iter().any(|w| w == BROKEN_PARENT) {
                 t.warnings.push(BROKEN_PARENT.to_string());
-            }
-            // A Task kind here means no recognised `@tasktype` (an unrecognised value counts as missing).
-            if legacy && t.kind == TaskKind::Task && !children[i].is_empty() {
-                t.kind = TaskKind::Project;
-                t.warnings.push(UNTYPED_PARENT.to_string());
-            }
-            if legacy
-                && let Some(r) = &t.rrule
-                && parse_rrule(r).is_err()
-                && t.blocked.is_none()
-            {
-                t.blocked = Some(UNSUPPORTED_REPEAT.to_string());
             }
         }
 
@@ -215,6 +183,7 @@ impl Snapshot {
             parents,
             children,
             sources: report.sources,
+            parent_links: report.parent_links,
             pending: HashSet::new(),
             completing: HashSet::new(),
             revs,
@@ -242,9 +211,7 @@ impl Snapshot {
         self
     }
 
-    /// The family facts of task `idx`: none on the legacy format. On the new format they come
-    /// from the files' own parent links (never from the repaired display children), or from
-    /// the facts a daemon sent.
+    /// Family facts derived from stored parent links or supplied by the daemon.
     pub fn family(&self, idx: usize) -> Option<FamilyFacts> {
         if let Some(f) = &self.family {
             return f.get(idx).copied().flatten();
@@ -316,10 +283,10 @@ impl Snapshot {
         &self.sources
     }
 
-    /// Replace the loaded bytes of the file at `path`: a grouped write plans its later part
-    /// on what its earlier part wrote. The parsed tasks are left as they are.
+    #[cfg(test)]
     pub(crate) fn set_source(&mut self, path: &Path, bytes: Vec<u8>) {
         self.sources.insert(path.to_path_buf(), bytes);
+        self.parent_links.remove(path);
         self.links = OnceLock::new();
     }
 
@@ -341,38 +308,6 @@ impl Snapshot {
     pub fn prefs(&self, idx: usize) -> ListPrefs {
         self.config.list_prefs(&self.tasks[idx].collection)
     }
-
-    /// A checklist item: a child of a checklist.
-    pub(crate) fn is_item(&self, idx: usize) -> bool {
-        self.parent(idx)
-            .is_some_and(|p| self.tasks[p].kind == TaskKind::Checklist)
-    }
-}
-
-/// The kind the task's file declares. The snapshot shows a parent without `@tasktype` as a
-/// project, but its file still says it is a plain task: writing a type compares with this.
-pub fn declared_kind(t: &Task) -> TaskKind {
-    if t.warnings.iter().any(|w| w == UNTYPED_PARENT) {
-        TaskKind::Task
-    } else {
-        t.kind
-    }
-}
-
-/// The matrix class of a task's repeat rule; `None` without an RRULE. A rule that does not
-/// parse is `unrecognized`. The anchor is the due date in the snapshot's timezone.
-pub fn task_rule_class(t: &Task, snap: &Snapshot) -> Option<String> {
-    let raw = t.rrule.as_deref()?;
-    Some(match parse_rrule(raw) {
-        Ok(r) => {
-            let anchor = t
-                .due
-                .as_ref()
-                .map(|d: &IcalDateTime| d.local_date(snap.tz()));
-            rule_class(&r, anchor, t.from_completion)
-        }
-        Err(_) => "unrecognized".to_string(),
-    })
 }
 
 /// Cut the parent link of every task that lies on a cycle, marking it broken.
@@ -410,7 +345,6 @@ fn cut_cycles(parents: &mut [Option<usize>], broken: &mut [bool]) {
 pub enum View {
     Today,
     All,
-    Scheduled,
     Done,
     Next3Days,
     /// One collection, by id.
@@ -431,7 +365,6 @@ pub enum DateGroup {
     Next30Days,
     Future,
     NoDueDate,
-    Scheduled,
     CompletedOn(NaiveDate),
     /// A view sorted by title or creation: one list without a date header.
     Ungrouped,
@@ -454,7 +387,6 @@ pub fn group_label(g: DateGroup, today: NaiveDate) -> Option<String> {
         DateGroup::Future => "FUTURE".into(),
         DateGroup::Done => "DONE".into(),
         DateGroup::NoDueDate => "NO DUE DATE".into(),
-        DateGroup::Scheduled => "SCHEDULED".into(),
         DateGroup::CompletedOn(d) if d == today => "TODAY".into(),
         DateGroup::CompletedOn(d) if d.succ_opt() == Some(today) => "YESTERDAY".into(),
         DateGroup::CompletedOn(d) => d.format("%a %-d %b").to_string(),
@@ -506,8 +438,7 @@ pub fn sidebar(snap: &Snapshot) -> Vec<SidebarEntry> {
     let mut out: Vec<SidebarEntry> = inbox
         .iter()
         .map(|id| View::List(id.clone()))
-        .chain([View::Today, View::All, View::Scheduled, View::Done])
-        .filter(|v| *v != View::Scheduled || s.storage_format() == StorageFormat::Legacy)
+        .chain([View::Today, View::All, View::Done])
         .map(SidebarEntry::Item)
         .collect();
 
@@ -552,7 +483,6 @@ pub fn view_name(snap: &Snapshot, view: &View) -> String {
     match view {
         View::Today => "Today".into(),
         View::All => "All".into(),
-        View::Scheduled => "Scheduled".into(),
         View::Done => "Done".into(),
         View::Next3Days => "Next 3 Days".into(),
         View::List(id) => list_name(snap, id),
@@ -701,30 +631,19 @@ impl Clock {
 
 // ---------- membership ----------
 
-/// Whether task `idx` belongs to view `v` on its own merits (checklist items included).
+/// Whether task `idx` belongs to view `v` on its own merits.
 fn eligible(s: &Snapshot, idx: usize, v: &View, c: &Clock) -> bool {
     let t = &s.tasks[idx];
     let p = s.prefs(idx);
     let visible = !p.archived && !p.hidden;
     let open = t.status == Status::Open;
     let current = open && !c.future_start(t);
-    let new = s.storage_format() == StorageFormat::New;
     match v {
-        // One predicate: a task still waiting for its start is in Today when it is overdue or
-        // due today.
-        View::Today if new => {
-            open && visible && p.show_in_today && (c.due_today(t) || c.overdue(t) || c.started(t))
-        }
-        View::Scheduled if new => false,
         View::Today => {
-            current
-                && visible
-                && p.show_in_today
-                && (c.due_today(t) || c.overdue(t) || c.started(t))
+            open && visible && p.show_in_today && (c.due_today(t) || c.overdue(t) || c.started(t))
         }
         View::All => (open || c.recently_completed(t)) && visible && p.show_in_all,
         View::List(id) => (open || c.recently_completed(t)) && &t.collection == id,
-        View::Scheduled => open && c.future_start(t) && visible,
         View::Done => t.status == Status::Completed && p.show_in_done && !p.hidden,
         View::Next3Days => {
             current
@@ -738,14 +657,10 @@ fn eligible(s: &Snapshot, idx: usize, v: &View, c: &Clock) -> bool {
     }
 }
 
-/// Checklist items are never counted, even when shown at depth 0.
 fn counts_with(s: &Snapshot, v: &View, c: &Clock) -> Counts {
     let mut out = Counts::default();
     for i in 0..s.tasks.len() {
-        if s.is_item(i)
-            || !eligible(s, i, v, c)
-            || (*v != View::Done && s.tasks[i].status != Status::Open)
-        {
+        if !eligible(s, i, v, c) || (*v != View::Done && s.tasks[i].status != Status::Open) {
             continue;
         }
         out.total += 1;
@@ -756,8 +671,7 @@ fn counts_with(s: &Snapshot, v: &View, c: &Clock) -> Counts {
     out
 }
 
-/// Sidebar counts: eligible tasks excluding checklist items, project children included whether
-/// or not they are expanded. Done reports its total only.
+/// Sidebar counts include eligible subtasks regardless of expansion. Done reports its total.
 pub fn counts(s: &Snapshot, v: &View, now: DateTime<Tz>) -> Counts {
     counts_with(s, v, &Clock::new(now))
 }
@@ -781,7 +695,7 @@ fn group_by(s: &Snapshot, idx: usize, c: &Clock, in_today: bool, field: SortFiel
     if c.overdue(t) {
         return DateGroup::Overdue;
     }
-    if in_today && s.storage_format() == StorageFormat::New {
+    if in_today {
         match c.when(t.due.as_ref()) {
             Some(When::At(due)) if due.date_naive() == c.today && due >= c.now => {
                 return DateGroup::LaterToday;
@@ -792,16 +706,6 @@ fn group_by(s: &Snapshot, idx: usize, c: &Clock, in_today: bool, field: SortFiel
         if c.started(t) {
             return DateGroup::InProgress;
         }
-    } else if in_today && c.started(t) {
-        return DateGroup::InProgress;
-    }
-    if in_today
-        && s.storage_format() == StorageFormat::Legacy
-        && let Some(When::At(due)) = c.when(t.due.as_ref())
-        && due.date_naive() == c.today
-        && due >= c.now
-    {
-        return DateGroup::LaterToday;
     }
     let anchor = match field {
         SortField::Start => t.start.as_ref(),
@@ -878,18 +782,13 @@ fn compare(s: &Snapshot, c: &Clock, key: Key, descending: bool, a: usize, b: usi
 }
 
 /// Nested items retain their sequence independently of the containing list's sort.
-/// Phone captures have tied (zero) positions; creation time orders those older items.
+/// For equal ranks, creation time orders older items first.
 /// `tz` resolves floating creation timestamps consistently with the current view.
 pub fn compare_items(s: &Snapshot, tz: Tz, a: usize, b: usize) -> Ordering {
     let (a, b) = (&s.tasks[a], &s.tasks[b]);
-    let ranks = if s.storage_format() == crate::config::StorageFormat::New {
-        // The new format keeps one rank per subtask (`X-TWYDO-ORDER`); an unranked one counts
-        // as 0, as the legacy reader does, so a new subtask (highest rank + 1) comes last.
-        a.order.unwrap_or(0).cmp(&b.order.unwrap_or(0))
-    } else {
-        a.meta.display_order().cmp(&b.meta.display_order())
-    };
-    ranks
+    a.order
+        .unwrap_or(0)
+        .cmp(&b.order.unwrap_or(0))
         .then_with(|| {
             date_cmp(
                 a.created.as_ref().map(|v| When::of(v, tz)),
@@ -906,7 +805,7 @@ struct Plan {
     key: Key,
     descending: bool,
     /// Tree views nest children under expanded parents; flat views show an open parent's
-    /// children that are not rows of their own. With `items`, checklists start open.
+    /// children without their own rows. With `items`, families with undated steps start open.
     tree: bool,
     items: bool,
 }
@@ -920,7 +819,6 @@ fn plan(s: &Snapshot, v: &View) -> Plan {
     };
     match v {
         View::Today | View::Next3Days => flat(Key::Field(SortField::Due), true),
-        View::Scheduled => flat(Key::Field(SortField::Start), true),
         View::Done => flat(Key::Completed, false),
         View::All => Plan {
             key: Key::Field(Sort::default().field),
@@ -941,8 +839,8 @@ fn plan(s: &Snapshot, v: &View) -> Plan {
 }
 
 /// Which parents show their children, shared by every view: expanding or collapsing a parent in
-/// one view does the same in the others. A parent in neither set is collapsed, except that
-/// checklists in Today, Next 3 Days and Scheduled start open.
+/// one view does the same in the others. Parents with open undated steps start expanded
+/// in Today and Next 3 Days.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Expansion {
     pub expanded: HashSet<String>,
@@ -961,18 +859,14 @@ impl FromIterator<String> for Expansion {
 
 impl Expansion {
     fn opens_by_default(s: &Snapshot, v: &View, idx: usize) -> bool {
-        if s.storage_format() == StorageFormat::New {
-            // A parent with a step (an open subtask with neither due nor start) starts open.
-            return plan(s, v).items
-                && s.children(idx).iter().any(|&k| {
-                    let t = &s.tasks[k];
-                    t.status == Status::Open
-                        && t.due.is_none()
-                        && t.start.is_none()
-                        && t.copy_of.is_none()
-                });
-        }
-        plan(s, v).items && s.tasks[idx].kind == TaskKind::Checklist
+        plan(s, v).items
+            && s.children(idx).iter().any(|&k| {
+                let t = &s.tasks[k];
+                t.status == Status::Open
+                    && t.due.is_none()
+                    && t.start.is_none()
+                    && t.copy_of.is_none()
+            })
     }
 
     /// Whether parent `idx` shows its children in view `v`.
@@ -1010,59 +904,15 @@ fn flat_child(s: &Snapshot, v: &View, c: &Clock, k: usize) -> bool {
     let t = &s.tasks[k];
     match v {
         View::Done => t.status == Status::Completed,
-        View::Scheduled => t.status == Status::Open,
         _ => t.status == Status::Open && !c.future_start(t),
     }
 }
 
-/// Tree sections are independent of ordinary date buckets: active families stay together.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TreeSection {
-    Active,
-    Future,
-    Completed,
-}
-
-/// A task's section. An open child with no due or start date follows its open parent in the
-/// view, as checklist items do: it has no date of its own to place it elsewhere.
-fn tree_section(s: &Snapshot, c: &Clock, in_view: &[bool], idx: usize) -> TreeSection {
-    let t = &s.tasks[idx];
-    if t.status == Status::Completed {
-        return TreeSection::Completed;
-    }
-    if s.storage_format() == StorageFormat::Legacy && c.future_start(t) {
-        return TreeSection::Future;
-    }
-    match s.parent(idx) {
-        Some(p)
-            if t.due.is_none()
-                && t.start.is_none()
-                && in_view[p]
-                && s.tasks[p].status == Status::Open =>
-        {
-            tree_section(s, c, in_view, p)
-        }
-        _ => TreeSection::Active,
-    }
-}
-
-fn group_of(
-    s: &Snapshot,
-    v: &View,
-    plan: &Plan,
-    c: &Clock,
-    in_view: &[bool],
-    idx: usize,
-) -> DateGroup {
-    if plan.tree {
-        match tree_section(s, c, in_view, idx) {
-            TreeSection::Completed => return DateGroup::Done,
-            TreeSection::Future => return DateGroup::Future,
-            TreeSection::Active => {}
-        }
+fn group_of(s: &Snapshot, v: &View, plan: &Plan, c: &Clock, idx: usize) -> DateGroup {
+    if plan.tree && s.tasks[idx].status == Status::Completed {
+        return DateGroup::Done;
     }
     match (v, plan.key) {
-        (View::Scheduled, _) => DateGroup::Scheduled,
         (View::Done, _) => c
             .when(s.tasks[idx].completed.as_ref())
             .map_or(DateGroup::Ungrouped, |w| DateGroup::CompletedOn(w.date())),
@@ -1103,22 +953,19 @@ impl<'a> Layout<'a> {
         }
     }
 
-    fn section(&self, idx: usize) -> TreeSection {
-        tree_section(self.s, &self.c, &self.in_view, idx)
-    }
-
     /// Whether task `i` is a row of its own. Tree roots include children whose parent is
     /// absent or in another section; ordinary active date buckets do not split families.
-    /// Flat views list every eligible task except checklist items.
+    /// Flat views list every eligible task.
     fn is_root(&self, i: usize) -> bool {
         let s = self.s;
         self.in_view[i]
-            && if self.plan.tree {
-                s.parent(i)
-                    .is_none_or(|p| !self.in_view[p] || self.section(p) != self.section(i))
-            } else {
-                !s.is_item(i)
-            }
+            && (!self.plan.tree
+                || s.parent(i)
+                    .is_none_or(|p| !self.in_view[p] || self.is_done(p) != self.is_done(i)))
+    }
+
+    fn is_done(&self, idx: usize) -> bool {
+        self.s.tasks[idx].status == Status::Completed
     }
 
     /// The children shown beneath `parent` when it is open, in item order. Tree views nest
@@ -1131,7 +978,7 @@ impl<'a> Layout<'a> {
             .copied()
             .filter(|&k| {
                 if self.plan.tree {
-                    self.in_view[k] && self.section(k) == self.section(parent)
+                    self.in_view[k] && self.is_done(k) == self.is_done(parent)
                 } else {
                     !self.is_root(k) && flat_child(s, self.v, &self.c, k)
                 }
@@ -1187,7 +1034,7 @@ pub fn build_view(s: &Snapshot, v: &View, now: DateTime<Tz>, expansion: &Expansi
 
     let mut groups: Vec<(DateGroup, Vec<Row>)> = Vec::new();
     for idx in top {
-        let g = group_of(s, v, plan, c, &layout.in_view, idx);
+        let g = group_of(s, v, plan, c, idx);
         let rows = match groups.iter_mut().find(|(k, _)| *k == g) {
             Some((_, rows)) => rows,
             None => {

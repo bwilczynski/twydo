@@ -4,11 +4,10 @@
 //! `tasks.form`.
 
 use crate::alertinput;
-use crate::config::StorageFormat;
 use crate::dateinput::{self, input_text};
 use crate::edit::{Change, Due, NewTask, Op, Placement};
-use crate::model::repeat::parse_rrule;
-use crate::model::{AlertOffset, CustomAlert, Task, TaskKind};
+use crate::model::{AlertOffset, CustomAlert, Task};
+use crate::recur::parse_strict;
 use crate::repeatinput::{self, EXAMPLES, RepeatSpec};
 use chrono::{NaiveDate, Weekday};
 use chrono_tz::Tz;
@@ -21,7 +20,6 @@ use serde::{Deserialize, Serialize};
 pub enum Field {
     Title,
     List,
-    Type,
     Due,
     Start,
     Repeat,
@@ -35,7 +33,6 @@ impl Field {
         match self {
             Field::Title => "title",
             Field::List => "list",
-            Field::Type => "type",
             Field::Due => "due",
             Field::Start => "start",
             Field::Repeat => "repeat",
@@ -55,7 +52,7 @@ pub struct Rebased {
 }
 
 /// What a form's text cannot show about where it started: the stored rule and alert exactly,
-/// the parent kind that decides the fields and the declared kind. Two forms with equal starting
+/// and whether the task has a parent. Two forms with equal starting
 /// text can differ here (a rule with a timed end shows as an empty field). Opaque to clients:
 /// they send it back unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -65,10 +62,8 @@ pub struct FormBasis {
     pub repeat: Option<String>,
     /// The stored alert: `none`, `at-due`, `<minutes>m` or `unsupported`.
     pub alert: String,
-    /// The kind of the parent the task is an item of.
-    pub item_of: Option<TaskKind>,
-    /// The kind the task's file declares.
-    pub declared: TaskKind,
+    /// Whether this task has a parent.
+    pub is_subtask: bool,
 }
 
 /// Why typing into Alert does nothing on a task whose alerts Twydo can't write back.
@@ -83,8 +78,6 @@ pub struct NewTarget {
     pub collection: String,
     /// UID of the checklist or project the task becomes an item of.
     pub parent: Option<String>,
-    /// That parent's kind: it decides the card's fields (see [`Form::fields`]).
-    pub parent_kind: Option<TaskKind>,
     /// Start with Due = today (a new task in Today).
     pub due_today: bool,
 }
@@ -95,7 +88,6 @@ pub struct FormValues {
     pub title: String,
     /// Collection id.
     pub list: String,
-    pub kind: TaskKind,
     pub due: String,
     pub start: String,
     /// Typed repeat rule (`repeatinput` syntax); empty for none.
@@ -115,7 +107,6 @@ pub struct Form {
     pub title: String,
     /// Collection id.
     pub list: String,
-    pub kind: TaskKind,
     pub due: String,
     pub start: String,
     /// Typed repeat rule (`repeatinput` syntax); empty for none.
@@ -123,9 +114,8 @@ pub struct Form {
     /// Typed alert offset (`alertinput` syntax); empty for none.
     pub alert: String,
     pub notes: String,
-    /// The kind of the parent this task is an item of, which decides the fields: a checklist
-    /// item has only Title and Notes, and no item has List.
-    pub item_of: Option<TaskKind>,
+    /// Whether this task stays in its parent's list.
+    pub is_subtask: bool,
     /// A new task's parent UID.
     parent: Option<String>,
     /// The task's repeat as stored, to tell an unchanged rule typed differently from a change.
@@ -137,22 +127,18 @@ pub struct Form {
     kept_rule: bool,
     /// The type the task's file declares (an untyped parent shows as a project but is a
     /// task): choosing it writes nothing.
-    declared: TaskKind,
     /// The task's alert as stored; `Unsupported` makes the Alert field read-only.
     stored_alert: CustomAlert,
-    /// The vdir's storage format: the new one has no task types, and a repeat's anchor is the
-    /// due, else the start (nothing is made due).
-    format: StorageFormat,
     initial: FormValues,
 }
 
 impl Form {
-    /// The card for an existing task; `item_of` is its parent's kind, if it is an item.
-    pub fn open(task: &Task, item_of: Option<TaskKind>, tz: Tz) -> Form {
+    /// The card for an existing task. A subtask stays in its parent's list.
+    pub fn open(task: &Task, is_subtask: bool, tz: Tz) -> Form {
         let stored_repeat = task
             .rrule
             .as_deref()
-            .and_then(|r| parse_rrule(r).ok())
+            .and_then(|r| parse_strict(r).ok())
             .map(|rule| RepeatSpec {
                 rule,
                 from_completion: task.from_completion,
@@ -166,7 +152,6 @@ impl Form {
         let values = FormValues {
             title: task.summary.clone(),
             list: task.collection.clone(),
-            kind: task.kind,
             due: date(&task.due),
             start: date(&task.start),
             repeat: text.unwrap_or_default(),
@@ -178,13 +163,12 @@ impl Form {
             notes: task.description.clone().unwrap_or_default(),
         };
         let mut f = Form::with(Some(task.uid.clone()), None, values, stored_repeat);
-        f.item_of = item_of;
+        f.is_subtask = is_subtask;
         f.kept_rule = kept_rule;
         f.stored_rrule = task.rrule.as_ref().map(|r| match task.from_completion {
             true => format!("{r};FROM-COMPLETION"),
             false => r.clone(),
         });
-        f.declared = crate::views::declared_kind(task);
         f.stored_alert = task.custom_alert;
         f
     }
@@ -195,7 +179,6 @@ impl Form {
         let values = FormValues {
             title,
             list: target.collection,
-            kind: TaskKind::Task,
             due: if target.due_today {
                 "today".into()
             } else {
@@ -207,7 +190,7 @@ impl Form {
             notes: String::new(),
         };
         let mut f = Form::with(None, target.parent, values, None);
-        f.item_of = target.parent_kind;
+        f.is_subtask = f.parent.is_some();
         f
     }
 
@@ -221,92 +204,41 @@ impl Form {
             uid,
             title: v.title.clone(),
             list: v.list.clone(),
-            kind: v.kind,
             due: v.due.clone(),
             start: v.start.clone(),
             repeat: v.repeat.clone(),
             alert: v.alert.clone(),
             notes: v.notes.clone(),
             insertion: None,
-            item_of: None,
+            is_subtask: false,
             parent,
             stored_repeat,
             stored_rrule: None,
             kept_rule: false,
-            declared: v.kind,
             stored_alert: CustomAlert::None,
-            format: StorageFormat::Legacy,
             initial: v,
         }
     }
 
-    /// This form on storage format `f` (legacy until said otherwise).
-    pub fn with_format(mut self, f: StorageFormat) -> Form {
-        self.format = f;
-        self
-    }
-
-    fn is_new_format(&self) -> bool {
-        self.format == StorageFormat::New
-    }
-
-    /// The fields in display and Tab order. A checklist item has no dates or repeat of its
     /// own (2Do 01 §1); an item lives in its parent's list, so it has no List. A new task
     /// has no Alert: alerts are set on an existing task.
     pub fn fields(&self) -> Vec<Field> {
-        let mut fields = self.layout();
-        // A checklist's own alert was never captured on the phone.
-        if self.uid.is_none() || self.declared == TaskKind::Checklist {
+        let mut fields = vec![
+            Field::Title,
+            Field::List,
+            Field::Due,
+            Field::Start,
+            Field::Repeat,
+            Field::Alert,
+            Field::Notes,
+        ];
+        if self.is_subtask {
+            fields.retain(|f| *f != Field::List);
+        }
+        if self.uid.is_none() {
             fields.retain(|f| *f != Field::Alert);
         }
         fields
-    }
-
-    fn layout(&self) -> Vec<Field> {
-        if self.is_new_format() {
-            // No task types, so no Type and no checklist: a subtask has its parent's list.
-            return match self.item_of {
-                Some(_) => vec![
-                    Field::Title,
-                    Field::Due,
-                    Field::Start,
-                    Field::Repeat,
-                    Field::Alert,
-                    Field::Notes,
-                ],
-                None => vec![
-                    Field::Title,
-                    Field::List,
-                    Field::Due,
-                    Field::Start,
-                    Field::Repeat,
-                    Field::Alert,
-                    Field::Notes,
-                ],
-            };
-        }
-        match self.item_of {
-            Some(TaskKind::Checklist) => vec![Field::Title, Field::Notes],
-            Some(_) => vec![
-                Field::Title,
-                Field::Type,
-                Field::Due,
-                Field::Start,
-                Field::Repeat,
-                Field::Alert,
-                Field::Notes,
-            ],
-            None => vec![
-                Field::Title,
-                Field::List,
-                Field::Type,
-                Field::Due,
-                Field::Start,
-                Field::Repeat,
-                Field::Alert,
-                Field::Notes,
-            ],
-        }
     }
 
     /// The stored rule stays because the field cannot show it (see [`Form::open`]).
@@ -328,7 +260,6 @@ impl Form {
         FormValues {
             title: self.title.clone(),
             list: self.list.clone(),
-            kind: self.kind,
             due: self.due.clone(),
             start: self.start.clone(),
             repeat: self.repeat.clone(),
@@ -385,7 +316,6 @@ impl Form {
         }
         carry!(Field::Title, title);
         carry!(Field::List, list);
-        carry!(Field::Type, kind);
         carry!(Field::Due, due);
         carry!(Field::Start, start);
         carry!(Field::Repeat, repeat);
@@ -442,9 +372,9 @@ impl Form {
         let due = self.due_date(today);
         if self.keeps_rule() {
             let spec = self.stored_repeat.as_ref()?;
-            let text = match (self.is_new_format(), due, self.start_date(today)) {
+            let text = match (due, self.start_date(today)) {
                 // Without a due the rule counts from the start, as an editable one does.
-                (true, None, Some(s)) => {
+                (None, Some(s)) => {
                     repeatinput::describe(spec, Some(s)).replace("from due date", "from start date")
                 }
                 _ => repeatinput::describe(spec, due),
@@ -459,7 +389,7 @@ impl Form {
         Some(match repeatinput::parse(&self.repeat, today, work_days) {
             Ok(None) if removes => "→ none (removes the repeat)".into(),
             Ok(None) => "→ none".into(),
-            Ok(Some(spec)) if self.is_new_format() => match (due, self.start_date(today)) {
+            Ok(Some(spec)) => match (due, self.start_date(today)) {
                 (Some(d), _) => format!("→ {}", repeatinput::describe(&spec, Some(d))),
                 (None, Some(s)) => format!(
                     "→ {}",
@@ -468,13 +398,6 @@ impl Form {
                 ),
                 (None, None) => "→ needs a due or start date".into(),
             },
-            Ok(Some(spec)) => {
-                let mut p = format!("→ {}", repeatinput::describe(&spec, due.or(Some(today))));
-                if due.is_none() {
-                    p.push_str(" · due today");
-                }
-                p
-            }
             Err(e) => e,
         })
     }
@@ -488,7 +411,7 @@ impl Form {
             return focused.then(|| alertinput::EXAMPLES.to_string());
         }
         if alertinput::is_at_due(&self.alert) && self.stored_alert == CustomAlert::AtDue {
-            return Some("→ at the due time (2Do's automatic alert)".into());
+            return Some("→ at the due time".into());
         }
         Some(match alertinput::parse(&self.alert) {
             Ok(None) if removes => "→ none (removes the alert)".into(),
@@ -550,8 +473,7 @@ impl Form {
     }
 
     /// The changes for the fields whose text differs from when the card opened, in field
-    /// order. Setting a repeat on a task left without a due date makes it due today, as 2Do
-    /// does; that `Due` comes before the `Repeat`.
+    /// order. A changed due date comes before the repeat.
     pub fn changes(&self, today: NaiveDate, work_days: &[Weekday]) -> Result<Vec<Change>, String> {
         let i = &self.initial;
         let mut out = Vec::new();
@@ -559,20 +481,10 @@ impl Form {
         if title != i.title.trim() {
             out.push(Change::Summary(title.to_string()));
         }
-        if self.kind != i.kind && self.kind != self.declared {
-            out.push(Change::Kind(self.kind));
-        }
         let due_edited = self.due != i.due;
         let due = self.parsed_due(today)?;
         let repeat = self.repeat_change(today, work_days)?;
-        let has_due = if due_edited {
-            due.is_some()
-        } else {
-            !i.due.is_empty()
-        };
-        if matches!(repeat, Some(Some(_))) && !has_due && !self.is_new_format() {
-            out.push(Change::Due(Some(Due::Date(today))));
-        } else if due_edited {
+        if due_edited {
             out.push(Change::Due(due));
         }
         if self.start != i.start {
@@ -625,7 +537,7 @@ impl Form {
     fn create(&self, today: NaiveDate, work_days: &[Weekday]) -> Result<NewTask, String> {
         let summary = self.checked_title()?.to_string();
         let shown = self.fields();
-        let mut due = match shown.contains(&Field::Due) {
+        let due = match shown.contains(&Field::Due) {
             true => self.parsed_due(today)?,
             false => None,
         };
@@ -638,20 +550,12 @@ impl Form {
                 .map_err(|e| format!("repeat: {e}"))?,
             false => None,
         };
-        if repeat.is_some() && due.is_none() && !self.is_new_format() {
-            due = Some(Due::Date(today));
-        }
-        let kind = match shown.contains(&Field::Type) {
-            true => self.kind,
-            false => TaskKind::Task,
-        };
         Ok(NewTask {
             collection: self.list.clone(),
             summary,
             description: (!self.notes.is_empty()).then(|| self.notes.clone()),
             due,
             start,
-            kind,
             parent: self.parent.clone(),
             repeat,
         })
@@ -661,7 +565,6 @@ impl Form {
     pub fn set_values(&mut self, v: FormValues) {
         self.title = v.title;
         self.list = v.list;
-        self.kind = v.kind;
         self.due = v.due;
         self.start = v.start;
         self.repeat = v.repeat;
@@ -679,8 +582,7 @@ impl Form {
                 CustomAlert::One(o) => format!("{}m", o.minutes()),
                 CustomAlert::Unsupported => "unsupported".into(),
             },
-            item_of: self.item_of,
-            declared: self.declared,
+            is_subtask: self.is_subtask,
         }
     }
 
@@ -710,15 +612,8 @@ impl Form {
             Field::Repeat => Some(&mut self.repeat),
             Field::Alert if !self.alert_editable() => None,
             Field::Alert => Some(&mut self.alert),
-            Field::List | Field::Type | Field::Notes => None,
+            Field::List | Field::Notes => None,
         }
-    }
-
-    /// Task → Project → Checklist, and round again.
-    pub fn cycle_kind(&mut self, delta: isize) {
-        const ORDER: [TaskKind; 3] = [TaskKind::Task, TaskKind::Project, TaskKind::Checklist];
-        let at = ORDER.iter().position(|k| *k == self.kind).unwrap_or(0) as isize;
-        self.kind = ORDER[(at + delta).rem_euclid(3) as usize];
     }
 
     /// The lines beside the shown fields among Due, Start, Repeat and Alert, as the card draws
@@ -790,7 +685,7 @@ mod tests {
 
     #[test]
     fn values_round_trip() {
-        let mut f = Form::open(&task("Buy stamps"), None, NY);
+        let mut f = Form::open(&task("Buy stamps"), false, NY);
         let before = f.initial().clone();
         let mut v = f.values();
         v.title = "Buy more stamps".into();
@@ -809,7 +704,7 @@ mod tests {
 
     #[test]
     fn with_initial_then_rebase_reports_overlap() {
-        let cur = Form::open(&task("Buy stamps"), None, NY);
+        let cur = Form::open(&task("Buy stamps"), false, NY);
         let mut old = cur.initial().clone();
         old.title = "Buy stamp".into();
         let mut mine = cur.clone().with_initial(old);
@@ -828,24 +723,22 @@ mod tests {
         t.rrule = Some("FREQ=WEEKLY;UNTIL=20261231T170000Z".into());
         t.from_completion = true;
         t.custom_alert = CustomAlert::One(AlertOffset::new(90).unwrap());
-        let f = Form::open(&t, Some(TaskKind::Project), NY);
+        let f = Form::open(&t, true, NY);
         assert_eq!(f.values().repeat, "");
         assert_eq!(
             f.basis(),
             FormBasis {
                 repeat: Some("FREQ=WEEKLY;UNTIL=20261231T170000Z;FROM-COMPLETION".into()),
                 alert: "90m".into(),
-                item_of: Some(TaskKind::Project),
-                declared: TaskKind::Task,
+                is_subtask: true,
             }
         );
         t.custom_alert = CustomAlert::Unsupported;
-        assert_eq!(Form::open(&t, None, NY).basis().alert, "unsupported");
+        assert_eq!(Form::open(&t, false, NY).basis().alert, "unsupported");
         let new = Form::new_task(
             NewTarget {
                 collection: "inbox".into(),
                 parent: None,
-                parent_kind: None,
                 due_today: false,
             },
             String::new(),
@@ -858,9 +751,9 @@ mod tests {
     #[test]
     fn rebase_from_reports_a_rule_changed_behind_equal_text() {
         let mut t = task("Buy stamps");
-        let old = Form::open(&t, None, NY);
+        let old = Form::open(&t, false, NY);
         t.rrule = Some("FREQ=WEEKLY;UNTIL=20261231T170000Z".into());
-        let cur = Form::open(&t, None, NY);
+        let cur = Form::open(&t, false, NY);
         assert_eq!(cur.initial(), old.initial());
         let mut mine = cur.clone().with_initial(old.initial().clone());
         let mut v = mine.values();
@@ -877,7 +770,7 @@ mod tests {
     #[test]
     fn rebase_from_reports_an_alert_changed_behind_equal_text() {
         let t = task("Buy stamps");
-        let cur = Form::open(&t, None, NY);
+        let cur = Form::open(&t, false, NY);
         let mut opened = cur.basis();
         opened.alert = "unsupported".into();
         let mut mine = cur.clone();
@@ -894,7 +787,7 @@ mod tests {
     fn previews_follow_the_card_rule() {
         let mut t = task("Buy stamps");
         t.due = None;
-        let mut f = Form::open(&t, None, NY);
+        let mut f = Form::open(&t, false, NY);
         let p = f.previews(today(), &[]);
         assert!(p.iter().all(|(field, _)| *field != Field::Due));
         let repeat = p.iter().find(|(field, _)| *field == Field::Repeat);
@@ -919,7 +812,7 @@ mod tests {
     fn examples_show_only_when_focused() {
         let mut t = task("Buy stamps");
         t.due = None;
-        let f = Form::open(&t, None, NY);
+        let f = Form::open(&t, false, NY);
         assert_eq!(f.preview(Field::Repeat, today(), &[], false), None);
         assert_eq!(
             f.preview(Field::Repeat, today(), &[], true).as_deref(),
@@ -930,9 +823,9 @@ mod tests {
     #[test]
     fn unsupported_alert_is_not_editable() {
         let mut t = task("Buy stamps");
-        assert!(Form::open(&t, None, NY).alert_editable());
+        assert!(Form::open(&t, false, NY).alert_editable());
         t.custom_alert = CustomAlert::Unsupported;
-        let f = Form::open(&t, None, NY);
+        let f = Form::open(&t, false, NY);
         assert!(!f.alert_editable());
     }
 }

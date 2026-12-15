@@ -5,10 +5,9 @@ use std::path::Path;
 
 use chrono::{DateTime, TimeZone, Utc};
 use chrono_tz::Tz;
-use twydo_core::compat::Matrix;
-use twydo_core::config::{Config, StorageFormat, WriteMode};
+use twydo_core::admission;
+use twydo_core::config::{Config, StorageFormat};
 use twydo_core::edit::{Change, Op};
-use twydo_core::gate;
 use twydo_core::vdir::load_as;
 use twydo_core::views::Snapshot;
 
@@ -45,7 +44,7 @@ fn snap_of(files: &[(&str, &str, &str, &str)]) -> Snapshot {
 }
 
 fn verdict(s: &Snapshot, op: &Op) -> Result<(), String> {
-    gate::check_at(s, Matrix::embedded(), WriteMode::Verified, op, now()).map_err(|b| b.0)
+    twydo_core::admission::check(s, op, now()).map_err(|b| b.0)
 }
 
 fn delete(uid: &str) -> Op {
@@ -228,35 +227,10 @@ fn a_read_only_child_does_not_veto_an_edit_of_the_parent() {
 
 // ---- the instant ----
 
-#[test]
-fn the_checker_takes_the_operation_instant() {
-    let s = snap_of(&[("work", "a", "a", "\n")]);
-    let c = gate::Checker::at(&s, Matrix::embedded(), WriteMode::Verified, now());
-    assert_eq!(c.check(&retitle("a")), Ok(()));
-}
-
 // ---- the operation instant ----
 
-#[test]
-fn a_new_format_check_needs_the_operation_instant() {
-    let s = snap_of(&[("work", "a", "a", "\n")]);
-    let day = now().date_naive();
-    let m = Matrix::embedded();
-    // `check_at` decides; a checker built from a date alone, whose midnight could differ from
-    // the instant, refuses to.
-    assert_eq!(verdict(&s, &retitle("a")), Ok(()));
-    for refused in [
-        gate::check(&s, m, WriteMode::Verified, &retitle("a"), day).unwrap_err(),
-        gate::Checker::new(&s, m, WriteMode::Verified, day)
-            .check(&retitle("a"))
-            .unwrap_err(),
-    ] {
-        assert!(refused.0.contains("operation instant"), "{refused}");
-    }
-}
-
 fn verdict_at(s: &Snapshot, op: &Op, t: DateTime<Utc>) -> Result<(), String> {
-    gate::check_at(s, Matrix::embedded(), WriteMode::Verified, op, t).map_err(|b| b.0)
+    admission::check(s, op, t).map_err(|b| b.0)
 }
 
 #[test]

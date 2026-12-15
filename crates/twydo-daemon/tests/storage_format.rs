@@ -28,7 +28,7 @@ fn fx() -> Fixture {
 
 fn config_text(fx: &Fixture, format: &str) -> String {
     format!(
-        "vdir = {:?}\nstate_dir = {:?}\n[writes]\nmode = \"test\"\n[storage]\nformat = {format:?}\n",
+        "vdir = {:?}\nstate_dir = {:?}\n[storage]\nformat = {format:?}\n",
         fx.vdir(),
         fx.config().state_dir(),
     )
@@ -72,21 +72,20 @@ fn cfg_in(fx: &Fixture, format: StorageFormat) -> twydo_core::config::Config {
 }
 
 #[test]
-fn a_live_flip_to_new_needs_a_restart_and_changes_nothing() {
+fn legacy_config_cannot_start_the_daemon_or_bind_state() {
+    use twydo_daemon::server::{Daemon, DaemonOptions};
+
     let fx = fx();
-    write_config(&fx, "legacy");
-    let td = TestDaemon::start(&fx);
-    let c = td.client();
-    write_config(&fx, "new");
-    let st = wait_restart_needed(&c);
-    assert_eq!(st.config.restart_needed, ["storage"]);
-    // Still legacy everywhere: the check allows, the write and its undo apply.
-    assert!(check(&c).allowed);
-    let w = submit(&c, edit_title("u1", "Changed")).unwrap();
-    assert_eq!(w.outcome, WriteOutcome::Applied);
-    assert!(fx.read("c1/u1.ics").contains("SUMMARY:Changed"));
-    assert_eq!(undo(&c).unwrap().outcome, WriteOutcome::Applied);
-    assert!(fx.read("c1/u1.ics").contains("SUMMARY:One"));
+    let cfg = cfg_in(&fx, StorageFormat::Legacy);
+    let state = cfg.state_dir();
+    let socket = fx.instance().config.with_extension("sock");
+    let result = Daemon::start(cfg, fx.instance(), DaemonOptions::new(socket.clone()));
+    let Err(err) = result else {
+        panic!("legacy config started a daemon");
+    };
+    assert!(err.to_string().contains("tdo import"), "{err}");
+    assert!(!state.exists());
+    assert!(!socket.exists());
 }
 
 #[test]
@@ -310,25 +309,6 @@ fn a_queued_write_keeps_its_notices_until_it_drains_and_after() {
     assert_eq!(after.notices, [DROPPED], "after it drained and a restart");
 }
 
-#[test]
-fn legacy_replies_have_no_notices_key() {
-    let fx = fx();
-    let td = TestDaemon::start(&fx);
-    let c = td.client();
-    let raw: serde_json::Value = c
-        .call(
-            "op.submit",
-            SubmitParams {
-                session: c.session().expect("hello"),
-                request_id: c.next_request_id(),
-                based_on: based(&c),
-                op: edit_title("u1", "Plain"),
-            },
-        )
-        .unwrap();
-    assert!(raw.get("notices").is_none(), "{raw}");
-}
-
 fn entry(id: &str, stage: Stage, rel: &str, before: Option<&str>, after: &str) -> Entry {
     Entry {
         notices: Vec::new(),
@@ -421,81 +401,4 @@ fn unfinished_writes_are_reported_and_left_alone_on_the_new_format() {
     assert!(err.to_string().contains("format = \"legacy\""), "{err}");
     assert_eq!(fx.read("c1/u1.ics"), before);
     assert!(snapshot(&c).tasks.len() == 1);
-    drop(td);
-    // Under legacy the daemon finishes it.
-    let td = TestDaemon::start_cfg(&fx, cfg_in(&fx, StorageFormat::Legacy), |_| {});
-    let _ = td;
-    assert!(fx.vdir().join("c1/made.ics").exists());
-}
-
-#[test]
-fn a_queued_edit_is_kept_on_the_new_format_and_applied_after_a_legacy_start() {
-    let fx = fx();
-    let cfg = fx.config();
-    let state = twydo_core::store::bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap();
-    {
-        // An earlier legacy daemon queued the edit while an outside holder kept the lock.
-        let _lock = VdirLock::exclusive(&state).unwrap();
-        let op = twydo_core::edit::Op::Edit {
-            uid: "u1".into(),
-            changes: vec![twydo_core::edit::Change::Summary("Queued".into())],
-        };
-        let now = Utc::now();
-        common::queue_op(&cfg, &fx.snapshot(), &op, "edit", None, now);
-    }
-    let queue = Queue::open(&state).unwrap();
-    assert_eq!(queue.list().unwrap().len(), 1);
-    let before = fx.read("c1/u1.ics");
-    let td = TestDaemon::start_cfg(&fx, cfg_in(&fx, StorageFormat::New), |_| {});
-    let c = td.client();
-    let why = status(&c).drain_error.expect("reported");
-    assert!(why.contains("format = \"legacy\""), "{why}");
-    // Still queued, not refused, and the vdir is untouched.
-    assert_eq!(queue.list().unwrap().len(), 1);
-    assert!(queue.unshown().unwrap().is_empty());
-    assert_eq!(
-        fs::read_dir(state.join("queue/refused")).unwrap().count(),
-        0
-    );
-    assert_eq!(fx.read("c1/u1.ics"), before);
-    drop(td);
-    let td = TestDaemon::start_cfg(&fx, cfg_in(&fx, StorageFormat::Legacy), |_| {});
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !fx.read("c1/u1.ics").contains("SUMMARY:Queued") {
-        assert!(Instant::now() < deadline, "never applied");
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    assert!(queue.list().unwrap().is_empty());
-    drop(td);
-}
-
-#[test]
-fn unfinished_new_format_writes_are_held_by_a_legacy_daemon_and_finished_by_a_new_one() {
-    let fx = fx();
-    let before = fx.read("c1/u1.ics");
-    let id = "20261101T120000Z-0000000c";
-    let mut held = entry(id, Stage::Prepared, "c1/made.ics", None, "made");
-    held.storage = StorageFormat::New;
-    Journal::open(&fx.state()).unwrap().prepare(&held).unwrap();
-    let td = TestDaemon::start_cfg(&fx, cfg_in(&fx, StorageFormat::Legacy), |_| {});
-    let c = td.client();
-    let why = status(&c).drain_error.expect("reported");
-    assert!(
-        why.contains(&format!("journal entry {id}")) && why.contains("format = \"new\""),
-        "{why}"
-    );
-    // Held: nothing applied, and a new write is refused before anything is stored.
-    let err = submit(&c, edit_title("u1", "Changed")).unwrap_err();
-    assert!(err.to_string().contains("format = \"new\""), "{err}");
-    assert!(!fx.vdir().join("c1/made.ics").exists());
-    assert_eq!(fx.read("c1/u1.ics"), before);
-    let journal = Journal::open(&fx.state()).unwrap();
-    assert_eq!(journal.list().unwrap().len(), 1);
-    assert_eq!(journal.get(id).unwrap().unwrap().stage, Stage::Prepared);
-    drop(td);
-    // Under its own format the daemon finishes it.
-    let td = TestDaemon::start_cfg(&fx, cfg_in(&fx, StorageFormat::New), |_| {});
-    assert!(status(&td.client()).drain_error.is_none());
-    assert!(fx.vdir().join("c1/made.ics").exists());
-    assert_eq!(journal.get(id).unwrap().unwrap().stage, Stage::Applied);
 }

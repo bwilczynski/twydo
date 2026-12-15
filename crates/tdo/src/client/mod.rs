@@ -1,6 +1,6 @@
 //! Connecting to the daemon from `tdo`: finds it, starts it on demand and applies the
-//! upgrade rule (daemon spec §6.1, §10.3). Nothing here reads the configuration file; only
-//! its path matters, so a missing configuration is reported without starting anything.
+//! upgrade rule (daemon spec §6.1, §10.3). Automatic replacement checks the configuration
+//! before shutting down a daemon.
 
 pub mod start;
 
@@ -206,7 +206,6 @@ pub fn hello_params(
         client: client.to_string(),
         version: VERSION.to_string(),
         protocol: twydo_daemon::PROTOCOL,
-        accepts: vec![twydo_daemon::PROTOCOL_NEW],
         session,
         instance,
     })
@@ -262,25 +261,6 @@ pub fn connect(
         return restart_on(Some(c), t, &hello, &log, Some(&r.epoch));
     }
     Ok((c, r))
-}
-
-/// Connects and says hello to the daemon that is running now, once. Starts, replaces and waits
-/// for nothing: an absent, silent or incompatible daemon is an error.
-pub fn connect_running(t: &Target, client: &str) -> Result<(Client, HelloResult), ConnectError> {
-    let hello = hello_params(t, client, None)?;
-    match attempt(t, &hello) {
-        Attempt::Connected(c, r) => Ok((c, r)),
-        Attempt::Failed(e) => Err(e),
-        Attempt::Absent => Err(ConnectError::Unavailable(
-            "no daemon is running; start it and sync first".into(),
-        )),
-        Attempt::Silent => Err(ConnectError::Unavailable(
-            "the daemon did not answer".into(),
-        )),
-        Attempt::Protocol(..) => Err(ConnectError::Unavailable(
-            "the daemon speaks another protocol; restart it with this version of tdo first".into(),
-        )),
-    }
 }
 
 /// A protocol mismatch: replace the daemon when this client is newer than it; refuse when
@@ -345,6 +325,8 @@ fn restart_on(
             drop(raw);
             return wait_for_daemon(t, hello, log, false);
         }
+        crate::cli::resolve_config(t.vdir.as_deref())
+            .map_err(|e| ConnectError::Unavailable(e.to_string()))?;
         let _: Result<serde_json::Value, _> = raw.caller().call_timeout(
             "daemon.shutdown",
             ShutdownParams { when_idle: true },
@@ -547,20 +529,6 @@ fn newer(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_connection_that_may_not_start_anything_refuses_an_absent_daemon() {
-        let dir = std::env::temp_dir().join(format!("tdo-cr-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let t = Target {
-            socket: dir.join("none.sock"),
-            vdir: Some(dir.clone()),
-        };
-        let e = connect_running(&t, "test").err().expect("no daemon");
-        assert!(matches!(e, ConnectError::Unavailable(_)), "{e}");
-        assert!(!t.socket.exists());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
     #[test]
     fn versions_compare_numerically() {

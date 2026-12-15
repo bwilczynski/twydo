@@ -11,7 +11,6 @@ use super::{
     engine, invalid,
     operation::{self, ListOperation, Phase},
     plain_id,
-    remote::capability,
 };
 use crate::{
     config::Config,
@@ -220,6 +219,31 @@ pub fn export(cfg: &Config, id: &str, destination: &Path) -> io::Result<()> {
     sync_dir(&parent)
 }
 
+fn check_remote_deletable(cfg: &Config, collection: &str, remote: &Remote) -> io::Result<()> {
+    use crate::vdir;
+    let mut report = vdir::load_as(&cfg.vdir, cfg.storage.format, cfg.tz())?;
+    let dir = cfg.vdir.join(collection);
+    report.tasks.retain(|task| task.collection != collection);
+    report.sources.retain(|path, _| path.parent() != Some(&dir));
+    for resource in &remote.resources {
+        // The inventory has already validated each href as a unique child of the collection.
+        let name = resource
+            .href
+            .rsplit('/')
+            .next()
+            .filter(|name| plain_id(name))
+            .ok_or_else(|| {
+                invalid(format!(
+                    "invalid remote collection resource name: {}",
+                    resource.href
+                ))
+            })?;
+        report.add_resource(collection, dir.join(name), resource.data()?);
+    }
+    vdir::classify(&mut report);
+    crate::retired::check_report(&report, &dir, true)
+}
+
 impl ListService {
     pub fn preview_delete(&mut self, id: &str) -> Result<DeletePreview, ListError> {
         self.validate_binding()?;
@@ -244,6 +268,8 @@ impl ListService {
             }
             operation::validate_local(&record)?;
             let remote: Remote = read_json(&directory(&bound, &record.id)?.join("remote.json"))?;
+            check_remote_deletable(&self.config, id, &remote)
+                .map_err(|e| ListError::Refused(e.to_string()))?;
             let journal = Journal::open(&bound)?
                 .list()?
                 .into_iter()
@@ -304,12 +330,6 @@ impl ListService {
 
     pub fn delete_list(&mut self, preview: &DeletePreview) -> Result<ListResult, ListError> {
         self.validate_binding()?;
-        capability(
-            &self.matrix,
-            self.config.writes.mode,
-            "list-delete",
-            "delete",
-        )?;
         let state = bind_vdir_state(&self.config.state_dir(), &self.config.vdir)?;
         crate::retired::check_deletable(&self.config, &preview.collection)
             .map_err(|e| ListError::Refused(e.to_string()))?;
@@ -322,6 +342,8 @@ impl ListService {
             ));
         }
         let collection = saved.collection.as_str();
+        check_remote_deletable(&self.config, collection, &saved.remote)
+            .map_err(|e| ListError::Refused(e.to_string()))?;
         if operation::snapshot(&self.config.vdir.join(collection))?.as_ref() != Some(&saved.local) {
             return Err(ListError::Refused(CHANGED.into()));
         }

@@ -4,7 +4,7 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
@@ -16,57 +16,40 @@ const TASK_A: &str = "0a04f22aeb294b719633c978fe1975e5";
 struct Env {
     dir: tempfile::TempDir,
     sock_dir: tempfile::TempDir,
-    /// The daemon `op` started with this env's matrix, if it did.
+    /// The isolated daemon, if started.
     daemon: std::cell::RefCell<Option<Proc>>,
 }
 
 impl Env {
-    fn new(mode: &str) -> Env {
+    fn new() -> Env {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let vdir = root.join("vdir");
-        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/complete/standalone-lifecycle/edit/list1");
         fs::create_dir_all(vdir.join("list1")).unwrap();
         fs::create_dir_all(vdir.join("list2")).unwrap();
-        for e in fs::read_dir(&src).unwrap() {
-            let p = e.unwrap().path();
-            if p.extension().is_some_and(|x| x == "ics") {
-                fs::copy(&p, vdir.join("list1").join(p.file_name().unwrap())).unwrap();
-            }
+        for (uid, title, extra) in [
+            (TASK_A, "Synthetic A", ""),
+            (
+                TASK_E,
+                "Synthetic E",
+                "DUE;VALUE=DATE:20261205\r\nRRULE:FREQ=MONTHLY;BYMONTHDAY=5\r\n",
+            ),
+        ] {
+            fs::write(
+                vdir.join("list1").join(format!("{uid}.ics")),
+                synthetic_task(uid, title, extra),
+            )
+            .unwrap();
         }
         fs::create_dir_all(root.join("config/twydo")).unwrap();
         fs::write(
             root.join("config/twydo/config.toml"),
             format!(
-                "vdir = \"{}\"\ntimezone = \"America/New_York\"\n[writes]\nmode = \"{mode}\"\n",
+                "vdir = \"{}\"\ntimezone = \"America/New_York\"\n[storage]\nformat = \"new\"\n",
                 vdir.display()
             ),
         )
         .unwrap();
-        let mut matrix = String::from("matrix_version = 2\n");
-        for id in [
-            "complete.task",
-            "complete.checklist",
-            "create.task",
-            "create.checklist",
-            "edit-title.resource",
-            "edit-notes.resource",
-            "set-due.task",
-            "set-start.task",
-            "set-start.time",
-            "set-repeat.interval",
-            "convert.task-project",
-            "set-alert.task",
-        ] {
-            matrix.push_str(&format!("[[contract]]\nid = {id:?}\niphone_baseline = \"pass\"\ntwydo_to_iphone = \"unverified\"\niphone_to_twydo = \"unverified\"\n"));
-        }
-        matrix.push_str("[[contract]]\nid = \"set-repeat.monthly\"\niphone_baseline = \"pass\"\ntwydo_to_iphone = \"pass\"\niphone_to_twydo = \"pass\"\n");
-        // `add_with_repeat` creates an undated monthly task, due today on the real clock; on the
-        // 29th to 31st that is a month-overflow repeat.
-        matrix.push_str("[[contract]]\nid = \"set-repeat.month-overflow\"\niphone_baseline = \"pass\"\ntwydo_to_iphone = \"pass\"\niphone_to_twydo = \"pass\"\n");
-        matrix.push_str("[[contract]]\nid = \"complete.monthly\"\niphone_baseline = \"pass\"\ntwydo_to_iphone = \"pass\"\niphone_to_twydo = \"pass\"\n");
-        fs::write(root.join("matrix.toml"), matrix).unwrap();
         Env {
             dir,
             sock_dir: common::short_socket_dir(),
@@ -76,7 +59,7 @@ impl Env {
 
     /// An env on the new storage format: one plain task `own-1` in `list1`.
     fn on_new_format() -> Env {
-        let env = Env::new("test");
+        let env = Env::new();
         let list1 = env.vdir().join("list1");
         fs::remove_dir_all(&list1).unwrap();
         fs::create_dir_all(&list1).unwrap();
@@ -86,9 +69,6 @@ impl Env {
              UID:own-1\r\nSUMMARY:Synthetic plain\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
         )
         .unwrap();
-        let config = env.dir.path().join("config/twydo/config.toml");
-        let text = fs::read_to_string(&config).unwrap();
-        fs::write(&config, format!("{text}[storage]\nformat = \"new\"\n")).unwrap();
         env
     }
 
@@ -125,22 +105,17 @@ impl Env {
         self.cmd().args(args).output().expect("run tdo")
     }
 
-    /// Starts `tdo daemon --matrix <env matrix>` unless one answers already; waits for its
-    /// socket.
+    /// Starts the isolated daemon unless one answers already, then waits for its socket.
     fn ensure_daemon(&self) {
-        self.ensure_daemon_with(true);
+        self.ensure_daemon_with();
     }
 
-    fn ensure_daemon_with(&self, matrix: bool) {
+    fn ensure_daemon_with(&self) {
         if std::os::unix::net::UnixStream::connect(self.socket()).is_ok() {
             return;
         }
-        let m = self.dir.path().join("matrix.toml");
         let mut c = self.cmd();
         c.arg("daemon");
-        if matrix {
-            c.args(["--matrix", m.to_str().unwrap()]);
-        }
         c.stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         *self.daemon.borrow_mut() = Some(Proc(c.spawn().unwrap()));
@@ -151,7 +126,7 @@ impl Env {
         }
     }
 
-    /// `tdo op <args>` against a daemon running this env's matrix.
+    /// `tdo op <args>` against the isolated daemon.
     fn op(&self, args: &[&str]) -> Output {
         let mut a = vec!["op"];
         a.extend_from_slice(args);
@@ -171,7 +146,7 @@ impl Env {
             .unwrap()
     }
 
-    /// An in-process daemon with this env's matrix, so a test can hold its lane.
+    /// An in-process daemon so a test can hold its lane.
     fn in_process_daemon(&self) -> twydo_daemon::server::DaemonHandle {
         use twydo_daemon::server::{Daemon, DaemonOptions};
         let mut cfg =
@@ -180,8 +155,6 @@ impl Env {
         cfg.state_dir = Some(self.state().join("twydo"));
         let mut opts = DaemonOptions::new(self.socket());
         opts.schedule = false;
-        opts.matrix =
-            twydo_core::compat::Matrix::load(&self.dir.path().join("matrix.toml")).unwrap();
         let instance = twydo_daemon::paths::instance_for(
             &self.dir.path().join("config/twydo/config.toml"),
             None,
@@ -203,7 +176,6 @@ impl Env {
     /// Stops whatever daemon answers on this env's socket and waits for it to go.
     fn stop_daemon(&self) {
         use twydo_daemon::client::Client;
-        // Stops a daemon any `tdo` started on demand; the matrix one is killed by its Proc.
         if let Ok(raw) = Client::connect_raw(&self.socket()) {
             let _ = raw.caller().call_timeout::<_, serde_json::Value>(
                 "daemon.shutdown",
@@ -216,6 +188,9 @@ impl Env {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
+        // The socket closes before the daemon releases its vdir lock. Reap the
+        // process we spawned before any caller tries to start a replacement.
+        drop(self.daemon.borrow_mut().take());
     }
 }
 
@@ -261,40 +236,14 @@ fn op_id_ok(s: &str) -> bool {
 }
 
 #[test]
-fn op_blocked_in_verified_mode_exits_1() {
-    let env = Env::new("verified");
-    let file = env.vdir().join(format!("list1/{TASK_E}.ics"));
-    let before = fs::read(&file).unwrap();
-    let o = env.op(&["complete", TASK_E]);
-    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
-    assert!(err(&o).contains("not verified yet"), "{}", err(&o));
-    assert!(err(&o).starts_with("tdo: "));
-    assert_eq!(fs::read(&file).unwrap(), before);
-}
-
-#[test]
-fn op_test_mode_warns() {
-    let env = Env::new("test");
-    let o = env.op(&["journal"]);
-    assert!(o.status.success(), "{}", err(&o));
-    assert!(
-        err(&o).contains("test write mode: unverified operations are enabled"),
-        "{}",
-        err(&o)
-    );
-    let o = Env::new("verified").op(&["journal"]);
-    assert!(!err(&o).contains("test write mode"));
-}
-
-#[test]
-fn op_complete_in_test_mode_prints_op_id() {
-    let env = Env::new("test");
+fn op_complete_prints_op_id() {
+    let env = Env::new();
     let before = fs::read_dir(env.vdir().join("list1")).unwrap().count();
     let o = env.op(&["complete", TASK_E]);
     assert!(o.status.success(), "{}", err(&o));
     assert!(op_id_ok(&out(&o)), "stdout was {:?}", out(&o));
     let after = fs::read_dir(env.vdir().join("list1")).unwrap().count();
-    assert_eq!(after, before + 1, "history copy missing");
+    assert_eq!(after, before + 1, "completion keeps one history copy");
 
     let j = env.op(&["journal"]);
     assert!(j.status.success(), "{}", err(&j));
@@ -305,58 +254,8 @@ fn op_complete_in_test_mode_prints_op_id() {
 }
 
 #[test]
-fn op_check_lists_every_kind() {
-    let env = Env::new("test");
-    let o = env.op(&["check", TASK_E]);
-    assert!(o.status.success(), "{}", err(&o));
-    let text = out(&o);
-    for action in [
-        "edit-title",
-        "edit-notes",
-        "complete",
-        "reopen",
-        "delete",
-        "create",
-        "set-due",
-        "set-start",
-        "set-repeat",
-        "convert",
-        "move",
-        "reorder",
-        "insert",
-        "reparent",
-    ] {
-        assert!(
-            text.lines().any(|l| l.starts_with(&format!("{action}: "))),
-            "{text}"
-        );
-    }
-    assert!(text.contains("complete: allowed"), "{text}");
-    assert!(text.contains("reopen: inapplicable"), "{text}");
-    assert!(
-        text.contains("move: needs input: destination list"),
-        "{text}"
-    );
-    assert!(
-        text.contains("reparent: needs input: destination list and parent/context"),
-        "{text}"
-    );
-    assert!(!text.contains("edit: ok"), "{text}");
-    assert!(!text.contains("SUMMARY:"), "{text}");
-    let resource = fs::read_to_string(env.vdir().join(format!("list1/{TASK_E}.ics"))).unwrap();
-    let title = resource
-        .lines()
-        .find_map(|line| line.strip_prefix("SUMMARY:"))
-        .unwrap();
-    assert!(!text.contains(title), "{text}");
-    let missing = env.op(&["check", "synthetic-missing-uid"]);
-    assert_eq!(missing.status.code(), Some(1), "{}", err(&missing));
-    assert!(out(&missing).is_empty());
-}
-
-#[test]
 fn op_journal_and_recover_run_on_empty_state() {
-    let env = Env::new("verified");
+    let env = Env::new();
     let j = env.op(&["journal"]);
     assert!(j.status.success(), "{}", err(&j));
     assert_eq!(out(&j), "");
@@ -368,14 +267,14 @@ fn op_journal_and_recover_run_on_empty_state() {
 
 #[test]
 fn op_edit_without_changes_is_usage_error() {
-    let env = Env::new("test");
+    let env = Env::new();
     let o = env.op(&["edit", TASK_A]);
     assert_eq!(o.status.code(), Some(2), "{}", err(&o));
 }
 
 #[test]
 fn recover_runs_before_export() {
-    let env = Env::new("verified");
+    let env = Env::new();
     let rel = format!("list1/{TASK_A}.ics");
     let before = fs::read_to_string(env.vdir().join(&rel)).unwrap();
     let title = before
@@ -387,7 +286,7 @@ fn recover_runs_before_export() {
     assert_ne!(before, after);
     let id = "20261101T120000Z-abcdef12";
     let entry = serde_json::json!({
-        "format": 1,
+        "format": 1, "storage": "new",
         "id": id,
         "created": "2026-11-01T12:00:00Z",
         "kind": "edit",
@@ -411,7 +310,7 @@ fn recover_runs_before_export() {
 #[test]
 fn export_waits_for_writer_lock() {
     use std::time::{Duration, Instant};
-    let env = Env::new("verified");
+    let env = Env::new();
     let sdir = env.vdir_state();
     fs::create_dir_all(&sdir).unwrap();
     let lock = fs::OpenOptions::new()
@@ -446,12 +345,12 @@ fn export_waits_for_writer_lock() {
 /// still read, writes exit 1 until the entry is abandoned.
 #[test]
 fn stuck_entry_blocks_writes_until_abandoned() {
-    let env = Env::new("test");
+    let env = Env::new();
     let rel = format!("list1/{TASK_A}.ics");
     let disk = fs::read_to_string(env.vdir().join(&rel)).unwrap();
     let id = "20261101T120000Z-0badf00d";
     let entry = serde_json::json!({
-        "format": 1,
+        "format": 1, "storage": "new",
         "id": id,
         "created": "2026-11-01T12:00:00Z",
         "kind": "edit",
@@ -503,12 +402,11 @@ fn stuck_entry_blocks_writes_until_abandoned() {
 fn op_snapshot_waits_for_writer_lock() {
     use std::time::{Duration, Instant};
     use twydo_core::store::fsio::VdirLock;
-    let env = Env::new("verified");
+    let env = Env::new();
     let lock = VdirLock::exclusive(&env.vdir_state()).unwrap();
-    let m = env.dir.path().join("matrix.toml");
     let mut child = env
         .cmd()
-        .args(["op", "check", TASK_E, "--matrix", m.to_str().unwrap()])
+        .args(["op", "check", TASK_E])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -529,9 +427,9 @@ fn op_snapshot_waits_for_writer_lock() {
 /// A missing vdir is reported as unreadable, not as a journal failure.
 #[test]
 fn missing_vdir_reports_only_read_error() {
-    let env = Env::new("verified");
+    let env = Env::new();
     let missing = env.dir.path().join("no-such-vdir");
-    let o = env.tdo(&["--vdir", missing.to_str().unwrap(), "check"]);
+    let o = env.tdo(&["--vdir", missing.to_str().unwrap(), "export-json"]);
     assert_eq!(o.status.code(), Some(2), "{}", err(&o));
     assert!(err(&o).contains("no-such-vdir"), "{}", err(&o));
     assert!(!err(&o).contains("journal recovery failed"), "{}", err(&o));
@@ -539,7 +437,7 @@ fn missing_vdir_reports_only_read_error() {
 
 #[test]
 fn op_journal_shows_synced() {
-    let env = Env::new("test");
+    let env = Env::new();
     let id = out(&env.op(&["complete", TASK_E])).trim().to_string();
     let j = out(&env.op(&["journal"]));
     assert!(j.lines().next().unwrap().ends_with("pending"), "{j}");
@@ -561,7 +459,7 @@ fn op_journal_shows_synced() {
 
 #[test]
 fn complete_parent_needs_all_flag() {
-    let env = Env::new("test");
+    let env = Env::new();
     let task = |uid: &str, title: &str, extra: &str| {
         format!(
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//synthetic//EN\r\nBEGIN:VTODO\r\n\
@@ -569,15 +467,7 @@ fn complete_parent_needs_all_flag() {
         )
     };
     let dir = env.vdir().join("list1");
-    fs::write(
-        dir.join("fam-p.ics"),
-        task(
-            "fam-p",
-            "Synthetic parent",
-            "X-2DOAPP-METADATA:@tasktype:checklist\r\n",
-        ),
-    )
-    .unwrap();
+    fs::write(dir.join("fam-p.ics"), task("fam-p", "Synthetic parent", "")).unwrap();
     for n in ["fam-1", "fam-2"] {
         fs::write(
             dir.join(format!("{n}.ics")),
@@ -588,7 +478,8 @@ fn complete_parent_needs_all_flag() {
     let o = env.op(&["complete", "fam-p"]);
     assert_eq!(o.status.code(), Some(1), "{}", err(&o));
     assert!(
-        err(&o).contains("\"Synthetic parent\" has 2 open items; pass --all to complete them too"),
+        err(&o)
+            .contains("\"Synthetic parent\" has 2 open subtasks; pass --all to complete them too"),
         "{}",
         err(&o)
     );
@@ -598,7 +489,7 @@ fn complete_parent_needs_all_flag() {
 
 #[test]
 fn complete_parent_with_one_item_uses_the_singular() {
-    let env = Env::new("test");
+    let env = Env::new();
     let dir = env.vdir().join("list1");
     let task = |uid: &str, extra: &str| {
         format!(
@@ -606,16 +497,12 @@ fn complete_parent_with_one_item_uses_the_singular() {
              UID:{uid}\r\nSUMMARY:Synthetic {uid}\r\n{extra}STATUS:NEEDS-ACTION\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
         )
     };
-    fs::write(
-        dir.join("one-p.ics"),
-        task("one-p", "X-2DOAPP-METADATA:@tasktype:checklist\r\n"),
-    )
-    .unwrap();
+    fs::write(dir.join("one-p.ics"), task("one-p", "")).unwrap();
     fs::write(dir.join("one-1.ics"), task("one-1", "RELATED-TO:one-p\r\n")).unwrap();
     let o = env.op(&["complete", "one-p"]);
     assert_eq!(o.status.code(), Some(1), "{}", err(&o));
     assert!(
-        err(&o).contains("has 1 open item; pass --all"),
+        err(&o).contains("has 1 open subtask; pass --all"),
         "{}",
         err(&o)
     );
@@ -637,7 +524,7 @@ fn write_checklist(env: &Env) {
     fs::write(
         env.vdir().join("list1/cl-p.ics"),
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//synthetic//EN\r\nBEGIN:VTODO\r\n\
-         UID:cl-p\r\nSUMMARY:Synthetic list\r\nX-2DOAPP-METADATA:@tasktype:checklist\r\n\
+         UID:cl-p\r\nSUMMARY:Synthetic list\r\n\
          STATUS:NEEDS-ACTION\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
     )
     .unwrap();
@@ -645,7 +532,7 @@ fn write_checklist(env: &Env) {
 
 #[test]
 fn add_item_under_checklist() {
-    let env = Env::new("test");
+    let env = Env::new();
     write_checklist(&env);
     let o = env.op(&[
         "add",
@@ -657,12 +544,12 @@ fn add_item_under_checklist() {
         "cl-p",
     ]);
     assert!(o.status.success(), "{}", err(&o));
-    assert!(file_titled(&env, "Synthetic item").contains("RELATED-TO:cl-p"));
+    assert!(file_titled(&env, "Synthetic item").contains("RELATED-TO;RELTYPE=PARENT:cl-p"));
 }
 
 #[test]
 fn add_with_repeat() {
-    let env = Env::new("test");
+    let env = Env::new();
     let o = env.op(&[
         "add",
         "--list",
@@ -676,7 +563,7 @@ fn add_with_repeat() {
     ]);
     assert!(o.status.success(), "{}", err(&o));
     assert!(file_titled(&env, "Synthetic rep").contains("RRULE:FREQ=MONTHLY"));
-    // without a due date the task becomes due today, as 2Do does
+    // A repeat needs an explicit start or due anchor.
     let o = env.op(&[
         "add",
         "--list",
@@ -686,137 +573,16 @@ fn add_with_repeat() {
         "--repeat",
         "monthly",
     ]);
-    assert!(o.status.success(), "{}", err(&o));
-    let f = file_titled(&env, "Synthetic undated");
-    assert!(f.contains("RRULE:FREQ=MONTHLY") && f.contains("DUE"), "{f}");
-}
-
-#[test]
-fn edit_kind() {
-    let env = Env::new("test");
-    let o = env.op(&["edit", TASK_E, "--kind", "project"]);
-    assert!(o.status.success(), "{}", err(&o));
-    let f = fs::read_to_string(env.vdir().join(format!("list1/{TASK_E}.ics")))
-        .unwrap()
-        .replace("\r\n ", "")
-        .replace("\n ", "");
-    assert!(f.contains("TaskType%22%3A2"), "{f}");
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
 }
 
 #[test]
 fn edit_repeat_bad_text_exits_2() {
-    let env = Env::new("test");
+    let env = Env::new();
     let o = env.op(&["edit", TASK_E, "--repeat", "every blue moon"]);
     assert_eq!(o.status.code(), Some(2), "{}", err(&o));
     assert!(err(&o).starts_with("tdo: "), "{}", err(&o));
     assert!(err(&o).len() > 10, "{}", err(&o));
-}
-
-/// Setting or removing a repeat needs the `repeat` rows: this matrix has none, and the shipped
-/// one enables plain daily/weekly/monthly/yearly and scoped completion-anchor changes.
-#[test]
-fn edit_setting_a_repeat_needs_the_repeat_rows() {
-    let file_of = |env: &Env| env.vdir().join(format!("list1/{TASK_A}.ics"));
-    let set = ["edit", TASK_A, "--due", "2026-12-05", "--repeat", "monthly"];
-    let env = Env::new("test");
-    let before = fs::read(file_of(&env)).unwrap();
-    let o = env.op(&set);
-    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
-    assert!(err(&o).contains("set-repeat.task"), "{}", err(&o));
-    assert_eq!(fs::read(file_of(&env)).unwrap(), before);
-    // A due change mixed with establishing completion anchoring is outside RF/RA scope.
-    let env = Env::new("verified");
-    let o = env.tdo(&[
-        "op",
-        "edit",
-        TASK_A,
-        "--due",
-        "2026-12-05",
-        "--repeat",
-        "monthly after done",
-    ]);
-    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
-    assert!(
-        err(&o).contains("from-completion") && err(&o).contains("captured"),
-        "{}",
-        err(&o)
-    );
-    assert_eq!(fs::read(file_of(&env)).unwrap(), before);
-    // Setting a monthly repeat on a one-time task and removing E's monthly repeat are verified.
-    let mut args = vec!["op"];
-    args.extend_from_slice(&set);
-    let o = env.tdo(&args);
-    assert!(o.status.success(), "{}", err(&o));
-    assert_ne!(fs::read(file_of(&env)).unwrap(), before);
-    let o = env.tdo(&["op", "edit", TASK_A, "--repeat", "yearly"]);
-    assert!(o.status.success(), "{}", err(&o));
-    assert!(
-        String::from_utf8(fs::read(file_of(&env)).unwrap())
-            .unwrap()
-            .contains("RRULE:FREQ=YEARLY")
-    );
-    let o = env.tdo(&["op", "edit", TASK_E, "--no-repeat"]);
-    assert!(o.status.success(), "{}", err(&o));
-}
-
-/// `--kind` naming the type the file already declares changes nothing, so nothing is
-/// written: not even new stamps.
-#[test]
-fn edit_kind_same_as_declared_writes_nothing() {
-    let env = Env::new("test");
-    let file = env.vdir().join(format!("list1/{TASK_A}.ics"));
-    let before = fs::read(&file).unwrap();
-    let o = env.op(&["edit", TASK_A, "--kind", "task"]);
-    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
-    assert!(err(&o).contains("already a task"), "{}", err(&o));
-    assert_eq!(fs::read(&file).unwrap(), before);
-    // With another change, only that change is written.
-    let o = env.op(&["edit", TASK_A, "--kind", "task", "--title", "Synthetic A"]);
-    assert!(o.status.success(), "{}", err(&o));
-    let after = fs::read_to_string(&file).unwrap();
-    assert!(after.contains("SUMMARY:Synthetic A"), "{after}");
-}
-
-#[test]
-fn verified_from_completion_edits_and_interval_card_vocabulary_respect_scoped_permissions() {
-    let env = Env::new("verified");
-    let uid = "twydo-p8-rfra-fields-p";
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/set-due/from-completion/seeded-after-upload/list1")
-        .join(format!("{uid}.ics"));
-    let target = env.vdir().join(format!("list1/{uid}.ics"));
-    fs::copy(source, &target).unwrap();
-    for args in [
-        vec!["op", "edit", uid, "--notes", "CLI verified"],
-        vec!["op", "edit", uid, "--repeat", "every 2 months after done"],
-    ] {
-        let o = env.tdo(&args);
-        assert!(o.status.success(), "{}", err(&o));
-    }
-    let before = fs::read(&target).unwrap();
-    assert!(String::from_utf8_lossy(&before).contains("RRULE:FREQ=MONTHLY;INTERVAL=2"));
-    let o = env.tdo(&["op", "edit", uid, "--notes", "text after interval change"]);
-    assert!(o.status.success(), "{}", err(&o));
-    let after = fs::read(&target).unwrap();
-    assert_ne!(after, before);
-    assert!(String::from_utf8_lossy(&after).contains("DESCRIPTION:text after interval change"));
-    let o = env.tdo(&["op", "edit", uid, "--due", "2026-12-12"]);
-    assert_eq!(o.status.code(), Some(1));
-    assert_eq!(fs::read(&target).unwrap(), after);
-    let single = env.tdo(&["op", "check", uid]);
-    assert_eq!(single.status.code(), Some(0), "{}", err(&single));
-    assert!(
-        out(&single).contains("edit-notes: allowed"),
-        "{}",
-        out(&single)
-    );
-    let aggregate = env.tdo(&["check"]);
-    assert_eq!(aggregate.status.code(), Some(0), "{}", err(&aggregate));
-    assert!(
-        out(&aggregate).contains("edit-notes: allowed="),
-        "{}",
-        out(&aggregate)
-    );
 }
 
 /// Changes a task's file by a byte-visible property, as another device's edit would.
@@ -845,7 +611,7 @@ fn wait_unshown(env: &Env, n: usize) {
 #[test]
 fn op_during_a_long_job_is_queued() {
     use twydo_daemon::server::lane::LongKind;
-    let env = Env::new("test");
+    let env = Env::new();
     let d = env.in_process_daemon();
     let lock = d.hold_long(LongKind::Test);
     let start = Instant::now();
@@ -874,7 +640,7 @@ fn op_during_a_long_job_is_queued() {
 #[test]
 fn op_wait_reports_the_outcome() {
     use twydo_daemon::server::lane::LongKind;
-    let env = Env::new("test");
+    let env = Env::new();
     let d = env.in_process_daemon();
     let lock = d.hold_long(LongKind::Test);
     let child = env.spawn_op(&["complete", TASK_E, "--wait"]);
@@ -895,7 +661,7 @@ fn op_wait_reports_the_outcome() {
 #[test]
 fn op_wait_reports_a_refusal() {
     use twydo_daemon::server::lane::LongKind;
-    let env = Env::new("test");
+    let env = Env::new();
     let d = env.in_process_daemon();
     let lock = d.hold_long(LongKind::Test);
     let child = env.spawn_op(&["complete", TASK_E, "--wait"]);
@@ -914,7 +680,7 @@ fn op_wait_reports_a_refusal() {
 #[test]
 fn op_prints_unshown_refusals_once() {
     use twydo_daemon::server::lane::LongKind;
-    let env = Env::new("test");
+    let env = Env::new();
     let d = env.in_process_daemon();
     let lock = d.hold_long(LongKind::Test);
     let o = env.op(&["complete", TASK_E]);
@@ -927,7 +693,8 @@ fn op_prints_unshown_refusals_once() {
     let before = serde_json::to_value(&pending).unwrap();
     let private_label = &pending[0].item.label;
     // Permission reports must not disclose task labels or consume the notification.
-    for report in [env.op(&["check", TASK_E]), env.tdo(&["check"])] {
+    {
+        let report = env.op(&["check", TASK_E]);
         assert_eq!(report.status.code(), Some(0), "{}", err(&report));
         assert!(!err(&report).contains("Not saved"), "{}", err(&report));
         assert!(!err(&report).contains(private_label), "{}", err(&report));
@@ -947,7 +714,7 @@ fn op_prints_unshown_refusals_once() {
 #[test]
 fn op_prints_refusals_of_ended_cli_sessions_once() {
     use twydo_daemon::server::lane::LongKind;
-    let env = Env::new("test");
+    let env = Env::new();
     let d = env.in_process_daemon();
     let lock = d.hold_long(LongKind::Test);
     // This session ends when `tdo` exits; its queued write is refused afterwards.
@@ -974,7 +741,7 @@ fn op_prints_refusals_of_ended_cli_sessions_once() {
 fn op_wait_survives_a_daemon_restart() {
     use twydo_daemon::client::Client;
     use twydo_daemon::protocol::sync::SyncRunParams;
-    let env = Env::new("test");
+    let env = Env::new();
     let release = env.dir.path().join("release");
     let running = env.dir.path().join("running");
     let fake = env.dir.path().join("sleeper.sh");
@@ -1004,13 +771,13 @@ fn op_wait_survives_a_daemon_restart() {
     fs::create_dir_all(sdir.join("sync")).unwrap();
     fs::write(sdir.join("sync/off"), "").unwrap();
 
-    env.ensure_daemon_with(false);
+    env.ensure_daemon_with();
     let cfg_path = env.dir.path().join("config/twydo/config.toml");
     let hello = twydo_daemon::protocol::methods::HelloParams {
         client: "test".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         protocol: twydo_daemon::PROTOCOL,
-        accepts: vec![twydo_daemon::PROTOCOL_NEW],
+
         session: None,
         instance: twydo_daemon::paths::instance_for(&cfg_path, None).unwrap(),
     };
@@ -1069,7 +836,7 @@ fn op_wait_survives_a_daemon_restart() {
     }
     drop(raw);
     fs::write(&release, "").unwrap();
-    env.ensure_daemon_with(false);
+    env.ensure_daemon_with();
     let o = child.wait_with_output().unwrap();
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     assert!(op_id_ok(&out(&o)), "stdout was {:?}", out(&o));
@@ -1082,8 +849,8 @@ fn op_wait_survives_a_daemon_restart() {
 #[test]
 fn op_never_opens_the_config_file() {
     use std::os::unix::fs::PermissionsExt;
-    let env = Env::new("test");
-    env.ensure_daemon_with(false);
+    let env = Env::new();
+    env.ensure_daemon_with();
     // Wait until the daemon is ready, then take the file away.
     let ready = env.tdo(&["op", "journal"]);
     assert!(ready.status.success(), "{}", err(&ready));
@@ -1099,14 +866,13 @@ fn op_never_opens_the_config_file() {
 #[test]
 fn read_only_commands_never_open_the_config_file() {
     use std::os::unix::fs::PermissionsExt;
-    let env = Env::new("test");
+    let env = Env::new();
     env.ensure_daemon();
     let ready = env.tdo(&["op", "journal"]);
     assert!(ready.status.success(), "{}", err(&ready));
     let cfg = env.dir.path().join("config/twydo/config.toml");
     fs::set_permissions(&cfg, fs::Permissions::from_mode(0o000)).unwrap();
     let outs: Vec<(&str, Output)> = [
-        vec!["check"],
         vec!["export-json"],
         vec!["conflicts"],
         vec!["op", "check", TASK_E],
@@ -1124,7 +890,7 @@ fn read_only_commands_never_open_the_config_file() {
 #[test]
 fn status_never_opens_the_config_file() {
     use std::os::unix::fs::PermissionsExt;
-    let env = Env::new("test");
+    let env = Env::new();
     let cfg = env.dir.path().join("config/twydo/config.toml");
     let mut text = fs::read_to_string(&cfg).unwrap();
     text.push_str("\n[sync]\nurl = \"https://dav.example.test/alice/\"\nusername = \"alice\"\npassword_command = [\"true\"]\ncommand = \"/nonexistent/vdirsyncer\"\n");
@@ -1142,7 +908,7 @@ fn status_never_opens_the_config_file() {
 /// `check`, `export-json` and `status` warn on stderr when journal recovery left stuck entries.
 #[test]
 fn read_only_commands_warn_about_a_stuck_journal() {
-    let env = Env::new("test");
+    let env = Env::new();
     let cfg = env.dir.path().join("config/twydo/config.toml");
     let mut text = fs::read_to_string(&cfg).unwrap();
     text.push_str("\n[sync]\nurl = \"https://dav.example.test/alice/\"\nusername = \"alice\"\npassword_command = [\"true\"]\ncommand = \"/nonexistent/vdirsyncer\"\n");
@@ -1150,7 +916,7 @@ fn read_only_commands_warn_about_a_stuck_journal() {
     let rel = format!("list1/{TASK_A}.ics");
     let id = "20261101T120000Z-0badf00d";
     let entry = serde_json::json!({
-        "format": 1, "id": id, "created": "2026-11-01T12:00:00Z", "kind": "edit",
+        "format": 1, "storage": "new", "id": id, "created": "2026-11-01T12:00:00Z", "kind": "edit",
         "uids": [TASK_A], "stage": "prepared", "inverse_of": null,
         "writes": [{"path": rel, "before": "neither before", "after": "nor after"}],
     });
@@ -1158,12 +924,7 @@ fn read_only_commands_warn_about_a_stuck_journal() {
     fs::create_dir_all(&jdir).unwrap();
     fs::write(jdir.join(format!("{id}.json")), entry.to_string()).unwrap();
     env.ensure_daemon();
-    let m = env.dir.path().join("matrix.toml");
-    for args in [
-        vec!["check", "--matrix", m.to_str().unwrap()],
-        vec!["export-json"],
-        vec!["status"],
-    ] {
+    for args in [vec!["export-json"], vec!["status"]] {
         let o = env.tdo(&args);
         assert!(o.status.success(), "{args:?}: {}", err(&o));
         assert!(
@@ -1177,42 +938,8 @@ fn read_only_commands_warn_about_a_stuck_journal() {
 }
 
 #[test]
-fn checklist_due_capability_cli_preserves_items_and_refuses_interval_candidate() {
-    let env = Env::new("verified");
-    let list = env.vdir().join("list1");
-    fs::remove_dir_all(&list).unwrap();
-    fs::create_dir(&list).unwrap();
-    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/complete/checklist-and-until/first-phone-actions/list1");
-    for p in fs::read_dir(src).unwrap().map(|e| e.unwrap().path()) {
-        if p.extension().is_some_and(|x| x == "ics") {
-            fs::copy(&p, list.join(p.file_name().unwrap())).unwrap();
-        }
-    }
-    let uid = "61ed74be3ba34212ab7476b698de1263";
-    let output = env.tdo(&["op", "edit", uid, "--due", "2026-12-11"]);
-    assert!(output.status.success(), "{}", err(&output));
-    let bytes = fs::read_to_string(list.join(format!("{uid}.ics"))).unwrap();
-    assert!(bytes.contains("DUE;VALUE=DATE:20261211"));
-    assert!(bytes.contains("RRULE:FREQ=MONTHLY"));
-    for path in fs::read_dir(&list).unwrap().map(|e| e.unwrap().path()) {
-        let text = fs::read_to_string(path).unwrap();
-        if text.contains(&format!("RELATED-TO:{uid}")) {
-            assert!(!text.contains("DUE;"));
-            assert!(!text.contains("DTSTART;"));
-        }
-    }
-    let output = env.tdo(&["op", "edit", uid, "--interval", "2"]);
-    assert!(!output.status.success());
-    assert_eq!(
-        fs::read_to_string(list.join(format!("{uid}.ics"))).unwrap(),
-        bytes
-    );
-}
-
-#[test]
 fn delete_plain_parent_exits_1_without_writing() {
-    let env = Env::new("verified");
+    let env = Env::new();
     // A plain task with a child remains refused and writes no bytes.
     let plain = "synthetic-cap2-plain";
     let plain_child = "synthetic-cap2-plain-child";
@@ -1233,18 +960,22 @@ fn delete_plain_parent_exits_1_without_writing() {
     let before = list_files(&env);
     let o = env.tdo(&["op", "delete", plain]);
     assert_eq!(o.status.code(), Some(1), "{}", err(&o));
-    assert!(err(&o).contains("subtasks of a plain task"), "{}", err(&o));
+    assert!(err(&o).contains("open subtask"), "{}", err(&o));
     assert_eq!(list_files(&env), before);
 }
 
 #[test]
-fn move_cli_uses_shipping_matrix_and_destination_flag() {
-    let env = Env::new("verified");
-    // The existing yearly fixture has no broad shipping move verdict. Its
-    // scheduling bytes remain intact under the relocation-specific contract.
-    let yearly = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../twydo-core/tests/data/gate/inbox/gate-yearly.ics");
-    fs::copy(yearly, env.vdir().join("list1/gate-yearly.ics")).unwrap();
+fn move_cli_preserves_repeat_and_maps_destination_flag() {
+    let env = Env::new();
+    fs::write(
+        env.vdir().join("list1/gate-yearly.ics"),
+        synthetic_task(
+            "gate-yearly",
+            "Synthetic yearly",
+            "DUE;VALUE=DATE:20261205\r\nRRULE:FREQ=YEARLY;BYMONTH=12;BYMONTHDAY=5\r\n",
+        ),
+    )
+    .unwrap();
     let relocated = env.tdo(&["op", "move", "gate-yearly", "--to", "list2"]);
     assert!(relocated.status.success(), "{}", err(&relocated));
     assert!(!env.vdir().join("list1/gate-yearly.ics").exists());
@@ -1256,24 +987,17 @@ fn move_cli_uses_shipping_matrix_and_destination_flag() {
 }
 
 #[test]
-fn reparent_cli_maps_flags_and_shipping_refusal() {
-    let e = Env::new("verified");
+fn reparent_cli_maps_flags_and_undo_restores_bytes() {
+    let e = Env::new();
     let before = list_files(&e);
-    let result = e.tdo(&["op", "reparent", TASK_A, "--list", "list2"]);
-    assert_eq!(result.status.code(), Some(1), "{}", err(&result));
-    assert!(err(&result).contains("reparent.outdent"));
-    assert_eq!(list_files(&e), before);
-    let help = e.tdo(&["op", "reparent", "--help"]);
-    assert!(help.status.success());
-    assert!(out(&help).contains("--wait"));
-    assert!(out(&help).contains("--parent"));
-    // Only this isolated test's custom matrix admits the candidate. Shipping stays refused.
-    let text = "matrix_version=2\n[[contract]]\nid=\"reparent.outdent\"\niphone_baseline=\"pass\"\ntwydo_to_iphone=\"pass\"\niphone_to_twydo=\"pass\"\n";
-    fs::write(e.dir.path().join("matrix.toml"), text).unwrap();
-    e.stop_daemon();
-    let moved = e.op(&["reparent", TASK_A, "--list", "list2"]);
+    let moved = e.op(&["reparent", TASK_A, "--list", "list1", "--parent", TASK_E]);
     assert!(moved.status.success(), "{}", err(&moved));
-    assert!(!e.vdir().join(format!("list1/{TASK_A}.ics")).exists());
+    let path = e.vdir().join(format!("list1/{TASK_A}.ics"));
+    assert!(
+        fs::read_to_string(path)
+            .unwrap()
+            .contains(&format!("RELATED-TO;RELTYPE=PARENT:{TASK_E}"))
+    );
     let id = out(&moved).trim().to_owned();
     let undone = e.op(&["undo", &id]);
     assert!(undone.status.success(), "{}", err(&undone));
@@ -1282,22 +1006,16 @@ fn reparent_cli_maps_flags_and_shipping_refusal() {
 
 #[test]
 fn edit_cli_maps_title_and_notes_on_closed_recurring_checklist() {
-    let env = Env::new("verified");
+    let env = Env::new();
     let list = env.vdir().join("list1");
     fs::remove_dir_all(&list).unwrap();
     fs::create_dir(&list).unwrap();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/complete/checklist-reset/phone-items-and-text/list1");
-    for path in fs::read_dir(source).unwrap().map(|e| e.unwrap().path()) {
-        if path.extension().is_some_and(|e| e == "ics") {
-            fs::copy(&path, list.join(path.file_name().unwrap())).unwrap();
-        }
-    }
     let uid = "twydo-p8-c29-b";
     let path = list.join(format!("{uid}.ics"));
-    let before = fs::read_to_string(&path).unwrap().replace(
-        "STATUS:NEEDS-ACTION",
-        "STATUS:COMPLETED\nCOMPLETED:20261210T120000Z",
+    let before = synthetic_task(
+        uid,
+        "Synthetic recurring",
+        "STATUS:COMPLETED\r\nCOMPLETED:20261210T120000Z\r\nDUE;VALUE=DATE:20261205\r\nRRULE:FREQ=MONTHLY;BYMONTHDAY=5\r\n",
     );
     fs::write(&path, &before).unwrap();
     let bad = env.tdo(&["op", "edit", uid, "--title", "   "]);
@@ -1338,7 +1056,7 @@ fn journal_lines(env: &Env) -> Vec<String> {
 
 #[test]
 fn op_add_resent_after_a_lost_answer_applies_once() {
-    let env = Env::new("test");
+    let env = Env::new();
     env.ensure_daemon();
     let (proxy, submitted) =
         common::lossy_proxy(env.socket(), env.sock_dir.path(), common::Lose::First);
@@ -1369,7 +1087,7 @@ fn op_add_resent_after_a_lost_answer_applies_once() {
 
 #[test]
 fn op_add_with_no_answer_reports_an_unknown_outcome() {
-    let env = Env::new("test");
+    let env = Env::new();
     env.ensure_daemon();
     let (proxy, submitted) =
         common::lossy_proxy(env.socket(), env.sock_dir.path(), common::Lose::All);
@@ -1397,7 +1115,7 @@ fn op_add_with_no_answer_reports_an_unknown_outcome() {
 
 #[test]
 fn op_add_lost_before_receipt_then_daemon_restart() {
-    let env = Env::new("test");
+    let env = Env::new();
     env.ensure_daemon();
     let (proxy, submitted, gate) = common::dropping_proxy(env.socket(), env.sock_dir.path());
     let child = env
@@ -1450,7 +1168,7 @@ fn op_add_lost_before_receipt_then_daemon_restart() {
 
 #[test]
 fn op_status_reports_an_applied_request() {
-    let env = Env::new("test");
+    let env = Env::new();
     env.ensure_daemon();
     let (proxy, submitted) =
         common::lossy_proxy(env.socket(), env.sock_dir.path(), common::Lose::First);
@@ -1477,7 +1195,7 @@ fn op_status_reports_an_applied_request() {
 #[test]
 fn op_status_reports_a_queued_request() {
     use twydo_daemon::server::lane::LongKind;
-    let env = Env::new("test");
+    let env = Env::new();
     let d = env.in_process_daemon();
     let lock = d.hold_long(LongKind::Test);
     let (proxy, submitted) =
@@ -1500,7 +1218,7 @@ fn op_status_reports_a_queued_request() {
 fn op_status_reports_a_sync_job() {
     use twydo_daemon::client::Client;
     use twydo_daemon::protocol::sync::SyncRunParams;
-    let env = Env::new("test");
+    let env = Env::new();
     let fake = env.dir.path().join("quick.sh");
     common::write_script(&fake, "exit 0");
     let cfg_path = env.dir.path().join("config/twydo/config.toml");
@@ -1520,12 +1238,12 @@ fn op_status_reports_a_sync_job() {
     let sdir = twydo_core::store::bind_vdir_state(&env.state().join("twydo"), &env.vdir()).unwrap();
     fs::create_dir_all(sdir.join("sync")).unwrap();
     fs::write(sdir.join("sync/off"), "").unwrap();
-    env.ensure_daemon_with(false);
+    env.ensure_daemon_with();
     let hello = twydo_daemon::protocol::methods::HelloParams {
         client: "test".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         protocol: twydo_daemon::PROTOCOL,
-        accepts: vec![twydo_daemon::PROTOCOL_NEW],
+
         session: None,
         instance: twydo_daemon::paths::instance_for(&cfg_path, None).unwrap(),
     };
@@ -1562,7 +1280,7 @@ fn op_status_reports_a_sync_job() {
 
 #[test]
 fn op_status_of_an_unknown_request_exits_1() {
-    let env = Env::new("test");
+    let env = Env::new();
     let o = env.op(&["status", "no-such-request"]);
     assert_eq!(o.status.code(), Some(1), "{}", err(&o));
     assert!(
@@ -1577,7 +1295,7 @@ fn op_status_of_an_unknown_request_exits_1() {
 
 /// Runs `args` through a proxy that swallows every answer to `method`; returns stderr.
 fn silent_stderr(method: &'static str, args: &[&str]) -> String {
-    let env = Env::new("test");
+    let env = Env::new();
     env.ensure_daemon();
     let (proxy, submitted) =
         common::lossy_proxy_for(env.socket(), env.sock_dir.path(), common::Lose::All, method);
@@ -1638,7 +1356,7 @@ fn abandon_with_no_answer_names_op_journal() {
 #[test]
 fn edit_sets_and_removes_an_alert() {
     let file_of = |env: &Env| env.vdir().join(format!("list1/{TASK_A}.ics"));
-    let env = Env::new("test");
+    let env = Env::new();
     let o = env.op(&[
         "edit",
         TASK_A,
@@ -1649,7 +1367,7 @@ fn edit_sets_and_removes_an_alert() {
     ]);
     assert!(o.status.success(), "{}", err(&o));
     let f = fs::read_to_string(file_of(&env)).unwrap();
-    assert!(f.contains("TRIGGER:-PT1H30M"), "{f}");
+    assert!(f.contains("TRIGGER;RELATED=END:-PT90M"), "{f}");
     assert_eq!(f.matches("BEGIN:VALARM").count(), 1, "{f}");
     let o = env.op(&["edit", TASK_A, "--no-alert"]);
     assert!(o.status.success(), "{}", err(&o));
@@ -1659,7 +1377,7 @@ fn edit_sets_and_removes_an_alert() {
 
 #[test]
 fn edit_rejects_bad_alert() {
-    let env = Env::new("test");
+    let env = Env::new();
     let o = env.op(&["edit", TASK_A, "--alert", "15x"]);
     assert_eq!(o.status.code(), Some(2), "{}", err(&o));
     assert!(
@@ -1673,22 +1391,14 @@ fn edit_rejects_bad_alert() {
 
 #[test]
 fn edit_sets_start_time() {
-    let env = Env::new("test");
+    let env = Env::new();
     let o = env.op(&["edit", TASK_A, "--start", "2026-11-25T10:00"]);
     assert!(o.status.success(), "{}", err(&o));
     let f = fs::read_to_string(env.vdir().join(format!("list1/{TASK_A}.ics")))
         .unwrap()
         .replace("\r\n ", "");
     // 2Do's encoding: the wall-clock start read as UTC (2026-11-25T10:00:00Z).
-    assert!(f.contains("StartDate%22%3A1795600800"), "{f}");
-}
-
-#[test]
-fn edit_start_time_refused_until_verified() {
-    let env = Env::new("verified");
-    let o = env.op(&["edit", TASK_A, "--start", "2026-11-25T10:00"]);
-    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
-    assert!(err(&o).contains("setting a start time"), "{}", err(&o));
+    assert!(f.contains("DTSTART:20261125T100000"), "{f}");
 }
 
 // ---- the new storage format ----
@@ -1818,4 +1528,25 @@ fn delete_without_all_names_subtasks() {
     let o = env.op(&["delete", "fam-p", "--all"]);
     assert!(o.status.success(), "{}", err(&o));
     assert!(!list1.join("fam-p.ics").exists());
+}
+
+#[test]
+fn op_check_reports_the_structural_reason_without_writing() {
+    let env = Env::on_new_format();
+    let plain = env.op(&["check", "own-1"]);
+    assert!(plain.status.success(), "{}", err(&plain));
+    assert_eq!(out(&plain).trim(), "writable");
+    env.stop_daemon();
+    let path = env.vdir().join("list1/own-1.ics");
+    let before = fs::read_to_string(&path).unwrap().replace(
+        "END:VTODO",
+        "X-2DOAPP-METADATA:@tasktype:checklist\r\nEND:VTODO",
+    );
+    fs::write(&path, &before).unwrap();
+    let blocked = env.op(&["check", "own-1"]);
+    assert!(blocked.status.success(), "{}", err(&blocked));
+    let line = out(&blocked);
+    assert!(line.starts_with("read-only: "), "{line}");
+    assert!(line.contains("2Do"), "{line}");
+    assert_eq!(fs::read_to_string(path).unwrap(), before);
 }

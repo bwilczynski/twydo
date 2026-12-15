@@ -1,5 +1,4 @@
-//! Field edits in Twydo's own storage format (design sections 4, 7 and 8). Nothing here
-//! writes `X-2DOAPP-*`; every line an edit does not touch keeps its bytes.
+//! Field edits in Twydo storage. Untouched lines retain their bytes.
 
 use std::fmt;
 
@@ -13,10 +12,10 @@ use super::{
 };
 use crate::ical::value::{IcalDateTime, escape_text, parse_date_time};
 use crate::ical::{Calendar, Component, Param, Property, new_calendar};
+use crate::model::AlertOffset;
 use crate::model::alert::CustomAlert;
 use crate::model::own::{custom_alert, instant_in, repeat_problem, until_fits};
 use crate::model::repeat::{End, RRule};
-use crate::model::{AlertOffset, TaskKind};
 use crate::recur::{self, DayEdit};
 
 mod complete;
@@ -121,9 +120,6 @@ pub fn new_task(
     now: DateTime<Utc>,
     tz: Tz,
 ) -> Result<(Calendar, Vec<Notice>), EditError> {
-    if t.kind != TaskKind::Task {
-        return Err(unsupported("the new format has no task types"));
-    }
     let stamp = now.format("%Y%m%dT%H%M%SZ").to_string();
     let prop = |n: &str, v: &str| Property::new(n, Vec::new(), v);
     let mut todo = Component::new("VTODO");
@@ -206,7 +202,6 @@ fn apply_one(
         Change::RepeatInterval(n) => set_interval(todo, *n),
         Change::Repeat(spec) => set_repeat(todo, spec.as_ref(), notes),
         Change::Alert(a) => set_alert(todo, *a),
-        Change::Kind(_) => Err(unsupported("the new format has no task types")),
     }
 }
 

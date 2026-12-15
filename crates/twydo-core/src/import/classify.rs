@@ -8,16 +8,14 @@ use chrono::NaiveDate;
 
 use super::convert::{StartOutcome, raw_dtstart, repeat_plan, start_outcome};
 use super::inspect::{Facts, inspect};
+use super::legacy::RRule;
+use super::legacy::{LoadReport, Snapshot, Task};
 use super::snapshot::SourceSnapshot;
 use super::{ImportError, ResourceKey};
 use crate::config::Config;
 use crate::ical::value::IcalDateTime;
-use crate::legacy;
-use crate::legacy::RRule;
-use crate::model::{Status, Task, Trigger};
+use crate::model::{Status, Trigger};
 use crate::recur::{self, DayEdit};
-use crate::vdir::{Collection, LoadReport};
-use crate::views::Snapshot;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Class {
@@ -32,7 +30,7 @@ pub enum Class {
 pub struct Classified {
     pub classes: BTreeMap<ResourceKey, Class>,
     /// The tasks of every resource that was not quarantined, read as 2Do-format tasks.
-    pub legacy: Snapshot,
+    pub(super) legacy: Snapshot,
     /// The index into `legacy.tasks` of each such resource's task.
     pub task_of: BTreeMap<ResourceKey, usize>,
 }
@@ -52,7 +50,7 @@ fn own_date(v: &IcalDateTime) -> NaiveDate {
 /// An explicit `BYMONTHDAY`, `BYDAY` or `BYSETPOS` and the end are kept; a plain monthly or
 /// yearly rule counted from the due gets the day written into it; a plain after-done rule stays
 /// plain.
-pub fn rule_for(t: &Task, from_completion: bool) -> Result<Option<RRule>, String> {
+pub(super) fn rule_for(t: &Task, from_completion: bool) -> Result<Option<RRule>, String> {
     let Some(raw) = &t.rrule else {
         return Ok(None);
     };
@@ -64,7 +62,7 @@ pub fn rule_for(t: &Task, from_completion: bool) -> Result<Option<RRule>, String
         && rule.by_set_pos.is_empty();
     let monthly_or_yearly = matches!(
         rule.freq,
-        crate::legacy::Freq::Monthly | crate::legacy::Freq::Yearly
+        super::legacy::Freq::Monthly | super::legacy::Freq::Yearly
     );
     let anchor = t.due.as_ref().or(t.start.as_ref()).map(own_date);
     match anchor {
@@ -199,19 +197,9 @@ pub fn classify(
     }
 
     // Read the rest as 2Do-format tasks.
-    let mut report = LoadReport {
-        format: crate::config::StorageFormat::Legacy,
-        tz,
-        ..LoadReport::default()
-    };
+    let mut report = LoadReport::default();
     let mut path_key: HashMap<PathBuf, ResourceKey> = HashMap::new();
     for c in &snap.collections {
-        report.collections.push(Collection {
-            id: c.id.clone(),
-            path: PathBuf::from(&c.id),
-            display_name: c.name.clone(),
-            color: c.color.as_deref().and_then(crate::vdir::parse_color),
-        });
         for r in &c.resources {
             let key = c.key(r);
             if classes.contains_key(&key) {
@@ -221,13 +209,13 @@ pub fn classify(
             if let Some(cal) = &facts[&key].parsed {
                 report
                     .tasks
-                    .extend(crate::legacy::tasks_from_calendar(cal, &c.id, &path));
+                    .extend(super::legacy::tasks_from_calendar(cal, &c.id, &path));
             }
             report.sources.insert(path.clone(), bodies[&key].clone());
             path_key.insert(path, key);
         }
     }
-    let legacy_snap = legacy::snapshot(report, old.clone());
+    let legacy_snap = Snapshot::new(report, old.clone());
     let mut task_of: BTreeMap<ResourceKey, usize> = BTreeMap::new();
     for (i, t) in legacy_snap.tasks.iter().enumerate() {
         if let Some(k) = path_key.get(&t.path) {
@@ -272,7 +260,7 @@ pub fn classify(
                 return Some(format!("already carries {}", p.name));
             }
             let parent = t.parent.as_deref().and_then(|p| by_uid.get(p).copied());
-            if t.rrule.is_some() && parent.is_some_and(|p| legacy::is_checklist(&tasks[p])) {
+            if t.rrule.is_some() && parent.is_some_and(|p| tasks[p].is_checklist()) {
                 return Some("a checklist item with its own repeat rule".to_string());
             }
             if let Err(e) = rule_for(t, t.from_completion) {
@@ -298,7 +286,7 @@ pub fn classify(
                 return Some("ambiguous series identity".to_string());
             }
             // A checklist item loses its dates, so its start cannot matter.
-            if parent.is_some_and(|p| legacy::is_checklist(&tasks[p])) {
+            if parent.is_some_and(|p| tasks[p].is_checklist()) {
                 return None;
             }
             let outcome = start_outcome(t, first_dtstart(f).as_ref(), tz);
@@ -366,7 +354,7 @@ pub fn classify(
 
 /// Whether an alert of `t` counts from its start under the legacy rules (the anchor rule itself,
 /// not whether the start and due values happen to be equal).
-pub(crate) fn counted_from_start(t: &Task) -> bool {
+pub(super) fn counted_from_start(t: &Task) -> bool {
     t.alarms.iter().any(|a| {
         matches!(
             a.trigger,
@@ -375,7 +363,7 @@ pub(crate) fn counted_from_start(t: &Task) -> bool {
                 ..
             }
         )
-    }) && legacy::alert_counts_from_start(t, false)
+    }) && t.alert_counts_from_start(false)
 }
 
 /// Whether `t` is a history copy whose live task cannot be told apart: a copy is a completed
@@ -385,7 +373,7 @@ fn ambiguous_series(t: &Task, tasks: &[Task]) -> bool {
     if t.status != Status::Completed || t.rrule.is_some() {
         return false;
     }
-    let Some(id) = legacy::series_id(t).filter(|id| *id != t.uid) else {
+    let Some(id) = t.series_id().filter(|id| *id != t.uid) else {
         return false;
     };
     if tasks.iter().any(|o| o.uid == id) {
@@ -393,7 +381,7 @@ fn ambiguous_series(t: &Task, tasks: &[Task]) -> bool {
     }
     tasks
         .iter()
-        .filter(|o| o.rrule.is_some() && legacy::series_id(o).as_deref() == Some(id.as_str()))
+        .filter(|o| o.rrule.is_some() && o.series_id().as_deref() == Some(id.as_str()))
         .count()
         > 1
 }

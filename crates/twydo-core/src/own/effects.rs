@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 
+use crate::admission::Blocked;
 use crate::edit::{Change, NewTask, Op, Placement, own as edit};
-use crate::gate::Blocked;
 use crate::ical::Calendar;
 use crate::model::Status;
 #[cfg(test)]
@@ -18,7 +18,6 @@ use crate::model::own::{master_todo, parent_links};
 use crate::recur::{self, Dates};
 use crate::views::{FamilyFacts, Snapshot, Source, compare_items};
 
-const NO_TYPES: &str = "the new format has no task types";
 const SUBTASK_OF_SUBTASK: &str = "subtasks cannot have subtasks";
 const PARENT_BECOMES_SUBTASK: &str = "a task with subtasks cannot become a subtask";
 const SAME_LIST_AS_PARENT: &str = "a subtask must be in its parent's list";
@@ -401,9 +400,6 @@ impl Cx<'_> {
     }
 
     fn dry_edit(&self, i: usize, changes: &[Change]) -> Result<(), Blocked> {
-        if changes.iter().any(|c| matches!(c, Change::Kind(_))) {
-            return refuse(NO_TYPES);
-        }
         if changes.is_empty() {
             return Ok(());
         }

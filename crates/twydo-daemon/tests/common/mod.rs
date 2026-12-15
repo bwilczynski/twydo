@@ -22,9 +22,7 @@ use twydo_daemon::server::notifier::Sink;
 use twydo_daemon::server::schedule::Clock;
 use twydo_daemon::server::{Daemon, DaemonHandle, DaemonOptions};
 
-use twydo_core::config::{
-    Config, Group, ListPrefs, Sort, SortField, SyncConfig, WriteMode, Writes,
-};
+use twydo_core::config::{Config, Group, ListPrefs, Sort, SortField, SyncConfig};
 use twydo_core::vdir;
 use twydo_core::views::Snapshot;
 
@@ -74,7 +72,6 @@ impl Fixture {
     pub fn config(&self) -> Config {
         let mut c = Config::with_vdir(self.vdir());
         c.state_dir = Some(self.tmp.path().join("state"));
-        c.writes.mode = WriteMode::Test;
         c
     }
 
@@ -269,9 +266,6 @@ pub fn full_config() -> Config {
         name: "Synthetic group".into(),
         lists: vec!["inbox".into()],
     }];
-    c.writes = Writes {
-        mode: WriteMode::Test,
-    };
     c.state_dir = Some(PathBuf::from("/synthetic/state"));
     c.sync = Some(SyncConfig {
         url: "https://dav.example.test/alice/".into(),
@@ -394,7 +388,6 @@ impl TestDaemon {
             client: "test".into(),
             version: "0".into(),
             protocol: twydo_daemon::PROTOCOL,
-            accepts: vec![twydo_daemon::PROTOCOL_NEW],
             session: None,
             instance: self.instance.clone(),
         }
@@ -551,32 +544,26 @@ pub fn count_titled(td: &TestDaemon, title: &str) -> usize {
     n
 }
 
-/// The project family of the phase-0 capture `complete/family-lifecycle/reopen-child/list1` (synthetic test
-/// account): project `P` with open items `p1`, `p2`, `p3` and a completed history copy, in
-/// list `list1`.
+/// A parent with three open children in a synthetic list.
 pub mod project {
-    pub const P: &str = "09c49c2cd76f483498fc2ff3a0f66160";
-    pub const P1: &str = "e668818024cc48f4a404fb9ced368789";
-    pub const P2: &str = "e0483d712d7a487480c8aaa7e6cd4b8d";
-    pub const P3: &str = "6a41bc3350d04ca2abffeebf69893007";
-    pub const P3_COPY: &str = "905ce14bad6e4f849d697df5da10ad48";
+    pub const P: &str = "p";
+    pub const P1: &str = "p1";
+    pub const P2: &str = "p2";
+    pub const P3: &str = "p3";
     pub const LIST: &str = "list1";
 
     pub fn fixture() -> super::Fixture {
-        let fx = super::Fixture::new(&[]);
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/complete/family-lifecycle/reopen-child/list1");
-        for uid in [P, P1, P2, P3, P3_COPY] {
-            let text = std::fs::read_to_string(src.join(format!("{uid}.ics"))).unwrap();
-            fx.write(&format!("{LIST}/{uid}.ics"), &text);
-        }
-        fx.write(&format!("{LIST}/displayname"), "Synthetic project list");
-        fx
+        super::Fixture::new(&[
+            (LIST, P, "Synthetic parent", None),
+            (LIST, P1, "Synthetic first child", Some(P)),
+            (LIST, P2, "Synthetic second child", Some(P)),
+            (LIST, P3, "Synthetic third child", Some(P)),
+        ])
     }
 }
 
 /// Queues `op` as an earlier owner of the vdir did while an outside holder kept its lock:
-/// plans it on `snap` with the embedded matrix and pushes it, applying nothing.
+/// plans it on `snap` and pushes it, applying nothing.
 pub fn queue_op(
     cfg: &Config,
     snap: &Snapshot,
@@ -587,7 +574,7 @@ pub fn queue_op(
 ) -> twydo_core::store::queue::Item {
     use twydo_core::store::queue::Kind;
     use twydo_core::store::{Ctx, Fence, Writer};
-    let writer = Writer::open(cfg, twydo_core::compat::Matrix::embedded().clone()).unwrap();
+    let writer = Writer::open(cfg).unwrap();
     let mut prepared = writer.plan(snap, op, now).unwrap();
     prepared.entry.request = request.clone();
     let ctx = Ctx {

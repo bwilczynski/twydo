@@ -59,6 +59,34 @@ fn put_without_if_none_match_is_refused() {
 }
 
 #[test]
+fn conditional_updates_are_separate_from_import_puts_and_honour_read_only() {
+    let root = tempfile::tempdir().unwrap();
+    let dav = FakeDav::start(root.path());
+    add_collection(root.path(), "a", "A", "#112233");
+    let path = "/dav/alice/a/x.ics";
+    let (_, reply) = request(&dav, "PUT", path, NEW, BODY);
+    let etag = reply
+        .lines()
+        .find_map(|line| line.strip_prefix("ETag: "))
+        .unwrap();
+    let condition = format!("If-Match: {etag}\r\n");
+    let updated = BODY.replace("other", "updated");
+    assert_eq!(request(&dav, "PUT", path, &condition, &updated).0, 403);
+    flag(root.path(), "sync_updates");
+    assert_eq!(
+        request(&dav, "PUT", path, "If-Match: \"stale\"\r\n", &updated).0,
+        412
+    );
+    assert_eq!(request(&dav, "PUT", path, &condition, &updated).0, 204);
+    flag(root.path(), "read_only");
+    assert_eq!(request(&dav, "PUT", "/dav/alice/a/y.ics", NEW, BODY).0, 403);
+    assert_eq!(
+        resources(root.path(), "a"),
+        vec![("x.ics".to_string(), updated)]
+    );
+}
+
+#[test]
 fn fail_put_once_stores_the_body_and_answers_500() {
     let root = tempfile::tempdir().unwrap();
     let dav = FakeDav::start(root.path());

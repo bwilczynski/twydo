@@ -9,7 +9,7 @@ use chrono_tz::Tz;
 
 use crate::config::StorageFormat;
 use crate::ical;
-use crate::model::{Task, own, read_tasks};
+use crate::model::{Task, own, tasks_from_calendar};
 use crate::store::journal::Write;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,9 +30,11 @@ pub struct LoadReport {
     /// The bytes of every `.ics` file that was read, keyed by its path, so a writer can
     /// check that a file has not changed since it was loaded.
     pub sources: HashMap<PathBuf, Vec<u8>>,
+    /// Original parent links for each parseable master task.
+    pub parent_links: HashMap<PathBuf, Vec<String>>,
     /// The storage format the tasks were read as.
     pub format: StorageFormat,
-    /// The configured zone the new format was classified with (the legacy reader ignores it).
+    /// The configured timezone used for classification.
     pub tz: Tz,
 }
 
@@ -43,6 +45,7 @@ impl Default for LoadReport {
             tasks: Vec::new(),
             errors: Vec::new(),
             sources: HashMap::new(),
+            parent_links: HashMap::new(),
             format: StorageFormat::default(),
             tz: Tz::UTC,
         }
@@ -90,11 +93,10 @@ fn entries(dir: &Path) -> io::Result<Vec<(String, PathBuf, io::Result<fs::Metada
 /// Load every collection under `root`. Fails only when `root` itself cannot be read.
 /// Never writes: files are opened for reading only.
 pub fn load(root: &Path) -> io::Result<LoadReport> {
-    load_as(root, StorageFormat::Legacy, Tz::UTC)
+    load_as(root, StorageFormat::New, Tz::UTC)
 }
 
-/// [`load`], reading the tasks in `format`; `tz` is the configured zone the new format reads
-/// floating and unknown-zone times in (the legacy format ignores it).
+/// [`load`] with the configured timezone used for floating or unknown-zone times.
 pub fn load_as(root: &Path, format: StorageFormat, tz: Tz) -> io::Result<LoadReport> {
     let mut report = LoadReport {
         format,
@@ -138,11 +140,7 @@ pub fn load_as(root: &Path, format: StorageFormat, tz: Tz) -> io::Result<LoadRep
             match fs::read(&path) {
                 Err(e) => report.errors.push((path, e.to_string())),
                 Ok(bytes) => {
-                    match ical::parse(&bytes) {
-                        Err(e) => report.errors.push((path.clone(), e.to_string())),
-                        Ok(cal) => report.tasks.extend(read_tasks(&cal, &id, &path, format)),
-                    }
-                    report.sources.insert(path, bytes);
+                    report.add_resource(&id, path, bytes);
                 }
             }
         }
@@ -151,15 +149,22 @@ pub fn load_as(root: &Path, format: StorageFormat, tz: Tz) -> io::Result<LoadRep
     Ok(report)
 }
 
-/// Cross-file checks after loading: duplicate UIDs (legacy) or the new format's own.
-fn classify(report: &mut LoadReport) {
-    match report.format {
-        StorageFormat::Legacy => flag_duplicate_uids(&mut report.tasks),
-        StorageFormat::New => own::classify(&mut report.tasks, &report.sources, report.tz),
-    }
+/// Cross-file structural checks on the standard resources.
+pub(crate) fn classify(report: &mut LoadReport) {
+    report.parent_links = own::classify(&mut report.tasks, &report.sources, report.tz);
 }
 
 impl LoadReport {
+    pub(crate) fn add_resource(&mut self, collection: &str, path: PathBuf, bytes: Vec<u8>) {
+        match ical::parse(&bytes) {
+            Err(e) => self.errors.push((path.clone(), e.to_string())),
+            Ok(cal) => self
+                .tasks
+                .extend(tasks_from_calendar(&cal, collection, &path)),
+        }
+        self.sources.insert(path, bytes);
+    }
+
     /// Lays `writes` (vdir-relative `<collection>/<file>.ics`) over what was loaded, as if they
     /// were on disk: a written file replaces its tasks and source, a deleted one disappears.
     pub fn overlay_writes(&mut self, vdir: &Path, writes: &[Write]) {
@@ -169,35 +174,11 @@ impl LoadReport {
             self.errors.retain(|(p, _)| *p != path);
             self.sources.remove(&path);
             let Some(after) = &w.after else { continue };
-            let bytes = after.as_bytes().to_vec();
             let collection = w.path.split('/').next().unwrap_or_default();
-            match ical::parse(&bytes) {
-                Err(e) => self.errors.push((path.clone(), e.to_string())),
-                Ok(cal) => self
-                    .tasks
-                    .extend(read_tasks(&cal, collection, &path, self.format)),
-            }
-            self.sources.insert(path, bytes);
+            self.add_resource(collection, path, after.as_bytes().to_vec());
         }
         // Load order is by path; a stable sort keeps tasks of one file together.
         self.tasks.sort_by(|a, b| a.path.cmp(&b.path));
-        for t in &mut self.tasks {
-            t.warnings.retain(|w| w != DUPLICATE_UID);
-        }
         classify(self);
-    }
-}
-
-const DUPLICATE_UID: &str = "duplicate UID";
-
-fn flag_duplicate_uids(tasks: &mut [Task]) {
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for t in tasks.iter().filter(|t| !t.uid.is_empty()) {
-        *counts.entry(t.uid.clone()).or_default() += 1;
-    }
-    for t in tasks.iter_mut() {
-        if counts.get(&t.uid).is_some_and(|&n| n > 1) {
-            t.warnings.push(DUPLICATE_UID.to_string());
-        }
     }
 }

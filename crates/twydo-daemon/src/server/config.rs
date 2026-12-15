@@ -26,9 +26,6 @@ fn restart_needed(bound: &Config, new: &Config) -> Vec<String> {
     if abs(bound.state_dir()) != abs(new.state_dir()) {
         out.push("state_dir");
     }
-    if bound.writes != new.writes {
-        out.push("writes");
-    }
     if bound.sync != new.sync {
         out.push("sync");
     }
@@ -106,7 +103,6 @@ fn apply(shared: &Shared) -> ConfigStatus {
     let mut live = loaded;
     live.vdir = shared.cfg.vdir.clone();
     live.state_dir = shared.cfg.state_dir.clone();
-    live.writes = shared.cfg.writes;
     live.sync = shared.cfg.sync.clone();
     live.timezone = shared.cfg.timezone.clone();
     live.work_days = shared.cfg.work_days.clone();

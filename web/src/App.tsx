@@ -21,7 +21,7 @@ import { ViewsScreen } from "./components/ViewsScreen";
 
 const TAB_KEY = "twydo.tab";
 const OPEN_KEY = "twydo.open";
-const VIEWS: string[] = ["inbox", "today", "all", "scheduled", "done", "next_3_days", "list"];
+const VIEWS: string[] = ["inbox", "today", "all", "done", "next_3_days", "list"];
 
 function loadTab(): Tab {
   // A notification's cold open: the digest names no task (spec §8.2).
@@ -46,6 +46,11 @@ function loadOpen(): Opened | undefined {
     const raw = localStorage.getItem(OPEN_KEY);
     const v = raw ? JSON.parse(raw) : undefined;
     if (v === "settings") return v;
+    if (v?.view === "scheduled") {
+      const today = { view: "today" } as const;
+      saveOpen(today);
+      return today;
+    }
     if (!v || typeof v !== "object" || typeof v.view !== "string" || !VIEWS.includes(v.view)) return undefined;
     // A list names its collection; no other view does.
     return (v.view === "list") === (typeof v.list === "string") ? v : undefined;
@@ -185,13 +190,11 @@ export function App({ ds, push }: { ds: DataSource; push?: Push }) {
       ds.onGone((gone) => {
         const o = openRef.current;
         if (!o || o === "settings" || viewKey(o) !== viewKey(gone)) return;
-        // The new format has no Scheduled view: Today takes its place, and the choice is kept.
-        const next = gone.view === "scheduled" ? ({ view: "today" } as const) : undefined;
-        openRef.current = next;
-        wantOpen.current = next;
-        setOpen(next);
-        saveOpen(next);
-        if (!next) setBanner({ id: ++bannerSeq, text: "That list is gone", undo: false });
+        openRef.current = undefined;
+        wantOpen.current = undefined;
+        setOpen(undefined);
+        saveOpen(undefined);
+        setBanner({ id: ++bannerSeq, text: "That list is gone", undo: false });
       }),
     [ds],
   );

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Reconcile a decoded 2Do inventory with a migrated vdir export.
+"""Historical comparison of a decoded 2Do inventory with a 0.7.x vdir export.
 
 Usage:
   reconcile.py <inventory.2do.json> <export.json> [--show-titles] [--config config.toml] [--tz IANA]
 
   inventory.2do.json  output of tools/decode_2do_dropbox.py
-  export.json         output of `tdo export-json` (schema v1)
+  export.json         output of 0.7.x `tdo export-json` (schema v1)
 
 WARNING: the output contains personal data (list names, UIDs, and task titles with
 --show-titles). Keep it in the terminal or outside this repository; never commit it.

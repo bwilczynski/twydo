@@ -2,8 +2,7 @@
 //! modifiers `after done`, `until <date>` and `10 times` (spec 2026-11-03 §3.5).
 //!
 //! `parse` is a pure function of its arguments so the same grammar can serve natural-language
-//! input later. The encodings follow what 2Do itself writes (`set-repeat/phone-encodings`)
-//! and, where the phone cannot create a shape, the port mapping in `01-features.md` §6.
+//! input later.
 
 use std::str::FromStr;
 
@@ -13,7 +12,7 @@ use crate::dateinput;
 use crate::ical::value::IcalDateTime;
 use crate::model::repeat::{self, End, Freq, RRule};
 
-/// A repeat rule plus 2Do's "from completion" flag (which is not part of the RRULE).
+/// A repeat rule plus the "from completion" flag (which is not part of the RRULE).
 #[derive(
     Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
@@ -281,7 +280,7 @@ pub fn parse(
     }))
 }
 
-/// Preview line: 2Do's own wording plus which date the next occurrence follows.
+/// Preview line: the recurrence wording plus which date the next occurrence follows.
 pub fn describe(spec: &RepeatSpec, anchor: Option<NaiveDate>) -> String {
     // `repeat::describe` appends ", from completion" itself; this line says it after the dot.
     let base = repeat::describe(&spec.rule, anchor, false);
@@ -345,7 +344,7 @@ fn rule_text(r: &RRule) -> Option<String> {
 
 /// The typed form of a stored rule, to prefill the field; `None` when the syntax cannot say it.
 pub fn to_text(rrule: &str, from_completion: bool) -> Option<String> {
-    let rule = repeat::parse_rrule(rrule).ok()?;
+    let rule = crate::recur::parse_strict(rrule).ok()?;
     let mut text = rule_text(&rule)?;
     match &rule.end {
         End::Never => {}

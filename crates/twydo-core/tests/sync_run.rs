@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, TimeZone, Utc};
 use common::store::Store;
 use common::sync::run;
-use twydo_core::config::WriteMode;
 use twydo_core::config::{Config, SyncConfig};
 use twydo_core::conflicts::{ConflictKind, ConflictStore, Side};
 use twydo_core::edit::{Change, Op};
@@ -236,9 +235,8 @@ fn clean_run_sets_last_success() {
     assert_eq!(st.collections, r.collections);
     let json = fs::read_to_string(fx.state().join("sync/status.json")).unwrap();
     assert!(json.contains("\n  \"last_success\""), "pretty JSON: {json}");
-    let sync = fx.cfg.sync.as_ref().unwrap();
-    assert_eq!(st.sync_url.as_deref(), Some(sync.url.as_str()));
-    assert_eq!(st.sync_username.as_deref(), Some(sync.username.as_str()));
+    assert!(!json.contains("sync_url"));
+    assert!(!json.contains("sync_username"));
 }
 
 #[test]
@@ -470,7 +468,7 @@ fn stuck_journal_entry_becomes_conflict() {
                 before: Some(before),
                 after: Some(after.clone()),
             }],
-            storage: Default::default(),
+            storage: twydo_core::config::StorageFormat::New,
         })
         .unwrap();
 
@@ -548,7 +546,7 @@ fn applied(id: &str, writes: &[(&str, Option<&str>, Option<&str>)]) -> Entry {
                 after: a.map(str::to_string),
             })
             .collect(),
-        storage: Default::default(),
+        storage: twydo_core::config::StorageFormat::New,
     }
 }
 
@@ -1054,7 +1052,7 @@ fn stuck_entry_records_its_unapplied_writes_too() {
                     after: Some(b1.clone()),
                 },
             ],
-            storage: Default::default(),
+            storage: twydo_core::config::StorageFormat::New,
         })
         .unwrap();
 
@@ -1254,7 +1252,10 @@ fn manifest_after(fake: &str, timeout: Option<u64>) -> Vec<String> {
     if let Some(t) = timeout {
         fx.sync_mut().timeout_secs = t;
     }
-    let mut m = Manifest::default();
+    let mut m = Manifest {
+        storage: twydo_core::config::StorageFormat::New,
+        ..Manifest::default()
+    };
     for c in ["c1", "c2", "c3"] {
         m.lists.insert(c.into(), vec![format!("{c}/a.ics")]);
     }
@@ -1318,7 +1319,10 @@ fn run_failing_after_vdirsyncer_leaves_no_manifest() {
         "{}\nrm -f \"$TWYDO_SYNC_HOOKLOG\"\nmkdir \"$TWYDO_SYNC_HOOKLOG\"\nexit 0",
         cat_fixture("emptied-local.txt")
     ));
-    let mut m = Manifest::default();
+    let mut m = Manifest {
+        storage: twydo_core::config::StorageFormat::New,
+        ..Manifest::default()
+    };
     m.lists.insert("c1".into(), vec!["c1/a.ics".into()]);
     m.save(&fx.state()).unwrap();
     assert!(run(&fx.cfg, &manual(), now()).is_err());
@@ -1787,7 +1791,7 @@ fn changed_journal_read_dependency_never_becomes_parent_write_conflict() {
                 before: Some(item.clone()),
                 after: None,
             }],
-            storage: Default::default(),
+            storage: twydo_core::config::StorageFormat::New,
         })
         .unwrap();
     let r = run(&fx.cfg, &manual(), now()).unwrap();
@@ -1947,18 +1951,12 @@ fn discovery_marks_only_active_lists_missing_from_remote_storage() {
 
 const QA: &str = "0a04f22aeb294b719633c978fe1975e5";
 
-/// Copies the synthetic plan 4 tasks into `c1` and lets the drain's gate pass (test mode).
+/// Seed the task that the sync and queue tests update.
 fn seed_tasks(fx: &mut Fx) {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/complete/standalone-lifecycle/edit/list1");
-    for e in fs::read_dir(src).unwrap() {
-        let p = e.unwrap().path();
-        if p.extension().is_some_and(|x| x == "ics") {
-            fs::copy(&p, fx.cfg.vdir.join("c1").join(p.file_name().unwrap())).unwrap();
-        }
-    }
+    fs::write(qa_path(fx), format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:{QA}\r\nSUMMARY:A2\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+    )).unwrap();
     fx.cfg.timezone = Some("America/New_York".to_string());
-    fx.cfg.writes.mode = WriteMode::Test;
 }
 
 fn qa_path(fx: &Fx) -> PathBuf {
@@ -1968,8 +1966,7 @@ fn qa_path(fx: &Fx) -> PathBuf {
 /// Queues a title edit of `QA` the way a writer does while a sync holds the lock; returns
 /// the queue item's file name.
 fn queue_rename(fx: &Fx) -> String {
-    let matrix = common::matrix("unverified", &[]);
-    let (mut store, _) = Store::open_with(&fx.cfg, matrix).unwrap();
+    let (mut store, _) = Store::open(&fx.cfg).unwrap();
     let snap = Snapshot::new(
         twydo_core::vdir::load(&fx.cfg.vdir).unwrap(),
         fx.cfg.clone(),
@@ -2318,6 +2315,7 @@ fn held_when_queued_edit_in_list() {
 #[test]
 fn an_old_manifest_does_not_authorize_a_force_after_a_format_switch() {
     let mut fx = Fx::new("");
+    fx.cfg.storage.format = twydo_core::config::StorageFormat::Legacy;
     synced_once(&mut fx);
     assert_eq!(
         Manifest::load(&fx.state()).unwrap().storage,
@@ -2687,7 +2685,7 @@ fn a_held_run_waiting_for_the_run_lock_writes_nothing() {
             before: Some(task("u1", "before")),
             after: Some(task("u1", "after")),
         }],
-        storage: Default::default(),
+        storage: twydo_core::config::StorageFormat::New,
     };
     Journal::open(&state).unwrap().prepare(&entry).unwrap();
     let sync_dir = state.join("sync");
@@ -2763,7 +2761,7 @@ fn a_held_run_waiting_for_the_vdir_lock_in_recovery_writes_nothing() {
             before: Some(task("u1", "before")),
             after: Some(task("u1", "after")),
         }],
-        storage: Default::default(),
+        storage: twydo_core::config::StorageFormat::New,
     };
     Journal::open(&state).unwrap().prepare(&entry).unwrap();
     let lock = twydo_core::store::fsio::VdirLock::exclusive(&state).unwrap();

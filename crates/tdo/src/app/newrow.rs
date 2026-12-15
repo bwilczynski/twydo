@@ -4,18 +4,13 @@
 
 use std::collections::HashSet;
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use twydo_core::config::StorageFormat;
-use twydo_core::edit::{Change, NewTask, Op, Placement};
-use twydo_core::model::TaskKind;
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use twydo_core::edit::{NewTask, Op, Placement};
 use twydo_core::views::{View, default_list};
 
 use super::{App, Mode, Outcome};
 use crate::form::{EditForm, NewTarget, edit_line, one_line};
 use crate::write::Request;
-
-/// The question `a` asks on a plain task.
-pub(super) const ASK_ITEMS: &str = "Add items: make it a (p)roject or (c)hecklist?";
 
 /// The row being typed: where the task goes and where the row is drawn.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,7 +48,6 @@ impl App {
                     _ => default_list(&self.snapshot),
                 },
                 parent: None,
-                parent_kind: None,
                 due_today: self.view == View::Today,
             },
         };
@@ -79,21 +73,10 @@ impl App {
     }
 
     /// `a`: an item row at the end of the selected parent (or of the selected item's parent);
-    /// on a plain task, ask whether to make it a project or a checklist first.
+    /// every open supported task can take subtasks.
     pub(super) fn add_items(&mut self) {
         let Some(i) = self.selected() else { return };
-        if self.snapshot.storage_format() == StorageFormat::New {
-            return self.add_subtask(i);
-        }
-        if let Some(p) = self.snapshot.parent(i) {
-            return self.open_item_row(p);
-        }
-        if self.snapshot.tasks[i].kind == TaskKind::Task {
-            self.message = Some(ASK_ITEMS.into());
-            self.pending = Some('a');
-            return;
-        }
-        self.open_item_row(i);
+        self.add_subtask(i);
     }
 
     /// `a` on the new format: a subtask row at the end of the selected task's subtasks, or of
@@ -111,35 +94,12 @@ impl App {
         });
     }
 
-    /// The key after [`ASK_ITEMS`]: `p` / `c` converts (the row opens once that write
-    /// succeeds, see [`App::write_finished`]); any other key cancels and does nothing else.
-    pub(super) fn answer_items(&mut self, k: KeyEvent) -> Outcome {
-        self.message = None;
-        let kind = match k.code {
-            _ if k.modifiers.contains(KeyModifiers::CONTROL) => return Outcome::Continue,
-            KeyCode::Char('p') => TaskKind::Project,
-            KeyCode::Char('c') => TaskKind::Checklist,
-            _ => return Outcome::Continue,
-        };
-        let Some(uid) = self.selected_uid() else {
-            return Outcome::Continue;
-        };
-        self.converting = Some(uid.clone());
-        Outcome::Write(Request::Apply(Op::Save {
-            uid,
-            changes: vec![Change::Kind(kind)],
-            to: None,
-        }))
-    }
-
-    /// Where an item of parent `p` goes. In Today it is due today; a checklist item's card
-    /// has no Due, so it gets no date (see [`EditForm::new_task`]).
+    /// Where a subtask of parent `p` goes. In Today it is due today.
     fn item_target(&self, p: usize) -> NewTarget {
         let parent = &self.snapshot.tasks[p];
         NewTarget {
             collection: parent.collection.clone(),
             parent: Some(parent.uid.clone()),
-            parent_kind: Some(parent.kind),
             due_today: self.view == View::Today,
         }
     }
@@ -233,8 +193,7 @@ impl App {
             return Outcome::Continue;
         }
         let mut form =
-            EditForm::new_task(row.target.clone(), row.title.clone(), self.snapshot.tz())
-                .with_format(self.snapshot.storage_format());
+            EditForm::new_task(row.target.clone(), row.title.clone(), self.snapshot.tz());
         form.insertion = row.insertion.clone();
         let saved = form.save(self.now.date_naive(), &self.snapshot.config.work_days);
         let row = self.new_row.as_mut().expect("row is open");
@@ -256,8 +215,7 @@ impl App {
         let Some(row) = self.new_row.take() else {
             return;
         };
-        let mut form = EditForm::new_task(row.target, row.title, self.snapshot.tz())
-            .with_format(self.snapshot.storage_format());
+        let mut form = EditForm::new_task(row.target, row.title, self.snapshot.tz());
         form.insertion = row.insertion;
         if let Some(next) = form.fields().get(1) {
             form.focus = *next;
@@ -337,13 +295,6 @@ impl App {
             row.insertion = None;
             row.anchor = Some(anchor);
             row.below = true;
-        }
-    }
-
-    /// After `a`'s conversion of `uid` succeeded: the item row inside it.
-    pub(super) fn converted(&mut self, uid: &str) {
-        if let Some(i) = self.snapshot.find(uid) {
-            self.open_item_row(i);
         }
     }
 }

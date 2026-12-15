@@ -4,7 +4,6 @@ import type { FormBasis, FormValues, TasksFormResult } from "./gen/protocol";
 export const vals = (extra: Partial<FormValues> = {}): FormValues => ({
   title: "Water plants",
   list: "c1",
-  kind: "Task",
   due: "",
   start: "",
   repeat: "",
@@ -17,8 +16,7 @@ export const vals = (extra: Partial<FormValues> = {}): FormValues => ({
 export const basis = (extra: Partial<FormBasis> = {}): FormBasis => ({
   repeat: null,
   alert: "none",
-  item_of: null,
-  declared: "Task",
+  is_subtask: false,
   ...extra,
 });
 
@@ -28,7 +26,7 @@ export const answer = (extra: Partial<TasksFormResult> = {}, v: FormValues = val
   changed_since: false,
   error: null,
   op: { op: "Delete", uid: "u1" } as never,
-  form: { fields: ["title", "list", "type", "due", "start", "repeat", "alert", "notes"], values: v, previews: [], alert_editable: true, basis: basis() },
+  form: { fields: ["title", "list", "due", "start", "repeat", "alert", "notes"], values: v, previews: [], alert_editable: true, basis: basis() },
   ...extra,
 });
 

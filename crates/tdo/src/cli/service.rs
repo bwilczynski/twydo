@@ -36,6 +36,9 @@ fn fail(msg: impl std::fmt::Display) -> i32 {
 }
 
 pub fn install(target: &Target, exe: Option<&Path>, mgr: &dyn Manager) -> i32 {
+    if let Err(e) = super::resolve_config(target.vdir.as_deref()) {
+        return fail(e);
+    }
     let unit = service::unit_for_current(&target.socket);
     let exe = match exe {
         Some(p) => absolute(p),

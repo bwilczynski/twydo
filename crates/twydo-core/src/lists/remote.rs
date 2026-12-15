@@ -4,8 +4,6 @@ use std::fs;
 use chrono::Utc;
 use serde_json::json;
 
-use crate::compat::{ContractId, Matrix};
-use crate::config::WriteMode;
 use crate::store::bind_vdir_state;
 
 use super::operation::{self, ListOperation, Phase};
@@ -52,31 +50,6 @@ pub enum ListResult {
     },
 }
 
-pub(super) fn capability(
-    matrix: &Matrix,
-    mode: WriteMode,
-    case: &str,
-    action: &str,
-) -> Result<(), ListError> {
-    let id = match case {
-        "list-create" => ContractId::ListCreate,
-        "list-metadata" => ContractId::ListMetadata,
-        "list-delete" => ContractId::ListDelete,
-        _ => {
-            return Err(ListError::Refused(format!(
-                "unknown list capability {case}: {action}"
-            )));
-        }
-    };
-    matrix.require(id, mode).map_err(|failure| {
-        let mut message = failure.to_string();
-        if failure.direction == Some("atomicity") {
-            message.push_str(" The server does not protect against concurrent remote edits.");
-        }
-        ListError::Refused(message)
-    })
-}
-
 fn color_hex(color: (u8, u8, u8)) -> String {
     format!("#{:02X}{:02X}{:02X}", color.0, color.1, color.2)
 }
@@ -99,14 +72,14 @@ impl ListService {
         if let Some(path) = &self.config_path {
             let saved =
                 crate::config::Config::load(path).map_err(|e| ListError::Refused(e.to_string()))?;
-            if saved.writes != self.config.writes
+            if saved.storage != self.config.storage
                 || saved.sync != self.config.sync
                 || std::path::absolute(saved.state_dir())?
                     != std::path::absolute(self.config.state_dir())?
                 || fs::canonicalize(&saved.vdir)? != fs::canonicalize(&self.config.vdir)?
             {
                 return Err(ListError::Refused(
-                    "list configuration or write policy changed; reopen Twydo before saving".into(),
+                    "list configuration changed; reopen Twydo before saving".into(),
                 ));
             }
         }
@@ -125,12 +98,6 @@ impl ListService {
         match request {
             ListRequest::Create { id, name, color } => {
                 validate(&id, &name)?;
-                capability(
-                    &self.matrix,
-                    self.config.writes.mode,
-                    "list-create",
-                    "create",
-                )?;
                 if fs::symlink_metadata(self.config.vdir.join(&id)).is_ok() {
                     return Err(ListError::Refused("list identity already exists".into()));
                 }
@@ -146,12 +113,6 @@ impl ListService {
                 expected,
             } => {
                 validate(&id, &name)?;
-                capability(
-                    &self.matrix,
-                    self.config.writes.mode,
-                    "list-metadata",
-                    "edit",
-                )?;
                 if self.state(&id)? != expected {
                     return Err(ListError::Refused(
                         "list changed; reload and try again".into(),

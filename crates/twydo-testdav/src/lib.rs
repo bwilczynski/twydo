@@ -168,6 +168,13 @@ pub fn calls(root: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Authenticated DAV requests as method and path, in order.
+pub fn requests(root: &Path) -> Vec<String> {
+    fs::read_to_string(root.join("requests.log"))
+        .map(|text| text.lines().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
 // ---------------------------------------------------------------------------------------
 // The fake vdirsyncer
 // ---------------------------------------------------------------------------------------
@@ -457,6 +464,17 @@ impl Server {
             };
         }
         log_call(&root, &request.method);
+        let mut requests = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(root.join("requests.log"))
+            .unwrap();
+        writeln!(requests, "{} {}", request.method, request.path).unwrap();
+        if flag_get(&root, "read_only").is_some()
+            && !matches!(request.method.as_str(), "PROPFIND" | "GET" | "REPORT")
+        {
+            return reply(403, "");
+        }
         if flag_get(&root, "redirect").is_some() {
             return Reply::Response {
                 status: 302,
@@ -682,6 +700,25 @@ impl Server {
                     propstat(status, &echoed)
                 ))
             }
+            "REPORT" if request.body.contains("calendar-multiget") => {
+                let mut rows = String::new();
+                for resource in self.resources(&state["collections"][id]) {
+                    let href = format!("{HOME}{id}/{}", resource.name);
+                    if !request
+                        .body
+                        .contains(&format!("<href>{}</href>", escape(&href)))
+                    {
+                        continue;
+                    }
+                    let data = escape(&resource.body).replace('\r', "&#13;");
+                    rows.push_str(&format!(
+                        "<d:response><d:href>{}</d:href>{}</d:response>",
+                        escape(&href),
+                        propstat("200 OK", &format!("<d:getetag>{}</d:getetag><c:calendar-data>{data}</c:calendar-data>", escape(&resource.etag))),
+                    ));
+                }
+                multistatus(&rows)
+            }
             "PROPFIND" if depth == "1" => self.inventory(&state, id),
             "PROPFIND" => {
                 let named = request.body.contains("displayname");
@@ -783,17 +820,25 @@ impl Server {
         multistatus(&rows)
     }
 
-    /// A create-only upload: `If-None-Match: *` is required, and an existing name is refused.
+    /// An import upload must be create-only. Tests of normal sync can opt into conditional updates.
     fn put(&mut self, request: &Request, id: &str, name: &str) -> Reply {
         let root = self.root.clone();
-        if request.headers.get("if-none-match").map(String::as_str) != Some("*") {
+        let create = request.headers.get("if-none-match").map(String::as_str) == Some("*");
+        let update = request
+            .headers
+            .get("if-match")
+            .filter(|_| flag_get(&root, "sync_updates").is_some());
+        if !create && update.is_none() {
             return reply(403, "");
         }
         let mut state = read_state(&root);
         if state["collections"].get(id).is_none() {
             return reply(404, "");
         }
-        if state["collections"][id]["resources"].get(name).is_some() {
+        let resource = state["collections"][id]["resources"].get(name);
+        if (create && resource.is_some())
+            || update.is_some_and(|etag| resource.and_then(|r| r["etag"].as_str()) != Some(etag))
+        {
             return reply(412, "");
         }
         let mut body = request.body.clone();
@@ -810,14 +855,17 @@ impl Server {
                 })
                 .collect();
         }
-        let etag = format!("\"put-{}\"", body.len());
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        body.hash(&mut hash);
+        let etag = format!("\"put-{:x}\"", hash.finish());
         state["collections"][id]["resources"][name] = json!({"etag": etag, "body": body});
         write_state(&root, &state);
         if flag_take(&root, "fail_put_once").is_some() {
             return reply(500, "");
         }
         Reply::Response {
-            status: 201,
+            status: if create { 201 } else { 204 },
             headers: vec![("ETag", etag)],
             body: Vec::new(),
         }

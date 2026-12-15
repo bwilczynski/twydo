@@ -63,8 +63,7 @@ export interface DataSource {
   /**
    * The shown list view was refused as invalid (the list is gone). Its cached entry is dropped
    * and the visible target becomes "views", so this fires once. Fires for quiet refetches too.
-   * A refused Scheduled view (the new format has none) is handled alike, but the target becomes
-   * Today and is fetched at once. Returns an unsubscribe function.
+   * Returns an unsubscribe function.
    */
   onGone(cb: (ref: ViewRef) => void): () => void;
   /**
@@ -271,19 +270,12 @@ export function createDataSource(opts: DataSourceOptions = {}): DataSource {
               v = await sock.call<ViewsGetResult>("views.get", params);
             } catch (e) {
               const invalid = (e as { data?: { kind?: string } }).data?.kind === "invalid";
-              if (!invalid || (target.view !== "list" && target.view !== "scheduled")) throw e;
+              if (!invalid || target.view !== "list") throw e;
               viewSignal(target).value = undefined;
               if (!sameTarget(target, visible)) {
                 // Navigated away meanwhile: nothing to report; serve the coalesced fetch if any.
                 if (again) continue;
                 return;
-              }
-              if (target.view === "scheduled") {
-                // The new format has no Scheduled view: Today replaces it, fetched now.
-                visible = { view: "today" };
-                for (const cb of goneCbs) cb(target);
-                again = true;
-                continue;
               }
               // Report once: later refetches fetch the views list instead of the gone list.
               visible = "views";

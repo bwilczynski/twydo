@@ -18,8 +18,7 @@ const UNITS: [(char, u32); 4] = [('w', 10080), ('d', 1440), ('h', 60), ('m', 1)]
 pub const AT_DUE: &str = "at due";
 
 /// Why `at due` can't be typed to add an alert.
-pub const AT_DUE_NOT_ADDED: &str =
-    "at due is 2Do's automatic alert and comes with a due time; type a time before due, e.g. 15m";
+pub const AT_DUE_NOT_ADDED: &str = "at due comes with a due time; type a time before due, e.g. 15m";
 
 /// Whether `input` names the automatic at-due-time alert: `at due`, `due`, `at due time`.
 pub fn is_at_due(input: &str) -> bool {

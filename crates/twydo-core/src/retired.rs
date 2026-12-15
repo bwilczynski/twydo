@@ -273,21 +273,25 @@ pub fn preview(cfg: &Config, name: &str) -> io::Result<Preview> {
 /// (design section 10: Twydo never deletes a resource it cannot write). A cancelled subtask
 /// whose only defect is its status travels with its parent and does not count.
 pub fn check_deletable(cfg: &Config, collection: &str) -> io::Result<()> {
-    if cfg.storage.format != crate::config::StorageFormat::New {
-        return Ok(());
-    }
     let report = vdir::load_as(&cfg.vdir, cfg.storage.format, cfg.tz())?;
-    let dir = cfg.vdir.join(collection);
+    check_report(&report, &cfg.vdir.join(collection), false)
+}
+
+pub(crate) fn check_report(
+    report: &vdir::LoadReport,
+    dir: &Path,
+    show_file: bool,
+) -> io::Result<()> {
     // A resource Twydo cannot read is one it cannot write: it is never retired or deleted.
     for (path, why) in &report.errors {
-        if path == &dir || path.parent() == Some(dir.as_path()) {
+        if path == dir || path.parent() == Some(dir) {
             return Err(unreadable(path, why));
         }
     }
     let mut sources: Vec<&PathBuf> = report
         .sources
         .keys()
-        .filter(|p| p.parent() == Some(dir.as_path()))
+        .filter(|p| p.parent() == Some(dir))
         .filter(|p| !report.tasks.iter().any(|t| &t.path == *p))
         .collect();
     sources.sort();
@@ -297,25 +301,39 @@ pub fn check_deletable(cfg: &Config, collection: &str) -> io::Result<()> {
     let mut lone: Option<Vec<Option<String>>> = None;
     for (i, t) in report.tasks.iter().enumerate() {
         let Some(why) = &t.blocked else { continue };
-        if t.path.parent() != Some(dir.as_path()) {
+        if t.path.parent() != Some(dir) {
             continue;
         }
+        let refuse = |reason| {
+            let error = read_only(&t.summary, reason);
+            if show_file {
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "{}: {error}",
+                        t.path.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                )
+            } else {
+                error
+            }
+        };
         if why == "cancelled" && t.parent.is_some() {
             let rest = lone.get_or_insert_with(|| {
                 let mut tasks = report.tasks.clone();
                 crate::model::own::classify_ignoring_cancelled(
                     &mut tasks,
                     &report.sources,
-                    cfg.tz(),
+                    report.tz,
                 );
                 tasks.into_iter().map(|t| t.blocked).collect()
             });
             match &rest[i] {
                 None => continue,
-                Some(other) => return Err(read_only(&t.summary, other)),
+                Some(other) => return Err(refuse(other)),
             }
         }
-        return Err(read_only(&t.summary, why));
+        return Err(refuse(why));
     }
     Ok(())
 }

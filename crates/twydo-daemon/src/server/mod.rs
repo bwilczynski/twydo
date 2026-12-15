@@ -10,7 +10,6 @@ pub mod jobs;
 pub mod lane;
 pub mod lists;
 pub mod notifier;
-pub mod permissions;
 pub mod publish;
 pub mod replay;
 pub mod reports;
@@ -39,7 +38,6 @@ use std::sync::{Arc, Condvar, Mutex, RwLock, RwLockReadGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use twydo_core::compat::Matrix;
 use twydo_core::config::Config;
 use twydo_core::store::{WriteError, Writer, bind_vdir_state};
 use twydo_core::sync::running::{self, Reaped};
@@ -51,7 +49,6 @@ use crate::protocol::sync::SyncReason;
 
 pub struct DaemonOptions {
     pub socket: PathBuf,
-    pub matrix: Matrix,
     pub heartbeat: Duration,
     pub event_buffer: usize,
     pub session_ttl: Duration,
@@ -119,7 +116,6 @@ impl DaemonOptions {
     pub fn new(socket: PathBuf) -> DaemonOptions {
         DaemonOptions {
             socket,
-            matrix: Matrix::embedded().clone(),
             heartbeat: Duration::from_secs(15),
             event_buffer: 1024,
             session_ttl: Duration::from_secs(600),
@@ -189,9 +185,7 @@ pub struct Shared {
     commits: RwLock<bool>,
     /// The per-vdir state directory (journal, queue, locks).
     pub state_dir: PathBuf,
-    /// The compatibility matrix the gate checks against.
-    pub matrix: Matrix,
-    /// The one writer of the vdir, opened with `matrix`; it runs no recovery and holds no lock.
+    /// The one writer of the vdir; it runs no recovery and holds no lock.
     pub writer: Writer,
     /// The vdir lane token; its drain hook is [`writes::drain_queue`].
     pub lane: lane::Lane,
@@ -330,6 +324,13 @@ impl Daemon {
         instance: Instance,
         mut opts: DaemonOptions,
     ) -> Result<DaemonHandle, StartError> {
+        if cfg.storage.format != twydo_core::config::StorageFormat::New {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Twydo requires [storage] format = \"new\". Use tdo import to migrate to a separate account.",
+            )
+            .into());
+        }
         let state = bind_vdir_state(&cfg.state_dir(), &cfg.vdir)?;
         let vdir = fs::canonicalize(&cfg.vdir)?;
         let lock = DaemonLock::take(&state)?.ok_or(StartError::AlreadyRunning)?;
@@ -355,7 +356,7 @@ impl Daemon {
         let publisher = publish::Publisher::new(cfg.clone(), state.clone(), Arc::clone(&bus));
         let sessions =
             sessions::Sessions::new(opts.session_ttl).with_test_point(opts.test_point.clone());
-        let writer = Writer::open(&cfg, opts.matrix.clone()).map_err(|e| match e {
+        let writer = Writer::open(&cfg).map_err(|e| match e {
             WriteError::Io(e) => StartError::from(e),
             e => StartError::from(io::Error::other(e.to_string())),
         })?;
@@ -385,7 +386,6 @@ impl Daemon {
             test_point: opts.test_point.take(),
             commits: RwLock::new(false),
             state_dir: state.clone(),
-            matrix: opts.matrix.clone(),
             writer,
             lane: lane::Lane::new(),
             sessions,

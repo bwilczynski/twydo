@@ -178,7 +178,7 @@ impl Drop for StoreLock {
 pub struct ConflictStore {
     dir: PathBuf,
     /// The storage format new conflicts are tagged with; [`ConflictStore::open`] and
-    /// [`ConflictStore::existing`] bind legacy, the `_as` forms the daemon's.
+    /// [`ConflictStore::existing`] bind the current format, the `_as` forms the daemon's.
     format: StorageFormat,
 }
 
@@ -197,7 +197,7 @@ fn read_opt(path: &Path) -> io::Result<Option<String>> {
 impl ConflictStore {
     /// Opens the store under `state`, creating `conflicts/`.
     pub fn open(state: &Path) -> io::Result<ConflictStore> {
-        ConflictStore::open_as(state, StorageFormat::Legacy)
+        ConflictStore::open_as(state, StorageFormat::New)
     }
 
     /// [`ConflictStore::open`] for a vdir in `format`: conflicts recorded through it carry that
@@ -210,7 +210,7 @@ impl ConflictStore {
 
     /// Opens the store if `conflicts/` exists; creates nothing.
     pub fn existing(state: &Path) -> io::Result<Option<ConflictStore>> {
-        ConflictStore::existing_as(state, StorageFormat::Legacy)
+        ConflictStore::existing_as(state, StorageFormat::New)
     }
 
     /// [`ConflictStore::existing`] for a vdir in `format`.

@@ -53,7 +53,6 @@ fn sidebar_order() {
             list("inbox"),
             item(View::Today),
             item(View::All),
-            item(View::Scheduled),
             item(View::Done),
             head("G"),
             list("home"),
@@ -78,7 +77,6 @@ fn view_names() {
     let n = |v| view_name(&s, &v);
     assert_eq!(n(View::Today), "Today");
     assert_eq!(n(View::All), "All");
-    assert_eq!(n(View::Scheduled), "Scheduled");
     assert_eq!(n(View::Done), "Done");
     assert_eq!(n(View::Next3Days), "Next 3 Days");
     assert_eq!(n(View::List("work".into())), "work");

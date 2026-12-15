@@ -2,7 +2,6 @@ mod common;
 
 use twydo_core::config::Config;
 use twydo_core::edit::{Change, Op};
-use twydo_core::model::TaskKind;
 use twydo_daemon::protocol::wire::{from_wire, to_wire};
 
 #[test]
@@ -28,7 +27,6 @@ fn wire_round_trip_keeps_what_views_need() {
         2,
         "parent links resolve on the client"
     );
-    assert_eq!(back.tasks[p].kind, TaskKind::Project);
     assert!(back.is_pending(back.find("c1").unwrap()));
     assert_eq!(back.tasks[p].path, fx.vdir().join("inbox/p1.ics"));
     assert_eq!(back.rev(p), snap.rev(snap.find("p1").unwrap()));
@@ -47,7 +45,8 @@ fn wire_paths_are_vdir_relative_and_carry_no_bytes() {
 fn a_full_config_round_trips() {
     // every table set: lists prefs, groups, writes, sync, week_start, work_days, morning_time
     let cfg = common::full_config();
-    let back: Config = serde_json::from_value(serde_json::to_value(&cfg).unwrap()).unwrap();
+    let mut back: Config = serde_json::from_value(serde_json::to_value(&cfg).unwrap()).unwrap();
+    back.storage = cfg.storage;
     assert_eq!(back, cfg);
 }
 
@@ -158,8 +157,8 @@ fn a_new_format_family_survives_publication_and_the_client_rebuild() {
         assert_eq!(back.tasks.len(), classified.len(), "{case}");
         for (a, b) in classified.iter().zip(&back.tasks) {
             assert_eq!(
-                (&a.uid, a.kind, &a.blocked, &a.parent, &a.warnings),
-                (&b.uid, b.kind, &b.blocked, &b.parent, &b.warnings),
+                (&a.uid, &a.blocked, &a.parent, &a.warnings),
+                (&b.uid, &b.blocked, &b.parent, &b.warnings),
                 "{case}"
             );
         }
@@ -167,9 +166,8 @@ fn a_new_format_family_survives_publication_and_the_client_rebuild() {
 }
 
 #[test]
-fn a_legacy_snapshot_keeps_kind_blocked_and_warnings_through_the_wire() {
-    // An untyped parent (the daemon infers a project) and a task with an unparseable repeat
-    // (the daemon blocks it): the client must show exactly what the daemon published.
+fn a_snapshot_keeps_blocked_and_warnings_through_the_wire() {
+    // The client must show the same reason and warnings as the daemon.
     let fx = common::Fixture::new(&[
         ("inbox", "p1", "Synthetic parent", None),
         ("inbox", "c1", "Synthetic child", Some("p1")),
@@ -188,41 +186,28 @@ fn a_legacy_snapshot_keeps_kind_blocked_and_warnings_through_the_wire() {
         .map(|t| {
             (
                 t.task.uid.clone(),
-                t.task.kind,
                 t.task.blocked.clone(),
                 t.task.warnings.clone(),
             )
         })
         .collect();
-    let p = published.iter().find(|t| t.0 == "p1").unwrap();
-    assert_eq!(p.1, TaskKind::Project, "{published:?}");
-    assert!(!p.3.is_empty(), "{published:?}");
     let r = published.iter().find(|t| t.0 == "r1").unwrap();
-    assert!(r.2.is_some(), "{published:?}");
+    assert!(r.1.is_some(), "{published:?}");
     let back = from_wire(wire);
     let client: Vec<_> = back
         .tasks
         .iter()
-        .map(|t| (t.uid.clone(), t.kind, t.blocked.clone(), t.warnings.clone()))
+        .map(|t| (t.uid.clone(), t.blocked.clone(), t.warnings.clone()))
         .collect();
     assert_eq!(client, published);
 }
 
 #[test]
-fn the_storage_format_survives_the_wire_and_legacy_adds_no_key() {
+fn the_storage_format_survives_the_wire() {
     use twydo_core::config::StorageFormat;
     let fx = common::Fixture::new(&[("inbox", "u1", "Synthetic", None)]);
-    for format in [StorageFormat::Legacy, StorageFormat::New] {
-        let mut config = fx.config();
-        config.storage.format = format;
-        let snap =
-            twydo_core::views::Snapshot::new(twydo_core::vdir::load(&fx.vdir()).unwrap(), config);
-        assert_eq!(snap.storage_format(), format);
-        let json = serde_json::to_value(to_wire(&snap, 1)).unwrap();
-        let key = json.as_object().unwrap().get("storage").cloned();
-        let want = (format == StorageFormat::New).then(|| serde_json::json!("new"));
-        assert_eq!(key, want, "{format:?}");
-        let back = from_wire(serde_json::from_value(json).unwrap());
-        assert_eq!(back.storage_format(), format);
-    }
+    let json = serde_json::to_value(to_wire(&fx.snapshot(), 1)).unwrap();
+    assert_eq!(json["storage"], "new");
+    let back = from_wire(serde_json::from_value(json).unwrap());
+    assert_eq!(back.storage_format(), StorageFormat::New);
 }

@@ -6,7 +6,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use twydo_core::compat::Matrix;
 use twydo_core::config::{Config, StorageFormat};
 use twydo_core::model::Task;
 use twydo_core::store::journal::{Entry, Journal, Stage, new_op_id};
@@ -88,9 +87,7 @@ impl OwnEnv {
 
     /// A store (writer and history) on this vdir, after recovery.
     pub fn store(&self) -> Store {
-        Store::open_with(&self.cfg, Matrix::embedded().clone())
-            .unwrap()
-            .0
+        Store::open(&self.cfg).unwrap().0
     }
 
     /// The text of the resource at vdir-relative `rel`.

@@ -15,7 +15,7 @@ use super::record::{self, ImportRecord, PlannedList, PlannedResource};
 use super::snapshot::{SourceSnapshot, sha256_hex};
 use super::{ImportError, Options, plan_import};
 use crate::config::{Config, StorageFormat, SyncConfig};
-use crate::edit::create::new_uid;
+use crate::edit::new_uid;
 use crate::lists::dav::{PutOutcome, canonical_color};
 use crate::lists::engine::create_target;
 use crate::store::fsio::{LOCK_FILE, create_dirs_durable};
