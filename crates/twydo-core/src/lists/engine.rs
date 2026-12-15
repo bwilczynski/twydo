@@ -528,9 +528,9 @@ fn record_failure(cx: &Cx, record: &mut ListOperation, refused: &Refused) {
         record.receipt = Some(json!({"no_remote_write": true}));
     } else if mode == "execute" && (matches!(code, "stale" | "exists") || !refused.sent) {
         record.receipt = Some(json!({"no_remote_write": true, "reason": code}));
-    } else if mode == "reconcile"
-        && action == "delete"
-        && matches!(code, "present" | "partial" | "changed")
+    } else if action == "delete"
+        && ((mode == "execute" && refused.verified_delete_refusal())
+            || (mode == "reconcile" && matches!(code, "present" | "partial" | "changed")))
     {
         record.receipt = Some(json!({"present": true, "reason": code}));
     }

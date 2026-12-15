@@ -1339,6 +1339,19 @@ impl Collection<'_> {
         let reply = self.write("DELETE", &[], None)?;
         self.after_write(|| match reply.status {
             200 | 202 | 204 | 404 => Ok(()),
+            403 | 405 | 501 => {
+                // A refusal only releases the fence if the original list is still intact.
+                match self.reconcile_delete(backup) {
+                    Err(refused) if refused.code == "present" => {
+                        Err(Refused::new(if reply.status == 403 {
+                            "delete-forbidden"
+                        } else {
+                            "delete-unsupported"
+                        }))
+                    }
+                    _ => Err(dav()),
+                }
+            }
             _ => Err(dav()),
         })
     }
