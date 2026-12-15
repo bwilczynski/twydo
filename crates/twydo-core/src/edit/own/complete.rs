@@ -98,7 +98,9 @@ pub fn complete_repeating(
     let after = ["X-TWYDO-ORDER", "RELATED-TO", "STATUS"]
         .into_iter()
         .find(|n| c.prop(n).is_some());
-    c.insert_prop(Property::new(COPY_OF, Vec::new(), &uid), after);
+    // The reader takes a UID as written but reads this link as TEXT.
+    let link = crate::ical::value::escape_text(uid.trim());
+    c.insert_prop(Property::new(COPY_OF, Vec::new(), &link), after);
     mark_completed(c, now);
     touch(c, now);
 

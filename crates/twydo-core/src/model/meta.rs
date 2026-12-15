@@ -193,3 +193,48 @@ pub(crate) fn percent_decode(s: &str) -> Option<String> {
     }
     String::from_utf8(out).ok()
 }
+
+/// Whether `raw` (the 2Do metadata text) carries a start the task reader would drop with a
+/// warning: a token `@startdate` or `@starttime` that does not parse, or a JSON `StartDate`
+/// that is present, not a recognized unset value (null, zero or negative) and not a time.
+pub fn start_is_malformed(raw: &str) -> bool {
+    let meta = parse_metadata(raw);
+    if meta.unreadable {
+        return false;
+    }
+    match meta.format {
+        MetaFormat::Json => {
+            let body = raw.trim_start()[JSON_OPEN.len()..]
+                .split(JSON_CLOSE)
+                .next()
+                .unwrap_or("");
+            let Some(serde_json::Value::Object(obj)) = percent_decode(body)
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            else {
+                return false;
+            };
+            match obj.get("StartDate") {
+                None | Some(serde_json::Value::Null) => false,
+                Some(v) => {
+                    let n = v
+                        .as_i64()
+                        .or_else(|| v.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64))
+                        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()));
+                    match n {
+                        None => true,
+                        Some(n) => n > 0 && DateTime::from_timestamp(n, 0).is_none(),
+                    }
+                }
+            }
+        }
+        _ => {
+            if let Some(d) = meta.value("startdate")
+                && chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_err()
+            {
+                return true;
+            }
+            meta.value("starttime")
+                .is_some_and(|t| chrono::NaiveTime::parse_from_str(t, "%H:%M").is_err())
+        }
+    }
+}
