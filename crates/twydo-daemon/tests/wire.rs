@@ -138,3 +138,72 @@ fn a_snapshot_without_unit_warning_decodes_as_true() {
     assert!(wire.unit_warning);
     assert!(from_wire(wire).config.daemon.unit_warning);
 }
+
+#[test]
+fn a_new_format_family_survives_publication_and_the_client_rebuild() {
+    use twydo_core::config::StorageFormat;
+    use twydo_core::vdir::load_as;
+    use twydo_core::views::Snapshot;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../twydo-core/tests/data/own/classify");
+    for case in ["clean-family", "third-level"] {
+        let dir = root.join(case);
+        let report = load_as(&dir, StorageFormat::New, chrono_tz::UTC).unwrap();
+        let config = Config::with_vdir(root.clone());
+        let classified = report.tasks.clone();
+        let snap = Snapshot::new(report, config);
+        let back = from_wire(
+            serde_json::from_str(&serde_json::to_string(&to_wire(&snap, 1)).unwrap()).unwrap(),
+        );
+        assert_eq!(back.tasks.len(), classified.len(), "{case}");
+        for (a, b) in classified.iter().zip(&back.tasks) {
+            assert_eq!(
+                (&a.uid, a.kind, &a.blocked, &a.parent, &a.warnings),
+                (&b.uid, b.kind, &b.blocked, &b.parent, &b.warnings),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_legacy_snapshot_keeps_kind_blocked_and_warnings_through_the_wire() {
+    // An untyped parent (the daemon infers a project) and a task with an unparseable repeat
+    // (the daemon blocks it): the client must show exactly what the daemon published.
+    let fx = common::Fixture::new(&[
+        ("inbox", "p1", "Synthetic parent", None),
+        ("inbox", "c1", "Synthetic child", Some("p1")),
+        ("inbox", "r1", "Synthetic repeat", None),
+    ]);
+    let text = fx.read("inbox/r1.ics");
+    fx.write(
+        "inbox/r1.ics",
+        &text.replace("END:VTODO", "RRULE:FREQ=NOPE\r\nEND:VTODO"),
+    );
+    let td = common::TestDaemon::start(&fx);
+    let wire = common::snapshot(&td.client());
+    let published: Vec<_> = wire
+        .tasks
+        .iter()
+        .map(|t| {
+            (
+                t.task.uid.clone(),
+                t.task.kind,
+                t.task.blocked.clone(),
+                t.task.warnings.clone(),
+            )
+        })
+        .collect();
+    let p = published.iter().find(|t| t.0 == "p1").unwrap();
+    assert_eq!(p.1, TaskKind::Project, "{published:?}");
+    assert!(!p.3.is_empty(), "{published:?}");
+    let r = published.iter().find(|t| t.0 == "r1").unwrap();
+    assert!(r.2.is_some(), "{published:?}");
+    let back = from_wire(wire);
+    let client: Vec<_> = back
+        .tasks
+        .iter()
+        .map(|t| (t.uid.clone(), t.kind, t.blocked.clone(), t.warnings.clone()))
+        .collect();
+    assert_eq!(client, published);
+}

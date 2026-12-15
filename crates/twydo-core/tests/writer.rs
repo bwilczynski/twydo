@@ -221,3 +221,190 @@ fn opening_a_store_recovers_before_the_journal_exists() {
     let (_store, report) = common::store::Store::open_with(&env.cfg, matrix()).unwrap();
     assert!(report.stuck.is_empty() && report.resumed.is_empty());
 }
+
+fn new_format_writer(env: &Env) -> Writer {
+    let mut cfg = env.cfg.clone();
+    cfg.storage.format = twydo_core::config::StorageFormat::New;
+    Writer::open(&cfg, matrix()).unwrap()
+}
+
+const REFUSAL: &str = "writes on the new storage format arrive in a later version";
+
+fn file(env: &Env) -> std::path::PathBuf {
+    env.snap().tasks[0].path.clone()
+}
+
+#[test]
+fn a_prepared_entry_is_not_committed_on_the_new_storage_format() {
+    let env = env();
+    let prepared = Writer::open(&env.cfg, matrix())
+        .unwrap()
+        .plan(&env.snap(), &title("Planned"), now())
+        .unwrap();
+    let before = std::fs::read(file(&env)).unwrap();
+    let writer = new_format_writer(&env);
+    let lock = writer.lock(Duration::ZERO).unwrap().expect("lock is free");
+    let err = lock.commit(prepared, &ctx(&env)).unwrap_err();
+    assert_eq!(err.to_string(), REFUSAL);
+    assert_eq!(std::fs::read(file(&env)).unwrap(), before);
+}
+
+#[test]
+fn a_revert_is_not_applied_on_the_new_storage_format() {
+    let env = env();
+    let legacy = Writer::open(&env.cfg, matrix()).unwrap();
+    let prepared = legacy.plan(&env.snap(), &title("Planned"), now()).unwrap();
+    let lock = legacy.lock(Duration::ZERO).unwrap().unwrap();
+    let id = lock.commit(prepared, &ctx(&env)).unwrap();
+    drop(lock);
+    let after = std::fs::read(file(&env)).unwrap();
+    let writer = new_format_writer(&env);
+    let lock = writer.lock(Duration::ZERO).unwrap().unwrap();
+    let err = lock.revert(&id, &ctx(&env)).unwrap_err();
+    assert_eq!(err.to_string(), REFUSAL);
+    assert_eq!(std::fs::read(file(&env)).unwrap(), after);
+}
+
+const FINISH_LEGACY: &str = "finish pending work with format = \"legacy\" first";
+
+/// A prepared entry (planned and journaled, never applied) under the legacy format.
+fn leave_prepared(env: &Env) -> (String, Vec<u8>) {
+    let writer = Writer::open(&env.cfg, matrix()).unwrap();
+    let prepared = writer.plan(&env.snap(), &title("Planned"), now()).unwrap();
+    let before = std::fs::read(file(env)).unwrap();
+    Journal::open(writer.state_dir())
+        .unwrap()
+        .prepare(&prepared.entry)
+        .unwrap();
+    (prepared.entry.id.clone(), before)
+}
+
+#[test]
+fn recovery_leaves_a_prepared_entry_alone_on_the_new_storage_format() {
+    let env = env();
+    let (id, before) = leave_prepared(&env);
+    let writer = new_format_writer(&env);
+    let lock = writer.lock(Duration::ZERO).unwrap().expect("lock is free");
+    let err = lock.recover().unwrap_err().to_string();
+    assert!(
+        err.contains(REFUSAL) && err.contains(FINISH_LEGACY),
+        "{err}"
+    );
+    drop(lock);
+    assert_eq!(std::fs::read(file(&env)).unwrap(), before);
+    let entry = Journal::open(writer.state_dir())
+        .unwrap()
+        .get(&id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(entry.stage, Stage::Prepared);
+    // Under the legacy format the same entry is finished.
+    let legacy = Writer::open(&env.cfg, matrix()).unwrap();
+    let report = legacy
+        .lock(Duration::ZERO)
+        .unwrap()
+        .unwrap()
+        .recover()
+        .unwrap();
+    assert_eq!(report.resumed, vec![id]);
+}
+
+#[test]
+fn recovery_is_a_no_op_on_the_new_storage_format_when_nothing_is_pending() {
+    let env = env();
+    let writer = new_format_writer(&env);
+    let lock = writer.lock(Duration::ZERO).unwrap().expect("lock is free");
+    let report = lock.recover().unwrap();
+    assert!(report.resumed.is_empty() && report.stuck.is_empty());
+}
+
+#[test]
+fn a_pending_retirement_is_not_resumed_on_the_new_storage_format() {
+    let env = env();
+    let writer = new_format_writer(&env);
+    let state = writer.state_dir().to_path_buf();
+    let coll = std::fs::read_dir(&env.vdir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.is_dir())
+        .unwrap();
+    let name = coll.file_name().unwrap().to_str().unwrap().to_string();
+    let files = twydo_core::lists::operation::snapshot(&coll)
+        .unwrap()
+        .unwrap();
+    let id = "20261112T000000Z-pending";
+    let dir = state.join("retired").join(id);
+    for (f, bytes) in &files {
+        let path = dir.join("data").join(&name).join(f);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    let manifest = twydo_core::retired::Backup {
+        format: 1,
+        id: id.into(),
+        collection: name.clone(),
+        name: "Before".into(),
+        created: now(),
+        tasks: 1,
+        pending: 0,
+        files: files.keys().cloned().collect(),
+        journal: vec![],
+        conflicts: vec![],
+        retired: false,
+        recovery: None,
+        destination: None,
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("backup.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    let before = env.files();
+    let lock = writer.lock(Duration::ZERO).unwrap().expect("lock is free");
+    let err = lock.recover().unwrap_err().to_string();
+    assert!(
+        err.contains(REFUSAL) && err.contains(FINISH_LEGACY),
+        "{err}"
+    );
+    drop(lock);
+    assert!(coll.is_dir());
+    assert_eq!(env.files(), before);
+    assert!(!state.join("sync/rediscover").exists());
+}
+
+#[test]
+fn the_shared_gate_refuses_every_check_on_the_new_storage_format() {
+    let env = env();
+    let mut snap = env.snap();
+    snap.config.storage.format = twydo_core::config::StorageFormat::New;
+    let today = now().date_naive();
+    let m = matrix();
+    let err = twydo_core::gate::check(&snap, &m, WriteMode::Test, &title("x"), today).unwrap_err();
+    assert_eq!(err.to_string(), REFUSAL);
+    let checker = twydo_core::gate::Checker::new(&snap, &m, WriteMode::Test, today);
+    assert_eq!(checker.check(&title("x")).unwrap_err().to_string(), REFUSAL);
+}
+
+#[test]
+fn queue_entry_is_refused_on_the_new_storage_format() {
+    let env = env();
+    let legacy = Writer::open(&env.cfg, matrix()).unwrap();
+    let prepared = legacy.plan(&env.snap(), &title("Planned"), now()).unwrap();
+    let writer = new_format_writer(&env);
+    let kind = Kind::Op {
+        op: title("Planned"),
+        prepared,
+    };
+    let err = writer
+        .enqueue(kind, "x", "test", Fence::Now, &ctx(&env))
+        .unwrap_err();
+    assert_eq!(err.to_string(), REFUSAL);
+    assert!(
+        Queue::open(writer.state_dir())
+            .unwrap()
+            .list()
+            .unwrap()
+            .is_empty()
+    );
+}

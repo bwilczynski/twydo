@@ -101,6 +101,10 @@ pub fn check(
 
 fn check_with(checker: &Checker<'_>, op: &Op) -> Result<(), Blocked> {
     let (snap, m, mode, today) = (checker.snap, checker.matrix, checker.mode, checker.today);
+    // The one admission every check, probe, plan and drain shares, before any 2Do-format parser.
+    if snap.config.storage.format == crate::config::StorageFormat::New {
+        return Err(Blocked(crate::config::NEW_FORMAT_REFUSAL.into()));
+    }
     if let Op::Reparent {
         uid,
         collection,
