@@ -28,7 +28,8 @@ export function TaskForm({
   lists?: ViewsListResult;
   heading: string;
   saveLabel: string;
-  onSaved: (title: string, values: FormValues) => void;
+  /** `notices` say what the editor wrote differently from what was typed; empty for most saves. */
+  onSaved: (title: string, values: FormValues, notices?: string[]) => void;
   onCancel: () => void;
 }) {
   const f = useFormState(ds, open);
@@ -58,7 +59,11 @@ export function TaskForm({
     setRefusal("");
     const form: FormOpen = { uid: open.uid, new: open.new, initial: f.initial, values, opened: f.opened };
     ds.save(answer.op, f.basis, { uid: open.uid, title: values.title, form }).then(
-      () => onSaved(values.title, values),
+      (r) => {
+        const notices = [...new Set([...(answer.notices ?? []), ...(r.notices ?? [])])];
+        if (notices.length) onSaved(values.title, values, notices);
+        else onSaved(values.title, values);
+      },
       (e) => {
         setBusy(false);
         setRefusal(e instanceof Error ? e.message : String(e));

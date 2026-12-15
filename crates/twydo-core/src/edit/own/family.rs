@@ -225,7 +225,10 @@ pub fn reparented(
     let mut work = cal.clone();
     let todo = the_todo(&mut work)?;
     match parent {
-        None => detach(todo),
+        None => {
+            detach(todo);
+            touch(todo, now);
+        }
         Some((puid, rank)) => {
             let mut linked = false;
             for p in &mut todo.props {
@@ -245,20 +248,8 @@ pub fn reparented(
                 };
                 todo.insert_prop(Property::new("RELATED-TO", vec![rel], puid), None);
             }
-            let order = rank.to_string();
-            match todo.prop_mut("X-TWYDO-ORDER") {
-                Some(p) => {
-                    if !p.params.is_empty() {
-                        p.set_params(Vec::new());
-                    }
-                    if p.value.trim() != order {
-                        p.set_value(&order);
-                    }
-                }
-                None => todo.insert_prop(Property::new("X-TWYDO-ORDER", Vec::new(), &order), None),
-            }
+            super::rank(&mut work, rank, now)?;
         }
     }
-    touch(todo, now);
     Ok(work)
 }

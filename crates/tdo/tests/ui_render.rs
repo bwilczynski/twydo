@@ -372,6 +372,25 @@ fn wide_titles_truncate_by_display_width() {
     assert!(ends.windows(2).all(|w| w[0] == w[1]), "{ends:?}");
 }
 
+#[test]
+fn legacy_date_column_truncates_long_timed_dates() {
+    let dir = tempfile::tempdir().unwrap();
+    let col = dir.path().join("late");
+    fs::create_dir(&col).unwrap();
+    fs::write(col.join("color"), "#3B82F6\n").unwrap();
+    fs::write(
+        col.join("t0.ics"),
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//synthetic//EN\r\nBEGIN:VTODO\r\nUID:late-0\r\nSUMMARY:Late one\r\nDUE;TZID=America/New_York:20261025T143000\r\nSTATUS:NEEDS-ACTION\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
+    )
+    .unwrap();
+    let mut a = App::new(snapshot_at(dir.path()), now());
+    a.view = View::All;
+    let t = text(&render(&mut a, 100, 20));
+    let row = t.lines().find(|l| l.contains("Late one")).unwrap();
+    assert!(!row.contains("10 days ago 14:30"), "{row}");
+    assert!(row.contains("10 days ago 14:"), "{row}");
+}
+
 fn sidebar_lines(buf: &Buffer) -> Vec<String> {
     (0..buf.area.height)
         .map(|y| (1..19).map(|x| buf[(x, y)].symbol()).collect::<String>())
@@ -736,6 +755,25 @@ fn details_show_conflict_line() {
     let t = text(&render(&mut a, 120, 30));
     assert!(t.contains("! conflict: changed here"), "{t}");
     assert!(t.contains(":conflicts"), "{t}");
+}
+
+#[test]
+fn conflicts_overlay_labels_the_new_format() {
+    let mut a = app();
+    let uid = select(&mut a, "Pay water bill");
+    let mut c2 = conflict_on("other");
+    c2.id = "c2".into();
+    c2.storage = twydo_core::config::StorageFormat::New;
+    a.set_sync(Some(summary(
+        Default::default(),
+        0,
+        vec![conflict_on(&uid), c2],
+    )));
+    a.show_conflicts = true;
+    let t = text(&render(&mut a, 120, 30));
+    assert!(t.contains("Pay water bill"), "{t}");
+    assert!(!t.contains("Pay water bill (new format)"), "{t}");
+    assert_eq!(t.matches("(new format)").count(), 1, "{t}");
 }
 
 #[test]

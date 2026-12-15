@@ -24,6 +24,9 @@ pub struct HelloParams {
     pub client: String,
     pub version: String,
     pub protocol: u32,
+    /// Other generations this client also speaks; a daemon serves it when its own is listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepts: Vec<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     pub instance: Instance,

@@ -25,6 +25,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::form::{EditForm, Field, FormAction, NO_CHANGES};
 use crate::write::Request;
+use twydo_core::config::StorageFormat;
 use twydo_core::dateinput::{DueShift, shift_due};
 use twydo_core::edit::{Change, Op};
 use twydo_core::model::{Status, TaskKind};
@@ -59,14 +60,43 @@ pub enum Mode {
     Insert,
 }
 
-/// The views behind the number keys 1-5.
-const NUMBERED_VIEWS: [View; 5] = [
+/// The line that says why a task of the new format cannot be edited.
+pub fn read_only(reason: &str) -> String {
+    format!("Read-only: {reason}")
+}
+
+/// The views behind the number keys 1-5 on the legacy format.
+const LEGACY_NUMBERED_VIEWS: [View; 5] = [
     View::Today,
     View::All,
     View::Scheduled,
     View::Done,
     View::Next3Days,
 ];
+
+/// The views behind the number keys 1-4 on the new format, which has no Scheduled.
+const NUMBERED_VIEWS: [View; 4] = [View::Today, View::All, View::Done, View::Next3Days];
+
+/// The views behind the number keys, in order, on storage format `f`.
+pub fn numbered_views(f: StorageFormat) -> &'static [View] {
+    match f {
+        StorageFormat::Legacy => &LEGACY_NUMBERED_VIEWS,
+        StorageFormat::New => &NUMBERED_VIEWS,
+    }
+}
+
+/// The help line of the number keys: the keys and the views they open, from the same table.
+pub fn numbered_help(snap: &Snapshot) -> (String, String) {
+    let views = numbered_views(snap.storage_format());
+    let names: Vec<String> = views
+        .iter()
+        .map(|v| twydo_core::views::view_name(snap, v))
+        .collect();
+    (
+        format!("0-{}", views.len()),
+        format!("Inbox {}", names.join(" ")),
+    )
+}
 
 // `Write` carries a whole `Request`; one outcome is returned per key.
 #[allow(clippy::large_enum_variant)]
@@ -228,6 +258,10 @@ pub(crate) const DETAILS_MIN_TERMINAL: u16 = 110;
 const RELOAD_FAILED: &str = "reload failed: ";
 /// The end of the question a parent's `x` asks before completing its open items.
 const CONFIRM_X: &str = "? x to confirm";
+/// The end of the question a parent's `d` asks before deleting its open subtasks.
+const CONFIRM_D: &str = "? d to confirm";
+/// What the type keys say on the new format.
+const NO_TYPES: &str = "the new format has no task types";
 /// The message a sync that went well leaves.
 pub const SYNC_DONE: &str = "sync done";
 /// How long a success message stays.
@@ -394,6 +428,7 @@ impl App {
     fn drop_pending(&mut self) {
         let asked = match self.pending.take() {
             Some('x') => |m: &str| m.ends_with(CONFIRM_X),
+            Some('D') => |m: &str| m.ends_with(CONFIRM_D),
             Some('a') => |m: &str| m == newrow::ASK_ITEMS,
             _ => return,
         };
@@ -701,6 +736,9 @@ impl App {
         if pending == Some('x') && !matches!(k.code, KeyCode::Char('x' | ' ')) {
             self.message = None;
         }
+        if pending == Some('D') && !matches!(k.code, KeyCode::Char('d')) {
+            self.message = None;
+        }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if self.show_conflicts
             && !ctrl
@@ -832,7 +870,13 @@ impl App {
                 Some(id) => self.open(View::List(id)),
                 None => self.message = Some("no Inbox list".into()),
             },
-            '1'..='5' => self.open(NUMBERED_VIEWS[c as usize - '1' as usize].clone()),
+            '1'..='5' => {
+                if let Some(v) =
+                    numbered_views(self.snapshot.storage_format()).get(c as usize - '1' as usize)
+                {
+                    self.open(v.clone());
+                }
+            }
             '/' => {
                 self.mode = Mode::Search;
                 self.input.clear();
@@ -926,27 +970,59 @@ impl App {
         let idx = self.selected()?;
         let task = &self.snapshot.tasks[idx];
         let uid = task.uid.clone();
+        // On the new format a read-only row takes no completion: say why, write nothing.
+        if matches!(c, 'x' | ' ')
+            && self.snapshot.storage_format() == StorageFormat::New
+            && let Some(reason) = &task.blocked
+        {
+            self.message = Some(format!("\"{}\" is read-only: {reason}", task.summary));
+            return None;
+        }
+        // A parent's open subtasks go with it: the daemon's count, asked before the write.
+        if c == 'd'
+            && pending == Some('d')
+            && let Some(f) = self.snapshot.family(idx)
+            && f.open_subtasks > 0
+        {
+            let open = f.open_subtasks;
+            self.message = Some(format!(
+                "delete \"{}\" and its {open} open subtask{}{CONFIRM_D}",
+                task.summary,
+                if open == 1 { "" } else { "s" }
+            ));
+            self.pending = Some('D');
+            return None;
+        }
         let shift = match c {
             'x' | ' ' if task.status == Status::Completed => return Some(Op::Reopen { uid }),
             'x' | ' ' => {
-                let open = self.snapshot.open_items(idx);
+                // The new format counts the subtasks the files name (never the display's);
+                // the legacy format its open items.
+                let (open, word) = match self.snapshot.family(idx) {
+                    Some(f) => (f.open_subtasks as usize, "subtask"),
+                    None => (self.snapshot.open_items(idx), "item"),
+                };
                 if open > 0 && pending != Some('x') {
                     self.message = Some(format!(
-                        "complete \"{}\" and its {open} open {}{CONFIRM_X}",
+                        "complete \"{}\" and its {open} open {word}{}{CONFIRM_X}",
                         task.summary,
-                        if open == 1 { "item" } else { "items" }
+                        if open == 1 { "" } else { "s" }
                     ));
                     self.pending = Some('x');
                     return None;
                 }
                 return Some(Op::Complete { uid });
             }
-            'd' if pending == Some('d') => return Some(Op::Delete { uid }),
+            'd' if matches!(pending, Some('d' | 'D')) => return Some(Op::Delete { uid }),
             'c' if pending != Some('c') => {
                 self.pending = Some('c');
                 return None;
             }
             't' | 'p' | 'c' if pending == Some('c') => {
+                if self.snapshot.storage_format() == StorageFormat::New {
+                    self.message = Some(NO_TYPES.into());
+                    return None;
+                }
                 let (kind, name) = match c {
                     't' => (TaskKind::Task, "task"),
                     'p' => (TaskKind::Project, "project"),
@@ -987,7 +1063,12 @@ impl App {
     fn card_for(&self, idx: usize) -> EditForm {
         let s = &self.snapshot;
         let item_of = s.parent(idx).map(|p| s.tasks[p].kind);
-        EditForm::open(&s.tasks[idx], item_of, s.tz())
+        let mut card =
+            EditForm::open(&s.tasks[idx], item_of, s.tz()).with_format(s.storage_format());
+        if s.storage_format() == StorageFormat::New {
+            card.error = s.tasks[idx].blocked.as_deref().map(read_only);
+        }
+        card
     }
 
     /// Open the edit card on the selected task with `focus`.

@@ -865,3 +865,347 @@ fn a_sleep_during_a_hold_restarts_the_hold() {
     sync_ended(&c, &id);
     until("never delivered after the sync", || count(&sink) == 1);
 }
+
+// ---- the other versions of a conflicted task (new-format daemon) ----
+
+use twydo_core::config::StorageFormat;
+use twydo_core::conflicts::{ConflictKind, ConflictStore, NewConflict, Side};
+
+const KEY_EARLY: &str = "t:u1@2030-01-10T04:30:00Z";
+
+fn new_cfg(fx: &Fixture) -> Config {
+    let mut c = config(fx);
+    c.storage.format = StorageFormat::New;
+    c
+}
+
+/// The task `u1` due at floating `due` with an alert at the due time.
+fn version(due: &str) -> String {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//synthetic//EN\r\nBEGIN:VTODO\r\n\
+         UID:u1\r\nSUMMARY:Ping\r\nDUE:{due}\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\n\
+         DESCRIPTION:x\r\nTRIGGER;RELATED=END:PT0S\r\nEND:VALARM\r\nEND:VTODO\r\n\
+         END:VCALENDAR\r\n"
+    )
+}
+
+fn seed(fx: &Fixture, format: StorageFormat, local: Option<String>, remote: Option<String>) {
+    ConflictStore::open_as(&fx.state(), format)
+        .unwrap()
+        .record(
+            NewConflict {
+                uid: "u1".into(),
+                collection: "inbox".into(),
+                path: "inbox/u1.ics".into(),
+                kind: ConflictKind::BothChanged,
+                held: true,
+                vdir_holds: Side::Local,
+                local,
+                remote,
+            },
+            Utc::now(),
+        )
+        .unwrap();
+}
+
+fn keys(sink: &RecordingSink) -> Vec<String> {
+    let mut k: Vec<String> = sink
+        .got
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|d| d.key.clone())
+        .collect();
+    k.sort();
+    k
+}
+
+fn run_to_five(fx: &Fixture) -> Arc<RecordingSink> {
+    let clock = FakeClock::at(t(4, 0, 0));
+    let sink = Arc::new(RecordingSink::default());
+    let td = start_cfg(fx, new_cfg(fx), &clock, Some(&sink), |_| {});
+    move_to(&td, &clock, t(5, 0, 0));
+    std::thread::sleep(QUIET);
+    td.handle().poke_notifier();
+    std::thread::sleep(QUIET);
+    drop(td);
+    sink
+}
+
+#[test]
+fn a_remote_version_with_an_earlier_due_also_delivers() {
+    let fx = fx();
+    seed(
+        &fx,
+        StorageFormat::New,
+        Some(fx.read("inbox/u1.ics")),
+        Some(version("20300110T043000")),
+    );
+    let sink = run_to_five(&fx);
+    assert_eq!(keys(&sink), [KEY_EARLY, KEY]);
+}
+
+#[test]
+fn a_deleted_current_file_still_delivers_the_stored_version() {
+    let fx = fx();
+    let stored = fx.read("inbox/u1.ics");
+    fx.remove("inbox/u1.ics");
+    seed(&fx, StorageFormat::New, Some(stored), None);
+    let sink = run_to_five(&fx);
+    assert_eq!(keys(&sink), [KEY]);
+}
+
+#[test]
+fn the_side_equal_to_the_current_file_is_not_planned_twice() {
+    let fx = fx();
+    seed(
+        &fx,
+        StorageFormat::New,
+        Some(fx.read("inbox/u1.ics")),
+        Some(version("20300110T043000")),
+    );
+    let sink = run_to_five(&fx);
+    let got = keys(&sink);
+    assert_eq!(got.iter().filter(|k| *k == KEY).count(), 1, "{got:?}");
+    assert_eq!(got.len(), 2, "{got:?}");
+}
+
+#[test]
+fn a_retired_lists_conflict_does_not_notify_beside_an_active_one() {
+    let fx = fx();
+    // An edit/delete conflict in an active list: the file is gone, one version remains.
+    fx.remove("inbox/u1.ics");
+    ConflictStore::open_as(&fx.state(), StorageFormat::New)
+        .unwrap()
+        .record(
+            NewConflict {
+                uid: "u1".into(),
+                collection: "inbox".into(),
+                path: "inbox/u1.ics".into(),
+                kind: ConflictKind::RemoteDeleteLocalEdit,
+                held: true,
+                vdir_holds: Side::Remote,
+                local: Some(version("20300110T043000")),
+                remote: None,
+            },
+            Utc::now(),
+        )
+        .unwrap();
+    // The same shape in a list that is retired afterwards.
+    let gone = version("20300110T044500").replace("UID:u1", "UID:g1");
+    fx.write("gone/g1.ics", &gone);
+    fx.write("gone/displayname", "Gone");
+    ConflictStore::open_as(&fx.state(), StorageFormat::New)
+        .unwrap()
+        .record(
+            NewConflict {
+                uid: "g1".into(),
+                collection: "gone".into(),
+                path: "gone/g1.ics".into(),
+                kind: ConflictKind::RemoteDeleteLocalEdit,
+                held: true,
+                vdir_holds: Side::Remote,
+                local: Some(gone.clone()),
+                remote: None,
+            },
+            Utc::now(),
+        )
+        .unwrap();
+    let cfg = new_cfg(&fx);
+    let preview = twydo_core::retired::preview(&cfg, "gone").unwrap();
+    twydo_core::retired::forget(&cfg, &preview, Utc::now()).unwrap();
+    assert!(!fx.vdir().join("gone").exists());
+    let sink = run_to_five(&fx);
+    assert_eq!(keys(&sink), [KEY_EARLY]);
+}
+
+#[test]
+fn a_legacy_tagged_record_is_ignored() {
+    let fx = fx();
+    seed(
+        &fx,
+        StorageFormat::Legacy,
+        Some(fx.read("inbox/u1.ics")),
+        Some(version("20300110T043000")),
+    );
+    let sink = run_to_five(&fx);
+    assert_eq!(keys(&sink), [KEY]);
+}
+
+#[test]
+fn a_corrupt_record_does_not_stop_the_others_or_the_snapshot() {
+    let fx = fx();
+    seed(
+        &fx,
+        StorageFormat::New,
+        Some(fx.read("inbox/u1.ics")),
+        Some(version("20300110T043000")),
+    );
+    let bad = fx.state().join("conflicts/zzz-bad");
+    fs::create_dir_all(&bad).unwrap();
+    fs::write(bad.join("conflict.json"), "{ not json").unwrap();
+    let sink = run_to_five(&fx);
+    assert_eq!(keys(&sink), [KEY_EARLY, KEY]);
+}
+
+#[test]
+fn a_queued_completion_suppresses_every_version() {
+    let fx = fx();
+    seed(
+        &fx,
+        StorageFormat::New,
+        Some(fx.read("inbox/u1.ics")),
+        Some(version("20300110T043000")),
+    );
+    let clock = FakeClock::at(t(4, 0, 0));
+    let sink = Arc::new(RecordingSink::default());
+    let td = start_cfg(&fx, new_cfg(&fx), &clock, Some(&sink), |_| {});
+    let c = td.client();
+    let job = td.handle().hold_long(LongKind::Test);
+    let r = submit(&c, Op::Complete { uid: "u1".into() }).unwrap();
+    assert_eq!(r.outcome, WriteOutcome::Queued);
+    until("the queued completion is never shown", || {
+        task(&snapshot(&c), "u1").pending
+    });
+    move_to(&td, &clock, t(5, 0, 0));
+    std::thread::sleep(QUIET);
+    assert_eq!(count(&sink), 0, "{:?}", keys(&sink));
+    drop(job);
+}
+
+#[test]
+fn a_queued_recurring_completion_silences_the_completed_occurrences_versions() {
+    let fx = fx();
+    let live = fx.read("inbox/u1.ics").replace(
+        "DUE:20300110T050000",
+        "DUE:20300110T050000\r\nRRULE:FREQ=DAILY",
+    );
+    fx.write("inbox/u1.ics", &live);
+    seed(
+        &fx,
+        StorageFormat::New,
+        Some(live),
+        Some(version("20300110T043000")),
+    );
+    let clock = FakeClock::at(t(4, 0, 0));
+    let sink = Arc::new(RecordingSink::default());
+    let td = start_cfg(&fx, new_cfg(&fx), &clock, Some(&sink), |_| {});
+    let c = td.client();
+    let job = td.handle().hold_long(LongKind::Test);
+    let r = submit(&c, Op::Complete { uid: "u1".into() }).unwrap();
+    assert_eq!(r.outcome, WriteOutcome::Queued);
+    until("the queued completion is never shown", || {
+        task(&snapshot(&c), "u1").pending
+    });
+    move_to(&td, &clock, t(5, 0, 0));
+    std::thread::sleep(QUIET);
+    assert_eq!(count(&sink), 0, "{:?}", keys(&sink));
+    drop(job);
+}
+
+#[test]
+fn today_open_is_the_views_count_over_the_fixture() {
+    let fx = Fixture::new(&[]);
+    let src = format!(
+        "{}/../twydo-core/tests/data/own/views",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    for e in walk(std::path::Path::new(&src)) {
+        let rel = e.strip_prefix(&src).unwrap().to_str().unwrap().to_string();
+        fx.write(&rel, &fs::read_to_string(&e).unwrap());
+    }
+    let out = fx.vdir().parent().unwrap().join("env-out");
+    let mut cfg = new_cfg(&fx);
+    cfg.timezone = Some("Europe/Warsaw".into());
+    cfg.morning_time = chrono::NaiveTime::from_hms_opt(8, 0, 0).unwrap();
+    cfg.notifications.command = Some(env_probe_command(&out));
+    let at = Utc.with_ymd_and_hms(2027, 1, 15, 9, 0, 0).unwrap();
+    let clock = FakeClock::at(at);
+    let sink = Arc::new(RecordingSink::default());
+    let td = start_cfg(&fx, cfg, &clock, Some(&sink), |_| {});
+    td.handle().poke_notifier();
+    until("the digest command never ran", || {
+        fs::read_to_string(&out).is_ok_and(|s| !s.is_empty())
+    });
+    assert_eq!(fs::read_to_string(&out).unwrap(), "d:2027-01-15|unset|7");
+}
+
+fn walk(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        } else if p.extension().is_some_and(|x| x == "ics") {
+            out.push(p);
+        }
+    }
+    out
+}
+
+// ---- two desktops completing the same repeating task (timed due, end-relative alert) ----
+
+/// `u1` due at `due` (Warsaw) with an alert 30 minutes before it.
+fn timed_version(due: &str) -> String {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//synthetic//EN\r\nBEGIN:VTODO\r\n\
+         UID:u1\r\nSUMMARY:Ping\r\nDUE;TZID=Europe/Warsaw:{due}\r\nBEGIN:VALARM\r\n\
+         ACTION:DISPLAY\r\nDESCRIPTION:x\r\nTRIGGER;RELATED=END:-PT30M\r\nEND:VALARM\r\n\
+         END:VTODO\r\nEND:VCALENDAR\r\n"
+    )
+}
+
+#[test]
+fn both_versions_of_a_two_desktop_conflict_deliver_once_and_the_row_is_marked() {
+    let fx = Fixture::new(&[]);
+    let (mine, theirs) = (
+        timed_version("20300110T090000"),
+        timed_version("20300110T100000"),
+    );
+    fx.write("inbox/u1.ics", &mine);
+    seed(
+        &fx,
+        StorageFormat::New,
+        Some(mine.clone()),
+        Some(theirs.clone()),
+    );
+    let clock = FakeClock::at(t(6, 0, 0));
+    let sink = Arc::new(RecordingSink::default());
+    let td = start_cfg(&fx, new_cfg(&fx), &clock, Some(&sink), |_| {});
+    // Tick one: the local version's 08:30 alert and 09:00 due (07:30 and 08:00 UTC).
+    move_to(&td, &clock, t(8, 15, 0));
+    until("the first tick never delivered", || count(&sink) == 2);
+    assert_eq!(
+        keys(&sink),
+        ["t:u1@2030-01-10T07:30:00Z", "t:u1@2030-01-10T08:00:00Z"]
+    );
+    // Tick two: the remote version's.
+    move_to(&td, &clock, t(9, 15, 0));
+    until("the second tick never delivered", || count(&sink) == 4);
+    std::thread::sleep(QUIET);
+    td.handle().poke_notifier();
+    std::thread::sleep(QUIET);
+    assert_eq!(
+        keys(&sink),
+        [
+            "t:u1@2030-01-10T07:30:00Z",
+            "t:u1@2030-01-10T08:00:00Z",
+            "t:u1@2030-01-10T08:30:00Z",
+            "t:u1@2030-01-10T09:00:00Z",
+        ],
+        "each once"
+    );
+    // The list shows the task row as conflicted.
+    let v: serde_json::Value = td
+        .client()
+        .call("views.get", serde_json::json!({ "view": "inbox" }))
+        .unwrap();
+    let rows: Vec<&serde_json::Value> = v["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|s| s["rows"].as_array().unwrap())
+        .collect();
+    let row = rows.iter().find(|r| r["uid"] == "u1").expect("the row");
+    assert_eq!(row["conflict"], true, "{row}");
+}

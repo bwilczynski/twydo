@@ -268,6 +268,40 @@ impl ConflictStore {
         Ok(out)
     }
 
+    /// The unresolved conflicts with their versions, for a reader that must go on past damage:
+    /// it never fails as a whole. A record that cannot be read gives one error string and is
+    /// left out; a store that cannot be listed gives one error string and no conflicts.
+    pub fn unresolved_lenient(&self) -> (Vec<Conflict>, Vec<String>) {
+        let mut errors = Vec::new();
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(e) => e,
+            Err(e) => return (Vec::new(), vec![format!("{}: {e}", self.dir.display())]),
+        };
+        let mut ids = Vec::new();
+        for e in entries {
+            match e {
+                Ok(e) => {
+                    if e.file_type().is_ok_and(|t| t.is_dir())
+                        && let Some(name) = e.file_name().to_str()
+                    {
+                        ids.push(name.to_owned());
+                    }
+                }
+                Err(e) => errors.push(format!("{}: {e}", self.dir.display())),
+            }
+        }
+        ids.sort();
+        let mut out = Vec::new();
+        for id in ids {
+            match self.load(&id) {
+                Ok(Some(c)) if c.unresolved() => out.push(c),
+                Ok(_) => {}
+                Err(e) => errors.push(format!("{id}: {e}")),
+            }
+        }
+        (out, errors)
+    }
+
     fn load(&self, id: &str) -> io::Result<Option<Conflict>> {
         let Some(dir) = self.entry_dir(id) else {
             return Ok(None);

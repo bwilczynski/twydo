@@ -5,6 +5,18 @@ pub mod schema;
 
 /// The wire protocol version this build speaks.
 pub const PROTOCOL: u32 = 5;
+
+/// The wire protocol generation a new-format daemon speaks. A client that sends it in
+/// `accepts` is served; one that does not is refused with the usual `protocol` error.
+pub const PROTOCOL_NEW: u32 = 6;
+
+/// The protocol generation a daemon serving storage format `f` speaks.
+pub fn generation(f: twydo_core::config::StorageFormat) -> u32 {
+    match f {
+        twydo_core::config::StorageFormat::Legacy => PROTOCOL,
+        twydo_core::config::StorageFormat::New => PROTOCOL_NEW,
+    }
+}
 pub mod client;
 pub mod paths;
 pub mod server;

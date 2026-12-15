@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::alert::{AlertOffset, CustomAlert};
-use super::task::{Task, TaskKind, date_field, read_alarms, read_status, text_field};
+use super::task::{Task, TaskKind, Trigger, date_field, read_alarms, read_status, text_field};
+use crate::config::StorageFormat;
 use crate::ical::value::{IcalDateTime, parse_duration, unescape_text};
 use crate::ical::{Calendar, Component};
 use crate::model::repeat::{End, Freq};
@@ -546,6 +547,21 @@ fn classify_with(
             .filter_map(unknown_zone_warning)
             .collect();
         t.warnings.extend(found);
+        // A relative alert whose named date is absent counts from the other one.
+        t.warnings.retain(|w| !w.starts_with("alert counted from "));
+        let mut fell: Vec<&'static str> = t
+            .alarms
+            .iter()
+            .filter_map(|a| match &a.trigger {
+                Trigger::Relative { related_end, .. } => t
+                    .alert_anchor_in(*related_end, StorageFormat::New)
+                    .and_then(|(_, f)| f.warning()),
+                Trigger::Absolute(_) => None,
+            })
+            .collect();
+        fell.sort_unstable();
+        fell.dedup();
+        t.warnings.extend(fell.into_iter().map(str::to_string));
     }
     for (t, reason) in tasks.iter().zip(&mut reasons) {
         if let (None, Some(s), Some(d)) = (&*reason, &t.start, &t.due)

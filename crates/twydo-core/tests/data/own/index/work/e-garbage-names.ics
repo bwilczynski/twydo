@@ -1,0 +1,9 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//twydo test//EN
+BEGIN:VTODO
+UID:ix-garbage-names
+SUMMARY:ix-garbage-names
+RELATED-TO:ix-parent
+END:VTODO
+END:VCALENDAR

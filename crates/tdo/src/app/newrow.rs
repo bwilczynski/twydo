@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use twydo_core::config::StorageFormat;
 use twydo_core::edit::{Change, NewTask, Op, Placement};
 use twydo_core::model::TaskKind;
 use twydo_core::views::{View, default_list};
@@ -81,6 +82,9 @@ impl App {
     /// on a plain task, ask whether to make it a project or a checklist first.
     pub(super) fn add_items(&mut self) {
         let Some(i) = self.selected() else { return };
+        if self.snapshot.storage_format() == StorageFormat::New {
+            return self.add_subtask(i);
+        }
         if let Some(p) = self.snapshot.parent(i) {
             return self.open_item_row(p);
         }
@@ -90,6 +94,21 @@ impl App {
             return;
         }
         self.open_item_row(i);
+    }
+
+    /// `a` on the new format: a subtask row at the end of the selected task's subtasks, or of
+    /// its parent's when it is a subtask; no type to choose. A task that takes none says why.
+    fn add_subtask(&mut self, i: usize) {
+        let p = self.snapshot.parent(i).unwrap_or(i);
+        if self.snapshot.family(p).is_some_and(|f| f.addable) {
+            return self.open_item_row(p);
+        }
+        let t = &self.snapshot.tasks[p];
+        self.message = Some(match &t.blocked {
+            Some(reason) => format!("\"{}\" is read-only: {reason}", t.summary),
+            None if t.copy_of.is_some() => "a completed copy takes no subtasks".into(),
+            None => format!("\"{}\" takes no subtasks", t.summary),
+        });
     }
 
     /// The key after [`ASK_ITEMS`]: `p` / `c` converts (the row opens once that write
@@ -214,7 +233,8 @@ impl App {
             return Outcome::Continue;
         }
         let mut form =
-            EditForm::new_task(row.target.clone(), row.title.clone(), self.snapshot.tz());
+            EditForm::new_task(row.target.clone(), row.title.clone(), self.snapshot.tz())
+                .with_format(self.snapshot.storage_format());
         form.insertion = row.insertion.clone();
         let saved = form.save(self.now.date_naive(), &self.snapshot.config.work_days);
         let row = self.new_row.as_mut().expect("row is open");
@@ -236,7 +256,8 @@ impl App {
         let Some(row) = self.new_row.take() else {
             return;
         };
-        let mut form = EditForm::new_task(row.target, row.title, self.snapshot.tz());
+        let mut form = EditForm::new_task(row.target, row.title, self.snapshot.tz())
+            .with_format(self.snapshot.storage_format());
         form.insertion = row.insertion;
         if let Some(next) = form.fields().get(1) {
             form.focus = *next;

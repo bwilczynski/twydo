@@ -57,7 +57,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
     status::render(f, bottom, app);
     if app.show_help {
-        render_help(f, area);
+        render_help(f, area, &app.snapshot);
     }
     if app.show_errors {
         render_errors(f, area, app);
@@ -273,7 +273,7 @@ const HELP: &[(&str, &str, bool)] = &[
         false,
     ),
     ("/  n  N", "search in view", false),
-    ("0-5", "Inbox Today All Scheduled Done Next 3 Days", false),
+    ("0-5", "", false),
     (":list <name>  :q", "open list / quit", false),
     (
         ":errors",
@@ -308,14 +308,19 @@ const HELP: &[(&str, &str, bool)] = &[
     ("?  Esc", "toggle help / clear", false),
 ];
 
-fn render_help(f: &mut Frame, area: Rect) {
+fn render_help(f: &mut Frame, area: Rect, snap: &twydo_core::views::Snapshot) {
     let rect = overlay_rect(area, 70, HELP.len() as u16 + 2);
     let lines: Vec<Line> = HELP
         .iter()
         .map(|(keys, what, gated)| {
+            // The number keys follow the storage format.
+            let (keys, what) = match *keys {
+                "0-5" => crate::app::numbered_help(snap),
+                k => (k.to_string(), (*what).to_string()),
+            };
             let mut spans = vec![
-                Span::styled(pad(keys, 21), theme::accent()),
-                Span::raw(*what),
+                Span::styled(pad(&keys, 21), theme::accent()),
+                Span::raw(what),
             ];
             if *gated {
                 spans.push(Span::styled(" (after gate)", dim()));

@@ -107,6 +107,44 @@ fn conflicts_list_shows_unresolved_with_titles() {
 }
 
 #[test]
+fn conflict_listing_labels_the_format() {
+    let fx = fx();
+    let legacy = seed(&fx, false);
+    // A second conflict, of the new storage format.
+    let text = todo_ics("u1", "Other", None);
+    let new = ConflictStore::open_as(&fx.state(), twydo_core::config::StorageFormat::New)
+        .unwrap()
+        .record(
+            NewConflict {
+                uid: "u2".into(),
+                collection: "c1".into(),
+                path: "c1/u2.ics".into(),
+                kind: ConflictKind::BothChanged,
+                held: false,
+                vdir_holds: Side::Remote,
+                local: Some(text.clone()),
+                remote: Some(text),
+            },
+            Utc::now(),
+        )
+        .unwrap()
+        .id;
+    let td = TestDaemon::start(&fx);
+    let l = list(&td.client());
+    let of = |id: &str| l.conflicts.iter().find(|c| c.id == id).unwrap();
+    assert_eq!(of(&legacy).storage, None);
+    assert_eq!(
+        of(&new).storage,
+        Some(twydo_core::config::StorageFormat::New)
+    );
+    assert_eq!(of(&new).format_label(), " (new format)");
+    let json = serde_json::to_value(of(&legacy)).unwrap();
+    assert!(json.get("storage").is_none(), "{json}");
+    let json = serde_json::to_value(of(&new)).unwrap();
+    assert_eq!(json["storage"], "new");
+}
+
+#[test]
 fn resolve_written_publishes_and_records() {
     let fx = fx();
     let id = seed(&fx, false);

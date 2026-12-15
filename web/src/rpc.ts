@@ -18,6 +18,8 @@ interface Pending {
   reject: (e: Error) => void;
 }
 
+/** The gateway's close code for a page older than the daemon. */
+export const PAGE_OUTDATED = 4006;
 const MIN_DELAY = 1000;
 const MAX_DELAY = 30000;
 export const CALL_TIMEOUT = 10000;
@@ -31,7 +33,7 @@ export class RpcSocket {
   private nextId = 1;
   private pending = new Map<number, Pending>();
   private notifyCbs: ((method: string, params: unknown) => void)[] = [];
-  private stateCbs: ((s: SocketState, reason?: string) => void)[] = [];
+  private stateCbs: ((s: SocketState, reason?: string, code?: number) => void)[] = [];
   private delay = MIN_DELAY;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private stopped = false;
@@ -89,7 +91,7 @@ export class RpcSocket {
     this.notifyCbs.push(cb);
   }
 
-  onState(cb: (s: SocketState, reason?: string) => void): void {
+  onState(cb: (s: SocketState, reason?: string, code?: number) => void): void {
     this.stateCbs.push(cb);
   }
 
@@ -160,9 +162,9 @@ export class RpcSocket {
     if (this.state !== "closed") this.setState("closed", "closed by the page");
   }
 
-  private setState(s: SocketState, reason?: string): void {
+  private setState(s: SocketState, reason?: string, code?: number): void {
     this.state = s;
-    for (const cb of this.stateCbs) cb(s, reason);
+    for (const cb of this.stateCbs) cb(s, reason, code);
   }
 
   private connect(): void {
@@ -180,7 +182,12 @@ export class RpcSocket {
       if (this.ws !== ws) return;
       this.ws = undefined;
       this.failPending("connection lost");
-      this.setState("closed", e.reason || undefined);
+      // The server says this page is out of date: reconnecting could never succeed.
+      if (e.code === PAGE_OUTDATED) {
+        this.stopped = true;
+        clearInterval(this.watchdog);
+      }
+      this.setState("closed", e.reason || undefined, e.code);
       if (!this.stopped) {
         this.timer = setTimeout(() => {
           this.timer = undefined;

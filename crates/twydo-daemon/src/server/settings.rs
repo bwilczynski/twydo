@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::Shared;
 use super::views::status_summaries;
-use crate::PROTOCOL;
+use crate::generation;
 use crate::protocol::rpc::{ErrorKind, RpcError};
 use crate::protocol::views::SettingsGetResult;
 
@@ -17,7 +17,7 @@ pub fn get(shared: &Arc<Shared>) -> Result<Value, RpcError> {
     let (sync, reminders) = status_summaries(shared, snap, now);
     let result = SettingsGetResult {
         version: shared.version.clone(),
-        protocol: PROTOCOL,
+        protocol: generation(shared.cfg.storage.format),
         server: shared.cfg.sync.as_ref().and_then(|s| server_host(&s.url)),
         sync,
         reminders,

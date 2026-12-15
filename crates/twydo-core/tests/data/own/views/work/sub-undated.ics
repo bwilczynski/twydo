@@ -1,0 +1,9 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//twydo test//EN
+BEGIN:VTODO
+UID:sub-undated
+SUMMARY:sub-undated
+RELATED-TO:parent
+END:VTODO
+END:VCALENDAR

@@ -84,7 +84,7 @@ pub fn apply_changes(
 }
 
 /// Give the task rank `rank` (`X-TWYDO-ORDER`) and stamp it. Every other line keeps its bytes.
-pub fn set_order(cal: &mut Calendar, rank: i64, now: DateTime<Utc>) -> Result<(), EditError> {
+pub fn rank(cal: &mut Calendar, rank: i64, now: DateTime<Utc>) -> Result<(), EditError> {
     let mut work = cal.clone();
     let todo = the_todo(&mut work)?;
     let value = rank.to_string();
@@ -102,6 +102,11 @@ pub fn set_order(cal: &mut Calendar, rank: i64, now: DateTime<Utc>) -> Result<()
     touch(todo, now);
     *cal = work;
     Ok(())
+}
+
+/// Give the task rank `rank`; see [`rank`].
+pub fn set_order(cal: &mut Calendar, rank: i64, now: DateTime<Utc>) -> Result<(), EditError> {
+    self::rank(cal, rank, now)
 }
 
 /// Build the resource for `t` with UID `uid` in the new format. The dates and the repeat go

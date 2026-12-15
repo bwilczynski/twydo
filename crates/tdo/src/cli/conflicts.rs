@@ -8,8 +8,8 @@ use clap::{Subcommand, ValueEnum};
 use twydo_core::conflicts::ConflictKind;
 use twydo_core::sync::hook::{VDIR_ENV, conflict_hook};
 use twydo_daemon::protocol::admin::{
-    ConflictDetail, ConflictList, ConflictsResolveParams, ConflictsShowParams, ResolveResult,
-    VersionView, WireConflictKind, WireConflictState, WireKeep, WireSide,
+    ConflictDetail, ConflictList, ConflictView, ConflictsResolveParams, ConflictsShowParams,
+    ResolveResult, VersionView, WireConflictKind, WireConflictState, WireKeep, WireSide,
 };
 
 use super::{EXIT_ERROR, resolve_config};
@@ -109,16 +109,22 @@ fn list(target: &Target) -> i32 {
             }
             (s, _) => state_word(s).to_string(),
         };
-        println!(
-            "{}  {}  {}  {}  {}",
-            c.id,
-            c.collection,
-            c.title.as_deref().unwrap_or(&c.uid),
-            kind_words(c.kind),
-            state
-        );
+        println!("{}", list_line(c, &state));
     }
     0
+}
+
+/// One line of the listing; a conflict of the new storage format says so after its title.
+fn list_line(c: &ConflictView, state: &str) -> String {
+    format!(
+        "{}  {}  {}{}  {}  {}",
+        c.id,
+        c.collection,
+        c.title.as_deref().unwrap_or(&c.uid),
+        c.format_label(),
+        kind_words(c.kind),
+        state
+    )
 }
 
 fn print_version(v: &VersionView) {
@@ -216,5 +222,37 @@ fn hook(vdir: Option<&Path>, a: &Path, b: &Path) -> i32 {
             eprintln!("tdo: conflict hook: {e}");
             EXIT_ERROR
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+    use twydo_core::config::StorageFormat;
+
+    fn view(storage: Option<StorageFormat>) -> ConflictView {
+        ConflictView {
+            id: "c1".into(),
+            uid: "u1".into(),
+            collection: "work".into(),
+            path: "work/u1.ics".into(),
+            title: Some("Synthetic".into()),
+            kind: WireConflictKind::BothChanged,
+            held: false,
+            state: WireConflictState::Open,
+            choice: None,
+            detected: Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).unwrap(),
+            storage,
+        }
+    }
+
+    #[test]
+    fn the_listing_labels_a_new_format_conflict_after_its_title() {
+        let legacy = list_line(&view(None), "open");
+        let new = list_line(&view(Some(StorageFormat::New)), "open");
+        assert!(legacy.contains("  Synthetic  "), "{legacy}");
+        assert!(!legacy.contains("new format"), "{legacy}");
+        assert!(new.contains("  Synthetic (new format)  "), "{new}");
     }
 }
