@@ -471,26 +471,28 @@ released binary could not honour a marker anyway.
    user confirms the other devices.
 4. Make the old account read-only in Synology.
 5. **Snapshot from the server**: `tdo import` downloads the frozen old account into a fresh
-   snapshot directory itself (a one-off vdirsyncer pull with its own status), after step 4. The
+   snapshot directory itself (Twydo's own CalDAV client, listing and GET only), after step 4. The
    import reads only this snapshot, never a device's vdir, so every upload made before the freeze
    is in it. The user also copies each device's old config and state directory beside it, for
    rollback.
 
-**`tdo import --snapshot <dir> --old-config <path> [--dry-run] [--resume]`** runs against a daemon
-started in
-**import mode** for the new account and a new, empty vdir. Import mode fences ordinary clients
-(TUI, CLI writes, gateway) and **holds the notifier**: no reminders, and no digest or delivery
-record written, until the import is reconciled and the user has applied the printed list config
-and restarted the daemon normally. Reminders due while every daemon was stopped are delivered by
+**`tdo import --snapshot <dir> --old-config <path> [--dry-run] [--accept-quarantine <key>…]`** runs
+in its own process for the new account and a new, empty vdir, holding the new vdir's daemon lock
+for the whole run: no daemon (so no client, sync or notifier) can run for the new account
+meanwhile, and a daemon started normally while an import is unfinished refuses to start. It is a
+single-use tool: rerunning the same command resumes an interrupted import. The import writes only
+to the server; the local vdir stays empty and is filled by the first normal sync after the user has
+applied the printed list config and started the daemon. Reminders due while every daemon was stopped are delivered by
 the normal catch-up (`catch_up_hours`) after that restart; the rollout keeps the whole switch
 well inside that window, and a migration that fails and would outlast it is rolled back (below)
-so the old notifier resumes.
+so the old notifier resumes. The switch must also finish before the next daily digest is due
+(the digest is considered only for the current local day).
 
-1. **Check** (new import): the snapshot was downloaded from the read-only account and is
-   complete (every collection and resource the server lists is present); the new account has no
-   VTODO resources; collections that already exist there are recorded by href. (Resume): the
-   manifest's snapshot hash and account/vdir binding match, and every destination resource is
-   one the manifest accounts for. Otherwise refuse.
+1. **Check** (new import): this desktop's old daemon is stopped and frozen; the snapshot is
+   complete (every collection and resource the server lists is present, and the listing did not
+   change while downloading); the new account is a different account and has no VTODO resources;
+   collections that already exist there are recorded by href and left alone. (Resume): the
+   manifest's snapshot hash and account binding match. Otherwise refuse.
 2. **Classify** every source resource before converting, into exactly one class, first match
    wins:
    1. **quarantined**: unparseable; a UID used by more than one resource anywhere in the
@@ -575,18 +577,16 @@ so the old notifier resumes.
 
    Any other difference stops the import. For a read-only task the original bytes are compared
    and the semantic checks that could not run are listed. The dry run prints every difference.
-5. **Write**, recording intent in the **manifest** under the new state directory before each
-   mutation: the snapshot hash, the destination account and vdir, per list the intended
-   collection id (Twydo chooses it, as the list client does) and href, per task the destination
-   path and expected content hash, and progress. Lists are created with the existing list
-   client; tasks go through the daemon's `Writer`; uploads through ordinary syncs. `--resume`
-   reconciles each uncertain step against its recorded intent (a collection at the intended href
-   with the intended name is the one created; a resource with the expected hash is written) and
-   refuses anything unexpected; unrelated resources are never touched. An empty default
-   calendar is reused only when it is the single empty VTODO-capable collection with that name.
+5. **Write**, after recording the plan in the **manifest** under the new state directory: the
+   snapshot hash, both accounts, per list the new collection id (Twydo chooses it) and href, per
+   task the destination href and its bytes. Every server write is create-only: `MKCALENDAR` on an
+   href that does not exist, and `PUT` with `If-None-Match: *`. On a rerun each step is checked
+   against the server first: absent is created, identical is done, anything else stops the
+   import. Unrelated resources and collections are never touched; an empty default calendar in
+   the new account is left as it is and named in the report.
 6. **Reconcile** against a fresh download from the server: every task present once, and every
    value compared in step 4 equal to the converted one. Differences are reported and the import
-   stays unfinished (and import mode stays on).
+   stays unfinished (and a normal daemon start keeps refusing).
 7. **Report**: counts per list; quarantined and read-only resources with their reminders;
    flattened families; checklist-item values removed; monthly tasks on the 28th; every expected
    difference.
@@ -594,13 +594,14 @@ so the old notifier resumes.
    `[[groups]]` and `default_list` with old collection ids replaced by new ones. Twydo does not
    edit the config (the user's production config is managed in dotfiles).
 
-`--dry-run` runs the snapshot download and steps 1–4 and 7 without writing, and prints the config
-changes with lists named instead of ids.
+`--dry-run` runs the snapshot download and steps 1–4 and 7 without writing anything else, and
+prints the config changes with lists named instead of ids; it keeps no snapshot.
 
 **Rollout**
 1. Freeze the source (above).
 2. `tdo import --dry-run`; read the report; `tdo import`.
-3. Apply the printed list config; restart the importing daemon normally (notifier on).
+3. Apply the printed list config; start the daemon normally (its first sync downloads the
+   imported tasks; the notifier waits for that sync as it does after any start).
 4. On each other device: install the new version, switch `[sync]` and `vdir` to the new account,
    apply the list config, start the daemon. Do all devices in one sitting.
 5. Start the gateway on the NAS and check the phone app. Pairing and push subscriptions survive

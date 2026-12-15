@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use chrono::{TimeZone, Utc};
 use twydo_core::config::{Config, ListPrefs, StorageFormat};
 use twydo_core::import::ResourceKey;
+use twydo_core::import::account::Binding;
 use twydo_core::import::snapshot::{SourceCollection, SourceResource, SourceSnapshot, sha256_hex};
 
 /// `<collection>/<last href segment>`: how the tests name a resource.
@@ -70,9 +71,10 @@ pub fn snapshot_from(lists: &[(&str, &Path)]) -> tempfile::TempDir {
         });
     }
     let snap = SourceSnapshot {
-        format: 1,
+        format: 2,
         source_url: "https://dav.example.test/dav/".to_string(),
         username: "alice".to_string(),
+        binding: binding(),
         downloaded: Utc.with_ymd_and_hms(2027, 3, 1, 12, 0, 0).unwrap(),
         collections,
     };
@@ -110,4 +112,14 @@ pub fn new_config() -> Config {
     let mut cfg = old_config(&[]);
     cfg.storage.format = StorageFormat::New;
     cfg
+}
+
+/// The account binding of the synthetic snapshots.
+pub fn binding() -> Binding {
+    Binding {
+        url: "https://dav.example.test/dav/alice/".into(),
+        username: "alice".into(),
+        principal: "https://dav.example.test/dav/principals/alice/".into(),
+        home: "https://dav.example.test/dav/alice/".into(),
+    }
 }

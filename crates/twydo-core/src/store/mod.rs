@@ -64,6 +64,9 @@ fn io_error(kind: io::ErrorKind, msg: impl Into<String>) -> WriteError {
 /// Name of the identity file in a per-vdir state directory: the canonical vdir path.
 pub const VDIR_ID_FILE: &str = "vdir";
 
+/// The single-instance lock of a vdir's state directory, taken by the daemon.
+pub const DAEMON_LOCK_FILE: &str = "daemon.lock";
+
 /// FNV-1a 64 of `bytes`.
 fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -115,6 +118,12 @@ fn check_identity(dir: &Path, canonical: &Path) -> io::Result<bool> {
             canonical.display()
         ),
     ))
+}
+
+/// [`vdir_state_dir`] for a vdir path that is already canonical, even one that does not exist
+/// yet. Creates nothing.
+pub fn vdir_state_path(state_dir: &Path, canonical_vdir: &Path) -> PathBuf {
+    state_dir_for(state_dir, canonical_vdir)
 }
 
 /// The state directory for `vdir` under `state_dir`: `<state_dir>/vdirs/<id>`, where `<id>`

@@ -89,6 +89,6 @@ pub struct DaemonLock(#[allow(dead_code)] LockFile);
 impl DaemonLock {
     /// Takes `<state>/daemon.lock` without waiting; `None` when another daemon holds it.
     pub fn take(state: &Path) -> io::Result<Option<DaemonLock>> {
-        Ok(LockFile::take(&state.join("daemon.lock"), true)?.map(DaemonLock))
+        Ok(LockFile::take(&state.join(twydo_core::store::DAEMON_LOCK_FILE), true)?.map(DaemonLock))
     }
 }

@@ -10,16 +10,21 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::account::Binding;
 use super::{ImportError, ResourceKey};
 
 const MANIFEST: &str = "snapshot.json";
 const FILES: &str = "files";
+/// The manifest format; the first one was never released.
+pub const FORMAT: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceSnapshot {
     pub format: u32,
     pub source_url: String,
     pub username: String,
+    /// The account the snapshot was downloaded from.
+    pub binding: Binding,
     pub downloaded: DateTime<Utc>,
     pub collections: Vec<SourceCollection>,
 }
@@ -72,7 +77,7 @@ impl SourceCollection {
 impl SourceSnapshot {
     /// Format, ids, hrefs and file names, without touching the disk.
     fn validate(&self) -> Result<(), ImportError> {
-        if self.format != 1 {
+        if self.format != FORMAT {
             return Err(refused(format!(
                 "unsupported snapshot format {}",
                 self.format
@@ -101,6 +106,8 @@ impl SourceSnapshot {
 
     /// Reads and verifies the snapshot in `dir`; also returns the hex SHA-256 of `snapshot.json`.
     pub fn load(dir: &Path) -> Result<(SourceSnapshot, String), ImportError> {
+        real(dir, true)?;
+        real(&dir.join(MANIFEST), false)?;
         let raw = fs::read(dir.join(MANIFEST))?;
         let snap: SourceSnapshot = serde_json::from_slice(&raw)
             .map_err(|e| refused(format!("unreadable {MANIFEST}: {e}")))?;
@@ -115,9 +122,10 @@ impl SourceSnapshot {
             return Err(refused(format!("unexpected file {extra}")));
         }
         let files = dir.join(FILES);
-        if self.collections.is_empty() && !files.exists() {
+        if self.collections.is_empty() && fs::symlink_metadata(&files).is_err() {
             return Ok(());
         }
+        real(&files, true)?;
         let ids: BTreeSet<&str> = self.collections.iter().map(|c| c.id.as_str()).collect();
         for name in names(&files)? {
             if !ids.contains(name.as_str()) {
@@ -127,7 +135,8 @@ impl SourceSnapshot {
         for c in &self.collections {
             let cdir = files.join(&c.id);
             let expected: BTreeSet<&str> = c.resources.iter().map(|r| r.file.as_str()).collect();
-            if cdir.exists() {
+            if fs::symlink_metadata(&cdir).is_ok() {
+                real(&cdir, true)?;
                 for name in names(&cdir)? {
                     if !expected.contains(name.as_str()) {
                         return Err(refused(format!("unexpected file {}/{name}", c.id)));
@@ -161,6 +170,9 @@ impl SourceSnapshot {
         for c in &self.collections {
             let cdir = dir.join(FILES).join(&c.id);
             fs::create_dir_all(&cdir)?;
+            for d in [&cdir, &dir.join(FILES), &dir.to_path_buf()] {
+                sync_dir(d)?;
+            }
             for r in &c.resources {
                 let body = bodies
                     .get(&c.key(r))
@@ -170,14 +182,13 @@ impl SourceSnapshot {
                 }
                 write_synced(&cdir.join(&r.file), body)?;
             }
+            sync_dir(&cdir)?;
         }
         let json = serde_json::to_vec_pretty(self).expect("a snapshot serialises");
         let tmp = dir.join(format!("{MANIFEST}.tmp"));
         write_synced(&tmp, &json)?;
         fs::rename(&tmp, dir.join(MANIFEST))?;
-        if let Ok(d) = File::open(dir) {
-            let _ = d.sync_all();
-        }
+        sync_dir(dir)?;
         Ok(sha256_hex(&json))
     }
 
@@ -234,6 +245,26 @@ fn names(dir: &Path) -> std::io::Result<Vec<String>> {
     }
     out.sort();
     Ok(out)
+}
+
+/// Flushes a directory's entries to disk.
+pub(super) fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+
+/// Refuses a symlink, and anything that is not a directory (`dir`) or a regular file.
+fn real(path: &Path, dir: bool) -> Result<(), ImportError> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Err(refused(format!("{} is a symlink", path.display())));
+    }
+    if (dir && !meta.is_dir()) || (!dir && !meta.is_file()) {
+        return Err(refused(format!(
+            "{} is not a regular entry",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

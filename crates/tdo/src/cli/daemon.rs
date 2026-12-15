@@ -18,7 +18,7 @@ use twydo_daemon::protocol::methods::{DaemonInfo, ShutdownParams};
 use twydo_daemon::protocol::rpc::ErrorKind;
 use twydo_daemon::server::notifier::PlatformSink;
 use twydo_daemon::server::{Daemon, DaemonOptions, StartError};
-use twydo_daemon::{EXIT_ALREADY_RUNNING, paths};
+use twydo_daemon::{EXIT_ALREADY_RUNNING, EXIT_IMPORT_UNFINISHED, paths};
 
 /// `--detach`: runs this daemon again, without `--detach`, in a session of its own with its
 /// stderr appended to the log, and returns.
@@ -283,6 +283,10 @@ pub fn run(
         Err(StartError::AlreadyRunning) => {
             eprintln!("tdo: another daemon serves {shown}");
             return EXIT_ALREADY_RUNNING;
+        }
+        Err(StartError::Import(m)) => {
+            eprintln!("tdo: {m}");
+            return EXIT_IMPORT_UNFINISHED;
         }
         Err(e) => {
             eprintln!("tdo: daemon failed to start: {e}");

@@ -1056,6 +1056,7 @@ impl<'a> Cx<'a> {
             // Old side.
             let ot = old_state.task().clone();
             let mut note = None;
+            let mut legacy_refusal = None;
             let ores: Result<Option<OldState>, String> = match ot
                 .due
                 .as_ref()
@@ -1080,6 +1081,7 @@ impl<'a> Cx<'a> {
                                 Ok((_, None)) => Ok(None),
                                 Err(e) => {
                                     note = Some(e.to_string());
+                                    legacy_refusal = note.clone();
                                     by_date(t, None, oday)
                                 }
                             }
@@ -1106,7 +1108,25 @@ impl<'a> Cx<'a> {
                     return;
                 }
                 (Err(o), Ok(_)) => {
-                    self.not_run_blocking(uid, "projections", format!("the old rules refuse: {o}"));
+                    // Only the legacy completion's own refusal of a start-only repeat (the
+                    // anchor it never verified) is listed; any other one-sided refusal blocks.
+                    let anchor = legacy_refusal.as_deref().is_some_and(|r| {
+                        r.contains("completing a repeat without a due date is not verified")
+                    }) && ot.due.is_none()
+                        && ot.start.is_some();
+                    if anchor {
+                        self.not_run(
+                            uid,
+                            "projections",
+                            format!("only the old rules refuse (unsupported anchor): {o}"),
+                        );
+                    } else {
+                        self.not_run_blocking(
+                            uid,
+                            "projections",
+                            format!("the old rules refuse: {o}"),
+                        );
+                    }
                     return;
                 }
             };

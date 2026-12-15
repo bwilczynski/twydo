@@ -23,6 +23,27 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
+/// Creates `dir` and every missing ancestor, fsyncing each new directory and its entry in its
+/// parent, so none of them can vanish in a power loss once this returns.
+pub fn create_dirs_durable(dir: &Path) -> io::Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        create_dirs_durable(parent)?;
+    }
+    match fs::create_dir(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+        Err(e) => return Err(e),
+    }
+    sync_dir(dir)?;
+    match dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        Some(parent) => sync_dir(parent),
+        None => Ok(()),
+    }
+}
+
 /// Replaces `path` with `bytes` atomically: the bytes go to `.<name>.tdo-tmp`
 /// in the same directory, the temp file is fsynced, renamed over `path`, and
 /// the directory is fsynced. A crash leaves either the old or the new content.
@@ -138,5 +159,22 @@ impl VdirLock {
 impl Drop for VdirLock {
     fn drop(&mut self) {
         let _ = self.0.unlock();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durable_creation_makes_every_missing_directory_and_is_repeatable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let deep = tmp.path().join("a/b/c");
+        create_dirs_durable(&deep).unwrap();
+        assert!(deep.is_dir());
+        create_dirs_durable(&deep).unwrap();
+        let file = tmp.path().join("f");
+        fs::write(&file, "x").unwrap();
+        assert!(create_dirs_durable(&file.join("g")).is_err());
     }
 }

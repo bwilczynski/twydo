@@ -601,6 +601,8 @@ fn one_pass(
         Some(msg) => record_failure(status, sync, msg, now),
         None => {
             status.last_success = Some(now);
+            status.sync_url = Some(sync.url.clone());
+            status.sync_username = Some(sync.username.clone());
             status.failures = 0;
             status.next_attempt = None;
             status.last_error = None;

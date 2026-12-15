@@ -20,7 +20,8 @@ use twydo_core::views::Snapshot as CoreSnapshot;
 use super::bus::{ConnId, EventBus};
 use crate::protocol::events::{Cause, Event};
 use crate::protocol::methods::{
-    ConfigStatus, JournalView, RefusalView, StatusView, SubscribeResult, SyncState, SyncView,
+    ConfigStatus, FreezeView, JournalView, RefusalView, StatusView, SubscribeResult, SyncState,
+    SyncView,
 };
 use crate::protocol::wire::{WireSnapshot, to_wire};
 
@@ -427,7 +428,7 @@ impl Publisher {
                     next_attempt: m.status.next_attempt,
                     failures: m.status.failures,
                     last_error: m.status.last_error.clone(),
-                    job_id: sync_running.flatten(),
+                    job_id: sync_running.clone().flatten(),
                     collections: m
                         .status
                         .collections
@@ -468,11 +469,30 @@ impl Publisher {
             notifier_error,
             queue_unreadable,
             config,
+            freeze: None,
         })
     }
 
     pub fn status(&self) -> Option<StatusView> {
         self.state.lock().unwrap().status.clone()
+    }
+
+    /// [`Publisher::status`] with the freeze facts read now, not as of the last publish: a
+    /// write or sync that has not been published yet still shows. `None` in `freeze` when the
+    /// state cannot be read.
+    pub fn status_fresh(&self) -> Option<StatusView> {
+        let (mut status, running) = {
+            let s = self.state.lock().unwrap();
+            (s.status.clone()?, s.sync_running.is_some())
+        };
+        status.freeze = match sync::freeze::facts(&self.config(), &self.state_dir) {
+            Ok(f) => Some(FreezeView::new(f, running)),
+            Err(e) => {
+                eprintln!("tdo daemon: freeze facts unavailable: {e}");
+                None
+            }
+        };
+        Some(status)
     }
 
     /// Subscribes `conn`, atomically with respect to publishing: the marks returned are the
