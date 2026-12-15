@@ -94,6 +94,11 @@ pub fn running(cfg: &Config) -> io::Result<Option<Running>> {
     Ok(load(&state)?.filter(|r| runner_is_live(r) || child_is_live(r).is_some()))
 }
 
+/// Whether `state` records a sync whose runner or vdirsyncer child is still alive.
+pub(crate) fn alive(state: &Path) -> io::Result<bool> {
+    Ok(load(state)?.is_some_and(|r| runner_is_live(&r) || child_is_live(&r).is_some()))
+}
+
 /// Whether the recorded runner is still that process.
 fn runner_is_live(r: &Running) -> bool {
     is_process(r.runner_pid, r.runner_start.as_deref())

@@ -444,6 +444,46 @@ mod sync {
     }
 
     #[test]
+    fn freeze_check_exits_one_and_names_the_pending_edit() {
+        let fx = Fx::with_fake(|_| "echo 'Syncing twydo/c1' >&2".into());
+        // No daemon runs yet, and the check must not start one.
+        let o = fx.tdo(&["status", "--freeze-check"]);
+        assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+        assert!(!fx.socket().exists());
+        let o = fx.tdo(&["sync"]);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        // An applied edit no sync has confirmed.
+        let cfg = twydo_core::config::Config::load(&fx.config_path()).unwrap();
+        let state = twydo_core::store::bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap();
+        let entry = twydo_core::store::journal::Entry {
+            notices: Vec::new(),
+            format: 1,
+            id: "20991231T000000Z-0000ffff".to_string(),
+            created: chrono::Utc::now() + chrono::Duration::hours(1),
+            kind: "edit".to_string(),
+            uids: vec!["uid-a".to_string()],
+            stage: twydo_core::store::journal::Stage::Applied,
+            inverse_of: None,
+            from_queue: None,
+            request: None,
+            synced: None,
+            holds: Vec::new(),
+            family: None,
+            families: Vec::new(),
+            writes: Vec::new(),
+            storage: Default::default(),
+        };
+        twydo_core::store::journal::Journal::open(&state)
+            .unwrap()
+            .prepare(&entry)
+            .unwrap();
+        // Nothing republishes the status: the answer must come from the state now.
+        let o = fx.tdo(&["status", "--freeze-check"]);
+        assert_eq!(o.status.code(), Some(1), "{}{}", stdout(&o), stderr(&o));
+        assert!(stdout(&o).contains("1 journal entr"), "{}", stdout(&o));
+    }
+
+    #[test]
     fn clean_sync_exits_0_and_status_shows_it() {
         let fx = Fx::with_fake(|_| "echo 'Syncing twydo/c1' >&2".into());
         let o = fx.tdo(&["sync"]);

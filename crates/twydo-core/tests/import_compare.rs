@@ -987,16 +987,17 @@ fn a_projection_both_sides_refuse_is_informational() {
 }
 
 #[test]
-fn a_projection_only_the_old_rules_refuse_is_blocking() {
+fn a_start_only_repeat_only_the_legacy_anchor_refuses_is_listed_not_blocking() {
     // The legacy completion refuses a start-only repeat; the new rules complete it.
     let body = synthetic("x2", &["DTSTART;VALUE=DATE:20270310", "RRULE:FREQ=DAILY"]);
     let r = run_items(&[("l", "x2.ics", body)], utc(2027, 3, 1, 0, 0), &|_| {});
     let n = not_run_of(&r, "x2");
     assert!(
         n.iter()
-            .any(|n| n.blocking && n.why.contains("old rules refuse")),
+            .any(|n| !n.blocking && n.why.contains("only the old rules refuse")),
         "{n:?}"
     );
+    assert!(n.iter().all(|n| !n.blocking), "{n:?}");
     // The dates-only fallback itself is informational.
     assert!(
         n.iter()
@@ -1457,5 +1458,23 @@ fn a_walk_error_is_a_blocking_not_run_not_an_ending() {
         ending_diffs(&r, "far").is_empty(),
         "{}",
         show(&unexpected(&r))
+    );
+}
+
+#[test]
+fn a_different_one_sided_legacy_refusal_still_blocks() {
+    let body = synthetic(
+        "p1",
+        &[
+            "DUE;VALUE=DATE:20270310",
+            "RRULE:FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=4",
+        ],
+    );
+    let r = run_items(&[("l", "p1.ics", body)], utc(2027, 3, 1, 0, 0), &|_| {});
+    let n = not_run_of(&r, "p1");
+    assert!(
+        n.iter()
+            .any(|n| n.blocking && n.why.contains("old rules refuse")),
+        "{n:?}"
     );
 }

@@ -31,6 +31,8 @@ fn allowed(rel: &str, pattern: &str) -> bool {
         "cli/config/check.rs" => matches!(pattern, "Config::load" | "existing_vdir_state"),
         // `tdo config init` edits the config file itself (and follows its symlink).
         "cli/config/init.rs" | "cli/config/write.rs" => pattern == "fs::read",
+        // `tdo import` reads the two configurations; the state work is in twydo-core.
+        "cli/import.rs" => pattern == "Config::load",
         "cli/conflicts.rs" => pattern == "resolve_config",
         _ => false,
     }

@@ -8,7 +8,7 @@ use std::path::Path;
 
 use chrono::{TimeZone, Utc};
 use chrono_tz::Tz;
-use common::import::{fixture, snapshot_from, synthetic};
+use common::import::{binding, fixture, snapshot_from, synthetic};
 use twydo_core::config::StorageFormat;
 use twydo_core::import::snapshot::{SourceCollection, SourceResource, SourceSnapshot, sha256_hex};
 use twydo_core::import::{ImportError, ResourceKey};
@@ -36,9 +36,10 @@ fn small(dir: &Path, hrefs: &[&str], id: &str) -> SourceSnapshot {
         });
     }
     let snap = SourceSnapshot {
-        format: 1,
+        format: 2,
         source_url: "https://dav.example.test/dav/".into(),
         username: "alice".into(),
+        binding: binding(),
         downloaded: Utc.with_ymd_and_hms(2027, 3, 1, 12, 0, 0).unwrap(),
         collections: vec![SourceCollection {
             id: id.to_string(),

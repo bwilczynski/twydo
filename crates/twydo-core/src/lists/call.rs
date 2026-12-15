@@ -60,6 +60,7 @@ impl std::error::Error for Refused {}
 pub fn wording(code: &str) -> &'static str {
     match code {
         "mapping" => "list operation could not validate this pair and exact list identity",
+        "home_calendar" => "the calendar home is itself a calendar; not supported",
         "dav" => "list operation could not verify the CalDAV response",
         "connect" => {
             "could not connect to the CalDAV server; check [sync].url, the network and [sync].ca_file"

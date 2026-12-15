@@ -17,11 +17,17 @@ use self::snapshot::SourceSnapshot;
 use crate::config::{Config, StorageFormat};
 use crate::remind::Settings;
 
+pub mod account;
 pub mod classify;
+pub mod command;
 pub mod compare;
 pub mod convert;
+pub mod destination;
+pub mod download;
 pub mod inspect;
+pub mod record;
 pub mod report;
+pub mod run;
 pub mod snapshot;
 pub mod verify;
 

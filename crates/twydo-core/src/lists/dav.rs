@@ -158,6 +158,30 @@ fn unquote(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// A URL as `(origin, path)` for comparing accounts: lowercase scheme and host, the default port
+/// dropped, the path percent-decoded once without a trailing slash. `None` for a URL that cannot
+/// be compared safely (no scheme or host, user info, dot segments, a second level of escaping).
+pub fn normalized(url: &str) -> Option<(String, String)> {
+    let u = split(url);
+    let default = match u.scheme.as_str() {
+        "https" => ":443",
+        "http" => ":80",
+        _ => return None,
+    };
+    let host = u.netloc.to_ascii_lowercase();
+    if host.is_empty() || host.contains('@') {
+        return None;
+    }
+    let host = host.strip_suffix(default).unwrap_or(&host).to_string();
+    let path = unquote(u.path);
+    let path = path.trim_end_matches('/').to_string();
+    if path.contains('%') || path.contains('\\') || path.split('/').any(|p| matches!(p, "." | ".."))
+    {
+        return None;
+    }
+    Some((format!("{}://{host}", u.scheme), path))
+}
+
 /// Whether `id` is a plain collection identity that is safe in a request path.
 pub(crate) fn plain(id: &str) -> bool {
     super::plain_id(id) && id.len() <= 255 && !id.chars().any(|c| "/\\%?#:\0\r\n".contains(c))
@@ -340,6 +364,14 @@ pub struct Resource {
     pub etag: String,
     pub bytes: String,
     pub sha256: String,
+}
+
+/// What a create-only upload found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PutOutcome {
+    Created,
+    /// The server already holds a resource at that name (a 412).
+    Exists,
 }
 
 /// A list's raw properties and every resource, as a backup stores them.
@@ -630,11 +662,29 @@ impl Dav {
         }
         let text = utf8(&reply.body, "dav").map_err(|_| Soft::Failed)?;
         let doc = parse(text, "dav").map_err(|_| Soft::Failed)?;
-        let href = doc
+        // Only a successful property counts; two of them, or two hrefs in one, are ambiguous.
+        let found: Vec<_> = doc
             .root_element()
             .descendants()
             .filter(|n| is(n, D, "current-user-principal"))
-            .find_map(|n| kid(n, D, "href"));
+            .filter(|n| {
+                n.parent()
+                    .and_then(|prop| prop.parent())
+                    .is_some_and(|ps| is(&ps, D, "propstat") && status_code(ps) == Some("200"))
+            })
+            .collect();
+        let href = match found.as_slice() {
+            [] => None,
+            [one] => {
+                let hrefs: Vec<_> = kids(*one, D, "href").collect();
+                match hrefs.as_slice() {
+                    [] => None,
+                    [h] => Some(*h),
+                    _ => return Err(Soft::Hard(dav())),
+                }
+            }
+            _ => return Err(Soft::Hard(dav())),
+        };
         match href {
             None => Ok(url.to_string()),
             Some(href) => {
@@ -717,6 +767,114 @@ impl Dav {
                 }
             })
             .collect())
+    }
+
+    /// The principal's absolute URL.
+    pub fn principal(&self) -> Result<String, Refused> {
+        self.find_principal()
+    }
+
+    /// The calendar home and the collections directly under it. The home comes from the
+    /// principal's `calendar-home-set` (exactly one successful href); every row of a depth-1
+    /// listing of it must succeed, be unique and sit directly under the home. Rows that are not
+    /// calendars are left out, as is the home itself; a home that is itself a calendar is refused.
+    pub fn list_home_exact(&self) -> Result<(String, Vec<Listed>), Refused> {
+        self.list_home_of(&self.principal()?)
+    }
+
+    /// [`Dav::list_home_exact`] for a principal already looked up, so one binding and its
+    /// inventory come from one principal lookup. The home must answer exactly once, and every
+    /// row must state its `resourcetype` exactly once.
+    pub fn list_home_of(&self, principal: &str) -> Result<(String, Vec<Listed>), Refused> {
+        let principal = principal.to_string();
+        let body = "<propfind xmlns=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">\
+                    <prop><c:calendar-home-set /></prop></propfind>";
+        let reply = self.propfind(&principal, "0", body)?;
+        if reply.status != 207 {
+            return Err(dav());
+        }
+        let doc = parse(utf8(&reply.body, "dav")?, "dav")?;
+        let props = successful_properties(&doc, &principal)?;
+        let set = props.get(&(C, "calendar-home-set")).ok_or_else(dav)?;
+        let hrefs: Vec<_> = kids(*set, D, "href").collect();
+        let text = match hrefs.as_slice() {
+            [one] => one.text().filter(|t| !t.is_empty()).ok_or_else(dav)?,
+            _ => return Err(dav()),
+        };
+        let home = format!("{}/", join(&principal, text).trim_end_matches('/'));
+        if !self.on_origin(&home) {
+            return Err(Refused::new("mapping"));
+        }
+        let probe = "<propfind xmlns=\"DAV:\"><prop><resourcetype /></prop></propfind>";
+        let reply = self.propfind(&home, "1", probe)?;
+        if reply.status != 207 {
+            return Err(dav());
+        }
+        let doc = parse(utf8(&reply.body, "dav")?, "dav")?;
+        let root = doc.root_element();
+        if !is(&root, D, "multistatus") {
+            return Err(dav());
+        }
+        let home_path = unquote(split(&home).path);
+        let mut seen = HashSet::new();
+        let mut listed = Vec::new();
+        let mut home_rows = 0;
+        for row in kids(root, D, "response") {
+            if kids(row, D, "href").count() != 1 {
+                return Err(dav());
+            }
+            let href = findtext(row, D, "href")
+                .filter(|h| !h.is_empty())
+                .ok_or_else(dav)?;
+            let url = join(&home, href);
+            if !seen.insert(url.trim_end_matches('/').to_string()) {
+                return Err(dav());
+            }
+            let propstats: Vec<_> = kids(row, D, "propstat").collect();
+            if kid(row, D, "status").is_some()
+                || propstats.is_empty()
+                || propstats
+                    .iter()
+                    .any(|ps| !status_code(*ps).is_some_and(|c| c.starts_with('2')))
+            {
+                return Err(dav());
+            }
+            if !self.on_origin(&url) {
+                return Err(Refused::new("mapping"));
+            }
+            let path = unquote(split(&url).path);
+            let below = path.trim_end_matches('/').to_string();
+            let kinds: Vec<_> = propstats
+                .iter()
+                .filter_map(|ps| kid(*ps, D, "prop"))
+                .flat_map(|prop| kids(prop, D, "resourcetype"))
+                .collect();
+            let [kind] = kinds.as_slice() else {
+                return Err(dav());
+            };
+            let calendar = kid(*kind, C, "calendar").is_some();
+            if below == home_path.trim_end_matches('/') {
+                home_rows += 1;
+                if calendar {
+                    return Err(Refused::new("home_calendar"));
+                }
+                continue;
+            }
+            let last = match below.strip_prefix(&home_path) {
+                Some(last) if !last.is_empty() && !last.contains('/') => last,
+                _ => return Err(Refused::new("mapping")),
+            };
+            if calendar {
+                listed.push(Listed {
+                    id: last.to_string(),
+                    url: format!("{}/", url.trim_end_matches('/')),
+                });
+            }
+        }
+        if home_rows != 1 {
+            return Err(dav());
+        }
+        Ok((home, listed))
     }
 
     /// Whether `url` is on the configured origin (scheme and host:port).
@@ -849,6 +1007,62 @@ impl Collection<'_> {
         })
     }
 
+    /// The component names the list supports; `None` when the server states no restriction.
+    pub fn components(&self) -> Result<Option<Vec<String>>, Refused> {
+        let body = "<d:propfind xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">\
+                    <d:prop><c:supported-calendar-component-set/></d:prop></d:propfind>";
+        let reply = self.request(
+            "PROPFIND",
+            &[("Depth", "0"), ("Content-Type", XML_UTF8)],
+            Some(body),
+        )?;
+        if reply.status != 207 {
+            return Err(dav());
+        }
+        let doc = parse(utf8(&reply.body, "dav")?, "dav")?;
+        let props = successful_properties(&doc, &self.url)?;
+        let Some(set) = props.get(&(C, "supported-calendar-component-set")) else {
+            return Ok(None);
+        };
+        // A set with a child that is not a named component is malformed, not "no tasks".
+        let mut names = Vec::new();
+        for child in set.children().filter(Node::is_element) {
+            match child.attribute("name") {
+                Some(name) if is(&child, C, "comp") && !name.is_empty() => {
+                    names.push(name.to_string());
+                }
+                _ => return Err(dav()),
+            }
+        }
+        Ok(Some(names))
+    }
+
+    /// The name and colour, without requiring the list to hold tasks.
+    pub fn properties_any(&self) -> Result<Properties, Refused> {
+        let body = "<d:propfind xmlns:d=\"DAV:\" xmlns:a=\"http://apple.com/ns/ical/\">\
+                    <d:prop><d:displayname/><a:calendar-color/></d:prop></d:propfind>";
+        let reply = self.request(
+            "PROPFIND",
+            &[("Depth", "0"), ("Content-Type", XML_UTF8)],
+            Some(body),
+        )?;
+        if reply.status != 207 {
+            return Err(dav());
+        }
+        let doc = parse(utf8(&reply.body, "dav")?, "dav")?;
+        let props = successful_properties(&doc, &self.url)?;
+        let text = |tag: Tag| props.get(&tag).and_then(|n| n.text()).map(str::to_string);
+        Ok(Properties {
+            name: text((D, "displayname")),
+            color: text((A, "calendar-color")),
+        })
+    }
+
+    /// The href and etag of every resource, strong etags only.
+    pub fn entries(&self) -> Result<Vec<Entry>, Refused> {
+        self.inventory()
+    }
+
     /// Whether the list is gone from the server (a 404 for its properties).
     pub fn absent(&self) -> Result<bool, Refused> {
         let probe = "<d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/></d:prop></d:propfind>";
@@ -890,6 +1104,36 @@ impl Collection<'_> {
             }
             Ok(after)
         })
+    }
+
+    /// Uploads `body` as `name` in this list, only when nothing is there yet.
+    pub fn put_new(&self, name: &str, body: &str) -> Result<PutOutcome, Refused> {
+        let url = format!("{}{name}", self.url);
+        let reply = self.dav.send(
+            "PUT",
+            &url,
+            &[
+                ("Content-Type", "text/calendar; charset=utf-8"),
+                ("If-None-Match", "*"),
+            ],
+            Some(body.as_bytes()),
+        )?;
+        match reply.status {
+            200 | 201 | 204 => Ok(PutOutcome::Created),
+            412 => Ok(PutOutcome::Exists),
+            _ => Err(dav()),
+        }
+    }
+
+    /// The text of the resource `name` in this list, `None` when it is absent.
+    pub fn get(&self, name: &str) -> Result<Option<String>, Refused> {
+        let url = format!("{}{name}", self.url);
+        let reply = self.dav.send("GET", &url, &[], None)?;
+        match reply.status {
+            404 => Ok(None),
+            200 => String::from_utf8(reply.body).map(Some).map_err(|_| dav()),
+            _ => Err(dav()),
+        }
     }
 
     /// Best effort: the server enforces no precondition, so the read-back is the only check.

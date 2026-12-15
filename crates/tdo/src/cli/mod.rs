@@ -6,6 +6,7 @@ pub mod conflicts;
 pub mod daemon;
 pub mod export;
 pub mod gateway;
+pub mod import;
 pub mod notify;
 pub mod op;
 pub mod service;

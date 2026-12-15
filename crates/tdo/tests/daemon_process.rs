@@ -82,6 +82,47 @@ fn a_second_daemon_exits_with_the_already_running_code() {
     assert_eq!(wait_exit(&mut second).code(), Some(10));
 }
 
+fn import_record(done: bool) -> twydo_core::import::record::ImportRecord {
+    use twydo_core::import::account::Binding;
+    let binding = || Binding {
+        url: "https://dav.example.test/dav/".into(),
+        username: "alice".into(),
+        principal: "https://dav.example.test/dav/principals/alice/".into(),
+        home: "https://dav.example.test/dav/".into(),
+    };
+    twydo_core::import::record::ImportRecord {
+        format: twydo_core::import::record::FORMAT,
+        snapshot_dir: "snapshot".into(),
+        snapshot_hash: "00".into(),
+        old: binding(),
+        new: binding(),
+        existing: Vec::new(),
+        now: chrono::Utc::now(),
+        accept: Default::default(),
+        inputs_digest: "00".into(),
+        lists: Vec::new(),
+        resources: Vec::new(),
+        report: String::new(),
+        config: String::new(),
+        done,
+    }
+}
+
+#[test]
+fn tdo_daemon_exits_11_while_an_import_is_unfinished() {
+    let env = TestEnv::new("");
+    let dir = twydo_core::import::record::dir_of(&env.state());
+    twydo_core::import::record::save(&dir, &import_record(false), &[]).unwrap();
+    let mut d = env.spawn(&[]);
+    assert_eq!(wait_exit(&mut d).code(), Some(11));
+    assert!(!env.socket().exists());
+
+    // A finished import no longer stops the daemon.
+    twydo_core::import::record::save(&dir, &import_record(true), &[]).unwrap();
+    let _d = env.spawn(&[]);
+    env.connect(&env.socket());
+}
+
 #[test]
 fn sigterm_shuts_down_and_removes_the_socket() {
     let env = TestEnv::new("");
