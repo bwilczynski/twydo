@@ -3,7 +3,7 @@ mod common;
 use chrono::{TimeZone, Utc};
 use common::store::Store;
 use std::fs;
-use twydo_core::config::{Config, WriteMode};
+use twydo_core::config::Config;
 use twydo_core::retired;
 use twydo_core::store::bind_vdir_state;
 use twydo_core::store::journal::{Entry, FORMAT, Journal, Stage, Write};
@@ -19,7 +19,7 @@ fn env() -> (tempfile::TempDir, Config) {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = Config::with_vdir(dir.path().join("vdir"));
     cfg.state_dir = Some(dir.path().join("state"));
-    cfg.writes.mode = WriteMode::Test;
+
     fs::create_dir_all(cfg.vdir.join("old")).unwrap();
     fs::create_dir_all(cfg.vdir.join("inbox")).unwrap();
     fs::write(cfg.vdir.join("old/displayname"), "Old Projects").unwrap();
@@ -99,7 +99,7 @@ fn retirement_preserves_pending_evidence_and_the_other_half_of_a_move() {
                 after: Some(task().into()),
             },
         ],
-        storage: Default::default(),
+        storage: twydo_core::config::StorageFormat::New,
     };
     journal.prepare(&entry).unwrap();
     let preview = retired::preview(&cfg, "old").unwrap();
@@ -141,21 +141,6 @@ fn recovery_preserves_content_and_retries_without_duplicates_then_undo_redo() {
     store.redo_last(now()).unwrap();
     assert_eq!(snap(&cfg).tasks[0].uid, uid);
     assert_eq!(retired::list(&cfg).unwrap().len(), 1);
-}
-
-#[test]
-fn recovery_refuses_unverified_moves_without_writing() {
-    let (_dir, mut cfg) = env();
-    let backup = retired::forget(&cfg, &retired::preview(&cfg, "old").unwrap(), now()).unwrap();
-    cfg.writes.mode = WriteMode::Verified;
-    let matrix = twydo_core::compat::Matrix::from_toml_str("matrix_version = 2\n").unwrap();
-    let (mut store, _) = Store::open_with(&cfg, matrix).unwrap();
-    assert!(
-        store
-            .recover_list(&snap(&cfg), &backup.id, "inbox", now())
-            .is_err()
-    );
-    assert!(snap(&cfg).tasks.is_empty());
 }
 
 #[cfg(unix)]
@@ -212,9 +197,7 @@ fn archived_conflicts_cannot_recreate_the_retired_collection() {
         )
         .unwrap();
     let b = retired::forget(&cfg, &retired::preview(&cfg, "old").unwrap(), now()).unwrap();
-    let writer =
-        twydo_core::store::Writer::open(&cfg, twydo_core::compat::Matrix::embedded().clone())
-            .unwrap();
+    let writer = twydo_core::store::Writer::open(&cfg).unwrap();
     assert!(resolve(&cfg, &writer, &c.id, Keep::Remote, now()).is_err());
     assert!(twydo_core::sync::summary(&cfg).unwrap().is_none()); // sync disabled
     assert_eq!(
@@ -233,82 +216,13 @@ fn archived_conflicts_cannot_recreate_the_retired_collection() {
 }
 
 #[test]
-fn recovery_remaps_family_and_history_references_as_one_operation() {
-    use twydo_core::model::meta_edit::MetaJson;
-    let (_dir, cfg) = env();
-    let parent=task().replace("UID:original","UID:parent").replace("SUMMARY:Synthetic task",
-        "SUMMARY:Parent\r\nX-2DOAPP-METADATA:<2Do Meta>%7B%22TaskType%22%3A2%2C%22uid%22%3A%22parent%22%7D</2Do Meta>");
-    let child=task().replace("UID:original","UID:child\r\nRELATED-TO:parent").replace("SUMMARY:Synthetic task",
-        "SUMMARY:Child\r\nX-2DOAPP-METADATA:<2Do Meta>%7B%22TaskType%22%3A0%2C%22parentuid%22%3A%22parent%22%7D</2Do Meta>");
-    let history=task().replace("UID:original","UID:history\r\nSTATUS:COMPLETED").replace("SUMMARY:Synthetic task",
-        "SUMMARY:History\r\nX-2DOAPP-METADATA:<2Do Meta>%7B%22TaskType%22%3A0%2C%22RUID%22%3A%22parent%22%7D</2Do Meta>");
-    for (name, text) in [("parent", parent), ("child", child), ("history", history)] {
-        fs::write(cfg.vdir.join(format!("old/{name}.ics")), text).unwrap();
-    }
-    let b = retired::forget(&cfg, &retired::preview(&cfg, "old").unwrap(), now()).unwrap();
-    let (mut store, _) = Store::open(&cfg).unwrap();
-    store
-        .recover_list(&snap(&cfg), &b.id, "inbox", now())
-        .unwrap();
-    let restored = snap(&cfg);
-    assert_eq!(restored.tasks.len(), 4);
-    let p = restored
-        .tasks
-        .iter()
-        .find(|t| t.summary == "Parent")
-        .unwrap();
-    let c = restored
-        .tasks
-        .iter()
-        .find(|t| t.summary == "Child")
-        .unwrap();
-    let h = restored
-        .tasks
-        .iter()
-        .find(|t| t.summary == "History")
-        .unwrap();
-    assert_eq!(c.parent.as_deref(), Some(p.uid.as_str()));
-    assert_eq!(
-        MetaJson::parse(c.meta.raw.as_deref().unwrap())
-            .unwrap()
-            .get_str("parentuid"),
-        Some(p.uid.as_str())
-    );
-    assert_eq!(
-        MetaJson::parse(h.meta.raw.as_deref().unwrap())
-            .unwrap()
-            .get_str("RUID"),
-        Some(p.uid.as_str())
-    );
-    let journal = Journal::open(&bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap()).unwrap();
-    let entries: Vec<_> = journal
-        .list()
-        .unwrap()
-        .into_iter()
-        .filter(|e| e.kind == "recover")
-        .collect();
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].writes.len(), 4);
-}
-
-#[test]
-fn unreadable_backup_resources_refuse_the_whole_recovery() {
+fn unreadable_resources_refuse_retirement() {
     let (_dir, cfg) = env();
     fs::write(cfg.vdir.join("old/broken.ics"), "not a calendar").unwrap();
-    let b = retired::forget(&cfg, &retired::preview(&cfg, "old").unwrap(), now()).unwrap();
-    let (mut store, _) = Store::open(&cfg).unwrap();
-    assert!(
-        store
-            .recover_list(&snap(&cfg), &b.id, "inbox", now())
-            .is_err()
-    );
-    assert!(snap(&cfg).tasks.is_empty());
-    assert!(
-        retired::data_dir(&cfg, &b.id)
-            .unwrap()
-            .join("old/broken.ics")
-            .exists()
-    );
+    let preview = retired::preview(&cfg, "old").unwrap();
+    let err = retired::forget(&cfg, &preview, now()).unwrap_err();
+    assert!(err.to_string().contains("broken.ics is unreadable"));
+    assert!(cfg.vdir.join("old/broken.ics").exists());
 }
 
 #[test]
@@ -392,7 +306,8 @@ fn a_retirement_manifest_carries_its_storage_tag() {
     let (_dir, cfg) = env();
     let preview = retired::preview(&cfg, "old").unwrap();
     let mut backup = retired::forget(&cfg, &preview, now()).unwrap();
-    assert_eq!(backup.storage, StorageFormat::Legacy);
+    assert_eq!(backup.storage, StorageFormat::New);
+    backup.storage = StorageFormat::Legacy;
     let legacy = serde_json::to_string(&backup).unwrap();
     assert!(!legacy.contains("storage"), "{legacy}");
     backup.storage = StorageFormat::New;

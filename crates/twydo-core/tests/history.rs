@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeZone, Utc};
 
-use twydo_core::config::WriteMode;
 use twydo_core::edit::{Change, Op};
 use twydo_core::store::fsio::VdirLock;
 use twydo_core::store::queue::{Item, Kind, Queue};
@@ -31,11 +30,11 @@ fn later() -> DateTime<Utc> {
 }
 
 fn env() -> Env {
-    Env::new(WriteMode::Test, "complete/standalone-lifecycle/edit/list1")
+    Env::new()
 }
 
 fn writer(env: &Env) -> Writer {
-    Writer::open(&env.cfg, common::matrix("unverified", &[])).unwrap()
+    Writer::open(&env.cfg).unwrap()
 }
 
 fn ctx(env: &Env, now: DateTime<Utc>) -> Ctx<'_> {

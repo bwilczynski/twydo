@@ -193,7 +193,7 @@ struct Allowed {
     source_due: Option<IcalDateTime>,
     source_start: Option<IcalDateTime>,
     /// The source's `RRULE`, parsed.
-    source_rule: Option<crate::legacy::RRule>,
+    source_rule: Option<super::legacy::RRule>,
 }
 
 impl Allowed {
@@ -204,7 +204,7 @@ impl Allowed {
         };
         if let Ok(cal) = crate::ical::parse(source) {
             // The old reader's view of the source.
-            let tasks = crate::legacy::tasks_from_calendar(&cal, "", std::path::Path::new(""));
+            let tasks = super::legacy::tasks_from_calendar(&cal, "", std::path::Path::new(""));
             // The rule the source's own task is to carry (the day written for a plain monthly
             // or yearly rule), derived here from the source alone.
             a.source_due = tasks.first().and_then(|t| t.due.clone());
@@ -222,7 +222,7 @@ impl Allowed {
                             related_end: false,
                             ..
                         }
-                    ) && !crate::legacy::alert_counts_from_start(t, false)
+                    ) && !t.alert_counts_from_start(false)
                     {
                         a.due_anchored.insert(al.index);
                     }
@@ -509,7 +509,7 @@ fn check_values(
                 // The source rule with only the permitted edits.
                 let mut want = src.clone();
                 if a.until_fitted
-                    && let crate::legacy::End::Until(u) = &src.end
+                    && let super::legacy::End::Until(u) = &src.end
                 {
                     // The end of the source UNTIL's named day, in the form of the anchor the
                     // converted task has: its due, else its start as written.
@@ -544,7 +544,7 @@ fn check_values(
                     };
                     let end = super::convert::end_of_day_in(&anchor, day)
                         .map_err(|e| format!("{path}: {e}"))?;
-                    want.end = crate::legacy::End::Until(end);
+                    want.end = super::legacy::End::Until(end);
                 }
                 if out != want {
                     return Err(format!(

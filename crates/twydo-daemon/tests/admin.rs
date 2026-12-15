@@ -40,10 +40,14 @@ fn fx() -> Fixture {
 /// Records a conflict for `c1/u1.ics`, which holds the remote version (so keeping local
 /// writes). Returns its id.
 fn seed(fx: &Fixture, held: bool) -> String {
+    seed_as(fx, held, twydo_core::config::StorageFormat::New)
+}
+
+fn seed_as(fx: &Fixture, held: bool, format: twydo_core::config::StorageFormat) -> String {
     let local = todo_ics("u1", "Local title", None);
     let remote = todo_ics("u1", "Remote title", None);
     fx.write("c1/u1.ics", &remote);
-    ConflictStore::open(&fx.state())
+    ConflictStore::open_as(&fx.state(), format)
         .unwrap()
         .record(
             NewConflict {
@@ -109,7 +113,7 @@ fn conflicts_list_shows_unresolved_with_titles() {
 #[test]
 fn conflict_listing_labels_the_format() {
     let fx = fx();
-    let legacy = seed(&fx, false);
+    let legacy = seed_as(&fx, false, twydo_core::config::StorageFormat::Legacy);
     // A second conflict, of the new storage format.
     let text = todo_ics("u1", "Other", None);
     let new = ConflictStore::open_as(&fx.state(), twydo_core::config::StorageFormat::New)
@@ -280,7 +284,7 @@ fn resend_after_a_crash_between_restore_and_the_record_answers_written() {
     let remote = todo_ics("u1", "Remote title", None);
     let local = todo_ics("u1", "Local title", None);
     let cfg = fx.config();
-    let writer = Writer::open(&cfg, twydo_core::compat::Matrix::embedded().clone()).unwrap();
+    let writer = Writer::open(&cfg).unwrap();
     let ctx = Ctx {
         now: Utc::now(),
         request: Some(RequestRef {
@@ -350,7 +354,7 @@ fn conflicts_show_reports_both_sides_and_current() {
     let remote =
         todo_ics("u1", "Remote title", None).replace("END:VTODO", "STATUS:COMPLETED\r\nEND:VTODO");
     fx.write("c1/u1.ics", &remote);
-    let id = ConflictStore::open(&fx.state())
+    let id = ConflictStore::open_as(&fx.state(), twydo_core::config::StorageFormat::New)
         .unwrap()
         .record(
             NewConflict {
@@ -492,7 +496,7 @@ fn prepare(fx: &Fixture, id: &str, rel: &str) {
                 before: None,
                 after: Some(todo_ics("zz", "Made by recovery", None)),
             }],
-            storage: Default::default(),
+            storage: twydo_core::config::StorageFormat::New,
         })
         .unwrap();
 }

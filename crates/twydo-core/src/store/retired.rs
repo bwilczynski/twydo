@@ -90,10 +90,6 @@ pub fn recover_list(
             "backup contains unreadable or unsupported task resources",
         ));
     }
-    let policy = || super::plan::Policy {
-        matrix: &writer.matrix,
-        mode: writer.mode,
-    };
     let mut writes = Vec::new();
     let mut mapping = std::collections::BTreeMap::new();
     for i in 0..source.tasks.len() {
@@ -105,7 +101,7 @@ pub fn recover_list(
             to: to.into(),
         };
         // The gate and the planner of the archive's own format.
-        let planned = super::plan::plan_in(&writer.vdir, &source, &op, policy(), now)?.entry;
+        let planned = super::plan::plan_in(&writer.vdir, &source, &op, now)?.entry;
         for pair in planned.uids.as_chunks::<2>().0 {
             mapping.insert(pair[0].clone(), pair[1].clone());
         }
@@ -129,28 +125,7 @@ pub fn recover_list(
         let mut cal = ical::parse(text.as_bytes())
             .map_err(|e| io_error(io::ErrorKind::InvalidData, e.to_string()))?;
         for todo in cal.root.children_named_mut("VTODO") {
-            if b.storage == crate::config::StorageFormat::New {
-                crate::edit::own::remap_references(todo, &mapping);
-                continue;
-            }
-            if let Some(p) = todo.prop_mut("RELATED-TO")
-                && let Some(new) = mapping.get(&p.value)
-            {
-                p.set_value(new);
-            }
-            if let Some(p) = todo.prop_mut("X-2DOAPP-METADATA")
-                && let Some(mut meta) = MetaJson::parse(&p.value)
-            {
-                let old = meta.clone();
-                for key in ["uid", "parentuid", "RUID"] {
-                    if let Some(new) = meta.get_str(key).and_then(|uid| mapping.get(uid)).cloned() {
-                        meta.set_str(key, &new);
-                    }
-                }
-                if old != meta {
-                    p.set_value(&meta.encode());
-                }
-            }
+            crate::edit::own::remap_references(todo, &mapping);
         }
         w.after = Some(
             String::from_utf8(ical::serialize(&cal))

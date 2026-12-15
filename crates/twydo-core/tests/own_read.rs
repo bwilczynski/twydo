@@ -4,7 +4,7 @@ use chrono::{Duration, NaiveDate};
 use twydo_core::ical::parse;
 use twydo_core::ical::value::IcalDateTime;
 use twydo_core::model::own::tasks_from_calendar;
-use twydo_core::model::{AlertOffset, CustomAlert, Task, TaskKind, Trigger};
+use twydo_core::model::{AlertOffset, CustomAlert, Task, Trigger};
 
 fn load(src: &[u8]) -> Task {
     let cal = parse(src).unwrap();
@@ -29,7 +29,6 @@ fn reads_dates_parent_and_twydo_properties() {
     assert_eq!(t.start_day, Some(30));
     assert!(t.from_completion);
     assert_eq!(t.rrule.as_deref(), Some("FREQ=MONTHLY"));
-    assert_eq!(t.kind, TaskKind::Task);
     assert!(t.warnings.is_empty(), "{:?}", t.warnings);
 }
 
@@ -37,7 +36,6 @@ fn reads_dates_parent_and_twydo_properties() {
 fn a_start_is_dtstart_even_with_2do_metadata() {
     let t = load(include_bytes!("data/own/read/with-2do-metadata.ics"));
     assert_eq!(t.start, Some(day(2027, 3, 1)));
-    assert_eq!(t.kind, TaskKind::Task);
     assert!(t.warnings.is_empty(), "{:?}", t.warnings);
 }
 

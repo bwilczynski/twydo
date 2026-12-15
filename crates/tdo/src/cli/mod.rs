@@ -1,6 +1,5 @@
 //! Non-interactive subcommands and the helpers they share.
 
-pub mod check;
 pub mod config;
 pub mod conflicts;
 pub mod daemon;
@@ -15,7 +14,6 @@ pub mod sync;
 use std::path::Path;
 
 use twydo_core::config::{Config, ConfigError};
-pub use twydo_core::views::task_rule_class;
 
 /// Exit code for usage, configuration and read errors.
 pub const EXIT_ERROR: i32 = 2;
@@ -34,6 +32,12 @@ pub fn resolve_config(vdir: Option<&Path>) -> Result<Config, CliError> {
     let path = Config::path();
     if path.exists() {
         let mut cfg = Config::load(&path)?;
+        if cfg.storage.format != twydo_core::config::StorageFormat::New {
+            return Err(ConfigError::Invalid {
+                path,
+                message: "old configuration: use tdo import with a separate [storage] format = \"new\" configuration".into(),
+            }.into());
+        }
         if let Some(v) = vdir {
             cfg.vdir = v.to_path_buf();
         }

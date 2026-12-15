@@ -1,4 +1,5 @@
-//! No `tdo` client reads the vdir, the state dir or `config.toml` itself: only the daemon does.
+//! Normal clients leave file reads to the daemon. The upgrade preflight checks the
+//! replacement configuration before stopping the daemon it would replace.
 
 use std::path::{Path, PathBuf};
 
@@ -32,8 +33,9 @@ fn allowed(rel: &str, pattern: &str) -> bool {
         // `tdo config init` edits the config file itself (and follows its symlink).
         "cli/config/init.rs" | "cli/config/write.rs" => pattern == "fs::read",
         // `tdo import` reads the two configurations; the state work is in twydo-core.
-        "cli/import.rs" => pattern == "Config::load",
+        "cli/import.rs" | "cli/sync.rs" => pattern == "Config::load",
         "cli/conflicts.rs" => pattern == "resolve_config",
+        "client/mod.rs" | "cli/service.rs" => pattern == "resolve_config",
         _ => false,
     }
 }

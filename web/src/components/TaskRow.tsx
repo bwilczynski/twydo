@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from "preact/hooks";
 import type { ViewRow } from "../gen/protocol";
-import { AlertIcon, ChecklistIcon, NoteIcon, ProjectIcon, RepeatIcon } from "./Icons";
+import { AlertIcon, NoteIcon, RepeatIcon } from "./Icons";
 
 export function TaskRow({
   row,
@@ -61,16 +61,6 @@ export function TaskRow({
         {row.subtasks && (
           <span class="marker" aria-label={`${row.subtasks.done} of ${row.subtasks.total} subtasks done`}>
             {row.subtasks.done}/{row.subtasks.total}
-          </span>
-        )}
-        {!row.subtasks && row.kind === "Project" && (
-          <span class="marker" aria-label="Project">
-            <ProjectIcon />
-          </span>
-        )}
-        {!row.subtasks && row.kind === "Checklist" && (
-          <span class="marker" aria-label="Checklist">
-            <ChecklistIcon />
           </span>
         )}
         {row.conflict && (

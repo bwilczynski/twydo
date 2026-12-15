@@ -39,7 +39,7 @@ fn loads_sample_vdir() {
     assert_eq!(r.tasks.len(), 16);
     let n = |c: &str| r.tasks.iter().filter(|t| t.collection == c).count();
     assert_eq!((n("inbox"), n("bills"), n("personal")), (5, 6, 5));
-    assert!(r.tasks.iter().all(|t| t.warnings.is_empty()));
+    assert!(r.errors.is_empty());
 }
 
 #[test]
@@ -97,7 +97,11 @@ fn duplicate_uids_are_flagged_on_both() {
     write(&d.path().join("b/two.ics"), GOOD);
     let r = load(d.path()).unwrap();
     assert_eq!(r.tasks.len(), 2);
-    assert!(r.tasks.iter().all(|t| t.warnings == ["duplicate UID"]));
+    assert!(
+        r.tasks
+            .iter()
+            .all(|t| t.blocked.as_deref() == Some("duplicate UID"))
+    );
 }
 
 #[test]
@@ -205,5 +209,5 @@ fn load_as_records_the_format() {
             .format,
         StorageFormat::New
     );
-    assert_eq!(load(sample()).unwrap().format, StorageFormat::Legacy);
+    assert_eq!(load(sample()).unwrap().format, StorageFormat::New);
 }

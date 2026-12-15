@@ -12,7 +12,6 @@ use crate::service::{self, Platform};
 use serde_json::json;
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::flag;
-use twydo_core::compat::Matrix;
 use twydo_daemon::client::{Client, ClientError};
 use twydo_daemon::protocol::methods::{DaemonInfo, ShutdownParams};
 use twydo_daemon::protocol::rpc::ErrorKind;
@@ -22,20 +21,12 @@ use twydo_daemon::{EXIT_ALREADY_RUNNING, EXIT_IMPORT_UNFINISHED, paths};
 
 /// `--detach`: runs this daemon again, without `--detach`, in a session of its own with its
 /// stderr appended to the log, and returns.
-fn detach_daemon(
-    vdir: Option<&Path>,
-    socket: Option<&Path>,
-    matrix: Option<&PathBuf>,
-    crash_after_commit: bool,
-) -> i32 {
+fn detach_daemon(vdir: Option<&Path>, socket: Option<&Path>, crash_after_commit: bool) -> i32 {
     let socket = paths::socket_path(socket);
     let mut args: Vec<std::ffi::OsString> =
         vec!["daemon".into(), "--socket".into(), socket.clone().into()];
     if let Some(v) = vdir {
         args.extend(["--vdir".into(), v.into()]);
-    }
-    if let Some(m) = matrix {
-        args.extend(["--matrix".into(), m.into()]);
     }
     if crash_after_commit {
         args.push("--test-crash-after-commit".into());
@@ -49,7 +40,7 @@ fn detach_daemon(
     }
 }
 
-use super::{CliError, EXIT_ERROR, resolve_config};
+use super::{EXIT_ERROR, resolve_config};
 
 /// The commands under `tdo daemon` that are clients of a running daemon.
 #[derive(clap::Subcommand)]
@@ -224,12 +215,11 @@ pub fn stop_detached(target: &Target) -> Result<bool, String> {
 pub fn run(
     vdir: Option<&Path>,
     socket: Option<&Path>,
-    matrix: Option<&PathBuf>,
     crash_after_commit: bool,
     detach: bool,
 ) -> i32 {
     if detach {
-        return detach_daemon(vdir, socket, matrix, crash_after_commit);
+        return detach_daemon(vdir, socket, crash_after_commit);
     }
     let cfg = match resolve_config(vdir) {
         Ok(c) => c,
@@ -237,16 +227,6 @@ pub fn run(
             eprintln!("tdo: {e}");
             return EXIT_ERROR;
         }
-    };
-    let matrix = match matrix {
-        Some(p) => match Matrix::load(p).map_err(CliError::from) {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("tdo: {e}");
-                return EXIT_ERROR;
-            }
-        },
-        None => Matrix::embedded().clone(),
     };
     let instance = match paths::instance(vdir) {
         Ok(i) => i,
@@ -257,7 +237,6 @@ pub fn run(
     };
     let socket = paths::socket_path(socket);
     let mut opts = DaemonOptions::new(socket.clone());
-    opts.matrix = matrix;
     opts.crash_after_commit = crash_after_commit;
     // The platform notification sink, unless the environment switches it off (tests do).
     if std::env::var("TWYDO_NOTIFIER").as_deref() != Ok("off") {

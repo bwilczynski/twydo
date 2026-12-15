@@ -122,9 +122,9 @@ fn todo_facts(c: &Component, f: &mut Facts) {
     }
     if let Some(p) = c.prop("X-2DOAPP-METADATA") {
         let raw = unescape_text(&p.value);
-        if crate::legacy::parse_metadata(&raw).unreadable {
+        if super::legacy::parse_metadata(&raw).unreadable {
             f.unreadable_meta = true;
-        } else if crate::legacy::start_is_malformed(&raw) {
+        } else if super::legacy::start_is_malformed(&raw) {
             f.malformed_start = true;
         }
     }

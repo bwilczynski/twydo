@@ -734,10 +734,16 @@ fn a_daemon_that_never_answers_hello_does_not_hang_the_cli() {
 type Seen = std::sync::Arc<std::sync::Mutex<Vec<(usize, String)>>>;
 
 /// A socket of an older daemon of another protocol: it refuses `hello` with `protocol`,
-/// answers `daemon.info` (reporting version 0.0.1) and `daemon.shutdown`, and records every
+/// answers `daemon.info` (reporting version 0.7.4) and `daemon.shutdown`, and records every
 /// method with the number of the connection it arrived on. After `daemon.shutdown` it goes
 /// away (removes its socket) the way a stopping daemon does.
-fn serve_old_protocol_daemon(env: &TestEnv) -> (Seen, std::thread::JoinHandle<()>) {
+fn serve_old_protocol_daemon(
+    env: &TestEnv,
+) -> (
+    Seen,
+    std::thread::JoinHandle<()>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
     use std::io::{BufRead, BufReader, Write};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
@@ -746,6 +752,7 @@ fn serve_old_protocol_daemon(env: &TestEnv) -> (Seen, std::thread::JoinHandle<()
     let gone = Arc::new(AtomicBool::new(false));
     let socket = env.socket();
     let recorded = Arc::clone(&seen);
+    let stop = Arc::clone(&gone);
     let thread = std::thread::spawn(move || {
         let mut conns = 0;
         listener.set_nonblocking(true).unwrap();
@@ -767,7 +774,7 @@ fn serve_old_protocol_daemon(env: &TestEnv) -> (Seen, std::thread::JoinHandle<()
                     seen.lock().unwrap().push((n, method.clone()));
                     let reply = match method.as_str() {
                         "daemon.info" => serde_json::json!({"jsonrpc": "2.0", "id": v["id"],
-                            "result": {"version": "0.0.1", "protocol": 1, "pid": 1,
+                            "result": {"version": "0.7.4", "protocol": 5, "pid": 1,
                                 "uptime_secs": 1, "vdir": "/synthetic", "epoch": "d-old"}}),
                         "daemon.shutdown" => {
                             let _ = std::fs::remove_file(&socket);
@@ -775,21 +782,49 @@ fn serve_old_protocol_daemon(env: &TestEnv) -> (Seen, std::thread::JoinHandle<()
                             serde_json::json!({"jsonrpc": "2.0", "id": v["id"], "result": {}})
                         }
                         _ => serde_json::json!({"jsonrpc": "2.0", "id": v["id"], "error": {
-                            "code": -32000, "message": "protocol 1 is not supported",
-                            "data": {"kind": "protocol", "protocol": 2, "daemon": "0.0.1"}}}),
+                            "code": -32000, "message": "protocol 5 is not supported",
+                            "data": {"kind": "protocol", "protocol": 5, "daemon": "0.7.4"}}}),
                     };
                     let _ = writeln!(w, "{reply}");
                 }
             });
         }
     });
-    (seen, thread)
+    (seen, thread, stop)
+}
+
+#[test]
+fn a_legacy_config_does_not_stop_a_generation_five_daemon() {
+    for old_storage in [
+        "",
+        "[storage]\nformat = \"new\"\n[writes]\nmode = \"verified\"\n",
+    ] {
+        let env = TestEnv::new("");
+        let path = env.config_path();
+        let config = fs::read_to_string(&path)
+            .unwrap()
+            .replace("[storage]\nformat = \"new\"\n", old_storage);
+        fs::write(&path, config).unwrap();
+        let (seen, thread, stop) = serve_old_protocol_daemon(&env);
+        let (code, _, err) = ping(&mut env.tdo_cmd());
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        thread.join().unwrap();
+        assert_eq!(code, Some(2), "{err}");
+        assert!(
+            !seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, method)| method == "daemon.shutdown")
+        );
+        assert!(err.contains("tdo import"), "{err}");
+    }
 }
 
 #[test]
 fn an_upgrade_sends_its_lifecycle_calls_on_the_checked_connection() {
     let env = TestEnv::new("");
-    let (seen, thread) = serve_old_protocol_daemon(&env);
+    let (seen, thread, _) = serve_old_protocol_daemon(&env);
     let (code, _, err) = ping(&mut env.tdo_cmd());
     assert_eq!(code, Some(0), "{err}");
     thread.join().unwrap();
@@ -810,7 +845,7 @@ fn an_upgrade_sends_its_lifecycle_calls_on_the_checked_connection() {
 #[test]
 fn stop_sends_shutdown_on_the_connection_whose_hello_was_refused() {
     let env = TestEnv::new("");
-    let (seen, thread) = serve_old_protocol_daemon(&env);
+    let (seen, thread, _) = serve_old_protocol_daemon(&env);
     let out = env.tdo_cmd().args(["daemon", "stop"]).output().unwrap();
     assert_eq!(
         out.status.code(),

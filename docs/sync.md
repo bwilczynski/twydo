@@ -1,5 +1,9 @@
 # Sync
 
+Twydo syncs its iCalendar task files with a CalDAV account.
+For a one-time migration into a fresh account, use the [import guide](import.md). The old
+account must be frozen for that procedure; ordinary sync is not an import or format converter.
+
 Twydo does not talk to the network. Its daemon (`tdo daemon`, [architecture.md](architecture.md#the-daemon))
 runs [vdirsyncer](https://vdirsyncer.pimutils.org/) against the vdir, records what it changed in the operation journal ([architecture.md](architecture.md#the-operation-journal)), and keeps
 both versions of anything that was changed on two devices until you choose. Configuration keys are
@@ -74,7 +78,7 @@ and left pending (an open conflict, a list that did not count) wait for you or t
 instead. A sync is **due** once `batch_size` edits (default 5) are unsynced and edits have
 paused for 3 seconds, or `max_wait_secs` (default 60) after the oldest of them
 ([config.md](config.md)), whichever comes first, or later while the runner backs off. The
-pause keeps a run of quick edits (closing checklist items one by one) from being interrupted by
+pause keeps a run of quick edits (completing subtasks one by one) from being interrupted by
 its own sync. A save made while a sync is running is queued and written when the sync ends
 ([tui.md](tui.md#when-a-write-is-refused)).
 
@@ -314,7 +318,8 @@ by the next discovery.
 
 ## Deleted lists and recovery
 
-Deleting a collection in 2Do can leave it in vdirsyncer's cached list set, so later syncs
+Deleting a collection in an older 2Do-compatible setup can leave it in vdirsyncer's cached list
+set, so later syncs
 report Not Found. Twydo names the affected list and collection id, and gives the exact
 `:forget-list <id>` command. The TUI's `:errors` report retains these details, including
 when several lists fail; j/k scrolls the report. A missing task can also produce Not Found,
@@ -498,8 +503,8 @@ Lock order is always run lock, vdir lock, conflicts lock.
   shows `pending: 0` when it is safe.
 - **Chosen versions are written back with LF line endings.** When the hook applies a choice,
   vdirsyncer reads the hook's temporary files in text mode and writes the chosen task back with LF
-  instead of CRLF. 2Do on the iPhone and Synology read such a task correctly, and 2Do can edit it
-  again.
+  instead of CRLF. Historical phone and server observations for the older format are in the
+  [reference corpus](reference/2do/README.md); they are not current interoperability claims.
 - **A killed daemon leaves vdirsyncer running.** vdirsyncer runs in its own process group so that
   a timeout can kill it together with its child processes. If the daemon is killed during a sync,
   vdirsyncer finishes on its own, still holding its shared vdir lock, so writes wait until it
@@ -519,5 +524,6 @@ Lock order is always run lock, vdir lock, conflicts lock.
   vdir lock. Saves in the TUI are queued until it ends.
   To avoid the wait, unlock gpg, or let the agent cache the passphrase longer.
 
-All of these flows were checked against 2Do on an iPhone; the session log is
-[plan3-sync.md](reference/evidence.md).
+The remaining phone and server observations concern the retired 2Do-compatible format. See the
+[historical evidence index](reference/README.md); current sync behavior is maintained by local
+tests and documented above.

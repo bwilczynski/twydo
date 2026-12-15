@@ -8,7 +8,7 @@ spec = importlib.util.spec_from_file_location("demo_vdir", SCRIPT)
 dv = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dv)
 
-SAMPLE = Path(__file__).resolve().parents[2] / "crates/twydo-core/tests/data/sample-vdir"
+SAMPLE = Path(__file__).resolve().parents[2] / "crates/tdo/tests/data/standard-vdir"
 
 
 def todo(*lines):
@@ -78,13 +78,13 @@ class GenerateTest(unittest.TestCase):
     def files(self, root):
         return sorted(p.relative_to(root) for p in root.rglob("*") if p.is_file() and p.name != "README.md")
 
-    def test_offset_zero_copies_sample_exactly(self):
+    def test_offset_zero_copies_standard_fixture_exactly(self):
         self.assertEqual(dv.main([str(self.out), "--today", "2026-11-04"]), 0)
         self.assertEqual(self.files(self.out), self.files(SAMPLE))
         for rel in self.files(SAMPLE):
             self.assertEqual((self.out / rel).read_bytes(), (SAMPLE / rel).read_bytes(), rel)
 
-    def test_later_today_keeps_every_collection_file(self):
+    def test_later_today_keeps_every_standard_fixture_file(self):
         self.assertEqual(dv.main([str(self.out), "--today", "2026-12-01"]), 0)
         self.assertEqual(self.files(self.out), self.files(SAMPLE))
         self.assertIn(

@@ -117,10 +117,10 @@ its original unchecked step boxes are not evidence that those tasks remain unimp
 Sources: [main spec](../specs/2026-10-31-terminal-tasks-design.md),
 [add-and-reshape design](../specs/2026-11-03-tui-add-and-structure-design.md),
 [current compatibility](../../compatibility.md), [session C](../../reference/evidence.md),
-[`gate.rs`](../../../crates/twydo-core/src/gate.rs),
+`crates/twydo-core/src/gate.rs`,
 [`edit/complete.rs`](../../../crates/twydo-core/src/edit/complete.rs),
-[`store/family.rs`](../../../crates/twydo-core/src/store/family.rs), and
-[`compat/matrix.toml`](../../../compat/matrix.toml).
+`crates/twydo-core/src/store/family.rs`, and `compat/matrix.toml`.
+The gate, family module and matrix are available in the repository history.
 
 ## Initial audit: missing task operations
 

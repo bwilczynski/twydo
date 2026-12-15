@@ -8,7 +8,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tdo::form::{EditForm, Field, FormAction, NO_CHANGES, NewTarget, Rebased};
 use twydo_core::edit::{Change, Due, NewTask, Op};
 use twydo_core::ical::value::IcalDateTime;
-use twydo_core::model::{Task, TaskKind};
+use twydo_core::model::Task;
 use twydo_core::repeatinput::{self, EXAMPLES};
 
 const NY: Tz = chrono_tz::America::New_York;
@@ -25,8 +25,7 @@ fn today() -> NaiveDate {
 }
 
 fn tasks() -> Vec<Task> {
-    let root =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../twydo-core/tests/data/sample-vdir");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/standard-vdir");
     twydo_core::vdir::load(&root).unwrap().tasks
 }
 
@@ -34,10 +33,8 @@ fn task(summary: &str) -> Task {
     tasks().into_iter().find(|t| t.summary == summary).unwrap()
 }
 
-/// The kind of the parent `t` is an item of, as the app looks it up.
-fn item_of(t: &Task) -> Option<TaskKind> {
-    let p = t.parent.as_ref()?;
-    tasks().into_iter().find(|x| &x.uid == p).map(|x| x.kind)
+fn item_of(t: &Task) -> bool {
+    t.parent.is_some()
 }
 
 fn form(summary: &str) -> EditForm {
@@ -186,7 +183,7 @@ fn empty_title_is_error() {
 fn title_and_notes_changes_in_field_order() {
     let mut t = task("Pay water bill");
     t.description = Some("n".into());
-    let mut f = EditForm::open(&t, None, NY);
+    let mut f = EditForm::open(&t, false, NY);
     f.set_notes(String::new());
     type_str(&mut f, "!");
     assert_eq!(
@@ -288,21 +285,19 @@ fn open_fills_fields() {
     assert_eq!(f.uid.as_deref(), Some(task("Pay water bill").uid.as_str()));
     assert_eq!(f.title, "Pay water bill");
     assert_eq!(f.list, "bills");
-    assert_eq!(f.kind, TaskKind::Task);
     assert_eq!(f.due, "2026-11-06 09:00");
     assert_eq!(f.start, "");
     assert_eq!(f.repeat, "");
     assert_eq!(f.notes, "");
     let mut t = task("Pay water bill");
     t.description = Some("line 1\nline 2".into());
-    assert_eq!(EditForm::open(&t, None, NY).notes, "line 1\nline 2");
+    assert_eq!(EditForm::open(&t, false, NY).notes, "line 1\nline 2");
     assert_eq!(f.focus, Field::Title);
     assert_eq!(
         f.fields(),
         vec![
             Field::Title,
             Field::List,
-            Field::Type,
             Field::Due,
             Field::Start,
             Field::Repeat,
@@ -311,14 +306,13 @@ fn open_fills_fields() {
         ]
     );
     assert_eq!(form("Read the saved article").start, "2026-11-10");
-    assert_eq!(form("Packing list").kind, TaskKind::Checklist);
 }
 
 #[test]
 fn tab_cycles_through_every_field() {
     let mut f = form("Buy stamps");
     let mut seen = vec![f.focus];
-    for _ in 0..8 {
+    for _ in 0..7 {
         f.key(code(KeyCode::Tab));
         seen.push(f.focus);
     }
@@ -327,7 +321,6 @@ fn tab_cycles_through_every_field() {
         vec![
             Field::Title,
             Field::List,
-            Field::Type,
             Field::Due,
             Field::Start,
             Field::Repeat,
@@ -390,21 +383,14 @@ fn repeat_typed_text_becomes_one_change() {
 }
 
 #[test]
-fn repeat_without_due_makes_it_due_today() {
-    let mut f = form("Packing list");
-    assert_eq!(f.due, "");
+fn repeat_without_due_does_not_invent_one() {
+    let mut f = form("Buy stamps");
     focus(&mut f, Field::Repeat);
-    type_str(&mut f, "weekly");
-    let p = f.preview(Field::Repeat, today(), &WD).unwrap();
-    assert!(p.ends_with("· due today"), "{p}");
-    let spec = repeatinput::parse("weekly", today(), &WD).unwrap();
-    assert_eq!(
-        changes(&f),
-        Ok(vec![
-            Change::Due(Some(Due::Date(today()))),
-            Change::Repeat(spec)
-        ])
-    );
+    type_str(&mut f, "monthly");
+    assert!(matches!(
+        changes(&f).unwrap().as_slice(),
+        [Change::Repeat(Some(_))]
+    ));
 }
 
 #[test]
@@ -442,45 +428,6 @@ fn repeat_preview_and_examples() {
 }
 
 #[test]
-fn type_field_cycles_with_space_and_hl() {
-    let mut f = form("Buy stamps");
-    focus(&mut f, Field::Type);
-    assert_eq!(f.key(key(' ')), FormAction::None);
-    assert_eq!(f.kind, TaskKind::Project);
-    f.key(key('l'));
-    assert_eq!(f.kind, TaskKind::Checklist);
-    f.key(key('l'));
-    assert_eq!(f.kind, TaskKind::Task);
-    f.key(key('h'));
-    assert_eq!(f.kind, TaskKind::Checklist);
-    f.key(key('x'));
-    assert_eq!(f.kind, TaskKind::Checklist, "other keys do nothing");
-    assert_eq!(changes(&f), Ok(vec![Change::Kind(TaskKind::Checklist)]));
-    f.key(key('l'));
-    assert_eq!(changes(&f), Ok(vec![]), "back to Task: no change");
-}
-
-#[test]
-fn checklist_item_has_title_and_notes_only() {
-    let f = form("Passport");
-    assert_eq!(f.fields(), vec![Field::Title, Field::Notes]);
-    let f = form("Review draft forms");
-    assert_eq!(
-        f.fields(),
-        vec![
-            Field::Title,
-            Field::Type,
-            Field::Due,
-            Field::Start,
-            Field::Repeat,
-            Field::Alert,
-            Field::Notes
-        ],
-        "a project item: no List"
-    );
-}
-
-#[test]
 fn enter_on_list_picks_and_set_list_moves() {
     let mut f = form("Buy stamps");
     focus(&mut f, Field::List);
@@ -507,16 +454,11 @@ fn save_builds_one_op_with_list_change() {
         "an unchanged list sends no move"
     );
     f.set_list("personal".into());
-    focus(&mut f, Field::Type);
-    f.key(key('l'));
     assert_eq!(
         f.save(today(), &WD),
         Ok(Op::Save {
             uid: t.uid.clone(),
-            changes: vec![
-                Change::Summary("Buy stamps!".into()),
-                Change::Kind(TaskKind::Project)
-            ],
+            changes: vec![Change::Summary("Buy stamps!".into())],
             to: Some("personal".into()),
         })
     );
@@ -545,7 +487,7 @@ fn new_task_saves_as_create() {
     let target = NewTarget {
         collection: "inbox".into(),
         parent: None,
-        parent_kind: None,
+
         due_today: true,
     };
     let mut f = EditForm::new_task(target, "Plan the garden".into(), NY);
@@ -568,11 +510,11 @@ fn new_task_saves_as_create() {
     let target = NewTarget {
         collection: "personal".into(),
         parent: Some("sv-personal-2".into()),
-        parent_kind: Some(TaskKind::Checklist),
+
         due_today: false,
     };
     let f = EditForm::new_task(target, "Socks".into(), NY);
-    assert_eq!(f.fields(), vec![Field::Title, Field::Notes]);
+    assert!(!f.fields().contains(&Field::List));
     assert_eq!(
         f.save(today(), &WD),
         Ok(Op::Create(NewTask {
@@ -583,21 +525,20 @@ fn new_task_saves_as_create() {
     let target = NewTarget {
         collection: "inbox".into(),
         parent: None,
-        parent_kind: None,
+
         due_today: false,
     };
     let mut f = EditForm::new_task(target, "Stretch".into(), NY);
     focus(&mut f, Field::Repeat);
     type_str(&mut f, "daily");
-    let Ok(Op::Create(t)) = f.save(today(), &WD) else {
-        panic!("expected a create")
-    };
-    assert_eq!(t.due, Some(Due::Date(today())));
+    assert!(
+        matches!(f.save(today(), &WD), Ok(Op::Create(t)) if t.due.is_none() && t.repeat.is_some())
+    );
     let f = EditForm::new_task(
         NewTarget {
             collection: "inbox".into(),
             parent: None,
-            parent_kind: None,
+
             due_today: false,
         },
         " ".into(),
@@ -613,30 +554,20 @@ fn new_task_saves_as_create() {
 /// added in Today gets no due date, a project item does.
 #[test]
 fn new_item_saves_only_the_fields_it_shows() {
-    let item = |kind| NewTarget {
+    let target = NewTarget {
         collection: "personal".into(),
         parent: Some("sv-personal-2".into()),
-        parent_kind: Some(kind),
         due_today: true,
     };
-    let f = EditForm::new_task(item(TaskKind::Checklist), "Socks".into(), NY);
-    assert_eq!(f.item_of, Some(TaskKind::Checklist));
-    assert_eq!(f.fields(), vec![Field::Title, Field::Notes]);
-    assert_eq!(
-        f.save(today(), &WD),
-        Ok(Op::Create(NewTask {
-            parent: Some("sv-personal-2".into()),
-            ..NewTask::plain("personal", "Socks")
-        }))
-    );
-    let f = EditForm::new_task(item(TaskKind::Project), "Book flights".into(), NY);
-    assert_eq!(
-        f.save(today(), &WD),
-        Ok(Op::Create(NewTask {
-            parent: Some("sv-personal-2".into()),
-            due: Some(Due::Date(today())),
-            ..NewTask::plain("personal", "Book flights")
-        }))
+    let mut f = EditForm::new_task(target, "Socks".into(), NY);
+    assert!(f.is_subtask);
+    assert!(!f.fields().contains(&Field::List));
+    assert!(f.fields().contains(&Field::Due));
+    focus(&mut f, Field::Due);
+    f.key(ctrl('u'));
+    type_str(&mut f, "tomorrow");
+    assert!(
+        matches!(f.save(today(), &WD), Ok(Op::Create(t)) if t.due == Some(Due::Date(today().succ_opt().unwrap())))
     );
 }
 
@@ -656,44 +587,6 @@ fn emptying_the_repeat_of_a_repeating_task_says_it_removes_it() {
     g.key(ctrl('u'));
     focus(&mut g, Field::Notes);
     assert_eq!(g.preview(Field::Repeat, today(), &WD).as_deref(), removes);
-}
-
-/// A plain task with an item shows as a project; its file declares a task, so choosing Task
-/// in the card changes nothing.
-#[test]
-fn untyped_parent_set_to_task_is_no_change() {
-    let root =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../twydo-core/tests/data/sample-vdir");
-    let mut rep = twydo_core::vdir::load(&root).unwrap();
-    let d = task("Call the dentist");
-    let other = rep
-        .tasks
-        .iter_mut()
-        .find(|t| t.parent.is_none() && t.uid != d.uid && t.collection == d.collection)
-        .unwrap();
-    other.parent = Some(d.uid.clone());
-    let mut cfg = twydo_core::config::Config::with_vdir(root);
-    cfg.timezone = Some("America/New_York".into());
-    let snap = twydo_core::views::Snapshot::new(rep, cfg);
-    let t = &snap.tasks[snap.find(&d.uid).unwrap()];
-    let mut f = EditForm::open(t, None, NY);
-    assert_eq!(f.kind, TaskKind::Project, "shown as a project");
-    assert_eq!(changes(&f), Ok(vec![]));
-    focus(&mut f, Field::Type);
-    // Project → Checklist → Task.
-    f.key(key('l'));
-    f.key(key('l'));
-    assert_eq!(f.kind, TaskKind::Task);
-    assert_eq!(changes(&f), Ok(vec![]));
-    f.key(key('l'));
-    assert_eq!(f.kind, TaskKind::Project);
-    assert_eq!(
-        changes(&f),
-        Ok(vec![]),
-        "back to what it shows: no change either"
-    );
-    f.key(key('l'));
-    assert_eq!(changes(&f), Ok(vec![Change::Kind(TaskKind::Checklist)]));
 }
 
 fn esc() -> KeyEvent {
@@ -765,7 +658,7 @@ fn new_task_card_dirty_while_titled() {
     let target = || NewTarget {
         collection: "personal".into(),
         parent: None,
-        parent_kind: None,
+
         due_today: false,
     };
     assert!(EditForm::new_task(target(), "Socks".into(), NY).is_dirty());
@@ -777,7 +670,7 @@ fn untitled_new_task_card_with_fields_is_dirty() {
     let target = NewTarget {
         collection: "personal".into(),
         parent: None,
-        parent_kind: None,
+
         due_today: true,
     };
     let mut f = EditForm::new_task(target, String::new(), NY);
@@ -804,13 +697,17 @@ fn discard_answer_accepts_shift_but_not_alt() {
 }
 
 /// A task from the alerts round (`fixtures/set-alert/phone-encodings`).
-fn alert_task(state: &str, uid: &str) -> Task {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/set-alert/phone-encodings")
-        .join(state)
-        .join(format!("list1/{uid}.ics"));
-    let cal = twydo_core::ical::parse(&std::fs::read(&path).unwrap()).unwrap();
-    twydo_core::model::tasks_from_calendar(&cal, "list1", &path)
+fn alert_task(_state: &str, uid: &str) -> Task {
+    let alarm = if uid == A1 {
+        "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;RELATED=END:-PT15M\r\nEND:VALARM\r\n"
+    } else {
+        ""
+    };
+    let text = format!(
+        "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:{uid}\r\nSUMMARY:Synthetic\r\nDUE:20261121T090000\r\n{alarm}END:VTODO\r\nEND:VCALENDAR\r\n"
+    );
+    let cal = twydo_core::ical::parse(text.as_bytes()).unwrap();
+    twydo_core::model::tasks_from_calendar(&cal, "list1", std::path::Path::new("list1/task.ics"))
         .pop()
         .unwrap()
 }
@@ -835,7 +732,7 @@ fn alert(n: u32) -> Change {
 
 #[test]
 fn unchanged_alert_writes_nothing() {
-    let f = EditForm::open(&alert_task("phone-a-batch1", A1), None, NY);
+    let f = EditForm::open(&alert_task("phone-a-batch1", A1), false, NY);
     assert_eq!(f.alert, "15m");
     assert!(f.fields().contains(&Field::Alert));
     assert_eq!(changes(&f), Ok(vec![]));
@@ -850,13 +747,13 @@ fn unchanged_alert_writes_nothing() {
 
 #[test]
 fn alert_field_sets_and_clears() {
-    let mut f = EditForm::open(&alert_task("phone-a-batch2", A2), None, NY);
+    let mut f = EditForm::open(&alert_task("phone-a-batch2", A2), false, NY);
     assert_eq!(f.alert, "");
     f.focus = Field::Alert;
     type_into(&mut f, "4h");
     assert_eq!(changes(&f), Ok(vec![alert(240)]));
     assert!(f.is_dirty());
-    let mut f = EditForm::open(&alert_task("phone-a-batch1", A1), None, NY);
+    let mut f = EditForm::open(&alert_task("phone-a-batch1", A1), false, NY);
     f.focus = Field::Alert;
     clear(&mut f);
     type_into(&mut f, "none");
@@ -869,7 +766,7 @@ fn alert_field_sets_and_clears() {
 
 #[test]
 fn alert_follows_a_due_change_in_one_save() {
-    let mut f = EditForm::open(&alert_task("phone-a-batch2", A2), None, NY);
+    let mut f = EditForm::open(&alert_task("phone-a-batch2", A2), false, NY);
     f.focus = Field::Due;
     clear(&mut f);
     type_into(&mut f, "2026-11-21 9am");
@@ -883,26 +780,25 @@ fn alert_follows_a_due_change_in_one_save() {
 }
 
 #[test]
-fn alert_hidden_for_checklist_items_and_new_tasks() {
-    assert!(!form("Passport").fields().contains(&Field::Alert));
-    let target = NewTarget {
-        collection: "list1".into(),
-        parent: None,
-        parent_kind: None,
-        due_today: false,
-    };
-    assert!(
-        !EditForm::new_task(target, "x".into(), NY)
-            .fields()
-            .contains(&Field::Alert)
+fn alert_visible_on_existing_subtasks_and_hidden_on_new_tasks() {
+    assert!(form("Passport").fields().contains(&Field::Alert));
+    let f = EditForm::new_task(
+        NewTarget {
+            collection: "list1".into(),
+            parent: None,
+            due_today: false,
+        },
+        "x".into(),
+        NY,
     );
+    assert!(!f.fields().contains(&Field::Alert));
 }
 
 #[test]
 fn unsupported_alert_is_read_only() {
     let mut t = alert_task("phone-a-batch1", A1);
     t.custom_alert = twydo_core::model::CustomAlert::Unsupported;
-    let mut f = EditForm::open(&t, None, NY);
+    let mut f = EditForm::open(&t, false, NY);
     f.focus = Field::Alert;
     type_into(&mut f, "4h");
     assert_eq!(f.alert, "");
@@ -915,7 +811,7 @@ fn unsupported_alert_is_read_only() {
 
 #[test]
 fn alert_preview() {
-    let mut f = EditForm::open(&alert_task("phone-a-batch1", A1), None, NY);
+    let mut f = EditForm::open(&alert_task("phone-a-batch1", A1), false, NY);
     assert_eq!(
         f.preview(Field::Alert, today(), &WD).as_deref(),
         Some("→ 15 min before due")
@@ -926,7 +822,7 @@ fn alert_preview() {
         f.preview(Field::Alert, today(), &WD).as_deref(),
         Some("→ none (removes the alert)")
     );
-    let mut f = EditForm::open(&alert_task("phone-a-batch2", A2), None, NY);
+    let mut f = EditForm::open(&alert_task("phone-a-batch2", A2), false, NY);
     f.focus = Field::Alert;
     assert_eq!(
         f.preview(Field::Alert, today(), &WD).as_deref(),
@@ -939,12 +835,12 @@ fn alert_preview() {
 fn automatic_alert_shows_as_at_due_and_can_be_removed() {
     let mut t = alert_task("phone-a-batch1", A1);
     t.custom_alert = twydo_core::model::CustomAlert::AtDue;
-    let mut f = EditForm::open(&t, None, NY);
+    let mut f = EditForm::open(&t, false, NY);
     assert_eq!(f.alert, "at due");
     assert_eq!(changes(&f), Ok(vec![]));
     assert_eq!(
         f.preview(Field::Alert, today(), &WD).as_deref(),
-        Some("→ at the due time (2Do's automatic alert)")
+        Some("→ at the due time")
     );
     f.focus = Field::Alert;
     clear(&mut f);
@@ -955,16 +851,10 @@ fn automatic_alert_shows_as_at_due_and_can_be_removed() {
     type_into(&mut f, "15 min");
     assert_eq!(changes(&f), Ok(vec![alert(15)]));
     // `at due` can't add the automatic alert to a task without one.
-    let mut f = EditForm::open(&alert_task("phone-a-batch2", A2), None, NY);
+    let mut f = EditForm::open(&alert_task("phone-a-batch2", A2), false, NY);
     f.focus = Field::Alert;
     type_into(&mut f, "at due");
-    assert!(changes(&f).unwrap_err().contains("automatic alert"));
-}
-
-/// Review finding 4: a checklist's card has no Alert field.
-#[test]
-fn checklist_card_has_no_alert() {
-    assert!(!form("Packing list").fields().contains(&Field::Alert));
+    assert!(changes(&f).unwrap_err().contains("comes with a due time"));
 }
 
 /// The card after a refused save on a task that changed meanwhile: the saved version with
@@ -1025,14 +915,10 @@ fn rebase_of_an_untouched_card_is_the_saved_version() {
 #[test]
 fn rebase_reports_typing_the_saved_card_has_no_field_for() {
     let t = task("Pay water bill");
-    let mut f = EditForm::open(&t, item_of(&t), NY);
-    focus(&mut f, Field::Due);
-    f.key(ctrl('u'));
-    type_str(&mut f, "fri");
-    let onto = EditForm::open(&t, Some(TaskKind::Checklist), NY);
-    let (r, rebased) = f.rebase(onto);
-    assert_eq!(rebased.dropped, vec![Field::Due]);
-    assert!(rebased.overlap.is_empty());
+    let mut f = EditForm::open(&t, false, NY);
+    f.set_list("personal".into());
+    let (r, rebased) = f.rebase(EditForm::open(&t, true, NY));
+    assert_eq!(rebased.dropped, vec![Field::List]);
     assert!(!r.is_dirty());
 }
 

@@ -12,6 +12,30 @@ fn def_mut<'a>(doc: &'a mut Value, name: &str) -> &'a mut Value {
 }
 
 #[test]
+fn generation_six_has_only_the_unified_task_and_views() {
+    let mut doc = schema::document();
+    assert_eq!(doc["x-protocol"], 6);
+    assert!(
+        doc["methods"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["name"] != "check.report")
+    );
+    assert!(doc["components"]["schemas"].get("TaskKind").is_none());
+    for name in ["ViewName", "SectionKey"] {
+        assert!(!def_mut(&mut doc, name).to_string().contains("scheduled"));
+    }
+}
+
+#[test]
+fn status_excludes_the_offline_freeze_check() {
+    let mut doc = schema::document();
+    let status = def_mut(&mut doc, "StatusView");
+    assert!(status["properties"].get("freeze").is_none());
+}
+
+#[test]
 fn checked_in_schema_is_current() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../schema/tdo.openrpc.json");
     let current = serde_json::to_string_pretty(&schema::document()).unwrap() + "\n";
@@ -112,16 +136,16 @@ fn a_gained_value_of_an_open_enum_is_not_a_break() {
 
 #[test]
 fn a_gained_value_of_a_closed_enum_in_a_reply_is_a_break() {
-    // WriteMode reaches clients in the snapshot's config and is not open.
+    // StorageFormat is a closed enum in the snapshot config.
     let released = schema::document();
     let mut current = released.clone();
-    let def = def_mut(&mut current, "WriteMode");
+    let def = def_mut(&mut current, "StorageFormat");
     assert!(def.get("x-open").is_none());
     def["enum"].as_array_mut().unwrap().push(json!("brand_new"));
     let b = schema::breaking_changes(&released, &current);
     assert!(
         b.iter()
-            .any(|l| l.contains("WriteMode") && l.contains("\"brand_new\" added")),
+            .any(|l| l.contains("StorageFormat") && l.contains("\"brand_new\" added")),
         "{b:?}"
     );
 }

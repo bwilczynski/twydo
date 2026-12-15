@@ -1,4 +1,4 @@
-//! The importer reaches the 2Do format only through `crate::legacy`.
+//! The importer reaches the 2Do format only through `crate::import::legacy`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,6 +31,7 @@ struct Names {
     globs: Vec<Vec<String>>,
     paths: Vec<Vec<String>>,
     strings: Vec<String>,
+    allow_presence_check: bool,
 }
 
 fn flatten(tree: &syn::UseTree, prefix: &mut Vec<String>, names: &mut Names) {
@@ -97,21 +98,46 @@ impl<'ast> syn::visit::Visit<'ast> for Names {
         }
     }
 
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        if self.allow_presence_check
+            && call.method == "is_some"
+            && call.args.is_empty()
+            && let syn::Expr::MethodCall(prop) = call.receiver.as_ref()
+            && prop.method == "prop"
+            && prop.args.len() == 1
+            && let Some(syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(name),
+                ..
+            })) = prop.args.first()
+            && name.value() == "X-2DOAPP-METADATA"
+        {
+            self.visit_expr(&prop.receiver);
+        } else {
+            syn::visit::visit_expr_method_call(self, call);
+        }
+    }
+
     fn visit_lit_str(&mut self, l: &'ast syn::LitStr) {
         self.strings.push(l.value());
     }
 }
 
-/// Module sequences and names only the legacy facade may reach.
-const BANNED_SEQUENCES: [&[&str]; 4] = [
-    &["model", "meta"],
-    &["model", "repeat"],
-    &["model", "task"],
-    &["edit", "complete"],
+/// Modules and functions whose old paths must stay absent.
+const BANNED_SEQUENCES: [&[&str]; 2] = [&["model", "meta"], &["model", "meta_edit"]];
+const BANNED_NAMES: &[&str] = &[
+    "MetaJson",
+    "meta_edit",
+    "parse_metadata",
+    "start_is_malformed",
+    "parse_rrule",
+    "complete_recurring",
+    "next_due",
+    "twodo_codes",
+    "json_meta",
+    "is_auto_alarm",
 ];
-const BANNED_NAMES: [&str; 3] = ["meta_edit", "MetaJson", "tasks_from_calendar"];
 
-/// What `src` reaches that it may not: a path outside `crate::legacy` naming a banned module or
+/// What `src` reaches that it may not: a path outside `crate::import::legacy` naming a banned module or
 /// name (a use leaf anywhere in a group, an alias target, a path in code), or, when
 /// `strings`, a string literal naming a 2Do property.
 fn violations(src: &str, strings: bool) -> Vec<String> {
@@ -135,7 +161,8 @@ fn violations(src: &str, strings: bool) -> Vec<String> {
         }
     }
     for p in &all {
-        let rooted = matches!(p.as_slice(), [a, b, ..] if a == "crate" && b == "legacy")
+        let rooted = matches!(p.as_slice(), [a, b, c, ..] if a == "crate" && b == "import" && c == "legacy")
+            || matches!(p.as_slice(), [a,b,..] if a == "super" && b == "legacy")
             || matches!(p.as_slice(), [a, ..] if a == "legacy");
         if rooted {
             continue;
@@ -145,9 +172,7 @@ fn violations(src: &str, strings: bool) -> Vec<String> {
             .any(|seq| p.windows(seq.len()).any(|w| w.iter().eq(seq.iter())));
         // A bare name is a local or an import already checked at its `use`; only a longer
         // path (or a use leaf) names a module.
-        let bad_name = p.len() > 1
-            && p.iter()
-                .any(|s| BANNED_NAMES.contains(&s.as_str()) || s == "meta");
+        let bad_name = p.len() > 1 && p.iter().any(|s| BANNED_NAMES.contains(&s.as_str()));
         if bad_seq || bad_name {
             let text = p.join("::");
             if !out.contains(&text) {
@@ -173,6 +198,13 @@ fn importer_reaches_2do_only_through_legacy() {
     rust_files(&src().join("import"), &mut files);
     assert!(!files.is_empty());
     for f in files {
+        if f.starts_with(src().join("import/legacy"))
+            || f.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("test_"))
+        {
+            continue;
+        }
         let text = fs::read_to_string(&f).unwrap();
         // inspect.rs, convert.rs and verify.rs name the 2Do properties conversion removes.
         let named_properties = matches!(
@@ -182,7 +214,7 @@ fn importer_reaches_2do_only_through_legacy() {
         let v = violations(&text, !named_properties);
         assert!(
             v.is_empty(),
-            "{}: outside crate::legacy: {v:?}",
+            "{}: outside crate::import::legacy: {v:?}",
             f.display()
         );
     }
@@ -192,43 +224,53 @@ fn importer_reaches_2do_only_through_legacy() {
 fn the_boundary_check_sees_grouped_mixed_and_aliased_imports() {
     let bad = |src: &str| !violations(src, true).is_empty();
     // Permitted alone.
-    assert!(!bad("use crate::legacy::{RRule, parse_rrule};"));
-    assert!(!bad("use crate::legacy; fn f() { legacy::next_due(); }"));
-    assert!(!bad("fn f() { crate::legacy::complete_recurring(); }"));
+    assert!(!bad("use crate::import::legacy::{RRule, parse_rrule};"));
+    assert!(!bad(
+        "use crate::import::legacy; fn f() { legacy::next_due(); }"
+    ));
+    assert!(!bad(
+        "fn f() { crate::import::legacy::complete_recurring(); }"
+    ));
     // Forbidden alone, however it is spelled.
     assert!(bad("use crate::model::meta::Metadata;"));
     assert!(bad("use crate::model::{Task, meta::Metadata};"));
-    assert!(bad("use crate::model::repeat::{End, RRule};"));
+    assert!(!bad("use crate::model::repeat::{End, RRule};"));
+    assert!(!bad("use crate::edit::complete::rule_text;"));
+    assert!(!bad("use crate::model::task::read_alarms;"));
     assert!(bad("use crate::{edit::complete::next_due, ical};"));
-    assert!(bad("use crate::model::task::tasks_from_calendar as read;"));
+    assert!(bad("use crate::model::task::parse_metadata as read;"));
     assert!(bad("use crate::model as m; fn f() { m::meta::parse(); }"));
     assert!(bad("fn f() { crate::edit::complete::next_due(); }"));
     assert!(bad("fn f() -> crate::model::meta::MetaFormat { todo!() }"));
     // One permitted path never exempts another, on one line or in one group.
     assert!(bad(
-        "use crate::legacy::RRule; use crate::model::meta::Metadata;"
+        "use crate::import::legacy::RRule; use crate::model::meta::Metadata;"
     ));
     assert!(bad("use crate::{legacy::RRule, model::meta::Metadata};"));
     assert!(bad(
-        "fn f() { crate::legacy::next_due(crate::model::meta::x()); }"
+        "fn f() { crate::import::legacy::next_due(crate::model::meta::x()); }"
     ));
     // A parent module aliased, globbed or reached through a macro argument.
-    assert!(bad("use crate::model as m; fn f() { m::repeat::parse(); }"));
+    assert!(bad(
+        "use crate::model as m; fn f() { m::repeat::parse_rrule(); }"
+    ));
     assert!(bad(
         "use crate::edit as e; fn f() { e::complete::next_due(); }"
     ));
-    assert!(bad("use crate::model::*; fn f() { repeat::parse(); }"));
+    assert!(bad(
+        "use crate::model::*; fn f() { repeat::parse_rrule(); }"
+    ));
     assert!(bad("use crate::edit::*; fn f() { complete::next_due(); }"));
     assert!(bad(
-        "use crate::model::{self as m}; fn f() { m::task::tasks_from_calendar(); }"
+        "use crate::model::{self as m}; fn f() { m::task::parse_metadata(); }"
     ));
     assert!(bad(
-        "fn f() { let _ = format!(\"{:?}\", crate::model::repeat::parse(1)); }"
+        "fn f() { let _ = format!(\"{:?}\", crate::model::repeat::parse_rrule(1)); }"
     ));
     assert!(bad(
         "fn f() { assert!(crate::edit::complete::next_due(), \"x\"); }"
     ));
-    assert!(bad(
+    assert!(!bad(
         "fn f(x: u8) { assert!(matches!(x, crate::model::repeat::Freq::Daily)); }"
     ));
     assert!(!bad("use crate::model as m; fn f() { m::Task::new(); }"));
@@ -246,24 +288,70 @@ fn the_boundary_check_sees_grouped_mixed_and_aliased_imports() {
 #[test]
 fn legacy_facade_names_are_used_only_by_the_importer() {
     let mut files = Vec::new();
-    rust_files(&src(), &mut files);
+    let crates = src().parent().unwrap().parent().unwrap().to_path_buf();
+    for entry in fs::read_dir(crates).unwrap() {
+        let path = entry.unwrap().path().join("src");
+        if path.is_dir() {
+            rust_files(&path, &mut files);
+        }
+    }
     let import = src().join("import");
-    let facade = src().join("legacy.rs");
+    assert!(import.join("legacy/mod.rs").is_file());
+    assert!(!src().join("legacy.rs").exists());
+    for name in ["meta.rs", "meta_edit.rs"] {
+        assert!(!src().join("model").join(name).exists());
+    }
     for f in files {
-        if f.starts_with(&import) || f == facade {
+        if f.starts_with(&import) {
             continue;
         }
         let text = fs::read_to_string(&f).unwrap();
-        for line in text.lines() {
-            let t = line.trim_start();
-            if t.starts_with("//") {
-                continue;
-            }
-            assert!(
-                !line.contains("crate::legacy") && !line.contains("twydo_core::legacy"),
-                "{} uses the legacy facade: {line}",
-                f.display()
-            );
-        }
+        let presence_only = f == src().join("model/own.rs");
+        assert!(
+            !reaches_legacy(&text, presence_only),
+            "{} reaches the importer oracle or legacy properties",
+            f.display()
+        );
     }
+}
+
+fn reaches_legacy(text: &str, allow_presence_check: bool) -> bool {
+    use syn::visit::Visit;
+    let mut names = Names {
+        allow_presence_check,
+        ..Names::default()
+    };
+    names.visit_file(&syn::parse_file(text).unwrap());
+    names.uses.iter().any(|p| p.iter().any(|n| n == "legacy"))
+        || names.uses.iter().chain(&names.paths).any(|p| {
+            p.iter().any(|name| {
+                (p.len() > 1 && name == "legacy") || BANNED_NAMES.contains(&name.as_str())
+            }) || BANNED_SEQUENCES
+                .iter()
+                .any(|seq| p.windows(seq.len()).any(|w| w.iter().eq(seq.iter())))
+        })
+        || names
+            .strings
+            .iter()
+            .any(|s| s.contains("X-2DOAPP") || s.contains("<2Do Meta>"))
+}
+
+#[test]
+fn legacy_paths_cannot_be_aliased_or_reexported() {
+    let bad = |src| reaches_legacy(src, false);
+    assert!(bad("pub use crate::import::{legacy as other};"));
+    assert!(bad(
+        "use crate::import as i; fn x() { i::legacy::next_due() }"
+    ));
+    assert!(bad("use crate::model::parse_metadata as read;"));
+    assert!(bad(r#"fn x() { t.prop_mut("X-2DOAPP-METADATA"); }"#));
+    assert!(!bad("fn x() { let _ = StorageFormat::Legacy; }"));
+    assert!(!reaches_legacy(
+        r#"fn x() { t.prop("X-2DOAPP-METADATA").is_some(); }"#,
+        true
+    ));
+    assert!(reaches_legacy(
+        r#"fn x() { t.prop("X-2DOAPP-METADATA").map(decode); }"#,
+        true
+    ));
 }

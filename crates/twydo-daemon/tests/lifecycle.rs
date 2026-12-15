@@ -764,7 +764,6 @@ mod during_a_job {
         twydo_testdav::flag(&server_dir, "hang_after_create_once");
         twydo_testdav::flag_value(&server_dir, "hang_seconds", "1.5");
         let mut cfg = fx.with_sync("exit 0");
-        cfg.writes.mode = twydo_core::config::WriteMode::Test;
         {
             let sync = cfg.sync.as_mut().unwrap();
             sync.url = server.url();

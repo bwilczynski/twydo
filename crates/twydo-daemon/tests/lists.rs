@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 use common::{Fixture, TestDaemon, edit_title, empty, submit, wait_event};
 use serde_json::{Value, json};
-use twydo_core::compat::{Matrix, Verdict};
 use twydo_core::config::Config;
 use twydo_daemon::client::{Client, Notification};
 use twydo_daemon::protocol::events::{Cause, Event};
@@ -79,22 +78,6 @@ impl Env {
 
 const COLOR: &str = "#3289d2";
 
-/// The embedded matrix with list metadata edits admitted, as the core's prototype tests load
-/// it (only against the offline server).
-fn matrix() -> Matrix {
-    let mut matrix = Matrix::embedded().clone();
-    let row = matrix
-        .contract
-        .iter_mut()
-        .find(|r| r.id == twydo_core::compat::ContractId::ListMetadata)
-        .unwrap();
-    row.iphone_baseline = Verdict::Pass;
-    row.twydo_to_iphone = Verdict::Pass;
-    row.iphone_to_twydo = Verdict::Pass;
-    row.atomicity = Some(twydo_core::compat::Verdict::Pass);
-    matrix
-}
-
 fn env_with(f: impl FnOnce(&mut Config)) -> Env {
     env_opts(f, |_| {})
 }
@@ -108,15 +91,21 @@ fn env_opts(f: impl FnOnce(&mut Config), o: impl FnOnce(&mut DaemonOptions)) -> 
         fx.write(&format!("{id}/displayname"), name);
         fx.write(&format!("{id}/color"), COLOR);
         twydo_testdav::add_collection(&root, id, name, COLOR);
-        twydo_testdav::add_resource(&root, id, "remote.ics", "\"v0\"", "synthetic resource");
-        twydo_testdav::add_resource(&root, id, "unknown.bin", "\"v1\"", "opaque resource");
+        let uid = if id == "c1" { "u1" } else { "u2" };
+        twydo_testdav::add_resource(
+            &root,
+            id,
+            "remote.ics",
+            "\"v0\"",
+            &fx.read(&format!("{id}/{uid}.ics")),
+        );
     }
     let vdirsyncer = twydo_testdav::fake_vdirsyncer(&root);
     let path = fx.instance().config;
     fs::write(
         &path,
         format!(
-            "vdir = {:?}\nstate_dir = {:?}\n[writes]\nmode = \"test\"\n[sync]\n\
+            "vdir = {:?}\nstate_dir = {:?}\n[storage]\nformat = \"new\"\n[sync]\n\
              url = {:?}\nusername = \"alice\"\n\
              password_command = [\"printf\", \"secret\"]\ncommand = {:?}\n\
              metasync = false\n",
@@ -129,10 +118,7 @@ fn env_opts(f: impl FnOnce(&mut Config), o: impl FnOnce(&mut DaemonOptions)) -> 
     .unwrap();
     let mut cfg = Config::load(&path).unwrap();
     f(&mut cfg);
-    let td = TestDaemon::start_cfg(&fx, cfg, |opts| {
-        opts.matrix = matrix();
-        o(opts);
-    });
+    let td = TestDaemon::start_cfg(&fx, cfg, o);
     let c = td.client();
     let _: Value = c.call("events.subscribe", empty()).unwrap();
     Env {
@@ -458,6 +444,34 @@ fn undo_during_a_list_job_is_queued() {
         "{events:?}"
     );
     assert!(e.fx.read("c2/u2.ics").contains("SUMMARY:Two"));
+}
+
+#[test]
+fn deletion_preview_reports_a_remote_resource_refusal_without_deleting() {
+    let e = env();
+    let root = e.root();
+    twydo_testdav::add_resource(&root, "c1", "unknown.bin", "\"opaque\"", "opaque body");
+    let before = twydo_testdav::resources(&root, "c1");
+    let job = call(
+        &e.c,
+        "lists.preview_delete",
+        ListPreviewDeleteParams {
+            request_id: e.c.next_request_id(),
+            id: "c1".into(),
+        },
+    );
+    let (kind, message) = failed(finished(&e.c, &job));
+    assert_eq!(kind, ErrorKind::Blocked);
+    assert!(
+        message.contains("unknown.bin") && message.contains("unreadable"),
+        "{message}"
+    );
+    assert_eq!(twydo_testdav::resources(&root, "c1"), before);
+    assert!(
+        !twydo_testdav::calls(&root)
+            .iter()
+            .any(|method| method == "DELETE")
+    );
 }
 
 #[test]

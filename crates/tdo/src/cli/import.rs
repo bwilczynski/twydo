@@ -25,7 +25,7 @@ fn config_text(config: &str) {
 
 pub fn run(snapshot: PathBuf, old_config: PathBuf, accept: Vec<String>, dry_run: bool) -> i32 {
     let load = |path: &PathBuf| Config::load(path);
-    let old = match load(&old_config) {
+    let old = match Config::load_old(&old_config) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("tdo: {e}");

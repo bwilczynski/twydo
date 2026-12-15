@@ -15,10 +15,10 @@ use chrono::{DateTime, Utc};
 
 use super::WriteError;
 use super::journal::{FamilyGuard, Write};
-use super::plan::{JournalReads, Plan, PlanReads, Planner, create};
+use super::plan::{Plan, Planner, create};
+use crate::admission::Blocked;
 use crate::edit::own as edit;
 use crate::edit::{Change, Op, new_uid};
-use crate::gate::Blocked;
 use crate::own::{Effects, Head, Role, Slot, Subject, effects};
 use crate::views::Snapshot;
 
@@ -381,11 +381,7 @@ impl Work<'_> {
         let families = self.guards(&holds)?;
         Ok(OwnPlan {
             plan: Plan {
-                reads: PlanReads {
-                    family: None,
-                    families,
-                    journal: JournalReads::Holds,
-                },
+                families,
                 kind: self.kind,
                 uids: self.uids,
                 writes: self.writes,

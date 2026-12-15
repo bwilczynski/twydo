@@ -1,5 +1,4 @@
-//! Whether a device's state shows every write synced: the freeze check of `tdo import` (offline,
-//! for this desktop) and of `tdo status --freeze-check` (online, for other devices).
+//! Offline freeze check shared by `tdo import` and `tdo status --freeze-check`.
 //!
 //! Everything here reads only: no directory, lock file or status file is created.
 
@@ -12,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::lock::LockFile;
 use super::status::{CollState, SyncStatus};
+use super::vdirsyncer;
 use crate::config::Config;
 use crate::conflicts::ConflictStore;
 use crate::lists::operation::pending_tag;
@@ -43,7 +43,7 @@ pub struct FreezeFacts {
     /// Queue item files that do not parse. (Refused items, `queue/refused/`, are not counted:
     /// they are shown as refusals and reach neither the vdir nor the server.)
     pub unreadable: Vec<String>,
-    /// The last clean sync did not name the configured account (or no account at all).
+    /// Missing, ambiguous or changed generated CalDAV pairing.
     #[serde(default)]
     pub other_account: bool,
 }
@@ -84,8 +84,8 @@ impl FreezeFacts {
         }
         if self.other_account {
             out.push(
-                "the last clean sync was not against this account; \
-                 run a final sync with this version first"
+                "cannot confirm the last sync used this account; \
+                 run a clean sync with 0.7.x on the intended account and stop its daemon again"
                     .to_string(),
             );
         }
@@ -141,14 +141,17 @@ pub fn facts(cfg: &Config, state: &Path) -> io::Result<FreezeFacts> {
         .cloned()
         .collect();
     f.last_success = status.last_success;
-    if let Some(sync) = &cfg.sync {
-        let same = |a: &str, b: &str| a.trim_end_matches('/') == b.trim_end_matches('/');
-        f.other_account = !(status
-            .sync_url
-            .as_deref()
-            .is_some_and(|u| same(u, &sync.url))
-            && status.sync_username.as_deref() == Some(sync.username.as_str()));
-    }
+    f.other_account = match &cfg.sync {
+        Some(sync) => {
+            state.join("sync/rediscover").try_exists()?
+                || !vdirsyncer::matches_account(state, sync)?
+                // A killed run may have replaced the pairing without saving its status.
+                || (status.last_success.is_some()
+                    && std::fs::metadata(vdirsyncer::config_path(state))?.modified()?
+                        > std::fs::metadata(super::status::status_path(state))?.modified()?)
+        }
+        None => true,
+    };
     f.last_attempt_failed = status.failures > 0
         || matches!((status.last_attempt, status.last_success), (Some(a), Some(s)) if a > s)
         || (status.last_attempt.is_some() && status.last_success.is_none());
@@ -180,23 +183,28 @@ fn local_collections(vdir: &Path) -> io::Result<Vec<String>> {
 pub fn offline(cfg: &Config) -> io::Result<(FreezeFacts, LockFile)> {
     let vdir = cfg.vdir.display();
     let Some(state) = existing_vdir_state(&cfg.state_dir(), &cfg.vdir)? else {
-        return Err(io::Error::other(format!(
-            "no state for {vdir}; was a daemon ever run?"
-        )));
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no state for {vdir}; was a daemon ever run?"),
+        ));
     };
     let path = state.join(DAEMON_LOCK_FILE);
     let lock = match LockFile::take_existing(&path) {
         Ok(Some(l)) => l,
         Ok(None) => {
-            return Err(io::Error::other(format!(
-                "the daemon for {vdir} is still running; stop it first"
-            )));
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!("the daemon for {vdir} is still running; stop it first"),
+            ));
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Err(io::Error::other(format!(
-                "no daemon lock at {}; start and stop the daemon once",
-                path.display()
-            )));
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "no daemon lock at {}; run a clean sync with 0.7.x and stop its daemon again",
+                    path.display()
+                ),
+            ));
         }
         Err(e) => return Err(e),
     };

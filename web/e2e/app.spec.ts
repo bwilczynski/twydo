@@ -89,7 +89,7 @@ test("capture from Inbox and from Today", async ({ page }, info) => {
   ).toBeVisible();
 });
 
-test("tick and untick a checklist item", async ({ page }, info) => {
+test("tick and untick a subtask", async ({ page }, info) => {
   await page.getByRole("button", { name: /Synthetic packing/ }).click();
   await expect(page.getByRole("heading", { name: "Synthetic packing" })).toBeVisible();
   await expect(page.getByText("Items · 2 open")).toBeVisible();
@@ -282,6 +282,16 @@ test.describe("views tab", () => {
     await expect(work().locator(".view-total")).toHaveText("1");
     if (slides) expect(await slides()).toEqual(["forward:Views", "back:work"]);
   });
+});
+
+test("restores Today from a saved Scheduled view", async ({ page }) => {
+  await page.evaluate(() => {
+    localStorage.setItem("twydo.tab", "views");
+    localStorage.setItem("twydo.open", JSON.stringify({ view: "scheduled" }));
+  });
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Today" })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("twydo.open"))).toBe(JSON.stringify({ view: "today" }));
 });
 
 test("settings opens from the views screen", async ({ page }) => {

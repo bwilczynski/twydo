@@ -5,7 +5,7 @@ use chrono::{DateTime, Datelike, LocalResult, NaiveDate, Offset, TimeZone, Utc, 
 use thiserror::Error;
 
 use crate::ical::value::IcalDateTime;
-use crate::model::repeat::{End, Freq, RRule, parse_rrule};
+use crate::model::repeat::{End, Freq, RRule, parse_parts};
 
 #[derive(Debug, PartialEq, Eq, Error)]
 pub enum RecurError {
@@ -78,9 +78,7 @@ fn min_month_len(m: u32) -> u32 {
     }
 }
 
-/// Parse a repeat rule for the new format: the lenient parser's result, minus everything it
-/// silently tolerates (repeated parts, a missing `FREQ`, `COUNT=0`, `COUNT` with `UNTIL`) and
-/// anything outside the supported shapes.
+/// Parse a standard rule with unique parts and a supported recurrence shape.
 pub fn parse_strict(raw: &str) -> Result<RRule, RecurError> {
     let text = raw.trim();
     let text = text.strip_prefix("RRULE:").unwrap_or(text);
@@ -108,7 +106,7 @@ pub fn parse_strict(raw: &str) -> Result<RRule, RecurError> {
     if seen.iter().any(|n| n == "COUNT") && seen.iter().any(|n| n == "UNTIL") {
         return unsupported("COUNT together with UNTIL");
     }
-    let rule = parse_rrule(text).map_err(|e| RecurError::Unsupported(e.to_string()))?;
+    let rule = parse_parts(text.split(';')).map_err(|e| RecurError::Unsupported(e.to_string()))?;
     if rule.end == End::Count(0) {
         return unsupported("COUNT=0");
     }

@@ -7,7 +7,6 @@ use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use twydo_core::edit::Op;
-use twydo_core::sync::freeze::FreezeFacts;
 use twydo_core::sync::status::CollState;
 
 use super::rpc::ErrorKind;
@@ -25,9 +24,6 @@ pub struct HelloParams {
     pub client: String,
     pub version: String,
     pub protocol: u32,
-    /// Other generations this client also speaks; a daemon serves it when its own is listed.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub accepts: Vec<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     pub instance: Instance,
@@ -208,35 +204,6 @@ pub struct StatusView {
     /// The state of `config.toml` as the daemon reads it live; omitted while all is well.
     #[serde(default, skip_serializing_if = "ConfigStatus::is_ok")]
     pub config: ConfigStatus,
-    /// Whether the last sync covers every write (`tdo status --freeze-check`); omitted when the
-    /// daemon could not read its state.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub freeze: Option<FreezeView>,
-}
-
-/// [`FreezeFacts`] on the wire, plus whether a daemon job runs. Computed when `status.get` is
-/// answered, never cached.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct FreezeView {
-    #[serde(flatten)]
-    pub facts: FreezeFacts,
-    /// A daemon job (a sync) is running now; always a problem.
-    pub running_job: bool,
-}
-
-impl FreezeView {
-    pub fn new(facts: FreezeFacts, running_job: bool) -> FreezeView {
-        FreezeView { facts, running_job }
-    }
-
-    /// One line per reason the device is not frozen; empty means frozen.
-    pub fn problems(&self) -> Vec<String> {
-        let mut out = self.facts.problems();
-        if self.running_job && !self.facts.sync_running {
-            out.push("a daemon job is running".to_string());
-        }
-        out
-    }
 }
 
 /// How the live configuration stands.
@@ -246,7 +213,7 @@ pub struct ConfigStatus {
     /// configuration stays in force.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// Binding settings the file now names differently (`vdir`, `state_dir`, `writes`,
+    /// Binding settings the file now names differently (`vdir`, `state_dir`,
     /// `sync`); they apply only after the daemon restarts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub restart_needed: Vec<String>,

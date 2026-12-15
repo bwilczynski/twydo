@@ -479,10 +479,13 @@ fn revoke_ends_transport_while_pump_is_blocked_writing() {
     }
 }
 
-fn expect_reload(mut s: common::Sock) {
+fn expect_reload(mut s: common::Sock, based_on: &serde_json::Value) {
     // The close comes before any reply, even to a request sent at once.
     let _ = s.ws.send(tungstenite::Message::text(
-        json!({"jsonrpc":"2.0","id":1,"method":"views.get","params":{"view":"inbox"}}).to_string(),
+        json!({"jsonrpc":"2.0","id":1,"method":"op.submit","params":{
+            "op":{"Complete":{"uid":"t1"}},"request_id":"stale-page","based_on":based_on
+        }})
+        .to_string(),
     ));
     match s.next(WAIT) {
         Got::Closed(Some(f)) => {
@@ -496,39 +499,35 @@ fn expect_reload(mut s: common::Sock) {
 
 #[test]
 fn a_page_without_a_generation_is_closed_by_a_new_format_daemon() {
-    let env = Env::new_format(&[("t1", "Buy milk")]);
+    let env = Env::new(&[("t1", "Buy milk")]);
     let key = env.pair("Pixel", Role::Phone);
+    let file = env.root.path().join("vdir/inbox/t1.ics");
+    let before = std::fs::read(&file).unwrap();
+    let mut current = env.connect(&key);
+    let view = current.ok("views.get", json!({"view":"inbox"}));
+    let based_on = json!({"epoch":view["epoch"],"revision":view["revision"]});
+    drop(current);
     expect_reload(
         env.try_connect_page(Some(&key), Some(ORIGIN), None)
             .expect("upgrade"),
+        &based_on,
     );
     // An older generation too.
     expect_reload(
         env.try_connect_page(Some(&key), Some(ORIGIN), Some(5))
             .expect("upgrade"),
+        &based_on,
     );
+    assert_eq!(std::fs::read(&file).unwrap(), before);
 }
 
 #[test]
 fn a_current_page_is_served_by_a_new_format_daemon() {
-    let env = Env::new_format(&[("t1", "Buy milk")]);
+    let env = Env::new(&[("t1", "Buy milk")]);
     let key = env.pair("Pixel", Role::Phone);
     let mut s = env
         .try_connect_page(Some(&key), Some(ORIGIN), Some(6))
         .expect("upgrade");
     let v = s.ok("views.get", json!({"view": "inbox"}));
     assert_eq!(v["sections"][0]["rows"][0]["uid"], "t1");
-}
-
-#[test]
-fn a_legacy_daemon_serves_a_page_with_or_without_a_generation() {
-    let env = Env::new(&[("t1", "Buy milk")]);
-    let key = env.pair("Pixel", Role::Phone);
-    for generation in [None, Some(6)] {
-        let mut s = env
-            .try_connect_page(Some(&key), Some(ORIGIN), generation)
-            .expect("upgrade");
-        let v = s.ok("views.get", json!({"view": "inbox"}));
-        assert_eq!(v["sections"][0]["rows"][0]["uid"], "t1");
-    }
 }

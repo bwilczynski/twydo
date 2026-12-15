@@ -16,7 +16,7 @@ pub fn offline() -> (tempfile::TempDir, twydo_testdav::FakeDav, Config) {
     let mut cfg = Config::with_vdir(d.path().join("vdir"));
     fs::create_dir(&cfg.vdir).unwrap();
     cfg.state_dir = Some(d.path().join("state"));
-    cfg.writes.mode = twydo_core::config::WriteMode::Test;
+
     cfg.sync = Some(SyncConfig {
         url: server.url(),
         username: "alice".into(),

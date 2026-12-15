@@ -5,10 +5,8 @@ mod common;
 
 use chrono::{DateTime, TimeZone, Utc};
 use common::own::OwnEnv;
-use twydo_core::compat::Matrix;
-use twydo_core::config::WriteMode;
+use twydo_core::admission;
 use twydo_core::edit::Op;
-use twydo_core::gate;
 use twydo_core::store::WriteError;
 
 fn now() -> DateTime<Utc> {
@@ -80,8 +78,7 @@ fn copy_under(env: &OwnEnv, of: &str, under: Option<&str>) -> String {
 }
 
 fn apply(env: &OwnEnv, store: &mut common::store::Store, op: &Op, at: DateTime<Utc>) -> String {
-    gate::check_at(&env.snap(), Matrix::embedded(), WriteMode::Verified, op, at)
-        .unwrap_or_else(|e| panic!("{op:?}: {e:?}"));
+    admission::check(&env.snap(), op, at).unwrap_or_else(|e| panic!("{op:?}: {e:?}"));
     store.apply(&env.snap(), op, at).unwrap()
 }
 
@@ -534,7 +531,7 @@ fn read_only_member_refuses_the_whole_op() {
         ]);
         let before = every_file(&env);
         let snap = env.snap();
-        let c = gate::check_at(&snap, Matrix::embedded(), WriteMode::Verified, &op, now());
+        let c = admission::check(&snap, &op, now());
         let p = env.store().writer.plan(&snap, &op, now());
         // A repeating parent shifts and copies every open member, and a delete removes every
         // member, so the open read-only member is in the way of both.
@@ -896,14 +893,7 @@ fn an_orphan_is_read_only_and_is_not_moved() {
     assert!(env.task("o").parent.is_none(), "shown at the top level");
     let before = every_file(&env);
     let op = mv("o", "home");
-    let c = gate::check_at(
-        &env.snap(),
-        Matrix::embedded(),
-        WriteMode::Verified,
-        &op,
-        now(),
-    )
-    .unwrap_err();
+    let c = admission::check(&env.snap(), &op, now()).unwrap_err();
     assert_eq!(c.0, "parent not found");
     let Err(WriteError::Blocked(p)) = env.store().writer.plan(&env.snap(), &op, now()) else {
         panic!("the planner must refuse as well");
@@ -946,25 +936,9 @@ fn undo_of_a_subtask_moved_alone_is_guarded_by_the_old_parent() {
 #[test]
 fn same_list_move_refused() {
     let env = family();
-    let err = gate::check_at(
-        &env.snap(),
-        Matrix::embedded(),
-        WriteMode::Verified,
-        &mv("p", "work"),
-        now(),
-    )
-    .unwrap_err();
+    let err = admission::check(&env.snap(), &mv("p", "work"), now()).unwrap_err();
     assert!(err.0.contains("already in that list"), "{err:?}");
-    assert!(
-        gate::check_at(
-            &env.snap(),
-            Matrix::embedded(),
-            WriteMode::Verified,
-            &mv("p", "nowhere"),
-            now()
-        )
-        .is_err()
-    );
+    assert!(admission::check(&env.snap(), &mv("p", "nowhere"), now()).is_err());
 }
 
 #[test]

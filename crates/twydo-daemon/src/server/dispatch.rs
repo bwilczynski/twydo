@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::Shared;
-use crate::generation;
+use crate::PROTOCOL;
 use crate::protocol::methods::{DaemonInfo, HelloParams, HelloResult, ShutdownParams};
 use crate::protocol::rpc::{ErrorData, ErrorKind, INVALID_PARAMS, METHOD_NOT_FOUND, RpcError};
 use crate::schema;
@@ -74,7 +74,7 @@ pub fn dispatch(
             "rpc.discover" => Ok(schema::document()),
             "daemon.info" => to_result(DaemonInfo {
                 version: shared.version.clone(),
-                protocol: generation(shared.cfg.storage.format),
+                protocol: PROTOCOL,
                 pid: std::process::id(),
                 uptime_secs: shared.started.elapsed().as_secs(),
                 vdir: shared.vdir.clone(),
@@ -127,7 +127,6 @@ pub fn dispatch(
         "op.undo" => super::writes::undo(shared, parse(params)?, false),
         "op.redo" => super::writes::undo(shared, parse(params)?, true),
         "op.get" => super::writes::get(shared, parse(params)?),
-        "check.report" => super::reports::check_report(shared, parse(params)?),
         "export" => super::reports::export(shared),
         "op.check" => super::writes::check(shared, parse(params)?),
         "sync.run" => super::syncjob::sync_run(shared, conn, parse(params)?),
@@ -168,7 +167,7 @@ pub fn dispatch(
         "tasks.get" => super::tasks::get(shared, parse(params)?),
         "tasks.form" => super::tasks::form(shared, parse(params)?),
         "snapshot.get" => to_result(&shared.publisher.current().1.wire),
-        "status.get" => match shared.publisher.status_fresh() {
+        "status.get" => match shared.publisher.status() {
             Some(v) => to_result(v),
             None => Err(RpcError::refused(
                 ErrorKind::Unavailable,
@@ -195,8 +194,8 @@ fn hello(shared: &Arc<Shared>, conn: &ConnState, p: HelloParams) -> Result<Value
             ),
         ));
     }
-    let ours = generation(shared.cfg.storage.format);
-    if p.protocol != ours && !p.accepts.contains(&ours) {
+    let ours = PROTOCOL;
+    if p.protocol != ours {
         let mut data = ErrorData::new(ErrorKind::Protocol);
         data.daemon = Some(shared.version.clone());
         data.protocol = Some(ours);

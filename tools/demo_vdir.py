@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Generate the demo vdir: the synthetic sample vdir with its dates moved to "today".
+"""Generate the demo vdir: the standard synthetic vdir with its dates moved to "today".
 
 Usage: demo_vdir.py OUT_DIR [--today YYYY-MM-DD]
 
-The sample (crates/twydo-core/tests/data/sample-vdir, all content made up) is anchored at
+The sample (crates/tdo/tests/data/standard-vdir, all content made up) is anchored at
 2026-11-04. Every date is shifted by the days between that anchor and --today (default: the
 local date), so the Overdue and Today groups stay populated whenever the demo is recorded.
 A weekly BYDAY and a monthly BYMONTHDAY follow the shifted due date; a monthly due date that
@@ -17,7 +17,7 @@ import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-SAMPLE = Path(__file__).resolve().parent.parent / "crates/twydo-core/tests/data/sample-vdir"
+SAMPLE = Path(__file__).resolve().parent.parent / "crates/tdo/tests/data/standard-vdir"
 ANCHOR = date(2026, 11, 4)
 DATE_PROPS = {"DUE", "DTSTART", "COMPLETED", "CREATED", "DTSTAMP", "LAST-MODIFIED", "TRIGGER"}
 VALUE = re.compile(r"^(\d{8})(T\d{6}Z?)?$")

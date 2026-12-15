@@ -1,5 +1,5 @@
 # A tour of the TUI on the synthetic demo vdir: adding a task in the Inbox, moving it to
-# another list and turning it into a checklist with items, completing a task due today,
+# another list and adding subtasks, completing a task due today,
 # editing a note from All, and a manual sync. render.sh supplies a stand-in sync tool.
 Output "docs/demo/tui.gif"
 Set Width 2040
@@ -29,7 +29,7 @@ Sleep 800ms
 Enter
 Sleep 1.5s
 
-# 3. Move it to Personal, follow it there and make it a checklist with three items.
+# 3. Move it to Personal, follow it there and add three subtasks.
 Type "m"
 Sleep 800ms
 Type@100ms "Personal"
@@ -44,10 +44,8 @@ Sleep 1.5s
 # The moved task is the last row: go there without filtering, so its items stay in view.
 Type "G"
 Sleep 1s
-Type "cc"
-Sleep 1.5s
 Type "a"
-Sleep 700ms
+Sleep 1.5s
 Type@100ms "Book a room"
 Enter
 Sleep 800ms

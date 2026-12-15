@@ -2,9 +2,8 @@
 
 `tdo daemon` serves the TUI and the CLI over a Unix socket. You can write your own client
 against the same protocol. This page is the short version; the design has the detail
-([§6](superpowers/specs/2026-11-09-daemon-design.md#6-the-protocol)), and the schema files below
-are the reference. The protocol is generation 5 and not yet promised stable for outside
-clients.
+([§6](superpowers/specs/2026-11-09-daemon-design.md#6-the-protocol), with later generations in the current schema), and the schema files below
+are the reference. The protocol is generation 6, as declared by the daemon. The generated schema is the reference for client integrations. Read the schema before building an independent client; method results evolve with the generation.
 
 ## The socket
 
@@ -38,7 +37,7 @@ The first call. It names the client and the instance it means:
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"hello","params":{"client":"my-client","version":"0.1.0",
- "protocol":1,"session":null,
+ "protocol":6,"session":null,
  "instance":{"config":"/home/user/.config/twydo/config.toml","vdir":null}}}
 ```
 
@@ -72,7 +71,7 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   `tdo sync --force-delete` command), conflicts or automatic sync off. It informs only.
   `reminders` (`{error}`) is present while the notifier cannot deliver; `error` is the daemon's
   `notifier_error` text, and a phone shows it as a warning.
-  `view` is `inbox`, `today`, `all`, `scheduled`, `done`, `next_3_days`, `list` or
+  `view` is `inbox`, `today`, `all`, `done`, `next_3_days`, `list` or
   `dashboard`; the set is open, so a client treats an unknown value it receives as unknown.
   `list` names one list by its collection id in `list`, which is required for `list` and
   refused (error kind `invalid`) for every other view. A list id that does not exist, an unknown `view` and a missing `list`
@@ -95,50 +94,30 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   (`{heading}`, such as a configured group or "Lists") or a view `{view, name, color,
   open_count, due_count}`. `view` is the `views.get` params that open it, so a client passes it
   back unchanged. The focus lists come first (the Inbox list as `{view: "inbox"}`, then
-  `today`, `all`, `scheduled`, `done`), then the other visible lists as `{view: "list", list}`
+  `today`, `all`, `done`), then the other visible lists as `{view: "list", list}`
   under their headings, then the "Smart lists" heading with `next_3_days`. Hidden and archived
   lists are left out. `color` is `#rrggbb` for a list (the Inbox entry carries its list's
-  colour) and null for Today, All, Scheduled, Done and Next 3 Days.
+  colour) and null for Today, All, Done and Next 3 Days.
   `open_count` and `due_count` are the counts the TUI sidebar shows: the open tasks, and those
   due today or overdue.
 - `settings.get` takes no parameters and returns what a phone's Settings screen shows: the
   daemon's `version`, the `protocol` generation, `server` (the CalDAV server's host, with the
   port only when it is not the scheme's default; never the username, path or credentials;
   absent without `[sync]`), and `sync` and `reminders` exactly as `views.get` carries them.
-- `tasks.get` takes `{uid}` and returns one task worded for a thin client's task screen, with
-  `epoch`, `revision`, `now` and `today` as `views.get` has. `task` carries the title, the shown
-  `kind` (a plain task with items is a `project`), its `list`, relative `due` and `start` (the
-  start whenever set), `overdue`, `due_today`, the `repeat` rule in words, one line per alert in
-  `alerts`, load `warnings`, the `blocked` reason edits are off, `conflict`, `pending`,
-  `completed`, the `note` (none when blank) and the `parent` (`{uid, title, kind}`). `children`
-  lists every child: the open ones in sibling order, then the completed ones, newest first;
-  each has `uid`, `title`, `kind`, `due`, `overdue`, `due_today`, `completed`, `pending`,
-  `has_note` and `child_count`. The wording is the TUI details pane's. `form` is the edit form's
-  starting state, as the TUI card would show it: `fields` in display order (a checklist item has
-  only `title` and `notes`), `values` (the typed texts, `kind` and `list`), `previews` (the
-  `{field, text}` lines the card shows, such as `→ Wed 18 Nov` or `… (kept)` for a repeat rule
-  Twydo cannot write), `alert_editable`, false when the task has alerts Twydo cannot write, and
-  `basis`, what the texts cannot show about where the form started (the exact stored rule and
-  alert, the parent kind and the declared kind), opaque to clients. An unknown `uid` is
-  refused with error kind `invalid`. A client refetches on `data.changed` and `status.changed`.
-- `tasks.form` checks a phone's edit or new-task form with the TUI's own form code. It takes
-  `uid` (an edit) or `new` (`{collection, parent?, due?}`; only `due` equal to today starts the
-  form with Due `today`), exactly one of them, else `invalid` (`give uid or new`; an unknown
-  `uid` or `new.parent` is `invalid` `no such task`). `values` are the typed texts (none asks
-  for the starting values), `initial` is the values the form was opened with and `opened` its
-  `basis` then, sent back unchanged.
-  It returns `epoch` and `revision` (the basis to submit `op` with), `form` (the same
-  `{fields, values, previews, alert_editable, basis}` as `tasks.get`), `op` (the write, when every
-  field reads and something would change) or `error` (`no changes`, `title must not be empty`,
-  `due: ...`), `changed_since` and `rebased`. When an edit's `initial` differs from the task's
-  current values, or `opened` from its current `basis` (a rule with a timed end changed behind an
-  empty Repeat, say, or a new item's parent became a checklist), the typed fields are rebased
-  onto the saved version, as the TUI does: `changed_since` is true, `form` is the rebased form,
-  and `rebased` gives the new `initial` and `basis` to send from now on, `overwritten` (typed
-  fields the saved version changed too, whose typing wins; a typed Repeat or Alert counts when
-  the stored rule or alert changed, even behind equal text) and `dropped` (typed fields the saved
-  version's form cannot take). It reads one published
-  snapshot with queued writes laid over it, never writes and keeps no state.
+- `tasks.get` takes `{uid}` and returns one task for a thin client's task screen, with the daemon
+  clock and snapshot revision. `task` includes UID, title, list, due and start text, overdue and
+  due-today flags, repeat text, alerts, load warnings, edit-block reason, conflict/pending state,
+  completion state, note, parent, subtask count and family-link facts. `children` lists subtasks
+  (open in sibling order, then completed newest first), with their due/status and edit-block
+  details. `form` contains the fields, starting values, previews, alert editability and opaque
+  basis needed to open the TUI-equivalent edit form. Unknown UIDs are refused as invalid.
+- `tasks.form` uses the daemon's form parser for edits and new tasks. Pass exactly one of `uid`
+  or `new` (`{collection, parent?, due?}`), optional `initial` and `opened` from when the form was
+  opened, and typed `values`. It returns `epoch` and `revision` for submission, the interpreted
+  form, a proposed `op` if all fields validate and something changes, or an `error`. If the saved
+  task changed since opening, the daemon rebases the typed form and reports `changed_since`,
+  `rebased` (new initial values/basis, overwritten and dropped fields), plus any date conversion
+  `notices`. The method reads one published snapshot and does not write.
 - `snapshot.get` returns the whole loaded vdir with a `revision`; `status.get` returns sync,
   conflict, journal and refusal state with a `status_rev`.
 - `events.subscribe` starts notifications: `event` (with a rising `seq`: `data.changed`,
@@ -150,9 +129,9 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   write ends with an `op.finished` event. Resending the same `request_id` returns the original
   outcome and never writes twice, so a client may retry after a lost answer. `op.get` looks an
   outcome up by `op_id` or `request_id`. A refusal names a kind and a message to show as is.
-- Read-only reports: `check.report` (`verbose`, optional `matrix` path, optional `uid`) returns
-  `{lines, warnings}`, the exact stdout and stderr lines of `tdo check` or `tdo op check`.
-  `export` returns `{skipped, document}`, the schema-v1 JSON of `tdo export-json`.
+- Read-only reports: `op.check` checks a proposed operation against a snapshot. It takes `based_on` and `op`, and
+  returns `{allowed, reason?}`; it does not write.
+  `export` returns `{skipped, document}`, the schema 2 document of `tdo export-json`.
   `conflicts.list` and `conflicts.show {id}` return conflicts and the detail of one (fields and
   file paths of the local, remote and current copies). `status.get` also carries the journal
   entries still unfinished.

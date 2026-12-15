@@ -2,11 +2,11 @@
 
 File: `$XDG_CONFIG_HOME/twydo/config.toml`, else `~/.config/twydo/config.toml` (Linux and macOS
 alike). An empty `XDG_CONFIG_HOME` counts as unset. Unknown keys are an error and the message
-names the key. Twydo only reads this file, and only the daemon reads it (`tdo daemon`, started
-by the first `tdo` that needs it; [architecture.md](architecture.md#the-daemon)). Most changes
-apply to the running daemon at once. `vdir`, `state_dir`, `[writes]`, `[sync]`, `timezone` and
-`work_days` need a restart: run `tdo daemon stop`; the next `tdo` starts a new one. No client
-reads the file: `check`, `export-json`, `status`, `conflicts` and the rest ask the daemon too.
+names the key. The daemon reads the runtime configuration and reloads most changes while running.
+Changes to `vdir`, `state_dir`, `[storage]`, `[sync]`, `timezone` and `work_days`
+require a restart. Run `tdo daemon stop` and let the next normal command start it.
+During a cutover, `tdo import` and `tdo status --freeze-check` read their configuration
+directly. See the [import guide](import.md).
 
 ## Top-level keys
 
@@ -15,47 +15,42 @@ reads the file: `check`, `export-json`, `status`, `conflicts` and the rest ask t
 | `vdir` | path | required | Root of the vdir: one subdirectory per list, one `.ics` per task. A leading `~` or `~/` expands to `$HOME`. |
 | `timezone` | IANA name | system zone, else UTC | Zone used for "today" and floating times. |
 | `week_start` | `"mon"`..`"sun"` (or full names, any case) | `"mon"` | First day of the week. Reserved: accepted, not used yet. |
-| `work_days` | list of `"mon"`..`"sun"` | `["mon", "tue", "wed", "thu", "fri"]` | The days the repeat field's `workdays` stands for (2Do's "Work days" preset). Must not be empty. |
+| `work_days` | list of `"mon"`..`"sun"` | `["mon", "tue", "wed", "thu", "fri"]` | The configured work-week days used by last-workday repeat rules. Must not be empty. |
 | `morning_time` | `"HH:MM"` | `"09:00"` | Time of the morning digest of reminders. |
-| `default_list` | list id | none | The Inbox: the list shown first in the TUI sidebar (key `0`), and where new tasks go when added in the TUI outside a list (Today, All, Scheduled, …). Unset or unknown: the list named Inbox; without one, new tasks go to the first list and the sidebar shows no Inbox. `tdo op add` takes `--list` instead. |
+| `default_list` | list id | none | The Inbox: the list shown first in the TUI sidebar (key `0`), and where new tasks go when added in the TUI outside a list (Today, All, …). Unset or unknown: the list named Inbox; without one, new tasks go to the first list and the sidebar shows no Inbox. `tdo op add` takes `--list` instead. |
 | `state_dir` | path | `$XDG_STATE_HOME/twydo`, else `~/.local/state/twydo` | Where Twydo keeps its write journal and other state, per vdir under `vdirs/<id>/` (see [architecture.md](architecture.md#the-operation-journal)). A leading `~` expands to `$HOME`. |
 
-## `[writes]`
+With no config file, `tdo --vdir <path>` opens a local-only Twydo vdir.
+Use it for fresh or known Twydo-format data. Plain standard tasks in an
+archived 2Do vdir can be writable in this mode. Keep archived vdirs out of
+normal runtime and use the [import procedure](import.md) for old accounts.
+
+## `[storage]`
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `mode` | `"verified"` or `"test"` | `"verified"` | `verified` runs only operations the compatibility matrix marks as passing. `test` also runs unverified operations. |
+| `format` | `"new"` | explicit in normal config files | Required for normal daemon startup. The legacy value or an omitted storage setting is accepted for the source checks in the [import guide](import.md). |
 
-`test` must only be used with a config that points at a separate test account, never at your
-real data: unverified operations may write something 2Do on the iPhone cannot read. Every
-`tdo op` run in `test` mode prints `tdo: test write mode: unverified operations are enabled` to
-stderr.
+Use `[storage]` with `format = "new"` for every Twydo device on the new account.
+`tdo config init` writes it for a fresh setup. For an existing 2Do configuration,
+prepare a separate new file through the [import procedure](import.md).
 
-`tdo op` (add, edit, complete, reopen, delete, move, undo, check, journal, recover, abandon) is
-the scriptable write interface. It prints the operation id and exits 0; exit 1 means the
-operation was blocked, stale or stuck (reason on stderr); exit 2 is a usage, config or IO error.
-`tdo op check <uid>` is a report: it exits 0 after listing concrete permissions even
-when actions are refused, and exits 1 if the UID is missing. `tdo check` summarizes
-permissions for all loaded tasks. It exits 0 when the report is produced, including
-refusals or individual parse errors, and 2 on configuration or vdir-read failure.
-`tdo check --matrix <path>` loads that compatibility matrix file for the one report (the
-daemon does the loading; a file that does not load is an error). Both reports honor `[writes] mode`, include queued edits, and distinguish operations
-that need proposed field values or a destination. See [compatibility.md](compatibility.md).
+`tdo op` is the scriptable task interface. A successful write prints the operation id
+and exits 0. Exit 1 means the operation was blocked, stale or stuck. Exit 2 is a usage,
+configuration or I/O error. `tdo op check <uid>` prints `writable` or the task's
+structural read-only reason, using the current snapshot including queued edits.
+A missing UID exits 1.
+
 While a sync holds the vdir the write is queued instead: it prints
 `queued (a sync is running): <queue id>` and exits 0 at once. `--wait` (on every write
 subcommand, `undo` included) waits for the outcome: the journal entry id and exit 0 once it is
 applied, or the refusal on stderr and exit 1 if it was not saved. Refusals of queued writes that
 nobody has been told about yet are printed on stderr by the next `tdo op` other than
-`op check` ([sync.md](sync.md#stopping-a-sync)). Permission reports leave these
-notifications pending; use `tdo op journal` to display their details.
+`op check` ([sync.md](sync.md#stopping-a-sync)). The structural check leaves these notifications pending; use `tdo op journal` to display their details.
 The daemon rolls forward unfinished journal entries of its vdir, kept under `state_dir`, at
-startup and before each write. `tdo check`, `export-json` and `status` print
+startup and before each write. `tdo export-json` and `tdo status` print
 `tdo: journal has unfinished operations; run 'tdo op journal'` when the daemon reports entries
 that are stuck.
-
-`tdo daemon --matrix <path>` and `tdo op check <uid> --matrix <path>` are hidden test-only hooks:
-they replace the compatibility matrix built into `tdo` with the file at `<path>` (writes go
-through the daemon, which owns the matrix). Never use them on real data.
 
 `TWYDO_NOTIFIER=off` in the environment of `tdo daemon` is a hidden test-only hook too: it
 switches the desktop sink off, so a test run raises no real notification. A `[notifications]
@@ -158,7 +153,7 @@ The version probe is killed after 10 seconds.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `archived` | bool | `false` | Treat the list as archived: like `hidden`, except its completed tasks stay in Done (subject to `show_in_done`). |
-| `hidden` | bool | `false` | Hide the list from the list pane, and its tasks from Today, All, Scheduled, Next 3 Days and Done. `:list <name>` still opens it. |
+| `hidden` | bool | `false` | Hide the list from the list pane, and its tasks from Today, All, Next 3 Days and Done. `:list <name>` still opens it. |
 | `show_in_all` | bool | `true` | Include its tasks in the All view. |
 | `show_in_today` | bool | `true` | Include its tasks in the Today view. |
 | `show_in_done` | bool | `true` | Include its tasks in the Done view. |
@@ -198,6 +193,9 @@ they are not is described in [tasks.md](tasks.md#desktop-reminders).
 ```toml
 vdir = "~/.local/share/vdirsyncer/tasks"
 timezone = "America/New_York"
+
+[storage]
+format = "new"
 
 [lists.bills]
 show_in_today = false

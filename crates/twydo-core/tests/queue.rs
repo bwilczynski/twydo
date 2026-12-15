@@ -1,6 +1,6 @@
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use twydo_core::edit::{Change, Due, NewTask, Op};
-use twydo_core::model::repeat::parse_rrule;
+use twydo_core::recur::parse_strict as parse_rrule;
 use twydo_core::repeatinput::RepeatSpec;
 use twydo_core::store::journal::{Entry, FromQueue, Journal, Stage, Write};
 use twydo_core::store::queue::{FORMAT, Item, Kind, Prepared, Queue, new_id, origin};

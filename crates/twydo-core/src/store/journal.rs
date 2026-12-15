@@ -422,11 +422,7 @@ fn same(current: &Option<Vec<u8>>, want: &Option<String>) -> bool {
 }
 
 /// Reject resources newly joined to a recorded family. Call under the vdir lock.
-pub(super) fn check_family(
-    vdir: &Path,
-    f: &FamilyGuard,
-    storage: crate::config::StorageFormat,
-) -> Result<(), ApplyError> {
+pub(super) fn check_family(vdir: &Path, f: &FamilyGuard) -> Result<(), ApplyError> {
     if f.parent_uid.is_empty() {
         return Err(ApplyError::InvalidPath("empty family parent UID".into()));
     }
@@ -462,31 +458,7 @@ pub(super) fn check_family(
             // across physical lines. An unreadable resource cannot be excluded from
             // this family safely, so it also refuses the operation.
             let joined = match crate::ical::parse(&bytes) {
-                // The reader's parent predicate decides membership; the legacy aliases do not
-                // exist here.
-                Ok(cal) if storage == crate::config::StorageFormat::New => {
-                    crate::model::own::joins_family(&cal, &f.parent_uid)
-                }
-                Ok(cal) => cal.root.children_named("VTODO").any(|t| {
-                    t.props_named("UID")
-                        .chain(t.props_named("RELATED-TO"))
-                        .any(|p| {
-                            p.value.trim() == f.parent_uid
-                                || f.parent_aliases.contains(p.value.trim())
-                        })
-                        || t.props_named("X-2DOAPP-METADATA").any(|p| {
-                            crate::model::meta_edit::MetaJson::parse(&p.value).is_some_and(|m| {
-                                ["uid", "parentuid"]
-                                    .iter()
-                                    .filter_map(|key| m.get_str(key))
-                                    .any(|uid| {
-                                        !uid.is_empty()
-                                            && (uid == f.parent_uid
-                                                || f.parent_aliases.contains(uid))
-                                    })
-                            })
-                        })
-                }),
+                Ok(cal) => crate::model::own::joins_family(&cal, &f.parent_uid),
                 Err(_) => true,
             };
             if joined {
@@ -564,7 +536,7 @@ pub(super) fn check_create_identities(vdir: &Path, e: &Entry) -> Result<(), Appl
 pub fn apply_entry(vdir: &Path, e: &Entry) -> Result<(), ApplyError> {
     check_create_identities(vdir, e)?;
     for family in e.family.iter().chain(&e.families) {
-        check_family(vdir, family, e.storage)?;
+        check_family(vdir, family)?;
     }
     for (rel, content) in &e.holds {
         let path = resolve(vdir, rel)?;
@@ -626,7 +598,7 @@ pub fn recover(vdir: &Path, state_dir: &Path) -> io::Result<RecoveryReport> {
 /// For opening `tdo` during a sync: the runner recovers before vdirsyncer starts, and every
 /// write recovers again under the lock, so nothing is skipped for good.
 pub fn try_recover(vdir: &Path, state_dir: &Path) -> io::Result<Option<RecoveryReport>> {
-    try_recover_as(vdir, state_dir, crate::config::StorageFormat::Legacy)
+    try_recover_as(vdir, state_dir, crate::config::StorageFormat::New)
 }
 
 /// [`try_recover`] for a vdir in `format` (see [`recover_locked_as`]).
@@ -650,10 +622,9 @@ pub fn try_recover_as(
 /// Prepared entries are applied in id order; each that applies is marked
 /// Applied. A conflicting, invalid or unparseable entry is left as it is and
 /// reported as stuck. I/O errors abort recovery.
-// Not refused here: this is the legacy-format roll forward. A caller on the new storage format
-// uses `recover_locked_as`, which holds pending work made under the other format.
+// Normal recovery holds pending work made under the legacy format.
 pub fn recover_locked(vdir: &Path, journal: &Journal) -> io::Result<RecoveryReport> {
-    recover_locked_as(vdir, journal, crate::config::StorageFormat::Legacy)
+    recover_locked_as(vdir, journal, crate::config::StorageFormat::New)
 }
 
 /// The pending records of a state directory, by the storage format they were made under.
@@ -682,6 +653,9 @@ pub enum Foreign {
 
 /// Why records made under `origin` block work under the bound format.
 pub fn pending_refusal(origin: crate::config::StorageFormat) -> String {
+    if origin.is_legacy() {
+        return "pending work made under the legacy format is held, untouched: use the previous binary with [storage] format = \"legacy\" first".into();
+    }
     format!(
         "pending work made under the {o} format is held, untouched: finish it with \
          [storage] format = \"{o}\" first",
@@ -738,8 +712,20 @@ pub fn scan_pending(state: &Path, bound: crate::config::StorageFormat) -> io::Re
             scan.put(bound, &tags, format!("queued edit {}", item.id));
         }
         for path in queue.unreadable()? {
-            scan.unreadable
-                .push(format!("queued edit {}", path.display()));
+            #[derive(serde::Deserialize)]
+            struct QueueHeader {
+                #[serde(default)]
+                storage: crate::config::StorageFormat,
+            }
+            // An obsolete operation may fail to decode even though its format tag is intact.
+            let what = format!("queued edit {}", path.display());
+            let header = fs::read(&path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<QueueHeader>(&bytes).ok());
+            if let Some(header) = header {
+                scan.put(bound, &[header.storage], what.clone());
+            }
+            scan.unreadable.push(what);
         }
     }
     match crate::retired::list_state(state) {
@@ -821,6 +807,11 @@ pub fn held_message(
         Foreign::One(origin) => {
             let list: Vec<&str> = scan.foreign.iter().map(|(_, d)| d.as_str()).collect();
             let o = origin.name();
+            let binary = if origin.is_legacy() {
+                "previous binary"
+            } else {
+                "current binary"
+            };
             let mut remedies = String::new();
             if list.iter().any(|d| d.starts_with("sync manifest")) {
                 remedies.push_str(&format!(
@@ -836,7 +827,7 @@ pub fn held_message(
                 ));
             }
             Some(format!(
-                "{}; held records: {}. Start the daemon with [storage] format = \"{o}\" and let \
+                "{}; held records: {}. Start the daemon using the {binary} with [storage] format = \"{o}\" and let \
                  recovery, drain and list reconciliation finish (an applied edit also needs a \
                  sync; an open conflict also needs a chosen version, tdo conflicts, and a sync), \
                  then switch back{}",

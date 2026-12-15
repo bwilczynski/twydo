@@ -12,7 +12,34 @@ fn version_flag_prints_name() {
     assert!(stdout.starts_with("tdo "), "stdout was {stdout:?}");
 }
 
-mod gate {
+#[test]
+fn compatibility_commands_and_flags_are_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("missing.sock");
+    for args in [
+        &["check"][..],
+        &["daemon", "--matrix", "absent.toml"],
+        &["op", "check", "uid", "--matrix", "absent.toml"],
+        &[
+            "op", "add", "--list", "x", "--title", "x", "--kind", "project",
+        ],
+        &["op", "edit", "uid", "--kind", "checklist"],
+    ] {
+        let o = common::tdo_bin(&socket, dir.path(), dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&o.stderr).contains("unexpected")
+                || String::from_utf8_lossy(&o.stderr).contains("unrecognized"),
+            "{o:?}"
+        );
+        assert!(!socket.exists());
+    }
+}
+
+mod export {
     use std::path::PathBuf;
     use std::process::Output;
 
@@ -24,28 +51,6 @@ mod gate {
         "crates/twydo-core/tests/data/sample-vdir"
     }
 
-    fn tdo(args: &[&str]) -> Output {
-        tdo_cfg(args, None)
-    }
-
-    /// Run tdo with an isolated XDG dir, optionally holding a `twydo/config.toml`.
-    fn tdo_cfg(args: &[&str], config: Option<&str>) -> Output {
-        let cfg = tempfile::tempdir().unwrap();
-        if let Some(text) = config {
-            std::fs::create_dir_all(cfg.path().join("twydo")).unwrap();
-            std::fs::write(cfg.path().join("twydo/config.toml"), text).unwrap();
-        }
-        crate::common::tdo_bin(
-            &cfg.path().join("none.sock"),
-            cfg.path(),
-            &cfg.path().join("state"),
-        )
-        .args(args)
-        .current_dir(root())
-        .output()
-        .expect("run tdo")
-    }
-
     fn stdout(o: &Output) -> String {
         String::from_utf8(o.stdout.clone()).unwrap()
     }
@@ -55,15 +60,6 @@ mod gate {
         crate::common::VdirEnv::new(&root().join(sample()))
     }
 
-    fn matrix_arg() -> String {
-        root().join("compat/matrix.toml").to_str().unwrap().into()
-    }
-
-    /// A vdir given as a string path.
-    fn env_of(vdir: &str) -> crate::common::VdirEnv {
-        crate::common::VdirEnv::new(std::path::Path::new(vdir))
-    }
-
     #[test]
     fn export_json_sample() {
         let env = sample_env();
@@ -71,119 +67,16 @@ mod gate {
         std::fs::create_dir_all(&cfg).unwrap();
         std::fs::write(
             cfg.join("config.toml"),
-            "vdir = \"/nonexistent/overridden\"\ntimezone = \"America/New_York\"\n",
+            "vdir = \"/nonexistent/overridden\"\ntimezone = \"America/New_York\"\n[storage]\nformat = \"new\"\n",
         )
         .unwrap();
         let o = env.tdo(&["export-json"]);
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         let v: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
-        assert_eq!(v["schema"], 1);
+        assert_eq!(v["schema"], 2);
         assert_eq!(v["collections"].as_array().unwrap().len(), 3);
         let tasks = v["tasks"].as_array().unwrap();
         assert_eq!(tasks.len(), 16);
-    }
-
-    #[test]
-    fn check_reports_rules_without_titles() {
-        let env = sample_env();
-        let o = env.tdo(&["check", "--matrix", &matrix_arg()]);
-        assert_eq!(o.status.code(), Some(0));
-        let out = stdout(&o);
-        // Verdicts come from the live compat/matrix.toml, so check the row's shape, not its values.
-        assert!(
-            out.lines()
-                .any(|l| l.starts_with("months-day-1-28  1 tasks  complete=")
-                    && l.contains(" complete=")
-                    && l.contains(" set-repeat=")),
-            "{out}"
-        );
-        assert!(out.contains("parse errors: 0"), "{out}");
-        assert!(out.contains("Data health"), "{out}");
-        assert!(out.contains("Recurrence evidence"), "{out}");
-        assert!(
-            out.contains("Operation availability (mode=verified)"),
-            "{out}"
-        );
-        assert!(!out.contains("GATE:"), "{out}");
-        assert!(!out.contains("Pay rent"), "{out}");
-        let v = env.tdo(&["check", "--verbose"]);
-        assert!(stdout(&v).contains("Pay rent"));
-    }
-
-    /// Every file under `dir` with its size and mtime.
-    fn listing(dir: &std::path::Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
-        let mut out = Vec::new();
-        let mut todo = vec![dir.to_path_buf()];
-        while let Some(d) = todo.pop() {
-            for e in std::fs::read_dir(&d).unwrap() {
-                let e = e.unwrap();
-                let m = e.metadata().unwrap();
-                out.push((e.path(), m.len(), m.modified().unwrap()));
-                if m.is_dir() {
-                    todo.push(e.path());
-                }
-            }
-        }
-        out.sort();
-        out
-    }
-
-    #[test]
-    fn check_leaves_the_fixture_untouched() {
-        let env = sample_env();
-        let dir = root().join(sample());
-        let before = listing(&dir);
-        let o = env.tdo(&["check"]);
-        assert_eq!(
-            o.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&o.stderr)
-        );
-        assert_eq!(listing(&dir), before);
-    }
-
-    #[test]
-    fn check_missing_matrix_is_a_configuration_error() {
-        let env = sample_env();
-        let o = env.tdo(&["check", "--matrix", "nope.toml"]);
-        assert_eq!(o.status.code(), Some(2));
-        assert!(String::from_utf8_lossy(&o.stderr).contains("nope.toml"));
-    }
-
-    /// An installed `tdo` runs from anywhere: without `--matrix`, `check` uses the matrix built
-    /// into the binary, as `tdo op` and the TUI do, not a path relative to the working directory.
-    #[test]
-    fn check_without_matrix_flag_uses_embedded_matrix() {
-        let elsewhere = tempfile::tempdir().unwrap();
-        let env = sample_env();
-        let o = env
-            .cmd(&["check"])
-            .current_dir(elsewhere.path())
-            .output()
-            .expect("run tdo");
-        let out = stdout(&o);
-        assert!(!out.contains("matrix not found"), "{out}");
-        assert!(
-            out.lines()
-                .any(|l| l.starts_with("months-day-1-28  1 tasks  complete=pass")),
-            "{out}"
-        );
-    }
-
-    #[test]
-    fn check_exit_code() {
-        let env = env_of("/nonexistent/twydo-vdir");
-        let o = env.tdo(&["check"]);
-        assert_eq!(o.status.code(), Some(2));
-        assert!(
-            String::from_utf8_lossy(&o.stderr).contains("twydo-vdir"),
-            "{}",
-            String::from_utf8_lossy(&o.stderr)
-        );
-        let o = tdo(&["export-json"]);
-        assert_eq!(o.status.code(), Some(2));
-        assert!(String::from_utf8_lossy(&o.stderr).contains("pass --vdir"));
     }
 
     #[test]
@@ -193,7 +86,7 @@ mod gate {
         std::fs::write(
             env.config_path(),
             format!(
-                "vdir = \"{}\"\nstate_dir = \"{}\"\ntimezone = \"Asia/Tokyo\"\n[writes]\nmode = \"test\"\n",
+                "vdir = \"{}\"\nstate_dir = \"{}\"\ntimezone = \"Asia/Tokyo\"\n[storage]\nformat = \"new\"\n",
                 sample.display(),
                 env.root.path().join("state").display()
             ),
@@ -217,28 +110,13 @@ mod gate {
         let cfg = env.config_dir();
         std::fs::create_dir_all(cfg.join("twydo")).unwrap();
         std::fs::write(cfg.join("twydo/config.toml"), "bogus = 1\n").unwrap();
-        let o = env.tdo(&["check"]);
+        let o = env.tdo(&["export-json"]);
         assert_eq!(o.status.code(), Some(2));
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(
             err.contains("config.toml") || err.contains("bogus"),
             "{err}"
         );
-    }
-
-    #[test]
-    fn check_empty_and_partially_parsed_input_exit_successfully() {
-        for broken in [false, true] {
-            let d = tempfile::tempdir().unwrap();
-            if broken {
-                let collection = d.path().join("c");
-                std::fs::create_dir(&collection).unwrap();
-                std::fs::write(collection.join("broken.ics"), "not a calendar").unwrap();
-                std::fs::write(collection.join("valid.ics"), "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:valid\r\nSUMMARY:Synthetic task\r\nEND:VTODO\r\nEND:VCALENDAR\r\n").unwrap();
-            }
-            let result = env_of(d.path().to_str().unwrap()).tdo(&["check"]);
-            assert_eq!(result.status.code(), Some(0), "{result:?}");
-        }
     }
 }
 
@@ -302,6 +180,7 @@ mod sync {
                 self.path("vdir").display(),
                 self.path("state").display()
             );
+            text.push_str("[storage]\nformat = \"new\"\n");
             if let Some(body) = sync {
                 text.push_str(&format!("\n[sync]\n{}{body}\n", crate::common::SYNC_KEYS));
             }
@@ -444,17 +323,102 @@ mod sync {
     }
 
     #[test]
-    fn freeze_check_exits_one_and_names_the_pending_edit() {
-        let fx = Fx::with_fake(|_| "echo 'Syncing twydo/c1' >&2".into());
-        // No daemon runs yet, and the check must not start one.
-        let o = fx.tdo(&["status", "--freeze-check"]);
-        assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
-        assert!(!fx.socket().exists());
-        let o = fx.tdo(&["sync"]);
-        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
-        // An applied edit no sync has confirmed.
+    fn normal_start_refuses_an_old_config_before_sync_or_recovery() {
+        for storage in ["", "[storage]\nformat = \"legacy\"\n"] {
+            let (fx, state) = stopped_source();
+            let text = fs::read_to_string(fx.config_path()).unwrap() + storage;
+            fs::write(fx.config_path(), &text).unwrap();
+            let status = state.join("sync/status.json");
+            let before = fs::read(&status).unwrap();
+            let o = fx.tdo(&["daemon", "ping"]);
+            assert!(!o.status.success(), "{o:?}");
+            assert!(stderr(&o).contains("import"), "{}", stderr(&o));
+            assert_eq!(fs::read_to_string(fx.config_path()).unwrap(), text);
+            assert_eq!(fs::read(&status).unwrap(), before);
+            assert!(!state.join("journal").exists());
+            assert!(!fx.socket().exists());
+        }
+    }
+
+    fn stopped_source() -> (Fx, PathBuf) {
+        use twydo_core::sync::status::{CollState, SyncStatus};
+        let fx = Fx::with_fake(|_| "exit 1".into());
+        let old = fs::read_to_string(fx.config_path())
+            .unwrap()
+            .replace("[storage]\nformat = \"new\"\n", "");
+        fs::write(fx.config_path(), old).unwrap();
         let cfg = twydo_core::config::Config::load(&fx.config_path()).unwrap();
         let state = twydo_core::store::bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap();
+        fs::write(state.join("daemon.lock"), "").unwrap();
+        crate::common::write_released_pairing(&state, &cfg);
+        let now = chrono::Utc::now();
+        SyncStatus {
+            last_attempt: Some(now),
+            last_success: Some(now),
+            collections: [("c1".to_string(), CollState::Ok)].into(),
+            ..SyncStatus::default()
+        }
+        .save(&state)
+        .unwrap();
+        (fx, state)
+    }
+
+    fn frozen(fx: &Fx) -> Output {
+        fx.tdo(&[
+            "status",
+            "--freeze-check",
+            "--config",
+            fx.config_path().to_str().unwrap(),
+        ])
+    }
+
+    #[test]
+    fn freeze_check_accepts_clean_released_state_without_a_daemon() {
+        let (fx, state) = stopped_source();
+        let task = fx.path("vdir/c1/broken.ics");
+        fs::write(&task, "broken").unwrap();
+        let status = state.join("sync/status.json");
+        let before = fs::read(&status).unwrap();
+        let o = frozen(&fx);
+        assert_eq!(o.status.code(), Some(0), "{}{}", stdout(&o), stderr(&o));
+        assert_eq!(fs::read(&status).unwrap(), before);
+        assert_eq!(fs::read_to_string(task).unwrap(), "broken");
+        assert!(!fx.socket().exists());
+        let lock = state.join("daemon.lock");
+        fs::remove_file(&lock).unwrap();
+        assert_eq!(frozen(&fx).status.code(), Some(1));
+        assert!(!lock.exists());
+        fs::remove_dir_all(&state).unwrap();
+        assert_eq!(frozen(&fx).status.code(), Some(1));
+        assert_eq!(fx.tdo(&["status", "--freeze-check"]).status.code(), Some(2));
+    }
+
+    #[test]
+    fn freeze_check_never_runs_the_password_command() {
+        let (fx, _) = stopped_source();
+        let marker = fx.path("password-ran");
+        let path = fx.config_path();
+        let config = fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|line| {
+                if line.starts_with("password_command") {
+                    format!("password_command = [\"touch\", {:?}]", marker)
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(path, config).unwrap();
+        let o = frozen(&fx);
+        assert_eq!(o.status.code(), Some(0), "{}{}", stdout(&o), stderr(&o));
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn freeze_check_exits_one_and_names_the_pending_edit() {
+        let (fx, state) = stopped_source();
         let entry = twydo_core::store::journal::Entry {
             notices: Vec::new(),
             format: 1,
@@ -477,8 +441,7 @@ mod sync {
             .unwrap()
             .prepare(&entry)
             .unwrap();
-        // Nothing republishes the status: the answer must come from the state now.
-        let o = fx.tdo(&["status", "--freeze-check"]);
+        let o = frozen(&fx);
         assert_eq!(o.status.code(), Some(1), "{}{}", stdout(&o), stderr(&o));
         assert!(stdout(&o).contains("1 journal entr"), "{}", stdout(&o));
     }
@@ -644,7 +607,7 @@ mod sync {
                 client: "test".into(),
                 version: "0".into(),
                 protocol: twydo_daemon::PROTOCOL,
-                accepts: vec![twydo_daemon::PROTOCOL_NEW],
+
                 session: None,
                 instance: twydo_daemon::paths::instance_for(&fx.config_path(), None).unwrap(),
             };
@@ -665,11 +628,11 @@ mod sync {
 
     /// A refusal for a queued edit-titled `label`, not yet shown.
     fn record_refusal(fx: &Fx, label: &str) {
-        use chrono::{TimeZone, Utc};
+        use chrono::Utc;
         use twydo_core::edit::Op;
         use twydo_core::store::journal::{Entry, Stage};
         use twydo_core::store::queue::{FORMAT, Item, Kind, Prepared, Queue, new_id, origin};
-        let at = Utc.with_ymd_and_hms(2026, 11, 6, 12, 0, 0).unwrap();
+        let at = Utc::now();
         let item = Item {
             format: FORMAT,
             id: new_id(at),

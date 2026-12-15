@@ -10,8 +10,6 @@ use std::time::Instant;
 use chrono::{DateTime, TimeZone, Utc};
 
 use common::store::Store;
-use twydo_core::compat::Matrix;
-use twydo_core::config::WriteMode;
 use twydo_core::edit::{Change, NewTask, Op};
 use twydo_core::model::Status;
 use twydo_core::store::fsio::VdirLock;
@@ -34,85 +32,14 @@ fn later() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 11, 4, 15, 5, 0).unwrap()
 }
 
-fn matrix() -> Matrix {
-    common::matrix("unverified", &[])
-}
-
 fn env() -> Env {
-    Env::new(WriteMode::Test, "complete/standalone-lifecycle/edit/list1")
+    Env::new()
 }
 
 fn title(uid: &str, text: &str) -> Op {
     Op::Edit {
         uid: uid.into(),
         changes: vec![Change::Summary(text.into())],
-    }
-}
-
-#[test]
-fn text_capability_queue_preserves_fields_and_refuses_changed_family() {
-    use common::text_edit as text;
-    for changed in ["none", "target", "parent", "sibling", "new-member"] {
-        let env = text::closed();
-        let mut store = env.store(Matrix::embedded().clone());
-        let snap = env.snap();
-        let p = snap.find(text::PARENT).unwrap();
-        let child = snap.tasks[snap.children(p)[0]].uid.clone();
-        let sibling = snap.tasks[snap.children(p)[1]].uid.clone();
-        let before = env.files();
-        let lock = VdirLock::exclusive(&env.state).unwrap();
-        let submitted = store
-            .submit(&snap, &title(&child, "Queued text"), "text", "op", now())
-            .unwrap();
-        assert!(matches!(submitted, Submitted::Queued(_)));
-        assert_eq!(env.files(), before);
-        match changed {
-            "target" | "parent" | "sibling" => {
-                let uid = match changed {
-                    "target" => &child,
-                    "parent" => text::PARENT,
-                    _ => &sibling,
-                };
-                text::mutate(&env, uid, |t| {
-                    t.prop_mut("SUMMARY").unwrap().set_value("Remote text")
-                });
-            }
-            "new-member" => {
-                let source = fs::read_to_string(env.file(&child)).unwrap();
-                fs::write(
-                    env.file("synthetic-new-member"),
-                    source.replace(&format!("UID:{child}"), "UID:synthetic-new-member"),
-                )
-                .unwrap();
-            }
-            _ => {}
-        }
-        let remote = env.files();
-        drop(lock);
-        let drained = store.drain(later()).unwrap();
-        assert_eq!(drained.len(), 1);
-        if changed == "none" {
-            assert!(matches!(drained[0].outcome, DrainOutcome::Applied(_)));
-            let after = env.files();
-            let path = format!("list1/{child}.ics");
-            text::assert_preserved(&before[&path], &after[&path]);
-            assert!(String::from_utf8_lossy(&after[&path]).contains("SUMMARY:Queued text"));
-            for (p, bytes) in &before {
-                if *p != path {
-                    assert_eq!(&after[p], bytes);
-                }
-            }
-            assert!(store.drain(later()).unwrap().is_empty());
-            store.undo_last(later()).unwrap();
-            assert_eq!(env.files(), before);
-        } else {
-            assert!(
-                matches!(drained[0].outcome, DrainOutcome::Refused(_)),
-                "{changed}: {:?}",
-                drained[0].outcome
-            );
-            assert_eq!(env.files(), remote);
-        }
     }
 }
 
@@ -127,7 +54,7 @@ fn read(env: &Env, uid: &str) -> String {
 #[test]
 fn submit_with_free_lock_applies() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     let got = store
         .submit(&env.snap(), &title(A, "renamed"), "rename", "op", now())
         .unwrap();
@@ -140,7 +67,7 @@ fn submit_with_free_lock_applies() {
 #[test]
 fn submit_while_locked_queues_without_waiting() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     let before = read(&env, A);
     let _sync = VdirLock::exclusive(&env.state).unwrap();
     let started = Instant::now();
@@ -156,9 +83,9 @@ fn submit_while_locked_queues_without_waiting() {
 #[test]
 fn next_lock_holder_drains_in_id_order() {
     let env = env();
-    let mut first = env.store(matrix());
-    let mut second = env.store(matrix());
-    let mut third_store = env.store(matrix());
+    let mut first = env.store();
+    let mut second = env.store();
+    let mut third_store = env.store();
     let snap = env.snap();
     let sync = VdirLock::exclusive(&env.state).unwrap();
     let one = first
@@ -198,9 +125,9 @@ fn next_lock_holder_drains_in_id_order() {
 #[test]
 fn drain_commits_in_id_order() {
     let env = env();
-    let mut first = env.store(matrix());
-    let mut second = env.store(matrix());
-    let mut drainer = env.store(matrix());
+    let mut first = env.store();
+    let mut second = env.store();
+    let mut drainer = env.store();
     let snap = env.snap();
     let sync = VdirLock::exclusive(&env.state).unwrap();
     // Queue the later id first: id order, not arrival order, decides.
@@ -238,7 +165,7 @@ fn queued_edit(env: &Env, store: &mut Store, op: Op) -> String {
 #[test]
 fn crash_after_apply_is_not_applied_twice() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     let id = queued_edit(&env, &mut store, title(A, "renamed"));
     let item = queue(&env).list().unwrap().remove(0);
     let drained = store.drain(later()).unwrap();
@@ -262,7 +189,7 @@ fn crash_after_apply_is_not_applied_twice() {
 #[test]
 fn io_failure_keeps_the_claim_until_recovery_finishes() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     let sync = VdirLock::shared(&env.state).unwrap();
     for text in ["first", "latest"] {
         store
@@ -301,7 +228,7 @@ fn io_failure_keeps_the_claim_until_recovery_finishes() {
 #[test]
 fn io_failure_after_a_successful_item_stops_the_drain_without_refusing() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     let sync = VdirLock::shared(&env.state).unwrap();
     store
         .submit(&view(&env), &title(E, "first"), "first", "op", now())
@@ -322,7 +249,7 @@ fn io_failure_after_a_successful_item_stops_the_drain_without_refusing() {
 #[test]
 fn a_claim_that_was_also_refused_is_dropped() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     queued_edit(&env, &mut store, title(A, "renamed"));
     let q = queue(&env);
     let item = q.list().unwrap().remove(0);
@@ -341,7 +268,7 @@ fn a_claim_that_was_also_refused_is_dropped() {
 #[test]
 fn drain_regates_on_current_files() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     queued_edit(&env, &mut store, Op::Complete { uid: A.into() });
     let text = read(&env, A).replace("END:VTODO", "RRULE:FREQ=BOGUS\r\nEND:VTODO");
     fs::write(env.file(A), &text).unwrap();
@@ -349,7 +276,7 @@ fn drain_regates_on_current_files() {
     let DrainOutcome::Refused(reason) = &drained[0].outcome else {
         panic!("{drained:?}");
     };
-    assert!(reason.contains("unsupported repeat rule"), "{reason}");
+    assert!(reason.contains("repeat rule not supported"), "{reason}");
     assert_eq!(read(&env, A), text);
     assert!(queue(&env).is_empty().unwrap());
     assert_eq!(queue(&env).unshown().unwrap().len(), 1);
@@ -358,7 +285,7 @@ fn drain_regates_on_current_files() {
 #[test]
 fn stale_queued_edit_is_refused() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     queued_edit(&env, &mut store, title(A, "renamed"));
     let changed = read(&env, A).replace("DESCRIPTION:", "DESCRIPTION:changed elsewhere");
     fs::write(env.file(A), &changed).unwrap();
@@ -374,7 +301,7 @@ fn stale_queued_edit_is_refused() {
 #[test]
 fn own_refusal_is_returned_to_the_submitter() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     let snap = env.snap();
     // The file changes after the view was loaded: the direct path is stale too.
     fs::write(
@@ -410,7 +337,7 @@ fn make_stuck(env: &Env) {
                 before: Some("not what is on disk".to_string()),
                 after: Some("whatever".to_string()),
             }],
-            storage: Default::default(),
+            storage: twydo_core::config::StorageFormat::New,
         })
         .unwrap();
 }
@@ -418,7 +345,7 @@ fn make_stuck(env: &Env) {
 #[test]
 fn stuck_journal_stops_the_drain() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     queued_edit(&env, &mut store, title(A, "renamed"));
     make_stuck(&env);
     let before = read(&env, A);
@@ -431,8 +358,8 @@ fn stuck_journal_stops_the_drain() {
 #[test]
 fn redo_with_a_stuck_older_item_stays_queued() {
     let env = env();
-    let mut older = env.store(matrix());
-    let mut store = env.store(matrix());
+    let mut older = env.store();
+    let mut store = env.store();
     let older_id = queued_edit(&env, &mut older, title(A, "older"));
     make_stuck(&env);
     let before = read(&env, B);
@@ -465,7 +392,7 @@ fn redo_with_a_stuck_older_item_stays_queued() {
 #[test]
 fn redo_whose_own_item_hits_stuck_stays_queued() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     make_stuck(&env);
     let before = read(&env, A);
     let held = VdirLock::exclusive(&env.state).unwrap();
@@ -503,7 +430,7 @@ fn idx(snap: &Snapshot, uid: &str) -> usize {
 #[test]
 fn queued_completion_stays_completed_until_applied() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     let sync = VdirLock::exclusive(&env.state).unwrap();
     let got = store
         .submit(
@@ -532,7 +459,7 @@ fn queued_completion_stays_completed_until_applied() {
 #[test]
 fn refused_item_returns_to_the_file() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     let sync = VdirLock::exclusive(&env.state).unwrap();
     store
         .submit(
@@ -562,7 +489,7 @@ fn refused_item_returns_to_the_file() {
 #[test]
 fn second_queued_edit_builds_on_the_first() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     let sync = VdirLock::exclusive(&env.state).unwrap();
     let Submitted::Queued(one) = store
         .submit(&view(&env), &title(A, "first"), "rename", "op", now())
@@ -604,7 +531,7 @@ fn second_queued_edit_builds_on_the_first() {
 #[test]
 fn drained_edits_preserve_the_latest_version_in_conflicts() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     let sync = VdirLock::shared(&env.state).unwrap();
     for text in ["first", "latest"] {
         store
@@ -629,7 +556,7 @@ fn drained_edits_preserve_the_latest_version_in_conflicts() {
     );
 
     // Another writer uses the same clock reading after the drain.
-    let mut next = env.store(matrix());
+    let mut next = env.store();
     let Submitted::Applied(id) = next
         .submit(&env.snap(), &title(A, "newest"), "newest", "op", later())
         .unwrap()
@@ -672,7 +599,7 @@ fn drained_edits_preserve_the_latest_version_in_conflicts() {
 #[test]
 fn queued_create_keeps_its_uid() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     let sync = VdirLock::exclusive(&env.state).unwrap();
     let before = env.files().len();
     let create = Op::Create(NewTask::plain("list1", "brand new"));
@@ -711,7 +638,7 @@ fn summary_counts_queued_items() {
     let env = env();
     let mut cfg = env.cfg.clone();
     cfg.sync = Some(Default::default());
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     assert_eq!(twydo_core::sync::summary(&cfg).unwrap().unwrap().queued, 0);
     let _sync = VdirLock::exclusive(&env.state).unwrap();
     store
@@ -723,7 +650,7 @@ fn summary_counts_queued_items() {
 #[test]
 fn view_hides_an_applied_item_whose_claim_is_still_there() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     let id = queued_edit(&env, &mut store, title(A, "renamed"));
     let item = queue(&env).list().unwrap().remove(0);
     store.drain(later()).unwrap();
@@ -740,7 +667,7 @@ fn view_hides_an_applied_item_whose_claim_is_still_there() {
 #[test]
 fn undo_of_a_queued_item_removes_it() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     let before = read(&env, A);
     queued_edit(&env, &mut store, title(A, "renamed"));
     assert_eq!(queue(&env).len().unwrap(), 1);
@@ -756,7 +683,7 @@ fn undo_of_a_queued_item_removes_it() {
 #[test]
 fn redo_requeues_it() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     let sync = VdirLock::exclusive(&env.state).unwrap();
     let Submitted::Queued(item) = store
         .submit(&env.snap(), &title(A, "renamed"), "edit", "op", now())
@@ -787,7 +714,7 @@ fn redo_requeues_it() {
 #[test]
 fn redo_with_a_free_lock_applies_it() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     queued_edit(&env, &mut store, title(A, "renamed"));
     store.undo_last(later()).unwrap();
     let got = store.redo_last(later()).unwrap();
@@ -798,7 +725,7 @@ fn redo_with_a_free_lock_applies_it() {
 #[test]
 fn undo_after_drain_reverts_the_entry() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     let before = read(&env, A);
     queued_edit(&env, &mut store, title(A, "renamed"));
     store.drain(later()).unwrap();
@@ -811,7 +738,7 @@ fn undo_after_drain_reverts_the_entry() {
 #[test]
 fn undo_after_claim_reverts_the_entry() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     let before = read(&env, A);
     let id = queued_edit(&env, &mut store, title(A, "renamed"));
     let item = queue(&env).list().unwrap().remove(0);
@@ -832,7 +759,7 @@ fn undo_after_claim_reverts_the_entry() {
 #[test]
 fn undo_while_locked_queues_a_revert() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     let before = read(&env, A);
     let applied = store
         .submit(&env.snap(), &title(A, "renamed"), "edit", "op", now())
@@ -865,7 +792,7 @@ fn undo_while_locked_queues_a_revert() {
 #[test]
 fn queued_revert_is_refused_if_the_file_changed() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     store
         .submit(&env.snap(), &title(A, "renamed"), "edit", "op", now())
         .unwrap();
@@ -889,7 +816,7 @@ fn queued_revert_is_refused_if_the_file_changed() {
 #[test]
 fn undo_skips_a_refused_queued_step() {
     let env = env();
-    let mut store = env.store(matrix());
+    let mut store = env.store();
     let before = read(&env, A);
     store
         .submit(&env.snap(), &title(A, "first"), "edit", "op", now())
@@ -913,156 +840,4 @@ fn undo_skips_a_refused_queued_step() {
         store.undo_last(later()),
         Err(WriteError::NothingToUndo)
     ));
-}
-
-#[test]
-fn individual_item_deletes_queue_and_refuse_changed_family_bytes() {
-    use common::item_deletion as evidence;
-    for prefix in ["c", "p"] {
-        for changed in [false, true] {
-            let e = evidence::env(evidence::CLOSED);
-            let mut store = e.store(evidence::matrix("pass"));
-            let parent = format!("twydo-i27-{prefix}-a");
-            let uid = format!("{parent}-x");
-            let snap = e.snap();
-            let lock = VdirLock::exclusive(&e.state).unwrap();
-            let queued = store
-                .submit(
-                    &snap,
-                    &Op::Delete { uid: uid.clone() },
-                    "delete item",
-                    "op",
-                    now(),
-                )
-                .unwrap();
-            assert!(matches!(queued, Submitted::Queued(_)));
-            if changed {
-                let path = e.file(&parent);
-                let bytes = fs::read_to_string(&path)
-                    .unwrap()
-                    .replace("DESCRIPTION:x", "DESCRIPTION:remote synthetic");
-                fs::write(path, bytes).unwrap();
-            }
-            let before = e.files();
-            drop(lock);
-            let result = store.drain(later()).unwrap();
-            assert_eq!(result.len(), 1);
-            if changed {
-                assert!(matches!(result[0].outcome, DrainOutcome::Refused(_)));
-                assert_eq!(e.files(), before);
-                assert!(e.journal().is_empty());
-            } else {
-                assert!(matches!(result[0].outcome, DrainOutcome::Applied(_)));
-                let mut expected = before;
-                expected.remove(&format!("list1/{uid}.ics"));
-                assert_eq!(e.files(), expected);
-                store.undo_last(later()).unwrap();
-                assert!(e.file(&uid).exists());
-            }
-            assert!(Queue::open(&e.state).unwrap().is_empty().unwrap());
-        }
-    }
-}
-
-#[test]
-fn capability_move_queue_reuses_prepared_identities() {
-    let env = Env::new(
-        WriteMode::Verified,
-        "complete/family-lifecycle/reopen-child/list1",
-    );
-    let mut store = env.store(Matrix::embedded().clone());
-    let sync = VdirLock::exclusive(&env.state).unwrap();
-    let result = store
-        .submit(
-            &env.snap(),
-            &Op::Move {
-                uid: "09c49c2cd76f483498fc2ff3a0f66160".into(),
-                to: "list2".into(),
-            },
-            "move",
-            "op",
-            now(),
-        )
-        .unwrap();
-    let Submitted::Queued(item) = result else {
-        panic!("expected queue");
-    };
-    let writes = item.writes().to_vec();
-    drop(sync);
-    assert!(matches!(
-        store.drain(later()).unwrap()[0].outcome,
-        DrainOutcome::Applied(_)
-    ));
-    assert_eq!(env.journal()[0].writes, writes);
-    assert!(store.drain(later()).unwrap().is_empty());
-    store.undo_last(later()).unwrap();
-    assert!(env.file("09c49c2cd76f483498fc2ff3a0f66160").exists());
-}
-
-#[test]
-fn capability_move_stale_family_and_destination_refuse() {
-    for change in [
-        "destination-path",
-        "destination-uid",
-        "source-edit",
-        "source-remove",
-        "source-join",
-    ] {
-        let env = Env::new(
-            WriteMode::Verified,
-            "complete/family-lifecycle/reopen-child/list1",
-        );
-        let mut store = env.store(Matrix::embedded().clone());
-        let sync = VdirLock::exclusive(&env.state).unwrap();
-        let Submitted::Queued(item) = store
-            .submit(
-                &env.snap(),
-                &Op::Move {
-                    uid: "09c49c2cd76f483498fc2ff3a0f66160".into(),
-                    to: "list2".into(),
-                },
-                "move",
-                "op",
-                now(),
-            )
-            .unwrap()
-        else {
-            panic!("expected queue");
-        };
-        let writes = item.writes();
-        match change {
-            "destination-path" => {
-                fs::write(env.vdir.join(&writes[0].path), "synthetic collision").unwrap()
-            }
-            "destination-uid" => fs::write(
-                env.vdir.join("list2/remote-collision.ics"),
-                writes[0].after.as_ref().unwrap(),
-            )
-            .unwrap(),
-            "source-edit" => fs::write(
-                env.file("e668818024cc48f4a404fb9ced368789"),
-                "synthetic remote edit",
-            )
-            .unwrap(),
-            "source-remove" => {
-                fs::remove_file(env.file("e668818024cc48f4a404fb9ced368789")).unwrap()
-            }
-            _ => {
-                let bytes = fs::read_to_string(env.file("e668818024cc48f4a404fb9ced368789"))
-                    .unwrap()
-                    .replace("e668818024cc48f4a404fb9ced368789", "synthetic-new-member");
-                fs::write(env.vdir.join("list1/remote.ics"), bytes).unwrap();
-            }
-        }
-        let before = env.files();
-        drop(sync);
-        assert!(
-            matches!(
-                store.drain(later()).unwrap()[0].outcome,
-                DrainOutcome::Refused(_)
-            ),
-            "{change}"
-        );
-        assert_eq!(env.files(), before, "{change}");
-    }
 }

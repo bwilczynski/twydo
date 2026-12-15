@@ -6,15 +6,12 @@
 //! the bytes the caller loaded. It is recorded in the journal before the vdir is touched,
 //! so a crash leaves it to be rolled forward by recovery, never half applied.
 
-mod family;
 pub mod fsio;
 pub mod history;
 pub mod journal;
-mod order;
 mod own_plan;
 pub mod plan;
 pub mod queue;
-mod reparent;
 mod retired;
 pub mod writer;
 
@@ -22,10 +19,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::admission::Blocked;
 use crate::edit::{EditError, Op};
-use crate::gate::Blocked;
 use crate::ical;
-use crate::model::meta_edit::MetaJson;
 use crate::views::Snapshot;
 use journal::{Entry, FORMAT, Stage, new_op_id};
 use queue::Item;
@@ -211,14 +207,6 @@ impl DrainStep {
 
 pub(crate) fn no_entry(id: &str) -> WriteError {
     io_error(io::ErrorKind::NotFound, format!("no journal entry {id}"))
-}
-
-/// The JSON `uid` in the metadata of the task with iCalendar UID `parent`, if it has one.
-/// A new item's `parentuid` is this value, else the parent's UID.
-pub fn parent_json_uid(snap: &Snapshot, parent: &str) -> Option<String> {
-    let raw = snap.tasks[snap.find(parent)?].meta.raw.as_deref()?;
-    let meta = crate::model::meta_edit::MetaJson::parse(raw)?;
-    meta.get_str("uid").map(str::to_string)
 }
 
 /// What became of `item` among the `steps` a drain dealt with: committed, refused (the error

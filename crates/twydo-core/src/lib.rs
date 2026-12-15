@@ -1,7 +1,11 @@
 //! Twydo core library: data model, storage and views.
 
+#[cfg(test)]
+extern crate self as twydo_core;
+
 pub mod alertinput;
-pub mod compat;
+
+pub mod admission;
 pub mod config;
 pub mod conflicts;
 pub mod dateinput;
@@ -9,10 +13,9 @@ pub mod details;
 pub mod edit;
 pub mod form;
 pub mod format;
-pub mod gate;
 pub mod ical;
 pub mod import;
-pub mod legacy;
+
 pub mod lists;
 pub mod model;
 pub mod own;

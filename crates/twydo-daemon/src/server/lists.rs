@@ -87,11 +87,11 @@ fn expected(w: WireListState) -> Result<ListState, RpcError> {
 }
 
 /// The service on the daemon's binding configuration, with the instance's config file when
-/// it exists (archiving writes it) and the daemon's compatibility matrix.
+/// it exists (archiving writes it).
 fn service(shared: &Shared) -> Result<ListService, RpcError> {
     let path = &shared.instance.config;
     let path = path.is_file().then_some(path.as_path());
-    ListService::open_with(&shared.cfg, path, shared.matrix.clone()).map_err(internal)
+    ListService::open(&shared.cfg, path).map_err(internal)
 }
 
 /// Starts list job `kind` for `request_id`. `prepare` checks the params (not on a resend) and

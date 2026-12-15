@@ -5,7 +5,6 @@ use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 
-use twydo_core::compat::Matrix;
 use twydo_core::config::Config;
 use twydo_core::conflicts::{ConflictKind, ConflictState, ConflictStore, NewConflict, Side};
 use twydo_core::store::journal::RequestRef;
@@ -39,7 +38,7 @@ impl Fx {
     }
 
     fn writer(&self) -> Writer {
-        Writer::open(&self.cfg, Matrix::embedded().clone()).unwrap()
+        Writer::open(&self.cfg).unwrap()
     }
 
     fn file(&self) -> PathBuf {
