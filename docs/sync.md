@@ -128,7 +128,8 @@ One run, in order:
    reads) continue and writers wait. vdirsyncer holds a shared lock of its own too (its stdin is
    the lock file), which lasts until it exits even if `tdo` does not. The runner sets
    `TWYDO_SYNC_VDIR` to the vdir, so the hook works on the same vdir as a
-   `tdo --vdir <dir> sync`. While it runs, the runner records itself in `sync/running.json`. It
+   `tdo --vdir <dir> sync`, and `TWYDO_SYNC_STORAGE` to the storage format the run is bound to,
+   which the conflict hook reads. While it runs, the runner records itself in `sync/running.json`. It
    is killed after `timeout_secs`, or earlier when it is stopped (see
    [Stopping a sync](#stopping-a-sync)). Then `vdirsyncer metasync
    <pair>` runs if `metasync` is on and the sync did not fail (a failure such as a missing
@@ -471,7 +472,7 @@ read; do not edit them while a sync runs.
 | `sync/last_stop` | when the last stop was asked for (RFC 3339); a run begun before it does not start vdirsyncer |
 | `sync/stop` | the daemon's request to stop the running sync (`sync.stop`, or a shutdown during a sync) and to start none meanwhile; the requester withdraws it once its save is done, and one older than 30 s is stale and ignored |
 | `sync/manifest.json` | `lists`: per list, the task files (`<list>/<file>.ics`) the vdir held after the last sync in which the list counted; `held`: the lists emptied on the server whose record is kept until they sync again; the evidence for forcing an emptied list |
-| `sync/hook.log` | one JSON line per hook call of the current run; the runner sets `TWYDO_SYNC_HOOKLOG` (and `TWYDO_SYNC_VDIR`) for vdirsyncer |
+| `sync/hook.log` | one JSON line per hook call of the current run; the runner sets `TWYDO_SYNC_HOOKLOG` (`TWYDO_SYNC_VDIR` and `TWYDO_SYNC_STORAGE`, the bound storage format) for vdirsyncer |
 | `conflicts/<id>/conflict.json` | the record: `uid`, `collection`, `path`, `kind`, `held`, `vdir_holds`, `detected`, `state`, `choice`, `resolved` |
 | `conflicts/<id>/local.ics`, `remote.ics` | the two versions as plain `.ics`; a missing file means that side deleted the task |
 | `conflicts/.lock` | the conflict store lock |

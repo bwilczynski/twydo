@@ -121,7 +121,7 @@ fn replay_of(
     request_id: &str,
     conflict: &str,
 ) -> Option<Result<ResolveResult, RpcError>> {
-    let store = match ConflictStore::existing(&shared.state_dir) {
+    let store = match ConflictStore::existing_as(&shared.state_dir, shared.cfg.storage.format) {
         Ok(s) => s?,
         Err(e) => return Some(Err(internal(e))),
     };

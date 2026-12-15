@@ -435,6 +435,7 @@ fn prepare(fx: &Fixture, id: &str, rel: &str) {
     let journal = Journal::open(&bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap()).unwrap();
     journal
         .prepare(&Entry {
+            notices: Vec::new(),
             format: 1,
             id: id.into(),
             created: Utc::now(),
@@ -453,6 +454,7 @@ fn prepare(fx: &Fixture, id: &str, rel: &str) {
                 before: None,
                 after: Some(todo_ics("zz", "Made by recovery", None)),
             }],
+            storage: Default::default(),
         })
         .unwrap();
 }

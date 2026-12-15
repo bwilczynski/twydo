@@ -11,6 +11,7 @@ fn t0() -> DateTime<Utc> {
 
 fn entry(id: &str) -> Entry {
     Entry {
+        notices: Vec::new(),
         format: 1,
         id: id.to_string(),
         created: t0(),
@@ -29,6 +30,7 @@ fn entry(id: &str) -> Entry {
             before: Some("old".to_string()),
             after: Some("new".to_string()),
         }],
+        storage: Default::default(),
     }
 }
 
@@ -43,12 +45,14 @@ fn item(op: Op, now: DateTime<Utc>) -> Item {
         kind: Kind::Op {
             op,
             prepared: Prepared {
+                notices: Vec::new(),
                 entry: entry("x"),
                 holds: vec![("work/a.ics".to_string(), "old".to_string())],
                 family: None,
                 families: Vec::new(),
             },
         },
+        storage: Default::default(),
     }
 }
 

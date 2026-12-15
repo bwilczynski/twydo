@@ -207,3 +207,22 @@ fn a_legacy_snapshot_keeps_kind_blocked_and_warnings_through_the_wire() {
         .collect();
     assert_eq!(client, published);
 }
+
+#[test]
+fn the_storage_format_survives_the_wire_and_legacy_adds_no_key() {
+    use twydo_core::config::StorageFormat;
+    let fx = common::Fixture::new(&[("inbox", "u1", "Synthetic", None)]);
+    for format in [StorageFormat::Legacy, StorageFormat::New] {
+        let mut config = fx.config();
+        config.storage.format = format;
+        let snap =
+            twydo_core::views::Snapshot::new(twydo_core::vdir::load(&fx.vdir()).unwrap(), config);
+        assert_eq!(snap.storage_format(), format);
+        let json = serde_json::to_value(to_wire(&snap, 1)).unwrap();
+        let key = json.as_object().unwrap().get("storage").cloned();
+        let want = (format == StorageFormat::New).then(|| serde_json::json!("new"));
+        assert_eq!(key, want, "{format:?}");
+        let back = from_wire(serde_json::from_value(json).unwrap());
+        assert_eq!(back.storage_format(), format);
+    }
+}

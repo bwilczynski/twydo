@@ -181,13 +181,16 @@ do not depend on the vdir.
   | Operation | Open subtask | Completed subtask | Exhausted repeating subtask (ended in place) | Cancelled subtask | Completed copy (`X-TWYDO-COPY-OF`) |
   |---|---|---|---|---|---|
   | Complete parent (after confirmation; `tdo op complete --all`) | completed | unchanged | unchanged | untouched | untouched |
-  | Reopen parent | — | reopened | stays completed | untouched | untouched |
+  | Reopen parent | — | reopened | reopened (with its rule) | untouched | untouched |
   | Parent repeats (§7) | copied, stays open and shifts | copied, reopened and shifts | copied, stays completed | untouched | untouched |
   | Delete parent (asks if any open) | deleted | deleted | deleted | deleted | deleted |
   | Move parent | moves | moves | moves | moves | moves |
 
-  Reopening a parent reopens every completed subtask, as today; there is no record of which
-  subtasks a particular completion closed.
+  Reopening a parent reopens every completed subtask, as today, including a repeating subtask
+  whose series had ended (user decision, 2026-12-10): nothing records whether a subtask ended
+  its own series or was closed by its parent, and both can be byte-identical. Undo restores
+  exactly, so this applies only to a later reopen. "Exhausted repeating subtask" in the table
+  means a completed subtask with an `RRULE`.
 - Expansion: parents start collapsed; in Today and Next 3 Days a parent with undated subtasks
   starts expanded (the current checklist behaviour). Expanding in one view expands in all.
   (My call, carried over.)

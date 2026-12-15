@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{NaiveDate, NaiveDateTime, Utc};
 use clap::{Args, Subcommand, ValueEnum};
-use twydo_core::config::{Config, WriteMode};
+use twydo_core::config::{Config, StorageFormat, WriteMode};
 use twydo_core::edit::{Change, Due, NewTask, Op};
 use twydo_core::model::TaskKind;
 use twydo_core::repeatinput::{self, RepeatSpec};
@@ -549,7 +549,9 @@ fn run_inner(target: &Target, cmd: OpCommand) -> Result<(), Failure> {
                 .as_deref()
                 .map(|t| parse_repeat(t, today, cfg))
                 .transpose()?;
-            if repeat.is_some() && due.is_none() {
+            // The new format anchors a repeat on whichever date there is, and the editor says so
+            // when there is none; only the legacy format needs a due date made up.
+            if repeat.is_some() && due.is_none() && snap.storage_format() == StorageFormat::Legacy {
                 due = Some(Due::Date(today));
             }
             Op::Create(NewTask {
@@ -565,9 +567,11 @@ fn run_inner(target: &Target, cmd: OpCommand) -> Result<(), Failure> {
         OpCommand::Edit(a) => {
             wait = a.wait;
             let t = snap.find(&a.uid).map(|i| &snap.tasks[i]);
+            let new_format = snap.storage_format() == StorageFormat::New;
             let (has_due, declared) = if a.repeat.is_some() || a.kind.is_some() {
                 (
-                    t.is_some_and(|t| t.due.is_some()) && !a.clear_due,
+                    // No made-up due date on the new format.
+                    new_format || (t.is_some_and(|t| t.due.is_some()) && !a.clear_due),
                     t.map(twydo_core::views::declared_kind),
                 )
             } else {
@@ -737,6 +741,10 @@ pub(super) fn print_refusals(c: &Client) -> Result<(), ClientError> {
 /// running): <queue id>` at once, or with `--wait` the outcome once the item is applied or
 /// refused.
 fn finish(target: &Target, client: Client, r: WriteResult, wait: bool) -> Result<(), Failure> {
+    // What was written differently from what was asked goes to stderr; stdout keeps the id.
+    for notice in &r.notices {
+        eprintln!("tdo: {notice}");
+    }
     match r.outcome {
         WriteOutcome::Queued => {
             if !wait {

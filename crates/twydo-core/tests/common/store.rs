@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use twydo_core::compat::Matrix;
 use twydo_core::config::Config;
 use twydo_core::edit::Op;
-use twydo_core::store::journal::{RequestRef, try_recover};
+use twydo_core::store::journal::{RequestRef, try_recover_as};
 use twydo_core::store::queue::Kind;
 use twydo_core::store::{
     Access, Ctx, Drained, Fence, History, RecoveryReport, Submitted, WriteError, Writer,
@@ -42,7 +42,7 @@ impl Store {
         // Recovery runs before the writer opens the journal: opening creates `journal/`, and a
         // state directory without one is skipped by recovery.
         let state = bind_vdir_state(&cfg.state_dir(), &cfg.vdir)?;
-        let report = try_recover(&cfg.vdir, &state)?.unwrap_or_default();
+        let report = try_recover_as(&cfg.vdir, &state, cfg.storage.format)?.unwrap_or_default();
         Ok((Store::without_recovery(cfg, matrix)?, report))
     }
 

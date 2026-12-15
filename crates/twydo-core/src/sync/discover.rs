@@ -72,6 +72,7 @@ pub fn discover(cfg: &Config, state: &Path) -> Result<Discovered, DiscoverError>
         vdir: &cfg.vdir,
         state,
         hook_log: None,
+        storage: cfg.storage.format,
     };
     discover_watched(cfg, &vds, &Uncontrolled)
 }
@@ -251,6 +252,7 @@ mod tests {
             vdir: &vdir,
             state: &state,
             hook_log: None,
+            storage: cfg.storage.format,
         };
         let control = StopAt {
             stop_at,

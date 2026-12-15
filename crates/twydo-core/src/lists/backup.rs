@@ -301,9 +301,6 @@ impl ListService {
     }
 
     pub fn delete_list(&mut self, preview: &DeletePreview) -> Result<ListResult, ListError> {
-        if self.config.storage.format == crate::config::StorageFormat::New {
-            return Err(ListError::Refused(crate::config::NEW_FORMAT_REFUSAL.into()));
-        }
         self.validate_binding()?;
         capability(
             &self.matrix,
@@ -411,6 +408,7 @@ impl ListService {
     fn complete_delete(&mut self, id: &str) -> Result<ListResult, ListError> {
         let state = bind_vdir_state(&self.config.state_dir(), &self.config.vdir)?;
         let mut record = operation::read(&state, id)?;
+        operation::check_format(&record, self.config.storage.format)?;
         if record.phase != Phase::RemoteConfirmed
             || record.receipt.as_ref().and_then(|r| r.get("deleted")) != Some(&true.into())
         {

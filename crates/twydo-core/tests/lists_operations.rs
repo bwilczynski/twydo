@@ -361,20 +361,3 @@ fn metadata_finalization_preserves_preexisting_temporary_files() {
         "Synthetic"
     );
 }
-
-#[test]
-fn deleting_a_list_is_refused_on_the_new_storage_format() {
-    let (_root, mut cfg, _request) = setup();
-    cfg.storage.format = twydo_core::config::StorageFormat::New;
-    let mut service = twydo_core::lists::ListService::open(&cfg, None).unwrap();
-    let preview = twydo_core::lists::backup::DeletePreview {
-        backup: "b".into(),
-        collection: "synthetic".into(),
-        name: "Synthetic".into(),
-        resources: 0,
-        local_files: 0,
-    };
-    let error = service.delete_list(&preview).unwrap_err().to_string();
-    assert!(error.contains("new storage format"), "{error}");
-    assert!(cfg.vdir.join("synthetic").is_dir());
-}

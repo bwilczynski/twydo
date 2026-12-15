@@ -19,6 +19,15 @@ use crate::model::repeat::{End, RRule};
 use crate::model::{AlertOffset, TaskKind};
 use crate::recur::{self, DayEdit};
 
+mod complete;
+mod family;
+
+pub use complete::{Repeated, complete, complete_repeating, reopen, reopen_ended};
+pub use family::{
+    advance_member, complete_in_place, moved, moved_alone, parent_step, remap_references,
+    reparented,
+};
+
 /// A written value that differs from what the user typed; shown to them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
@@ -72,6 +81,27 @@ pub fn apply_changes(
     touch(todo, now);
     *cal = work;
     Ok(notes)
+}
+
+/// Give the task rank `rank` (`X-TWYDO-ORDER`) and stamp it. Every other line keeps its bytes.
+pub fn set_order(cal: &mut Calendar, rank: i64, now: DateTime<Utc>) -> Result<(), EditError> {
+    let mut work = cal.clone();
+    let todo = the_todo(&mut work)?;
+    let value = rank.to_string();
+    match todo.prop_mut("X-TWYDO-ORDER") {
+        Some(p) => {
+            if !p.params.is_empty() {
+                p.set_params(Vec::new());
+            }
+            if p.value.trim() != value {
+                p.set_value(&value);
+            }
+        }
+        None => todo.insert_prop(Property::new("X-TWYDO-ORDER", Vec::new(), &value), None),
+    }
+    touch(todo, now);
+    *cal = work;
+    Ok(())
 }
 
 /// Build the resource for `t` with UID `uid` in the new format. The dates and the repeat go

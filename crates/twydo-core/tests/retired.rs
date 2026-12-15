@@ -73,6 +73,7 @@ fn retirement_preserves_pending_evidence_and_the_other_half_of_a_move() {
     let state = bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap();
     let journal = Journal::open(&state).unwrap();
     let entry = Entry {
+        notices: Vec::new(),
         format: FORMAT,
         id: "pending-edit".into(),
         created: now(),
@@ -98,6 +99,7 @@ fn retirement_preserves_pending_evidence_and_the_other_half_of_a_move() {
                 after: Some(task().into()),
             },
         ],
+        storage: Default::default(),
     };
     journal.prepare(&entry).unwrap();
     let preview = retired::preview(&cfg, "old").unwrap();
@@ -383,13 +385,19 @@ fn recovered_operation_survives_journal_pruning() {
     );
 }
 
+/// The retirement's tag round trips; a forget under `new` is in `own_retired.rs`.
 #[test]
-fn forgetting_a_list_is_refused_on_the_new_storage_format() {
-    let (_dir, mut cfg) = env();
+fn a_retirement_manifest_carries_its_storage_tag() {
+    use twydo_core::config::StorageFormat;
+    let (_dir, cfg) = env();
     let preview = retired::preview(&cfg, "old").unwrap();
-    let before = fs::read(cfg.vdir.join("old/task.ics")).unwrap();
-    cfg.storage.format = twydo_core::config::StorageFormat::New;
-    let err = retired::forget(&cfg, &preview, now()).unwrap_err();
-    assert_eq!(err.to_string(), twydo_core::config::NEW_FORMAT_REFUSAL);
-    assert_eq!(fs::read(cfg.vdir.join("old/task.ics")).unwrap(), before);
+    let mut backup = retired::forget(&cfg, &preview, now()).unwrap();
+    assert_eq!(backup.storage, StorageFormat::Legacy);
+    let legacy = serde_json::to_string(&backup).unwrap();
+    assert!(!legacy.contains("storage"), "{legacy}");
+    backup.storage = StorageFormat::New;
+    let new = serde_json::to_string(&backup).unwrap();
+    assert!(new.contains("\"storage\":\"new\""), "{new}");
+    let back: retired::Backup = serde_json::from_str(&new).unwrap();
+    assert_eq!(back.storage, StorageFormat::New);
 }
