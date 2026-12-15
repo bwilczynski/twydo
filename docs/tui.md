@@ -158,6 +158,9 @@ Today) and the message names the backup kept. The backup stays exportable with
 is preserved like a forgotten list, so it also appears in `:recover`. An interrupted
 deletion is finished or released from the card's pending-save choices.
 
+Some servers do not support deleting lists over CalDAV. Delete the list with your
+server's own tools, then use `:forget-list` when sync reports Not Found.
+
 Use `:list-backups` and `:export-list-backup` to inspect/export these raw snapshots.
 They are separate from task undo and the existing `:recover` retirement backups.
 Collection restore and acceptance of a vanished pending-create/edit target remain pending

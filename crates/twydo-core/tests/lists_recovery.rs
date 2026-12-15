@@ -201,9 +201,8 @@ fn delete_sends_one_delete_retires_local_copy_and_keeps_backup() {
     assert!(state.join("sync/rediscover").exists());
 }
 
-#[test]
-fn delete_retires_the_local_copy_on_the_new_format() {
-    let (d, _server, mut cfg) = offline();
+fn offline_new() -> (tempfile::TempDir, twydo_testdav::FakeDav, Config) {
+    let (d, server, mut cfg) = offline();
     cfg.storage.format = twydo_core::config::StorageFormat::New;
     fs::write(
         cfg.vdir.join("synthetic/local.ics"),
@@ -211,6 +210,12 @@ fn delete_retires_the_local_copy_on_the_new_format() {
          SUMMARY:l\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
     )
     .unwrap();
+    (d, server, cfg)
+}
+
+#[test]
+fn delete_retires_the_local_copy_on_the_new_format() {
+    let (d, _server, cfg) = offline_new();
     let mut service = ListService::open(&cfg, None).unwrap();
     let preview = service.preview_delete("synthetic").unwrap();
     let ListResult::Deleted { retired, .. } = service.delete_list(&preview).unwrap() else {
@@ -546,6 +551,132 @@ fn refusal_before_delete_is_sent_releases_the_fence() {
     assert_eq!(deletes(d.path()), 0);
     no_active(&cfg);
     assert!(cfg.vdir.join("synthetic").exists());
+}
+
+#[test]
+fn refused_delete_preserves_the_list_and_allows_sync() {
+    use crate::common::store::Store;
+    use twydo_core::lists::operation::{self, Phase};
+    use twydo_core::store::{Fence, bind_vdir_state};
+    use twydo_core::sync::run::{RunOptions, run_with};
+
+    for (status, explanation) in [
+        (
+            "405",
+            "this server does not support deleting lists over CalDAV",
+        ),
+        (
+            "501",
+            "this server does not support deleting lists over CalDAV",
+        ),
+        ("403", "the server refused to delete the list"),
+    ] {
+        let (d, _server, cfg) = offline_new();
+        let local = cfg.vdir.join("synthetic");
+        let before = operation::snapshot(&local).unwrap();
+        let remote_before = fs::read(d.path().join("server.json")).unwrap();
+        let mut service = ListService::open(&cfg, None).unwrap();
+        let preview = service.preview_delete("synthetic").unwrap();
+        flag_value(d.path(), "delete_status_once", status);
+
+        let message = service.delete_list(&preview).unwrap_err().to_string();
+        assert!(message.contains(explanation), "{status}: {message}");
+        assert!(message.contains("server's own tools"), "{message}");
+        assert!(
+            message.contains(":forget-list when sync reports Not Found"),
+            "{message}"
+        );
+        assert!(!message.contains("needs reconciliation"), "{message}");
+        assert_eq!(deletes(d.path()), 1);
+        assert_eq!(operation::snapshot(&local).unwrap(), before);
+        assert_eq!(
+            fs::read(d.path().join("server.json")).unwrap(),
+            remote_before
+        );
+        no_active(&cfg);
+
+        let state = bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap();
+        let mut deleted = 0;
+        for entry in fs::read_dir(state.join("lists/operations")).unwrap() {
+            let path = entry.unwrap().path();
+            let id = path.file_stem().unwrap().to_str().unwrap();
+            let record = operation::read(&state, id).unwrap();
+            assert_eq!(record.phase, Phase::Complete);
+            if record.request.action == "delete" {
+                deleted += 1;
+                assert_eq!(service.reconcile(id).unwrap_err().to_string(), message);
+            }
+        }
+        assert_eq!(deleted, 1);
+
+        let (store, _) = Store::open(&cfg).unwrap();
+        store.writer.check_fence(Fence::Now).unwrap();
+        let report = run_with(
+            &cfg,
+            &store.writer,
+            &RunOptions::default(),
+            chrono::Utc::now(),
+        )
+        .unwrap();
+        assert!(
+            report.skipped.is_none() && report.transient.is_none(),
+            "{report:?}"
+        );
+        assert!(calls(d.path()).iter().any(|call| call == "SYNC"));
+    }
+}
+
+#[test]
+fn a_refusal_with_a_partly_removed_list_still_needs_reconciliation() {
+    let (d, _server, cfg) = offline_new();
+    let mut service = ListService::open(&cfg, None).unwrap();
+    let preview = service.preview_delete("synthetic").unwrap();
+    flag_value(d.path(), "delete_status_once", "405");
+    set_flag(d.path(), "partial_delete_once");
+
+    let message = service.delete_list(&preview).unwrap_err().to_string();
+    assert!(message.contains("needs reconciliation"), "{message}");
+    let record = twydo_core::lists::operation::active(&cfg).unwrap().unwrap();
+    assert_eq!(record.phase, twydo_core::lists::operation::Phase::Uncertain);
+    assert!(cfg.vdir.join("synthetic/local.ics").exists());
+    assert_eq!(twydo_testdav::resources(d.path(), "synthetic").len(), 1);
+}
+
+#[test]
+fn a_previous_unverified_refusal_reconciles_to_list_still_present() {
+    use twydo_core::lists::operation::{self, Phase};
+
+    let (d, _server, cfg) = offline_new();
+    let local = cfg.vdir.join("synthetic");
+    let before = operation::snapshot(&local).unwrap();
+    let remote_before = fs::read(d.path().join("server.json")).unwrap();
+    let mut service = ListService::open(&cfg, None).unwrap();
+    let preview = service.preview_delete("synthetic").unwrap();
+    // An unrecognized status leaves the same record as a 405 did before this fix.
+    flag_value(d.path(), "delete_status_once", "500");
+    let message = service.delete_list(&preview).unwrap_err().to_string();
+    assert!(message.contains("needs reconciliation"), "{message}");
+    assert!(
+        message.contains("could not verify the CalDAV response"),
+        "{message}"
+    );
+    let record = operation::active(&cfg).unwrap().unwrap();
+    assert_eq!(record.phase, Phase::Uncertain);
+    assert!(record.receipt.is_none());
+
+    let message = service.reconcile(&record.id).unwrap_err().to_string();
+    assert!(message.contains("still exists"), "{message}");
+    no_active(&cfg);
+    assert_eq!(deletes(d.path()), 1);
+    assert_eq!(operation::snapshot(&local).unwrap(), before);
+    assert_eq!(
+        fs::read(d.path().join("server.json")).unwrap(),
+        remote_before
+    );
+    let state = twydo_core::store::bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap();
+    let resolved = operation::read(&state, &record.id).unwrap();
+    assert_eq!(resolved.phase, Phase::Complete);
+    assert_eq!(resolved.receipt.unwrap()["reason"], "present");
 }
 
 #[cfg(unix)]

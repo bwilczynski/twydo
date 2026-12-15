@@ -2,7 +2,7 @@
 use std::fs;
 
 use chrono::Utc;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::store::bind_vdir_state;
 
@@ -191,6 +191,12 @@ impl ListService {
 
     fn result(&self, record: &ListOperation) -> Result<ListResult, ListError> {
         if record.request.action == "delete" {
+            if let Some(receipt) = &record.receipt
+                && receipt.get("present").and_then(Value::as_bool) == Some(true)
+                && let Some(reason) = receipt.get("reason").and_then(Value::as_str)
+            {
+                return Err(ListError::Refused(wording(reason).into()));
+            }
             return self.deleted(record);
         }
         let collection = record
