@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use chrono::{NaiveTime, Weekday};
-use twydo_core::config::{Config, SortField, SyncConfig, WriteMode, expand_tilde, state_dir_from};
+use twydo_core::config::{
+    Config, SortField, StorageFormat, SyncConfig, WriteMode, expand_tilde, state_dir_from,
+};
 
 /// A `[sync]` table with the three required keys plus `extra`.
 fn sync_toml(extra: &str) -> String {
@@ -362,4 +364,21 @@ fn notifications_not_serialized() {
     let c = parse("vdir = \"/x\"\n[notifications]\nenabled = false\n").unwrap();
     let v = serde_json::to_value(&c).unwrap();
     assert!(v.get("notifications").is_none());
+}
+
+#[test]
+fn storage_format_defaults_to_legacy_and_reads_new() {
+    assert_eq!(
+        parse("vdir = \"/x\"").unwrap().storage.format,
+        StorageFormat::Legacy
+    );
+    let c = parse("vdir = \"/x\"\n[storage]\nformat = \"new\"").unwrap();
+    assert_eq!(c.storage.format, StorageFormat::New);
+}
+
+#[test]
+fn storage_format_rejects_unknown_values_and_keys() {
+    let e = parse("vdir = \"/x\"\n[storage]\nformat = \"2do\"").unwrap_err();
+    assert!(e.to_string().contains("2do"), "{e}");
+    assert!(parse("vdir = \"/x\"\n[storage]\nother = 1").is_err());
 }

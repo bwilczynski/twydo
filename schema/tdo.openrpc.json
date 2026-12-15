@@ -47,6 +47,11 @@
       },
       "Alarm": {
         "properties": {
+          "days": {
+            "description": "The signed nominal day part of a relative trigger (weeks x 7 + days, RFC 5545 section\n3.3.6); `offset` keeps the total, so the elapsed part is `offset - days x 24 h`.",
+            "format": "int64",
+            "type": "integer"
+          },
           "index": {
             "description": "Position among the VTODO's VALARMs.",
             "format": "uint",
@@ -482,6 +487,15 @@
               "string",
               "null"
             ]
+          },
+          "storage": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Storage"
+              }
+            ],
+            "description": "Never on the wire until clients understand it.",
+            "writeOnly": true
           },
           "sync": {
             "anyOf": [
@@ -3415,6 +3429,29 @@
         ],
         "type": "object"
       },
+      "Storage": {
+        "additionalProperties": false,
+        "description": "`[storage]` table.",
+        "properties": {
+          "format": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StorageFormat"
+              }
+            ],
+            "default": "legacy"
+          }
+        },
+        "type": "object"
+      },
+      "StorageFormat": {
+        "description": "Which on-disk task format a vdir uses.",
+        "enum": [
+          "legacy",
+          "new"
+        ],
+        "type": "string"
+      },
       "StuckView": {
         "description": "An entry recovery could not finish.",
         "properties": {
@@ -4916,6 +4953,13 @@
               }
             ]
           },
+          "copy_of": {
+            "description": "UID of the task this one was copied from (`X-TWYDO-COPY-OF`, new format only).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "created": {
             "anyOf": [
               {
@@ -4970,6 +5014,14 @@
           "meta": {
             "$ref": "#/components/schemas/Metadata"
           },
+          "order": {
+            "description": "Manual order key (`X-TWYDO-ORDER`, new format only).",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "parent": {
             "type": [
               "string",
@@ -5000,6 +5052,15 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "start_day": {
+            "description": "Day of month a monthly repeat started on (`X-TWYDO-START-DAY`, new format only).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
             ]
           },
           "status": {

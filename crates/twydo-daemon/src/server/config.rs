@@ -1,6 +1,6 @@
 //! Live `config.toml`: the daemon rereads the file when it changes and applies what may change
 //! at run time. The binding fields (`vdir`, `state_dir`, `writes`, `sync`, `timezone`,
-//! `work_days`) never change in a running daemon; a file that names them differently is
+//! `work_days`, `storage`) never change in a running daemon; a file that names them differently is
 //! reported in `status.config.restart_needed` and not applied. An unreadable or invalid file
 //! keeps the last good configuration and sets `status.config.error`. The comparisons mirror
 //! the TUI's (`tdo/src/term/preferences.rs`): canonical vdir, absolute state directory.
@@ -39,6 +39,11 @@ fn restart_needed(bound: &Config, new: &Config) -> Vec<String> {
     }
     if bound.work_days != new.work_days {
         out.push("work_days");
+    }
+    // One format per daemon: the publisher, the writer, the queue and every check read the
+    // format of the start, so a live change would leave them disagreeing.
+    if bound.storage != new.storage {
+        out.push("storage");
     }
     out.into_iter().map(String::from).collect()
 }
@@ -105,6 +110,7 @@ fn apply(shared: &Shared) -> ConfigStatus {
     live.sync = shared.cfg.sync.clone();
     live.timezone = shared.cfg.timezone.clone();
     live.work_days = shared.cfg.work_days.clone();
+    live.storage = shared.cfg.storage;
     if live != shared.publisher.config() {
         shared.publisher.set_config(live);
         if let Err(e) = shared.publisher.reload(Cause::Config, Vec::new()) {

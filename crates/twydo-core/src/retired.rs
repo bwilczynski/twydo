@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::Config;
 use crate::conflicts::ConflictStore;
 use crate::store::fsio::{VdirLock, sync_dir, write_atomic};
-use crate::store::journal::{Entry, Journal, new_op_id, recover_locked};
+use crate::store::journal::{Entry, Journal, new_op_id, recover_locked_as};
 use crate::store::{bind_vdir_state, existing_vdir_state};
 use crate::sync::run::run_lock;
 use crate::vdir;
@@ -218,7 +218,7 @@ pub fn data_dir(cfg: &Config, id: &str) -> io::Result<PathBuf> {
 }
 
 pub fn collection_id(cfg: &Config, name: &str) -> io::Result<String> {
-    let report = vdir::load(&cfg.vdir)?;
+    let report = vdir::load_as(&cfg.vdir, cfg.storage.format, cfg.tz())?;
     if plain(name) && report.collections.iter().any(|c| c.id == name) {
         return Ok(name.to_string());
     }
@@ -241,7 +241,7 @@ pub fn preview(cfg: &Config, name: &str) -> io::Result<Preview> {
     let state = bind_vdir_state(&cfg.state_dir(), &cfg.vdir)?;
     let _lock = VdirLock::shared(&state)?;
     let files = tree(&cfg.vdir.join(&collection))?;
-    let report = vdir::load(&cfg.vdir)?;
+    let report = vdir::load_as(&cfg.vdir, cfg.storage.format, cfg.tz())?;
     let name = report
         .collections
         .iter()
@@ -282,6 +282,12 @@ pub(crate) fn forget_fenced(cfg: &Config, p: &Preview, now: DateTime<Utc>) -> io
 }
 
 fn retire(cfg: &Config, p: &Preview, now: DateTime<Utc>, recover: bool) -> io::Result<Backup> {
+    if cfg.storage.format == crate::config::StorageFormat::New {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            crate::config::NEW_FORMAT_REFUSAL,
+        ));
+    }
     if !plain(&p.collection) {
         return Err(invalid("invalid collection id"));
     }
@@ -310,7 +316,7 @@ fn retire(cfg: &Config, p: &Preview, now: DateTime<Utc>, recover: bool) -> io::R
         &live
     };
     let recovered = if recover {
-        recover_locked(&cfg.vdir, &journal)?
+        recover_locked_as(&cfg.vdir, &journal, cfg.storage.format)?
     } else {
         Default::default()
     };
@@ -417,6 +423,11 @@ pub(crate) fn resume_locked(vdir: &Path, state: &Path) -> io::Result<()> {
         save(state, &b)?;
     }
     Ok(())
+}
+
+/// Whether a retirement is begun and not carried out (see [`resume_locked`]).
+pub(crate) fn has_pending(state: &Path) -> io::Result<bool> {
+    Ok(list_state(state)?.iter().any(|b| !b.retired))
 }
 
 pub(crate) fn archived_conflict(state: &Path, id: &str) -> io::Result<bool> {

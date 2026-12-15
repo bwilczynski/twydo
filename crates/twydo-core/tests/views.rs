@@ -64,6 +64,9 @@ impl TaskBuilder {
             from_completion: false,
             warnings: vec![],
             blocked: None,
+            copy_of: None,
+            order: None,
+            start_day: None,
         })
     }
     fn title(mut self, s: &str) -> Self {
@@ -144,6 +147,7 @@ fn config(lists: &[(&str, ListPrefs)]) -> Config {
         sync: None,
         daemon: Default::default(),
         notifications: Default::default(),
+        storage: Default::default(),
     }
 }
 
@@ -1704,4 +1708,29 @@ fn nested_parents_open_in_flat_views_like_tree_views() {
         rows_of(&s, &r),
         [row("p", 0), row("sub", 1), row("leaf", 2)]
     );
+}
+
+#[test]
+fn a_new_format_report_keeps_its_classified_model_in_the_snapshot() {
+    use twydo_core::config::StorageFormat;
+    use twydo_core::vdir::load_as;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/own/classify");
+    for case in ["clean-family", "third-level"] {
+        let report = load_as(&root.join(case), StorageFormat::New, chrono_tz::UTC).unwrap();
+        let before: Vec<_> = report
+            .tasks
+            .iter()
+            .map(|t| (t.uid.clone(), t.kind, t.blocked.clone(), t.parent.clone()))
+            .collect();
+        let warnings: Vec<_> = report.tasks.iter().map(|t| t.warnings.clone()).collect();
+        let snap = Snapshot::new(report, Config::with_vdir(root.clone()));
+        let after: Vec<_> = snap
+            .tasks
+            .iter()
+            .map(|t| (t.uid.clone(), t.kind, t.blocked.clone(), t.parent.clone()))
+            .collect();
+        assert_eq!(before, after, "{case}");
+        let w: Vec<_> = snap.tasks.iter().map(|t| t.warnings.clone()).collect();
+        assert_eq!(warnings, w, "{case}");
+    }
 }

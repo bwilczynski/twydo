@@ -16,7 +16,7 @@ use serde_json::Value;
 use twydo_core::conflicts::{ConflictStore, ResolvedBy};
 use twydo_core::retired;
 use twydo_core::store::existing_vdir_state;
-use twydo_core::store::journal::{Journal, RequestRef, try_recover};
+use twydo_core::store::journal::{Journal, RequestRef, try_recover_as};
 use twydo_core::sync::resolve::{Keep, Resolution, ResolveError, resolve_with};
 use twydo_core::sync::switch;
 
@@ -389,7 +389,11 @@ pub fn retry_deferred_recovery(shared: &Arc<Shared>) {
     ) {
         return;
     }
-    match try_recover(&shared.cfg.vdir, &shared.state_dir) {
+    match try_recover_as(
+        &shared.cfg.vdir,
+        &shared.state_dir,
+        shared.cfg.storage.format,
+    ) {
         Ok(Some(report)) => {
             shared.publisher.set_recovery_deferred(None);
             shared

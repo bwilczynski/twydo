@@ -382,3 +382,14 @@ fn recovered_operation_survives_journal_pruning() {
             .is_err()
     );
 }
+
+#[test]
+fn forgetting_a_list_is_refused_on_the_new_storage_format() {
+    let (_dir, mut cfg) = env();
+    let preview = retired::preview(&cfg, "old").unwrap();
+    let before = fs::read(cfg.vdir.join("old/task.ics")).unwrap();
+    cfg.storage.format = twydo_core::config::StorageFormat::New;
+    let err = retired::forget(&cfg, &preview, now()).unwrap_err();
+    assert_eq!(err.to_string(), twydo_core::config::NEW_FORMAT_REFUSAL);
+    assert_eq!(fs::read(cfg.vdir.join("old/task.ics")).unwrap(), before);
+}

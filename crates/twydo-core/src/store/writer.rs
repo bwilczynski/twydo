@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use super::fsio::VdirLock;
 use super::journal::{
     ApplyError, Entry, FORMAT, FromQueue, Journal, RecoveryReport, RequestRef, Stage, Write,
-    apply_entry, new_op_id, recover_locked,
+    apply_entry, new_op_id, recover_locked_as,
 };
 use super::plan::{self, Policy};
 use super::queue::{self, Item, Kind, Prepared, Queue};
@@ -55,6 +55,8 @@ pub struct Writer {
     pub(super) vdir: PathBuf,
     pub(super) state: PathBuf,
     pub(super) mode: WriteMode,
+    pub(super) format: crate::config::StorageFormat,
+    pub(super) tz: chrono_tz::Tz,
     pub(super) matrix: Matrix,
     pub(super) journal: Journal,
 }
@@ -88,9 +90,22 @@ impl Writer {
             vdir,
             state,
             mode: cfg.writes.mode,
+            format: cfg.storage.format,
+            tz: cfg.tz(),
             matrix,
             journal,
         })
+    }
+
+    /// No write reaches a vdir stored in the new format yet. [`Locked::run`], the one place a
+    /// journal entry is prepared and applied, calls this; so do the planners.
+    pub fn refuse_new_format(&self) -> Result<(), WriteError> {
+        if self.format == crate::config::StorageFormat::New {
+            return Err(WriteError::Blocked(Blocked(
+                crate::config::NEW_FORMAT_REFUSAL.into(),
+            )));
+        }
+        Ok(())
     }
 
     /// The write policy operations are gated and planned under.
@@ -190,6 +205,7 @@ impl Writer {
     /// [`Writer::enqueue`] would overwrite); `History` re-queues a cancelled item with it. The
     /// fence is checked by [`Writer::check_fence`] (`Queue::push` does not check it).
     pub(super) fn push(&self, item: &Item, fence: Fence) -> Result<(), WriteError> {
+        self.refuse_new_format()?;
         self.check_fence(fence)?;
         Queue::open(&self.state)?.push(item)?;
         Ok(())
@@ -285,7 +301,13 @@ impl Locked<'_> {
 
     /// Recovery under the held lock.
     pub fn recover(&self) -> Result<RecoveryReport, WriteError> {
-        Ok(recover_locked(&self.writer.vdir, &self.writer.journal)?)
+        recover_locked_as(&self.writer.vdir, &self.writer.journal, self.writer.format).map_err(
+            |e| match e.kind() {
+                // Unfinished legacy work under the new format: a refusal, not a failure.
+                io::ErrorKind::PermissionDenied => WriteError::Blocked(Blocked(e.to_string())),
+                _ => e.into(),
+            },
+        )
     }
 
     /// Commits a prepared entry: refused while a collection operation is unfinished, unless
@@ -465,11 +487,20 @@ impl Locked<'_> {
     pub(crate) fn drain_steps(&self, ctx: &Ctx<'_>) -> Result<Vec<DrainStep>, WriteError> {
         let w = self.writer;
         let now = ctx.now;
+        // On the new storage format a queued legacy edit is neither applied nor refused: it
+        // stays queued until a legacy start finishes it.
+        if w.format == crate::config::StorageFormat::New
+            && super::journal::has_pending_work(&w.state)?
+        {
+            return Err(WriteError::Blocked(Blocked(
+                super::journal::pending_refusal(),
+            )));
+        }
         if let Err(fence) = crate::lists::operation::ensure_idle(&w.state) {
             return self.refuse_fenced(fence, now);
         }
         let queue = Queue::open(&w.state)?;
-        let mut report = crate::vdir::load(&w.vdir)?;
+        let mut report = crate::vdir::load_as(&w.vdir, w.format, w.tz)?;
         let mut steps: Vec<DrainStep> = Vec::new();
         for item in queue.list()? {
             if let Some(entry) = w.journal.by_queue_id(&item.id)? {
@@ -482,7 +513,7 @@ impl Locked<'_> {
                         }
                         break;
                     }
-                    report = crate::vdir::load(&w.vdir)?;
+                    report = crate::vdir::load_as(&w.vdir, w.format, w.tz)?;
                     DrainOutcome::Applied(entry.id)
                 } else {
                     DrainOutcome::AlreadyApplied(entry.id)
@@ -591,6 +622,7 @@ impl Locked<'_> {
     /// Prepared, which blocks later writes until it is abandoned.
     pub(super) fn run(&self, mut e: Entry) -> Result<String, WriteError> {
         let w = self.writer;
+        w.refuse_new_format()?;
         // Inverses can recreate resources too. Refuse existing identity collisions
         // before preparing any entry, so a stale undo cannot block unrelated writes.
         super::journal::check_create_identities(&w.vdir, &e).map_err(|err| match err {

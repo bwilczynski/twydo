@@ -135,6 +135,7 @@ pub fn from_wire(w: WireSnapshot) -> Snapshot {
         })
         .collect();
     let report = LoadReport {
+        tz: config.tz(),
         collections,
         tasks,
         errors: w
@@ -143,6 +144,10 @@ pub fn from_wire(w: WireSnapshot) -> Snapshot {
             .map(|e| (vdir.join(e.path), e.message))
             .collect(),
         sources: HashMap::new(),
+        // The published tasks are already normalized: never re-run legacy inference. `New` is
+        // only the "already normalized, do not re-infer" flag here, not the vdir's on-disk
+        // format (the client does not know it yet).
+        format: twydo_core::config::StorageFormat::New,
     };
     Snapshot::new(report, config)
         .with_pending(pending)

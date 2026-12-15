@@ -98,6 +98,25 @@ pub struct Writes {
     pub mode: WriteMode,
 }
 
+/// Which on-disk task format a vdir uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum StorageFormat {
+    #[default]
+    Legacy,
+    New,
+}
+
+/// Why every task write on a new-format vdir is refused.
+pub const NEW_FORMAT_REFUSAL: &str = "writes on the new storage format arrive in a later version";
+
+/// `[storage]` table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct Storage {
+    pub format: StorageFormat,
+}
+
 /// `[sync]` table. Absent means sync is off.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
@@ -215,6 +234,9 @@ pub struct Config {
     /// configuration.
     #[serde(default, skip_serializing)]
     pub notifications: Notifications,
+    /// Never on the wire until clients understand it.
+    #[serde(default, skip_serializing)]
+    pub storage: Storage,
 }
 
 fn default_week_start() -> Weekday {
@@ -323,6 +345,7 @@ impl Config {
             sync: None,
             daemon: DaemonPrefs::default(),
             notifications: Notifications::default(),
+            storage: Storage::default(),
         }
     }
 

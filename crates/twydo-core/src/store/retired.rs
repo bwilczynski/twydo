@@ -13,6 +13,7 @@ pub fn recover_list(
 ) -> Result<(String, bool), WriteError> {
     let now = ctx.now;
     let writer = locked.writer();
+    writer.refuse_new_format()?;
     locked.check_not_stuck()?;
     if !crate::retired::plain(to) || !active.collections.iter().any(|c| c.id == to) {
         return Err(io_error(
