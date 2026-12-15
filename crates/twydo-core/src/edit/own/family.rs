@@ -113,7 +113,8 @@ pub fn advance_member(
     let after = ["X-TWYDO-ORDER", "RELATED-TO", "STATUS"]
         .into_iter()
         .find(|n| c.prop(n).is_some());
-    c.insert_prop(Property::new(COPY_OF, Vec::new(), &uid), after);
+    let link = crate::ical::value::escape_text(uid.trim());
+    c.insert_prop(Property::new(COPY_OF, Vec::new(), &link), after);
     if !done {
         mark_completed(c, now);
     }
@@ -178,10 +179,18 @@ pub fn moved(
 /// Rewrite the `RELATED-TO` and `X-TWYDO-COPY-OF` values of `todo` that name a key of `map`.
 pub fn remap_references(todo: &mut Component, map: &BTreeMap<String, String>) {
     for p in &mut todo.props {
-        let link =
-            p.name.eq_ignore_ascii_case("RELATED-TO") || p.name.eq_ignore_ascii_case(COPY_OF);
-        if link && let Some(new) = map.get(p.value.trim()) {
-            p.set_value(new);
+        if p.name.eq_ignore_ascii_case("RELATED-TO") {
+            if let Some(new) = map.get(p.value.trim()) {
+                p.set_value(new);
+            }
+        } else if p.name.eq_ignore_ascii_case(COPY_OF) {
+            // TEXT: the name is matched unescaped and written escaped.
+            let named = crate::ical::value::unescape_text(&p.value)
+                .trim()
+                .to_string();
+            if let Some(new) = map.get(&named) {
+                p.set_value(&crate::ical::value::escape_text(new));
+            }
         }
     }
 }

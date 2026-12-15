@@ -689,3 +689,18 @@ fn plans_twydo_written_alert() {
         ]
     );
 }
+
+#[test]
+fn digest_members_lists_every_overdue_and_due_today_task() {
+    let tasks: Vec<Task> = (0..7)
+        .map(|n| {
+            let day = if n < 3 { "20270310" } else { "20270301" };
+            with_title(date_task(&format!("m{n}"), day), &format!("T{n}"))
+        })
+        .collect();
+    let snap = snap_of(tasks);
+    let today = chrono::NaiveDate::from_ymd_opt(2027, 3, 10).unwrap();
+    let members = twydo_core::remind::digest_members(&snap, today, WARSAW);
+    // Due today first (by title), then overdue.
+    assert_eq!(members, ["m0", "m1", "m2", "m3", "m4", "m5", "m6"]);
+}
