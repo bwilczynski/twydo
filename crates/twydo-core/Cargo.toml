@@ -33,4 +33,5 @@ rustls = { version = "0.23", default-features = false, features = ["std"] }
 tempfile = "3.27.0"
 twydo-testdav = { path = "../twydo-testdav" }
 rcgen = "0.14"
+rrule = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
