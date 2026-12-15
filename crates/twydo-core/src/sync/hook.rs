@@ -31,6 +31,19 @@ pub const HOOK_LOG_ENV: &str = "TWYDO_SYNC_HOOKLOG";
 /// Environment variable naming the vdir being synced; the runner sets it for vdirsyncer,
 /// so the hook works on the same vdir as a `tdo --vdir <dir> sync`.
 pub const VDIR_ENV: &str = "TWYDO_SYNC_VDIR";
+/// Environment variable naming the storage format the sync runner is bound to (`legacy` or
+/// `new`); the runner sets it for vdirsyncer so a configuration changed during the run does
+/// not change the hook's format.
+pub const STORAGE_ENV: &str = "TWYDO_SYNC_STORAGE";
+
+/// The storage format the runner named in [`STORAGE_ENV`], if it did.
+pub fn format_from_env() -> Option<crate::config::StorageFormat> {
+    match std::env::var(STORAGE_ENV).ok()?.as_str() {
+        "legacy" => Some(crate::config::StorageFormat::Legacy),
+        "new" => Some(crate::config::StorageFormat::New),
+        _ => None,
+    }
+}
 
 /// One hook call, as one JSON line of the hook log.
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -133,9 +146,27 @@ fn find_local(
 }
 
 /// Handles one conflicted item; see the module docs. `a` and `b` are vdirsyncer's temp files,
-/// one named after `twydo_local`.
+/// one named after `twydo_local`. The storage format is the runner's ([`STORAGE_ENV`]), else
+/// the configuration's.
 pub fn conflict_hook(
     cfg: &Config,
+    a: &Path,
+    b: &Path,
+    now: DateTime<Utc>,
+) -> Result<HookOutcome, HookError> {
+    conflict_hook_as(
+        cfg,
+        format_from_env().unwrap_or(cfg.storage.format),
+        a,
+        b,
+        now,
+    )
+}
+
+/// [`conflict_hook`] under the storage format `format`, the one the sync runner is bound to.
+pub fn conflict_hook_as(
+    cfg: &Config,
+    format: crate::config::StorageFormat,
     a: &Path,
     b: &Path,
     now: DateTime<Utc>,
@@ -152,28 +183,26 @@ pub fn conflict_hook(
     let uid = uid_of(&local, local_path)?;
 
     let state = bind_vdir_state(&cfg.state_dir(), &cfg.vdir)?;
+    // Records made under the other format are held: the hook neither matches, applies nor
+    // records beside them.
+    if let Some(why) = crate::store::journal::held_message(&state, format)? {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, why).into());
+    }
     let (path, collection) = {
         // The sync runner holds the shared lock too; a shared lock never waits on it.
         let _lock = VdirLock::shared(&state)?;
-        find_local(&cfg.vdir, cfg.storage.format, cfg.tz(), &uid, &local)?
+        find_local(&cfg.vdir, format, cfg.tz(), &uid, &local)?
     };
-    let store = ConflictStore::open(&state)?;
+    let store = ConflictStore::open_as(&state, format)?;
     let held = store.unresolved()?.into_iter().rev().find(|c| {
-        c.path == path
+        c.storage == format
+            && c.path == path
             && c.kind == ConflictKind::BothChanged
             && c.local.as_deref() == Some(local.as_str())
             && c.remote.as_deref() == Some(remote.as_str())
     });
     let (outcome, conflict, resolved) = match held.map(|c| (c.state, c.choice, c.id)) {
         Some((ConflictState::Chosen, Some(side), id)) => {
-            // The chosen bytes would be stored in the vdir: not on the new storage format.
-            if cfg.storage.format == crate::config::StorageFormat::New {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    crate::config::NEW_FORMAT_REFUSAL,
-                )
-                .into());
-            }
             // vdirsyncer writes the two files' (now equal) content to whichever side differs.
             match side {
                 Side::Local => fs::write(remote_path, &local)?,

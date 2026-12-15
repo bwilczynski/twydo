@@ -36,7 +36,7 @@ impl Writer {
     /// Refuse with [`WriteError::Stale`] (naming the file) if the parent's list now holds an
     /// item of the parent that was not loaded. The caller holds the lock.
     pub(super) fn check_family(&self, f: &Family) -> Result<(), WriteError> {
-        check_family(&self.vdir, f).map_err(|err| match err {
+        check_family(&self.vdir, f, self.format).map_err(|err| match err {
             super::journal::ApplyError::Conflict { path } => {
                 WriteError::Stale(self.vdir.join(path))
             }

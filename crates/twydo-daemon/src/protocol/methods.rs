@@ -119,6 +119,10 @@ pub struct WriteResult {
     pub created: Option<Created>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undid: Option<Undid>,
+    /// What the write changed from what was asked, for the user (the new format; absent
+    /// when there is nothing to say).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -228,8 +228,6 @@ fn new_format_writer(env: &Env) -> Writer {
     Writer::open(&cfg, matrix()).unwrap()
 }
 
-const REFUSAL: &str = "writes on the new storage format arrive in a later version";
-
 fn file(env: &Env) -> std::path::PathBuf {
     env.snap().tasks[0].path.clone()
 }
@@ -245,7 +243,10 @@ fn a_prepared_entry_is_not_committed_on_the_new_storage_format() {
     let writer = new_format_writer(&env);
     let lock = writer.lock(Duration::ZERO).unwrap().expect("lock is free");
     let err = lock.commit(prepared, &ctx(&env)).unwrap_err();
-    assert_eq!(err.to_string(), REFUSAL);
+    assert!(
+        err.to_string().contains("made under the legacy format"),
+        "{err}"
+    );
     assert_eq!(std::fs::read(file(&env)).unwrap(), before);
 }
 
@@ -261,11 +262,12 @@ fn a_revert_is_not_applied_on_the_new_storage_format() {
     let writer = new_format_writer(&env);
     let lock = writer.lock(Duration::ZERO).unwrap().unwrap();
     let err = lock.revert(&id, &ctx(&env)).unwrap_err();
-    assert_eq!(err.to_string(), REFUSAL);
+    // The applied, unsynced entry is held work of the legacy format.
+    assert!(err.to_string().contains(FINISH_LEGACY), "{err}");
     assert_eq!(std::fs::read(file(&env)).unwrap(), after);
 }
 
-const FINISH_LEGACY: &str = "finish pending work with format = \"legacy\" first";
+const FINISH_LEGACY: &str = "[storage] format = \"legacy\" first";
 
 /// A prepared entry (planned and journaled, never applied) under the legacy format.
 fn leave_prepared(env: &Env) -> (String, Vec<u8>) {
@@ -286,10 +288,7 @@ fn recovery_leaves_a_prepared_entry_alone_on_the_new_storage_format() {
     let writer = new_format_writer(&env);
     let lock = writer.lock(Duration::ZERO).unwrap().expect("lock is free");
     let err = lock.recover().unwrap_err().to_string();
-    assert!(
-        err.contains(REFUSAL) && err.contains(FINISH_LEGACY),
-        "{err}"
-    );
+    assert!(err.contains(FINISH_LEGACY), "{err}");
     drop(lock);
     assert_eq!(std::fs::read(file(&env)).unwrap(), before);
     let entry = Journal::open(writer.state_dir())
@@ -353,6 +352,7 @@ fn a_pending_retirement_is_not_resumed_on_the_new_storage_format() {
         retired: false,
         recovery: None,
         destination: None,
+        storage: Default::default(),
     };
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -363,10 +363,7 @@ fn a_pending_retirement_is_not_resumed_on_the_new_storage_format() {
     let before = env.files();
     let lock = writer.lock(Duration::ZERO).unwrap().expect("lock is free");
     let err = lock.recover().unwrap_err().to_string();
-    assert!(
-        err.contains(REFUSAL) && err.contains(FINISH_LEGACY),
-        "{err}"
-    );
+    assert!(err.contains(FINISH_LEGACY), "{err}");
     drop(lock);
     assert!(coll.is_dir());
     assert_eq!(env.files(), before);
@@ -374,20 +371,30 @@ fn a_pending_retirement_is_not_resumed_on_the_new_storage_format() {
 }
 
 #[test]
-fn the_shared_gate_refuses_every_check_on_the_new_storage_format() {
+fn the_shared_gate_checks_the_new_storage_format_on_its_own_rules() {
     let env = env();
     let mut snap = env.snap();
     snap.config.storage.format = twydo_core::config::StorageFormat::New;
-    let today = now().date_naive();
     let m = matrix();
-    let err = twydo_core::gate::check(&snap, &m, WriteMode::Test, &title("x"), today).unwrap_err();
-    assert_eq!(err.to_string(), REFUSAL);
-    let checker = twydo_core::gate::Checker::new(&snap, &m, WriteMode::Test, today);
-    assert_eq!(checker.check(&title("x")).unwrap_err().to_string(), REFUSAL);
+    let op = twydo_core::edit::Op::Delete {
+        uid: "nobody".into(),
+    };
+    let err = twydo_core::gate::check_at(&snap, &m, WriteMode::Test, &op, now()).unwrap_err();
+    assert_eq!(err.to_string(), "task not found");
+    let err = twydo_core::gate::Checker::at(&snap, &m, WriteMode::Test, now())
+        .check(&op)
+        .unwrap_err();
+    assert_eq!(err.to_string(), "task not found");
+    // A checker built from a date alone has no instant to decide with.
+    let today = now().date_naive();
+    let err = twydo_core::gate::Checker::new(&snap, &m, WriteMode::Test, today)
+        .check(&op)
+        .unwrap_err();
+    assert!(err.to_string().contains("operation instant"), "{err}");
 }
 
 #[test]
-fn queue_entry_is_refused_on_the_new_storage_format() {
+fn a_legacy_planned_entry_is_not_queued_on_the_new_storage_format() {
     let env = env();
     let legacy = Writer::open(&env.cfg, matrix()).unwrap();
     let prepared = legacy.plan(&env.snap(), &title("Planned"), now()).unwrap();
@@ -399,7 +406,10 @@ fn queue_entry_is_refused_on_the_new_storage_format() {
     let err = writer
         .enqueue(kind, "x", "test", Fence::Now, &ctx(&env))
         .unwrap_err();
-    assert_eq!(err.to_string(), REFUSAL);
+    assert!(
+        err.to_string().contains("made under the legacy format"),
+        "{err}"
+    );
     assert!(
         Queue::open(writer.state_dir())
             .unwrap()

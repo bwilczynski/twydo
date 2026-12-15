@@ -596,6 +596,18 @@ fn startup(
         Box::new(move |shared| {
             // Recovery runs outside the commit gate: the daemon is not ready yet, so no write is
             // in flight, and the stop flag was checked before this step.
+            // Work made under the other storage format is never applied: the daemon serves
+            // (every write is refused), names each held record and its remedy, and keeps the
+            // work durable.
+            if let Some(why) = twydo_core::store::journal::held_message(
+                &shared.state_dir,
+                shared.cfg.storage.format,
+            )
+            .map_err(|e| e.to_string())?
+            {
+                shared.publisher.set_recovery_deferred(Some(why));
+                return Ok(());
+            }
             // An unfinished list operation fences the vdir and refuses recovery. The daemon
             // starts anyway (so the operation can be reconciled through it); recovery runs
             // when the operation ends (`admin::retry_deferred_recovery`).
@@ -605,20 +617,6 @@ fn startup(
                 shared.publisher.set_recovery_deferred(Some(format!(
                     "journal recovery waits for the unfinished operation on list {collection}; reconcile it"
                 )));
-                return Ok(());
-            }
-            // Work a legacy-format daemon left unfinished is never applied on the new storage
-            // format: the daemon serves (every write is refused), says what to do, and keeps
-            // the work durable.
-            if shared.cfg.storage.format == twydo_core::config::StorageFormat::New
-                && twydo_core::store::journal::has_pending_work(&shared.state_dir)
-                    .map_err(|e| e.to_string())?
-            {
-                shared.publisher.set_recovery_deferred(Some(
-                    "unfinished writes: set [storage] format = \"legacy\", start the daemon \
-                     once, then switch back"
-                        .into(),
-                ));
                 return Ok(());
             }
             // Only the stuck ids are kept, for the status. A busy vdir defers recovery: the

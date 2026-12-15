@@ -84,6 +84,7 @@ fn drain_error_is_reported_and_cleared() {
     let other = |title: &str| todo_ics("other", title, None);
     fx.write("inbox/other.ics", &other("Outside"));
     let entry = Entry {
+        notices: Vec::new(),
         format: 1,
         id: "unfinished-1".into(),
         created: Utc::now(),
@@ -102,6 +103,7 @@ fn drain_error_is_reported_and_cleared() {
             before: Some(other("Before")),
             after: Some(other("After")),
         }],
+        storage: Default::default(),
     };
     Journal::open(&state_dir(&fx))
         .unwrap()
@@ -163,6 +165,7 @@ fn already_applied_item_drains_as_applied_without_a_second_write() {
     // The drain had claimed the item before it committed.
     assert!(queue.claim(&item.id).unwrap());
     let entry = Entry {
+        notices: Vec::new(),
         format: 1,
         id: "applied-before-the-crash".into(),
         created: Utc::now(),
@@ -180,6 +183,7 @@ fn already_applied_item_drains_as_applied_without_a_second_write() {
         family: None,
         families: Vec::new(),
         writes: Vec::new(),
+        storage: Default::default(),
     };
     Journal::open(&state_dir(&fx))
         .unwrap()

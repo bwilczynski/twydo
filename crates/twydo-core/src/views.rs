@@ -150,6 +150,12 @@ impl Snapshot {
         self
     }
 
+    /// The storage format of the vdir this snapshot describes: the daemon's bound format, or
+    /// the one a client received on the wire.
+    pub fn storage_format(&self) -> StorageFormat {
+        self.config.storage.format
+    }
+
     /// The revision of task `idx`'s file, when known.
     pub fn rev(&self, idx: usize) -> Option<&str> {
         self.revs.get(&self.tasks[idx].uid).map(String::as_str)
@@ -186,6 +192,11 @@ impl Snapshot {
     /// The bytes of the file at `path` as loaded (a task's `path`).
     pub fn source(&self, path: &Path) -> Option<&[u8]> {
         self.sources.get(path).map(Vec::as_slice)
+    }
+
+    /// Every loaded file's bytes, by path.
+    pub(crate) fn sources(&self) -> &HashMap<PathBuf, Vec<u8>> {
+        &self.sources
     }
 
     /// Replace the loaded bytes of the file at `path`: a grouped write plans its later part
@@ -728,9 +739,14 @@ fn compare(s: &Snapshot, c: &Clock, key: Key, descending: bool, a: usize, b: usi
 /// `tz` resolves floating creation timestamps consistently with the current view.
 pub fn compare_items(s: &Snapshot, tz: Tz, a: usize, b: usize) -> Ordering {
     let (a, b) = (&s.tasks[a], &s.tasks[b]);
-    a.meta
-        .display_order()
-        .cmp(&b.meta.display_order())
+    let ranks = if s.storage_format() == crate::config::StorageFormat::New {
+        // The new format keeps one rank per subtask (`X-TWYDO-ORDER`); an unranked one counts
+        // as 0, as the legacy reader does, so a new subtask (highest rank + 1) comes last.
+        a.order.unwrap_or(0).cmp(&b.order.unwrap_or(0))
+    } else {
+        a.meta.display_order().cmp(&b.meta.display_order())
+    };
+    ranks
         .then_with(|| {
             date_cmp(
                 a.created.as_ref().map(|v| When::of(v, tz)),

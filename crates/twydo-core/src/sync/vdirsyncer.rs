@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use super::SyncError;
-use super::hook::{HOOK_LOG_ENV, VDIR_ENV};
+use super::hook::{HOOK_LOG_ENV, STORAGE_ENV, VDIR_ENV};
 use super::running;
 use crate::config::{Config, SyncConfig};
 use crate::store::fsio::{VdirLock, write_atomic};
@@ -94,6 +94,8 @@ pub(crate) struct Vdirsyncer<'a> {
     pub state: &'a Path,
     /// Set as `TWYDO_SYNC_HOOKLOG` for the conflict hook; none outside a sync run.
     pub hook_log: Option<&'a Path>,
+    /// The storage format the run is bound to, set as `TWYDO_SYNC_STORAGE` for the hook.
+    pub storage: crate::config::StorageFormat,
 }
 
 impl Vdirsyncer<'_> {
@@ -141,6 +143,7 @@ impl Vdirsyncer<'_> {
         if let Some(log) = self.hook_log {
             cmd.env(HOOK_LOG_ENV, log);
         }
+        cmd.env(STORAGE_ENV, self.storage.name());
         cmd.env(VDIR_ENV, self.vdir)
             .stdin(Stdio::from(lock))
             .stdout(Stdio::piped())

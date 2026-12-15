@@ -39,6 +39,12 @@ pub struct Backup {
     pub retired: bool,
     pub recovery: Option<Entry>,
     pub destination: Option<String>,
+    /// The storage format the retirement was begun under; absent means legacy.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::config::StorageFormat::is_legacy"
+    )]
+    pub storage: crate::config::StorageFormat,
 }
 
 pub(crate) fn invalid(message: impl Into<String>) -> io::Error {
@@ -282,12 +288,6 @@ pub(crate) fn forget_fenced(cfg: &Config, p: &Preview, now: DateTime<Utc>) -> io
 }
 
 fn retire(cfg: &Config, p: &Preview, now: DateTime<Utc>, recover: bool) -> io::Result<Backup> {
-    if cfg.storage.format == crate::config::StorageFormat::New {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            crate::config::NEW_FORMAT_REFUSAL,
-        ));
-    }
     if !plain(&p.collection) {
         return Err(invalid("invalid collection id"));
     }
@@ -295,6 +295,10 @@ fn retire(cfg: &Config, p: &Preview, now: DateTime<Utc>, recover: bool) -> io::R
     private_dir(&state.join("sync"))?;
     let _run = run_lock(&state.join("sync"), false)?;
     let _lock = VdirLock::exclusive(&state)?;
+    // Work made under the other format is held: nothing is retired beside it.
+    if let Some(why) = crate::store::journal::held_message(&state, cfg.storage.format)? {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
+    }
     let journal = Journal::open(&state)?;
     let live;
     let p = if recover {
@@ -380,6 +384,7 @@ fn retire(cfg: &Config, p: &Preview, now: DateTime<Utc>, recover: bool) -> io::R
         retired: false,
         recovery: None,
         destination: None,
+        storage: cfg.storage.format,
     };
     write_atomic(
         &building.join("backup.json"),
@@ -425,11 +430,6 @@ pub(crate) fn resume_locked(vdir: &Path, state: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether a retirement is begun and not carried out (see [`resume_locked`]).
-pub(crate) fn has_pending(state: &Path) -> io::Result<bool> {
-    Ok(list_state(state)?.iter().any(|b| !b.retired))
-}
-
 pub(crate) fn archived_conflict(state: &Path, id: &str) -> io::Result<bool> {
     Ok(list_state(state)?
         .iter()
@@ -444,7 +444,10 @@ pub fn snapshot(cfg: &Config, id: &str) -> io::Result<crate::views::Snapshot> {
     if files.keys().cloned().collect::<Vec<_>>() != b.files {
         return Err(invalid("backup files no longer match its manifest"));
     }
-    let mut report = vdir::load(&root)?;
+    // The archive is read in the format it was made under.
+    let mut cfg = cfg.clone();
+    cfg.storage.format = b.storage;
+    let mut report = vdir::load_as(&root, b.storage, cfg.tz())?;
     let rebase = |p: &Path| cfg.vdir.join(p.strip_prefix(&root).unwrap());
     for c in &mut report.collections {
         c.path = rebase(&c.path);

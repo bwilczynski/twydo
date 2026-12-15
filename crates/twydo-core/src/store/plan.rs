@@ -50,15 +50,14 @@ pub(super) fn plan_in(
     policy: Policy<'_>,
     now: DateTime<Utc>,
 ) -> Result<Prepared, WriteError> {
-    if snap.config.storage.format == crate::config::StorageFormat::New {
-        return Err(WriteError::Blocked(crate::gate::Blocked(
-            crate::config::NEW_FORMAT_REFUSAL.into(),
-        )));
-    }
-    let today = now.with_timezone(&snap.tz()).date_naive();
     let planner = Planner { vdir, policy };
-    planner.gate(snap, op, today)?;
-    let plan = planner.plan(snap, op, now)?;
+    planner.gate(snap, op, now)?;
+    let (plan, notices) = if snap.storage_format() == crate::config::StorageFormat::New {
+        let planned = super::own_plan::plan(&planner, snap, op, now)?;
+        (planned.plan, planned.notices)
+    } else {
+        (planner.plan(snap, op, now)?, Vec::new())
+    };
     let holds = plan.holds;
     let PlanReads {
         family,
@@ -86,12 +85,16 @@ pub(super) fn plan_in(
         },
         families: families.clone(),
         writes: plan.writes,
+        storage: snap.storage_format(),
+        // Set from `Prepared::notices` when the entry is committed.
+        notices: Vec::new(),
     };
     Ok(Prepared {
         entry,
         holds,
         family,
         families,
+        notices,
     })
 }
 
@@ -210,9 +213,9 @@ impl Planner<'_> {
         &self,
         snap: &Snapshot,
         op: &Op,
-        today: chrono::NaiveDate,
+        now: DateTime<Utc>,
     ) -> Result<(), WriteError> {
-        gate::check(snap, self.policy.matrix, self.policy.mode, op, today)
+        gate::check_at(snap, self.policy.matrix, self.policy.mode, op, now)
             .map_err(WriteError::Blocked)
     }
 

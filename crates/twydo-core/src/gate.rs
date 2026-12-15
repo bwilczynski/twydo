@@ -3,13 +3,14 @@
 
 mod checklist_edit;
 mod history_reopen;
+pub mod own;
 mod relocate;
 mod reparent;
 mod text_edit;
 
 use std::fmt;
 
-use chrono::{Datelike, NaiveDate};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 
 use crate::compat::{ContractId, Matrix, OperationId};
 use crate::config::WriteMode;
@@ -46,6 +47,8 @@ const NESTED: &str = "nested projects and checklists are not verified yet";
 const CHILD_RECURRENCE: &str = "a repeating task inside a repeating project is not verified yet \
                                 (project-child-own-recurrence)";
 const NO_DUE: &str = "a repeating task needs a due date";
+/// What [`Checker::new`] and [`check`] answer on the new format, which needs the instant.
+const NEEDS_INSTANT: &str = "internal error: a new-format check needs the operation instant";
 const PLAIN_PARENT: &str = "subtasks of a plain task are not verified yet";
 const PROJECT_END: &str =
     "completing a recurring project that ends or repeats from completion is not verified yet";
@@ -60,6 +63,8 @@ pub struct Checker<'a> {
     matrix: &'a Matrix,
     mode: WriteMode,
     today: NaiveDate,
+    /// The operation instant, which the new format needs; unset for a checker built from a date.
+    now: Option<DateTime<Utc>>,
     relationships: std::sync::OnceLock<relationships::Index>,
 }
 
@@ -70,7 +75,19 @@ impl<'a> Checker<'a> {
             matrix,
             mode,
             today,
+            now: None,
             relationships: Default::default(),
+        }
+    }
+
+    /// A checker for the operation instant `now`, which the new format reads instead of
+    /// `today` (the legacy format keeps `today`, the local date of `now`). The only
+    /// constructor that can decide an operation on the new format.
+    pub fn at(snap: &'a Snapshot, matrix: &'a Matrix, mode: WriteMode, now: DateTime<Utc>) -> Self {
+        let today = now.with_timezone(&snap.tz()).date_naive();
+        Self {
+            now: Some(now),
+            ..Self::new(snap, matrix, mode, today)
         }
     }
 
@@ -99,11 +116,29 @@ pub fn check(
     Checker::new(snap, m, mode, today).check(op)
 }
 
+/// [`check`] at the operation instant `now`, which a queued operation takes from when it was
+/// planned.
+pub fn check_at(
+    snap: &Snapshot,
+    m: &Matrix,
+    mode: WriteMode,
+    op: &Op,
+    now: DateTime<Utc>,
+) -> Result<(), Blocked> {
+    Checker::at(snap, m, mode, now).check(op)
+}
+
 fn check_with(checker: &Checker<'_>, op: &Op) -> Result<(), Blocked> {
     let (snap, m, mode, today) = (checker.snap, checker.matrix, checker.mode, checker.today);
     // The one admission every check, probe, plan and drain shares, before any 2Do-format parser.
-    if snap.config.storage.format == crate::config::StorageFormat::New {
-        return Err(Blocked(crate::config::NEW_FORMAT_REFUSAL.into()));
+    if snap.storage_format() == crate::config::StorageFormat::New {
+        // A new-format decision depends on the instant (a repeat's `UNTIL` against it), so a
+        // checker built from a date alone, whose midnight fallback could differ from the
+        // operation's instant, never decides one.
+        let Some(now) = checker.now else {
+            return blocked(NEEDS_INSTANT);
+        };
+        return own::check(snap, op, now);
     }
     if let Op::Reparent {
         uid,

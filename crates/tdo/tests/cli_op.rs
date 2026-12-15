@@ -74,6 +74,24 @@ impl Env {
         }
     }
 
+    /// An env on the new storage format: one plain task `own-1` in `list1`.
+    fn on_new_format() -> Env {
+        let env = Env::new("test");
+        let list1 = env.vdir().join("list1");
+        fs::remove_dir_all(&list1).unwrap();
+        fs::create_dir_all(&list1).unwrap();
+        fs::write(
+            list1.join("own-1.ics"),
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Synthetic//EN\r\nBEGIN:VTODO\r\n\
+             UID:own-1\r\nSUMMARY:Synthetic plain\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
+        )
+        .unwrap();
+        let config = env.dir.path().join("config/twydo/config.toml");
+        let text = fs::read_to_string(&config).unwrap();
+        fs::write(&config, format!("{text}[storage]\nformat = \"new\"\n")).unwrap();
+        env
+    }
+
     fn vdir(&self) -> PathBuf {
         self.dir.path().join("vdir")
     }
@@ -1669,4 +1687,72 @@ fn edit_start_time_refused_until_verified() {
     let o = env.op(&["edit", TASK_A, "--start", "2026-11-25T10:00"]);
     assert_eq!(o.status.code(), Some(1), "{}", err(&o));
     assert!(err(&o).contains("setting a start time"), "{}", err(&o));
+}
+
+// ---- the new storage format ----
+
+#[test]
+fn new_format_add_keeps_a_start_only_repeat_on_its_start() {
+    let env = Env::on_new_format();
+    let o = env.op(&[
+        "add",
+        "--list",
+        "list1",
+        "--title",
+        "Synthetic start only",
+        "--start",
+        "2027-03-05",
+        "--repeat",
+        "weekly",
+    ]);
+    assert!(o.status.success(), "{}", err(&o));
+    let f = file_titled(&env, "Synthetic start only");
+    assert!(
+        f.contains("RRULE:FREQ=WEEKLY") && f.contains("DTSTART"),
+        "{f}"
+    );
+    assert!(!f.contains("DUE"), "no due date is made up: {f}");
+}
+
+#[test]
+fn new_format_add_with_a_repeat_and_no_date_gets_the_editors_refusal() {
+    let env = Env::on_new_format();
+    let o = env.op(&[
+        "add",
+        "--list",
+        "list1",
+        "--title",
+        "Synthetic undated",
+        "--repeat",
+        "weekly",
+    ]);
+    assert!(!o.status.success(), "{}", out(&o));
+    assert!(
+        err(&o).contains("set a due or start date first"),
+        "{}",
+        err(&o)
+    );
+    assert!(fs::read_dir(env.vdir().join("list1")).unwrap().count() == 1);
+}
+
+#[test]
+fn new_format_notices_go_to_stderr_and_the_id_stays_on_stdout() {
+    let env = Env::on_new_format();
+    let o = env.op(&[
+        "edit",
+        "own-1",
+        "--due",
+        "2027-04-01",
+        "--start",
+        "2027-03-30T09:00",
+    ]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        err(&o).contains("tdo: The start time was dropped: the due date has no time."),
+        "{}",
+        err(&o)
+    );
+    let id = out(&o);
+    let id = id.trim();
+    assert!(!id.is_empty() && !id.contains(' '), "{id:?}");
 }

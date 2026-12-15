@@ -358,6 +358,7 @@ pub fn check_lines(
     );
 }
 
+pub mod own;
 pub mod recurrence;
 pub mod store;
 pub mod sync;

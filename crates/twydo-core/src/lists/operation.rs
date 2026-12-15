@@ -55,6 +55,12 @@ pub struct ListOperation {
     /// The retired local copy of a deleted list, recorded once its retirement completes.
     #[serde(default)]
     pub retired: Option<String>,
+    /// The storage format the operation was prepared under; absent means legacy.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::config::StorageFormat::is_legacy"
+    )]
+    pub storage: crate::config::StorageFormat,
 }
 
 pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
@@ -107,6 +113,37 @@ pub fn read(state: &Path, id: &str) -> io::Result<ListOperation> {
         return Err(invalid("unsupported collection operation"));
     }
     Ok(operation)
+}
+
+/// The unfinished operation of `state` and the format it was prepared under; `None` when
+/// none is active. An unreadable marker or record is an error.
+pub fn pending_tag(state: &Path) -> io::Result<Option<(String, crate::config::StorageFormat)>> {
+    let marker = state.join("lists/active");
+    let id = match fs::read_to_string(&marker) {
+        Ok(id) => id,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let operation = read(state, id.trim())?;
+    Ok((operation.phase != Phase::Complete).then_some((operation.id, operation.storage)))
+}
+
+/// A collection operation is reconciled only under the format it was prepared under.
+pub fn check_format(
+    operation: &ListOperation,
+    bound: crate::config::StorageFormat,
+) -> io::Result<()> {
+    if operation.storage == bound {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!(
+            "collection operation {} was made under the {} format; reconcile it there",
+            operation.id,
+            operation.storage.name()
+        ),
+    ))
 }
 
 pub fn ensure_idle(state: &Path) -> io::Result<()> {
@@ -343,6 +380,10 @@ pub fn prepare(
     })?;
     crate::sync::vdirsyncer::ensure(cfg, sync, &state)?;
     let _vdir = VdirLock::exclusive(&state)?;
+    // Work made under the other format is held: no operation starts beside it.
+    if let Some(why) = crate::store::journal::held_message(&state, cfg.storage.format)? {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, why).into());
+    }
     ensure_idle(&state)?;
     let journal = Journal::open(&state)?;
     if !recover_locked_as(&cfg.vdir, &journal, cfg.storage.format)?
@@ -405,6 +446,7 @@ pub fn prepare(
         local_base: None,
         local_after: None,
         retired: None,
+        storage: cfg.storage.format,
     };
     save(&state, &operation)?;
     write_atomic(&root.join("active"), operation.id.as_bytes())?;

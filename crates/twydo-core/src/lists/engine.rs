@@ -355,6 +355,7 @@ fn refresh(cx: &Cx) -> Result<Value, Refused> {
         vdir: &cx.vdir,
         state,
         hook_log: None,
+        storage: cx.cfg.storage.format,
     }
     .discover(&Uncontrolled)
     .map_err(|_| discovery())?;

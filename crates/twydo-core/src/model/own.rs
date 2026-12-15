@@ -15,15 +15,49 @@ use chrono_tz::Tz;
 /// Reads the task of one calendar resource: its master VTODO, picked as the legacy reader does.
 /// Blocking is left to [`classify`].
 pub fn tasks_from_calendar(cal: &Calendar, collection: &str, path: &Path) -> Vec<Task> {
-    let todos: Vec<&Component> = cal.root.children_named("VTODO").collect();
-    let master = todos
-        .iter()
-        .find(|t| t.prop("RECURRENCE-ID").is_none())
-        .or(todos.first());
-    match master {
+    match master_todo(cal) {
         Some(m) => vec![read_todo(m, collection, path)],
         None => Vec::new(),
     }
+}
+
+/// The master VTODO of a resource, as the reader picks it.
+pub(crate) fn master_todo(cal: &Calendar) -> Option<&Component> {
+    let mut todos = cal.root.children_named("VTODO");
+    let first = todos.next()?;
+    if first.prop("RECURRENCE-ID").is_none() {
+        return Some(first);
+    }
+    cal.root
+        .children_named("VTODO")
+        .find(|t| t.prop("RECURRENCE-ID").is_none())
+        .or(Some(first))
+}
+
+/// Whether a `RELATED-TO` property is a parent link as the reader takes it: `RELTYPE=PARENT`
+/// or no `RELTYPE`.
+pub(crate) fn is_parent_link(p: &crate::ical::Property) -> bool {
+    p.param("RELTYPE")
+        .is_none_or(|r| r.eq_ignore_ascii_case("PARENT"))
+}
+
+/// The parent links of a task component, trimmed, in file order.
+pub(crate) fn parent_links(todo: &Component) -> Vec<String> {
+    todo.props_named("RELATED-TO")
+        .filter(|p| is_parent_link(p))
+        .map(|p| p.value.trim().to_string())
+        .collect()
+}
+
+/// Whether the resource belongs to the family of `uid` or is its identity: some `VTODO` in it
+/// has that UID or a parent link (the reader's predicate) to it. Other `RELATED-TO` types and
+/// 2Do's own identities are not membership. Every `VTODO` counts, not only the master, so an
+/// override cannot slip a member in unseen.
+pub(crate) fn joins_family(cal: &Calendar, uid: &str) -> bool {
+    cal.root.children_named("VTODO").any(|t| {
+        t.props_named("UID").any(|p| p.value.trim() == uid)
+            || parent_links(t).iter().any(|p| p == uid)
+    })
 }
 
 fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
@@ -45,13 +79,7 @@ fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
     let created = date_field(c, "CREATED", &mut warnings);
     let last_modified = date_field(c, "LAST-MODIFIED", &mut warnings);
     let status = read_status(c, &mut warnings);
-    let parent = c
-        .props_named("RELATED-TO")
-        .find(|p| {
-            p.param("RELTYPE")
-                .is_none_or(|r| r.eq_ignore_ascii_case("PARENT"))
-        })
-        .map(|p| p.value.trim().to_string());
+    let parent = parent_links(c).into_iter().next();
 
     let from_completion = match c.prop("X-TWYDO-REPEAT-FROM") {
         None => false,
@@ -69,12 +97,7 @@ fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
         v
     });
     let start_day = c.prop("X-TWYDO-START-DAY").and_then(|p| {
-        let v = p
-            .value
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|d| (1..=31).contains(d));
+        let v = parse_start_day(&p.value);
         if v.is_none() {
             warnings.push(format!("invalid X-TWYDO-START-DAY: {}", p.value.trim()));
         }
@@ -97,7 +120,7 @@ fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
         completed,
         created,
         last_modified,
-        rrule: c.prop("RRULE").map(|p| p.value.trim().to_string()),
+        rrule: c.prop("RRULE").map(rrule_text),
         parent,
         kind: TaskKind::Task,
         alarms,
@@ -163,23 +186,18 @@ struct Facts {
     uids: Vec<String>,
 }
 
+/// The text of an RRULE property, as the model and the editors both read it: trimmed.
+pub(crate) fn rrule_text(p: &crate::ical::Property) -> String {
+    p.value.trim().to_string()
+}
+
 const SINGLETONS: [&str; 4] = ["RRULE", "DUE", "DTSTART", "STATUS"];
 const DATES: [&str; 5] = ["DUE", "DTSTART", "COMPLETED", "CREATED", "LAST-MODIFIED"];
 
 fn facts(cal: &Calendar) -> Option<Facts> {
     let todos: Vec<&Component> = cal.root.children_named("VTODO").collect();
-    let master = todos
-        .iter()
-        .find(|t| t.prop("RECURRENCE-ID").is_none())
-        .or(todos.first())?;
-    let links: Vec<String> = master
-        .props_named("RELATED-TO")
-        .filter(|p| {
-            p.param("RELTYPE")
-                .is_none_or(|r| r.eq_ignore_ascii_case("PARENT"))
-        })
-        .map(|p| p.value.trim().to_string())
-        .collect();
+    let master = master_todo(cal)?;
+    let links = parent_links(master);
     let mut repeated = SINGLETONS
         .iter()
         .find(|n| master.props_named(n).nth(1).is_some())
@@ -237,6 +255,15 @@ pub(crate) fn until_fits(anchor: &IcalDateTime, until: &IcalDateTime) -> bool {
                 IcalDateTime::Utc(_)
             )
     )
+}
+
+/// The remembered day of `X-TWYDO-START-DAY`: 1 to 31, otherwise none. The one reader, for the
+/// model and the editors.
+pub(crate) fn parse_start_day(raw: &str) -> Option<u32> {
+    raw.trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|d| (1..=31).contains(d))
 }
 
 /// Why `rule` cannot be written back, when its `UNTIL` does not take the form of the anchor.
@@ -328,6 +355,26 @@ fn unknown_zone_warning(v: &IcalDateTime) -> Option<String> {
 /// fixes to `parent` apply regardless of the reason shown, so the tree stays displayable.
 /// Earlier results are discarded first, so this can run again after a change.
 pub fn classify(tasks: &mut [Task], sources: &HashMap<PathBuf, Vec<u8>>, tz: Tz) {
+    classify_with(tasks, sources, tz, false);
+}
+
+/// [`classify`] with reason 6 left out for `CANCELLED`: a cancelled task reads as an open one,
+/// so what shows is its other defect, if any. For the one case design section 10 allows a
+/// cancelled subtask to travel with its parent.
+pub(crate) fn classify_ignoring_cancelled(
+    tasks: &mut [Task],
+    sources: &HashMap<PathBuf, Vec<u8>>,
+    tz: Tz,
+) {
+    classify_with(tasks, sources, tz, true);
+}
+
+fn classify_with(
+    tasks: &mut [Task],
+    sources: &HashMap<PathBuf, Vec<u8>>,
+    tz: Tz,
+    ignore_cancelled: bool,
+) {
     let mut reasons: Vec<Option<String>> = vec![None; tasks.len()];
     let mut paths_of: HashMap<String, HashSet<PathBuf>> = HashMap::new();
     let mut multi_uid: HashSet<String> = HashSet::new();
@@ -383,7 +430,12 @@ pub fn classify(tasks: &mut [Task], sources: &HashMap<PathBuf, Vec<u8>>, tz: Tz)
         } else if let Some(name) = &f.invalid_date {
             Some(format!("invalid {name}"))
         } else {
-            match f.status.as_deref().map(str::to_ascii_uppercase).as_deref() {
+            let status = f.status.as_deref().map(str::to_ascii_uppercase);
+            let status = match status.as_deref() {
+                Some("CANCELLED") if ignore_cancelled => Some("NEEDS-ACTION"),
+                other => other,
+            };
+            match status {
                 None | Some("NEEDS-ACTION" | "COMPLETED") => {
                     if f.parent_links > 1 {
                         Some("more than one parent".to_string())

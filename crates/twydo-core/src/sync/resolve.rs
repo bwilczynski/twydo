@@ -139,8 +139,10 @@ pub fn resolve_with(
         )
         .into());
     }
-    let store = ConflictStore::existing(&state)?.ok_or_else(not_found)?;
+    let store = ConflictStore::existing_as(&state, writer.storage())?.ok_or_else(not_found)?;
     let c = store.get(id)?.ok_or_else(not_found)?;
+    // A conflict is chosen, kept and written only under the format it was detected in.
+    store.check_format(&c)?;
     if !matches!(c.state, ConflictState::Open | ConflictState::Chosen) {
         return Err(ResolveError::NotUnresolved(id.to_string()));
     }

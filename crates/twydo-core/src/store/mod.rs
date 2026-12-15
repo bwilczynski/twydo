@@ -11,6 +11,7 @@ pub mod fsio;
 pub mod history;
 pub mod journal;
 mod order;
+mod own_plan;
 pub mod plan;
 pub mod queue;
 mod reparent;

@@ -926,6 +926,7 @@ fn seed_pending(fx: &Fixture, observed: Option<Value>) -> String {
         local_base: None,
         local_after: None,
         retired: None,
+        storage: Default::default(),
     };
     twydo_core::lists::operation::save(&state, &record).unwrap();
     fs::create_dir_all(state.join("lists")).unwrap();
