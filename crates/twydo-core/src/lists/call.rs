@@ -27,6 +27,11 @@ impl Refused {
         }
     }
 
+    /// The server refused DELETE and a read-back matched the backup.
+    pub(super) fn verified_delete_refusal(&self) -> bool {
+        matches!(self.code, "delete-forbidden" | "delete-unsupported")
+    }
+
     /// A refusal raised before the write it guards was sent.
     pub fn unsent(code: &'static str) -> Self {
         Refused {
@@ -87,7 +92,13 @@ pub fn wording(code: &str) -> &'static str {
         }
         "timeout" => "list operation timed out; reconcile its recorded operation before retrying",
         "changed" => "the list changed on the server since the preview; preview the deletion again",
-        "present" => "the list still exists on the server",
+        "delete-unsupported" => {
+            "this server does not support deleting lists over CalDAV. Delete the list with your server's own tools, then use :forget-list when sync reports Not Found"
+        }
+        "delete-forbidden" => {
+            "the server refused to delete the list. If you delete it with your server's own tools, use :forget-list when sync reports Not Found"
+        }
+        "present" => "the list still exists on the server and was not deleted",
         "partial" => "the deletion was only partly applied",
         _ => "list operation failed; inspect its operation before retrying",
     }

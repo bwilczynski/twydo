@@ -360,19 +360,18 @@ impl ListService {
         let unresolved = |e: ListError| {
             ListError::Refused(format!("list operation {id} needs reconciliation: {e}"))
         };
-        let outcome = engine::run(&self.config, &record.request)
-            .map(|_| ())
-            .map_err(|refused| {
-                if refused.code == "changed" {
-                    ListError::Refused(CHANGED.into())
-                } else {
-                    ListError::Refused(wording(refused.code).into())
-                }
+        if let Err(refused) = engine::run(&self.config, &record.request) {
+            let error = ListError::Refused(if refused.code == "changed" {
+                CHANGED.into()
+            } else {
+                wording(refused.code).into()
             });
-        if let Err(error) = outcome {
-            // The engine proves a refusal before any DELETE; anything else may have reached
-            // the server and stays fenced.
-            return match operation::cancel_unstarted(&self.config, &id) {
+            let release = if refused.verified_delete_refusal() {
+                operation::release_present(&self.config, &id)
+            } else {
+                operation::cancel_unstarted(&self.config, &id)
+            };
+            return match release {
                 Ok(()) => Err(error),
                 Err(_) => Err(unresolved(error)),
             };
@@ -401,9 +400,7 @@ impl ListService {
             Err(refused) => refused,
         };
         let message = match refused.code {
-            "present" => {
-                "the list still exists on the server; delete it again if you still want to"
-            }
+            "present" => wording("present"),
             "partial" => {
                 // The server lost some tasks and keeps the rest. Retire the local copy (it may
                 // hold edits made after the backup) so the next sync rediscovers what is left

@@ -318,6 +318,10 @@ by the next discovery.
 
 ## Deleted lists and recovery
 
+Some servers do not support deleting lists over CalDAV. Delete the list with your
+server's own tools and follow the same recovery steps as for any list deleted on
+the server.
+
 Deleting a collection in an older 2Do-compatible setup can leave it in vdirsyncer's cached list
 set, so later syncs
 report Not Found. Twydo names the affected list and collection id, and gives the exact

@@ -11,6 +11,7 @@
 //! - `home_rows` (0 or 2): the depth-1 listing of the home answers for the home that many times.
 //! - `slow_write` (a flag with the seconds as its value): a PROPPATCH sleeps that long, after
 //!   it is logged and before it is applied.
+//! - `delete_status_once`: return this status for the next collection DELETE without deleting.
 //! - `calls.log`: one line per authenticated request method, plus `DISCOVER`, `SYNC` and
 //!   `METASYNC` from the script.
 
@@ -656,6 +657,8 @@ impl Server {
             }
             _ if !exists => reply(404, ""),
             "DELETE" => {
+                let refused = flag_take(&root, "delete_status_once")
+                    .and_then(|value| value.parse::<u16>().ok());
                 if flag_take(&root, "fail_delete_once").is_some() {
                     return Reply::Drop;
                 }
@@ -666,7 +669,10 @@ impl Server {
                         resources.remove(&first);
                     }
                     write_state(&root, &state);
-                    return Reply::Drop;
+                    return refused.map_or(Reply::Drop, |status| reply(status, ""));
+                }
+                if let Some(status) = refused {
+                    return reply(status, "");
                 }
                 state["collections"].as_object_mut().unwrap().remove(id);
                 write_state(&root, &state);
@@ -936,6 +942,7 @@ fn reason(status: u16) -> &'static str {
         405 => "Method Not Allowed",
         412 => "Precondition Failed",
         500 => "Internal Server Error",
+        501 => "Not Implemented",
         _ => "Status",
     }
 }
