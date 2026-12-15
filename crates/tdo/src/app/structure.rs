@@ -1,7 +1,12 @@
 //! Thin structure routing; the writer's gate remains the admission authority.
 use super::*;
+use twydo_core::config::StorageFormat;
 impl App {
     pub(super) fn eligible_structure_parent(&self, i: usize) -> bool {
+        // The new format: a task that takes subtasks, by the facts the daemon sent.
+        if self.snapshot.storage_format() == StorageFormat::New {
+            return self.snapshot.family(i).is_some_and(|f| f.addable);
+        }
         let t = &self.snapshot.tasks[i];
         t.status == Status::Open
             && t.parent.is_none()
@@ -27,10 +32,13 @@ impl App {
             return Outcome::Continue;
         };
         let t = &self.snapshot.tasks[i];
-        if t.status != Status::Open
-            || t.kind != TaskKind::Task
-            || !self.snapshot.children(i).is_empty()
-        {
+        let new = self.snapshot.storage_format() == StorageFormat::New;
+        let plain = if new {
+            t.blocked.is_none()
+        } else {
+            t.kind == TaskKind::Task
+        };
+        if t.status != Status::Open || !plain || !self.snapshot.children(i).is_empty() {
             self.message = Some("indent/outdent needs one open plain leaf".into());
             return Outcome::Continue;
         }

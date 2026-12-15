@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use twydo_core::config::StorageFormat;
 use twydo_core::conflicts::{Conflict, ConflictKind, ConflictState, Side};
 use twydo_core::store::journal::{Entry, RecoveryReport, Stage};
 use twydo_core::sync::resolve::Resolution;
@@ -103,6 +104,9 @@ pub struct ConflictView {
     /// The side chosen, once a held conflict has one (applied on the next sync).
     pub choice: Option<WireSide>,
     pub detected: DateTime<Utc>,
+    /// The storage format the conflict was detected under; omitted for the legacy format.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<StorageFormat>,
 }
 
 /// Result of `conflicts.list`.
@@ -155,6 +159,15 @@ impl VersionView {
 }
 
 impl ConflictView {
+    /// The label after the title: `" (new format)"` for a conflict of the new storage format,
+    /// empty for a legacy one.
+    pub fn format_label(&self) -> &'static str {
+        match self.storage {
+            Some(StorageFormat::New) => " (new format)",
+            _ => "",
+        }
+    }
+
     pub fn of(c: &Conflict) -> ConflictView {
         ConflictView {
             id: c.id.clone(),
@@ -167,6 +180,7 @@ impl ConflictView {
             state: c.state.into(),
             choice: c.choice.map(Into::into),
             detected: c.detected,
+            storage: (!c.storage.is_legacy()).then_some(c.storage),
         }
     }
 }

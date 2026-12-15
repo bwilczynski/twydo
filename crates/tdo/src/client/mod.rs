@@ -206,6 +206,7 @@ pub fn hello_params(
         client: client.to_string(),
         version: VERSION.to_string(),
         protocol: twydo_daemon::PROTOCOL,
+        accepts: vec![twydo_daemon::PROTOCOL_NEW],
         session,
         instance,
     })

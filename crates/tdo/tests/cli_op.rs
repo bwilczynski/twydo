@@ -1010,6 +1010,7 @@ fn op_wait_survives_a_daemon_restart() {
         client: "test".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         protocol: twydo_daemon::PROTOCOL,
+        accepts: vec![twydo_daemon::PROTOCOL_NEW],
         session: None,
         instance: twydo_daemon::paths::instance_for(&cfg_path, None).unwrap(),
     };
@@ -1524,6 +1525,7 @@ fn op_status_reports_a_sync_job() {
         client: "test".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         protocol: twydo_daemon::PROTOCOL,
+        accepts: vec![twydo_daemon::PROTOCOL_NEW],
         session: None,
         instance: twydo_daemon::paths::instance_for(&cfg_path, None).unwrap(),
     };
@@ -1755,4 +1757,65 @@ fn new_format_notices_go_to_stderr_and_the_id_stays_on_stdout() {
     let id = out(&o);
     let id = id.trim();
     assert!(!id.is_empty() && !id.contains(' '), "{id:?}");
+}
+
+#[test]
+fn complete_without_all_names_subtasks() {
+    let env = Env::on_new_format();
+    let list1 = env.vdir().join("list1");
+    let task = |uid: &str, parent: &str| {
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Synthetic//EN\r\nBEGIN:VTODO\r\n\
+             UID:{uid}\r\nSUMMARY:Synthetic {uid}\r\n{parent}END:VTODO\r\nEND:VCALENDAR\r\n"
+        )
+    };
+    fs::write(list1.join("fam-p.ics"), task("fam-p", "")).unwrap();
+    for n in ["fam-1", "fam-2"] {
+        fs::write(
+            list1.join(format!("{n}.ics")),
+            task(n, "RELATED-TO:fam-p\r\n"),
+        )
+        .unwrap();
+    }
+    let o = env.op(&["complete", "fam-p"]);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert!(
+        err(&o)
+            .contains("\"Synthetic fam-p\" has 2 open subtasks; pass --all to complete them too"),
+        "{}",
+        err(&o)
+    );
+    let o = env.op(&["complete", "fam-p", "--all"]);
+    assert!(o.status.success(), "{}", err(&o));
+}
+
+#[test]
+fn delete_without_all_names_subtasks() {
+    let env = Env::on_new_format();
+    let list1 = env.vdir().join("list1");
+    let task = |uid: &str, parent: &str| {
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Synthetic//EN\r\nBEGIN:VTODO\r\n\
+             UID:{uid}\r\nSUMMARY:Synthetic {uid}\r\n{parent}END:VTODO\r\nEND:VCALENDAR\r\n"
+        )
+    };
+    fs::write(list1.join("fam-p.ics"), task("fam-p", "")).unwrap();
+    for n in ["fam-1", "fam-2"] {
+        fs::write(
+            list1.join(format!("{n}.ics")),
+            task(n, "RELATED-TO:fam-p\r\n"),
+        )
+        .unwrap();
+    }
+    let o = env.op(&["delete", "fam-p"]);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert!(
+        err(&o).contains("\"Synthetic fam-p\" has 2 open subtasks; pass --all to delete them too"),
+        "{}",
+        err(&o)
+    );
+    assert!(list1.join("fam-p.ics").exists(), "nothing was deleted");
+    let o = env.op(&["delete", "fam-p", "--all"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(!list1.join("fam-p.ics").exists());
 }

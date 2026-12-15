@@ -223,6 +223,8 @@ pub fn export(cfg: &Config, id: &str, destination: &Path) -> io::Result<()> {
 impl ListService {
     pub fn preview_delete(&mut self, id: &str) -> Result<DeletePreview, ListError> {
         self.validate_binding()?;
+        crate::retired::check_deletable(&self.config, id)
+            .map_err(|e| ListError::Refused(e.to_string()))?;
         let state = self.state(id)?;
         let mut request = RemoteRequest::new(&self.config, "preview-delete")?;
         request.collection = Some(id.into());
@@ -309,6 +311,8 @@ impl ListService {
             "delete",
         )?;
         let state = bind_vdir_state(&self.config.state_dir(), &self.config.vdir)?;
+        crate::retired::check_deletable(&self.config, &preview.collection)
+            .map_err(|e| ListError::Refused(e.to_string()))?;
         let saved = read(&state, &preview.backup).map_err(|_| {
             ListError::Refused("the deletion backup is missing or invalid; preview again".into())
         })?;

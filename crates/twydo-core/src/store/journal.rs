@@ -711,7 +711,12 @@ pub fn scan_pending(state: &Path, bound: crate::config::StorageFormat) -> io::Re
                     if e.stage == Stage::Prepared
                         || (e.stage == Stage::Applied && e.synced.is_none()) =>
                 {
-                    scan.put(bound, &[e.storage], format!("journal entry {id}"));
+                    let what = if e.stage == Stage::Applied {
+                        format!("journal entry {id} (applied, not yet synced)")
+                    } else {
+                        format!("journal entry {id}")
+                    };
+                    scan.put(bound, &[e.storage], what);
                 }
                 Ok(_) => {}
                 Err(_) => scan.unreadable.push(format!("journal entry {id}")),
@@ -809,14 +814,30 @@ pub fn held_message(
     Ok(match foreign_of(&scan) {
         Foreign::One(origin) => {
             let list: Vec<&str> = scan.foreign.iter().map(|(_, d)| d.as_str()).collect();
+            let o = origin.name();
+            let mut remedies = String::new();
+            if list.iter().any(|d| d.starts_with("sync manifest")) {
+                remedies.push_str(&format!(
+                    ". For the held manifest evidence: start with `[storage] format = \"{o}\"`, \
+                     fix the reported list or sync error, and let one sync succeed before \
+                     switching back"
+                ));
+            }
+            if list.iter().any(|d| d.contains("(applied, not yet synced)")) {
+                remedies.push_str(&format!(
+                    ". For the applied entries: they are confirmed only by a successful sync \
+                     under {o}; switching back before that keeps them held"
+                ));
+            }
             Some(format!(
                 "{}; held records: {}. Start the daemon with [storage] format = \"{o}\" and let \
                  recovery, drain and list reconciliation finish (an applied edit also needs a \
                  sync; an open conflict also needs a chosen version, tdo conflicts, and a sync), \
-                 then switch back",
+                 then switch back{}",
                 pending_refusal(origin),
                 list.join(", "),
-                o = origin.name()
+                remedies,
+                o = o
             ))
         }
         Foreign::Mixed(all) => Some(format!(

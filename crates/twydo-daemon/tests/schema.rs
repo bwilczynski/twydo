@@ -651,3 +651,39 @@ fn a_new_generation_still_freezes_lifecycle_methods() {
     let lines = breaks(&released, &current);
     assert!(lines.iter().any(|l| l.contains("daemon.info")), "{lines:?}");
 }
+
+fn named_lifecycle(name: &str, params: Value) -> Value {
+    let mut d = one_method(true, params, json!({"type": "object"}));
+    d["methods"][0]["name"] = json!(name);
+    d
+}
+
+#[test]
+fn hello_may_gain_an_optional_param_but_no_other_lifecycle_method_may() {
+    let old = json!({"type": "object", "properties": {"a": {"type": "string"}},
+                     "required": ["a"]});
+    let new = json!({"type": "object",
+                     "properties": {"a": {"type": "string"}, "accepts": {"type": "array"}},
+                     "required": ["a"]});
+    assert_eq!(
+        breaks(
+            &named_lifecycle("hello", old.clone()),
+            &named_lifecycle("hello", new.clone())
+        ),
+        Vec::<String>::new()
+    );
+    let lines = breaks(
+        &named_lifecycle("daemon.info", old.clone()),
+        &named_lifecycle("daemon.info", new),
+    );
+    assert!(lines.iter().any(|l| l.contains("daemon.info")), "{lines:?}");
+    // A required param on hello is still a break.
+    let required = json!({"type": "object",
+                          "properties": {"a": {"type": "string"}, "accepts": {"type": "array"}},
+                          "required": ["a", "accepts"]});
+    let lines = breaks(
+        &named_lifecycle("hello", old),
+        &named_lifecycle("hello", required),
+    );
+    assert!(lines.iter().any(|l| l.contains("hello")), "{lines:?}");
+}

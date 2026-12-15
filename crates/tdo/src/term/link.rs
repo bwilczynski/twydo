@@ -725,7 +725,7 @@ impl Thread {
                 });
                 self.send(Update::Written {
                     seq,
-                    result: Ok(r.message.clone()),
+                    result: Ok(crate::write::result_text(&r)),
                 });
                 fetched.map_err(Lost::Failed)
             }

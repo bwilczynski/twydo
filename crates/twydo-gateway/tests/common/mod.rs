@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::protocol::frame::CloseFrame;
 use tungstenite::{Message, WebSocket};
-use twydo_core::config::{Config, WriteMode};
+use twydo_core::config::{Config, StorageFormat, WriteMode};
 use twydo_daemon::client::Client;
 use twydo_daemon::protocol::methods::{HelloParams, HelloResult, Instance};
 use twydo_daemon::server::{Daemon, DaemonHandle, DaemonOptions};
@@ -44,6 +44,7 @@ impl Connector for SocketConnector {
                 client: "tdo-gateway".into(),
                 version: "0".into(),
                 protocol: twydo_daemon::PROTOCOL,
+                accepts: vec![twydo_daemon::PROTOCOL_NEW],
                 session,
                 instance: self.instance.clone(),
             },
@@ -74,6 +75,15 @@ impl Env {
     }
 
     pub fn with_hook(tasks: &[(&str, &str)], hook: Option<Hook>) -> Env {
+        Env::build(tasks, hook, StorageFormat::Legacy)
+    }
+
+    /// A daemon on the new storage format (protocol generation 6).
+    pub fn new_format(tasks: &[(&str, &str)]) -> Env {
+        Env::build(tasks, None, StorageFormat::New)
+    }
+
+    fn build(tasks: &[(&str, &str)], hook: Option<Hook>, format: StorageFormat) -> Env {
         let root = tempfile::tempdir().unwrap();
         let vdir = root.path().join("vdir");
         fs::create_dir_all(vdir.join("inbox")).unwrap();
@@ -84,6 +94,7 @@ impl Env {
         cfg.state_dir = Some(root.path().join("state"));
         cfg.writes.mode = WriteMode::Test;
         cfg.timezone = Some("UTC".into());
+        cfg.storage.format = format;
         let sock_dir = tempfile::Builder::new()
             .prefix("td")
             .tempdir_in("/tmp")
@@ -150,7 +161,18 @@ impl Env {
         key: Option<&str>,
         origin: Option<&str>,
     ) -> Result<Sock, tungstenite::Error> {
-        let mut req = format!("ws://{}/ws", self.addr)
+        self.try_connect_page(key, origin, None)
+    }
+
+    /// As [`Env::try_connect`], from a page that opened the socket for `generation`.
+    pub fn try_connect_page(
+        &self,
+        key: Option<&str>,
+        origin: Option<&str>,
+        generation: Option<u32>,
+    ) -> Result<Sock, tungstenite::Error> {
+        let query = generation.map_or(String::new(), |g| format!("?generation={g}"));
+        let mut req = format!("ws://{}/ws{query}", self.addr)
             .into_client_request()
             .unwrap();
         if let Some(k) = key {

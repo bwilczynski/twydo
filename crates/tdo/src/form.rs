@@ -60,6 +60,12 @@ impl EditForm {
         }
     }
 
+    /// This card on storage format `f` (see [`Form::with_format`]).
+    pub fn with_format(mut self, f: twydo_core::config::StorageFormat) -> EditForm {
+        self.form = self.form.with_format(f);
+        self
+    }
+
     /// The card for an existing task; `item_of` is its parent's kind, if it is an item.
     pub fn open(task: &Task, item_of: Option<TaskKind>, tz: Tz) -> EditForm {
         EditForm::wrap(Form::open(task, item_of, tz))

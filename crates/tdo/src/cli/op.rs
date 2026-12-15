@@ -112,6 +112,9 @@ pub enum OpCommand {
     /// Delete a task
     Delete {
         uid: String,
+        /// Also delete the open subtasks of a parent (new format)
+        #[arg(long)]
+        all: bool,
         #[arg(long, help = WAIT_HELP)]
         wait: bool,
     },
@@ -585,12 +588,16 @@ fn run_inner(target: &Target, cmd: OpCommand) -> Result<(), Failure> {
         OpCommand::Complete { uid, all, wait: w } => {
             wait = w;
             if !all && let Some(i) = snap.find(&uid) {
-                let open = snap.open_items(i);
+                // The new format names its subtasks, counted from the files' own links.
+                let (open, word) = match snap.family(i) {
+                    Some(f) => (f.open_subtasks as usize, "subtask"),
+                    None => (snap.open_items(i), "item"),
+                };
                 if open > 0 {
                     return Err(Failure::Blocked(format!(
-                        "\"{}\" has {open} open {}; pass --all to complete them too",
+                        "\"{}\" has {open} open {word}{}; pass --all to complete them too",
                         snap.tasks[i].summary,
-                        if open == 1 { "item" } else { "items" }
+                        if open == 1 { "" } else { "s" }
                     )));
                 }
             }
@@ -600,8 +607,20 @@ fn run_inner(target: &Target, cmd: OpCommand) -> Result<(), Failure> {
             wait = w;
             Op::Reopen { uid }
         }
-        OpCommand::Delete { uid, wait: w } => {
+        OpCommand::Delete { uid, all, wait: w } => {
             wait = w;
+            if !all
+                && let Some(i) = snap.find(&uid)
+                && let Some(f) = snap.family(i)
+                && f.open_subtasks > 0
+            {
+                let open = f.open_subtasks;
+                return Err(Failure::Blocked(format!(
+                    "\"{}\" has {open} open subtask{}; pass --all to delete them too",
+                    snap.tasks[i].summary,
+                    if open == 1 { "" } else { "s" }
+                )));
+            }
             Op::Delete { uid }
         }
         OpCommand::Move { uid, to, wait: w } => {

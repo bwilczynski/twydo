@@ -47,6 +47,8 @@ pub struct Request {
     pub method: String,
     /// Path without the query string.
     pub path: String,
+    /// The query string, without the `?`; empty when there is none.
+    pub query: String,
     pub headers: Vec<(String, Vec<u8>)>,
     pub body: Vec<u8>,
 }
@@ -95,6 +97,9 @@ pub fn read_request(stream: &mut TcpStream, deadline: Instant) -> Result<Request
                 let method = req.method.unwrap_or("").to_owned();
                 let target = req.path.unwrap_or("/");
                 let path = target.split('?').next().unwrap_or("/").to_owned();
+                let query = target
+                    .split_once('?')
+                    .map_or_else(String::new, |(_, q)| q.to_owned());
                 let hs: Vec<(String, Vec<u8>)> = req
                     .headers
                     .iter()
@@ -126,6 +131,7 @@ pub fn read_request(stream: &mut TcpStream, deadline: Instant) -> Result<Request
                 return Ok(Request {
                     method,
                     path,
+                    query,
                     headers: hs,
                     body,
                 });
@@ -444,7 +450,7 @@ fn handle(mut stream: TcpStream, ctx: &Ctx) -> io::Result<()> {
                 );
                 stream.write_all(head.as_bytes())?;
                 stream.flush()?;
-                crate::ws::run(stream, ctx, device, &key);
+                crate::ws::run(stream, ctx, device, &key, page_generation(&req));
                 return Ok(());
             }
             Err(r) => r,
@@ -456,6 +462,14 @@ fn handle(mut stream: TcpStream, ctx: &Ctx) -> io::Result<()> {
         }
     };
     resp.write_to(&mut stream)
+}
+
+/// The protocol generation the page asked for with `?generation=N`, if it did.
+fn page_generation(req: &Request) -> Option<u32> {
+    req.query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("generation="))
+        .and_then(|v| v.parse().ok())
 }
 
 /// Headers of a parsed request as `httparse` values, for the shared auth functions.

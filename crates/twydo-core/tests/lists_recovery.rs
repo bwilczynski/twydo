@@ -214,6 +214,12 @@ fn delete_sends_one_delete_retires_local_copy_and_keeps_backup() {
 fn delete_retires_the_local_copy_on_the_new_format() {
     let (d, _server, mut cfg) = offline();
     cfg.storage.format = twydo_core::config::StorageFormat::New;
+    fs::write(
+        cfg.vdir.join("synthetic/local.ics"),
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Synthetic//EN\r\nBEGIN:VTODO\r\nUID:l\r\n\
+         SUMMARY:l\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
+    )
+    .unwrap();
     let mut service = ListService::open(&cfg, None).unwrap();
     let preview = service.preview_delete("synthetic").unwrap();
     let ListResult::Deleted { retired, .. } = service.delete_list(&preview).unwrap() else {
@@ -698,4 +704,80 @@ fn an_unresolved_delete_from_before_the_upgrade_is_refused_and_stays_fenced() {
             .trim(),
         id
     );
+}
+
+/// A task the new format cannot write, in the list under deletion.
+fn add_read_only_task(cfg: &Config) {
+    let _ = fs::remove_file(cfg.vdir.join("synthetic/local.ics"));
+    fs::write(
+        cfg.vdir.join("synthetic/p.ics"),
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Synthetic//EN\r\nBEGIN:VTODO\r\nUID:p\r\n\
+         SUMMARY:p\r\nSTATUS:IN-PROCESS\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
+    )
+    .unwrap();
+}
+
+fn assert_read_only_refusal(error: twydo_core::lists::ListError) {
+    let twydo_core::lists::ListError::Refused(why) = error else {
+        panic!("expected a refusal, got {error:?}")
+    };
+    assert!(why.starts_with("\"p\" is read-only: "), "{why}");
+    assert!(why.ends_with("; fix or delete it first"), "{why}");
+}
+
+#[test]
+fn preview_delete_refuses_a_read_only_task_on_the_new_format() {
+    let (d, _server, mut cfg) = offline();
+    cfg.storage.format = twydo_core::config::StorageFormat::New;
+    add_read_only_task(&cfg);
+    let sent = calls(d.path()).len();
+    let mut service = ListService::open(&cfg, None).unwrap();
+    assert_read_only_refusal(service.preview_delete("synthetic").unwrap_err());
+    no_active(&cfg);
+    assert_eq!(calls(d.path()).len(), sent, "no remote request");
+    assert!(cfg.vdir.join("synthetic/p.ics").exists());
+}
+
+#[test]
+fn delete_list_refuses_a_read_only_task_on_the_new_format() {
+    let (d, _server, mut cfg) = offline();
+    let preview = ListService::open(&cfg, None)
+        .unwrap()
+        .preview_delete("synthetic")
+        .unwrap();
+    cfg.storage.format = twydo_core::config::StorageFormat::New;
+    add_read_only_task(&cfg);
+    let sent = calls(d.path()).len();
+    let mut service = ListService::open(&cfg, None).unwrap();
+    assert_read_only_refusal(service.delete_list(&preview).unwrap_err());
+    no_active(&cfg);
+    assert_eq!(calls(d.path()).len(), sent, "no remote request");
+    assert_eq!(deletes(d.path()), 0);
+    assert!(cfg.vdir.join("synthetic/p.ics").exists());
+}
+
+#[test]
+fn delete_list_refuses_an_unreadable_resource_on_the_new_format() {
+    let (d, _server, mut cfg) = offline();
+    let preview = ListService::open(&cfg, None)
+        .unwrap()
+        .preview_delete("synthetic")
+        .unwrap();
+    cfg.storage.format = twydo_core::config::StorageFormat::New;
+    fs::write(
+        cfg.vdir.join("synthetic/bad.ics"),
+        "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\n",
+    )
+    .unwrap();
+    let sent = calls(d.path()).len();
+    let mut service = ListService::open(&cfg, None).unwrap();
+    let twydo_core::lists::ListError::Refused(why) = service.delete_list(&preview).unwrap_err()
+    else {
+        panic!("expected a refusal")
+    };
+    assert!(why.contains("bad.ics"), "{why}");
+    no_active(&cfg);
+    assert_eq!(calls(d.path()).len(), sent, "no remote request");
+    assert_eq!(deletes(d.path()), 0);
+    assert!(cfg.vdir.join("synthetic/bad.ics").exists());
 }

@@ -478,3 +478,57 @@ fn revoke_ends_transport_while_pump_is_blocked_writing() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+fn expect_reload(mut s: common::Sock) {
+    // The close comes before any reply, even to a request sent at once.
+    let _ = s.ws.send(tungstenite::Message::text(
+        json!({"jsonrpc":"2.0","id":1,"method":"views.get","params":{"view":"inbox"}}).to_string(),
+    ));
+    match s.next(WAIT) {
+        Got::Closed(Some(f)) => {
+            assert_eq!(u16::from(f.code), 4006);
+            assert_eq!(f.reason.as_str(), "reload: Twydo was updated");
+        }
+        Got::Closed(None) => panic!("closed without a frame"),
+        Got::Json(v) => panic!("answered a stale page: {v}"),
+    }
+}
+
+#[test]
+fn a_page_without_a_generation_is_closed_by_a_new_format_daemon() {
+    let env = Env::new_format(&[("t1", "Buy milk")]);
+    let key = env.pair("Pixel", Role::Phone);
+    expect_reload(
+        env.try_connect_page(Some(&key), Some(ORIGIN), None)
+            .expect("upgrade"),
+    );
+    // An older generation too.
+    expect_reload(
+        env.try_connect_page(Some(&key), Some(ORIGIN), Some(5))
+            .expect("upgrade"),
+    );
+}
+
+#[test]
+fn a_current_page_is_served_by_a_new_format_daemon() {
+    let env = Env::new_format(&[("t1", "Buy milk")]);
+    let key = env.pair("Pixel", Role::Phone);
+    let mut s = env
+        .try_connect_page(Some(&key), Some(ORIGIN), Some(6))
+        .expect("upgrade");
+    let v = s.ok("views.get", json!({"view": "inbox"}));
+    assert_eq!(v["sections"][0]["rows"][0]["uid"], "t1");
+}
+
+#[test]
+fn a_legacy_daemon_serves_a_page_with_or_without_a_generation() {
+    let env = Env::new(&[("t1", "Buy milk")]);
+    let key = env.pair("Pixel", Role::Phone);
+    for generation in [None, Some(6)] {
+        let mut s = env
+            .try_connect_page(Some(&key), Some(ORIGIN), generation)
+            .expect("upgrade");
+        let v = s.ok("views.get", json!({"view": "inbox"}));
+        assert_eq!(v["sections"][0]["rows"][0]["uid"], "t1");
+    }
+}

@@ -654,6 +654,19 @@ fn method_schema<'a>(m: &'a Value, which: &str) -> Option<&'a Value> {
     }
 }
 
+/// `hello` may gain optional params (`accepts`): a daemon ignores params it does not know and
+/// a client that omits one is served as before, so such a change keeps both directions
+/// working. Removes from `current` the optional properties `released` does not have.
+fn drop_added_optional(released: &Value, current: &mut Value) {
+    let required: Vec<Value> = current["required"].as_array().cloned().unwrap_or_default();
+    if let Some(props) = current["properties"].as_object_mut() {
+        let old = released["properties"].as_object();
+        props.retain(|k, _| {
+            old.is_some_and(|o| o.contains_key(k)) || required.iter().any(|r| r == k)
+        });
+    }
+}
+
 /// One line per breaking change from `released` to `current`.
 ///
 /// When the two documents are different protocol generations, only the lifecycle methods
@@ -684,7 +697,10 @@ pub fn breaking_changes(released: &Value, current: &Value) -> Vec<String> {
             };
             if rm["x-lifecycle"] == json!(true) {
                 let a = strip_descriptions(expand(w.released, rs, &mut Vec::new()));
-                let b = strip_descriptions(expand(w.current, cs, &mut Vec::new()));
+                let mut b = strip_descriptions(expand(w.current, cs, &mut Vec::new()));
+                if name == "hello" && which == "params" {
+                    drop_added_optional(&a, &mut b);
+                }
                 if a != b {
                     w.out
                         .insert(format!("{name}: lifecycle method {which} changed (frozen)"));

@@ -796,3 +796,65 @@ fn outdenting_a_top_level_task() {
     };
     assert!(effects(&s, &sub, now()).is_ok());
 }
+
+fn copy_family() -> Snapshot {
+    snap_of(&[
+        ("work", "src", ""),
+        ("work", "cp", "STATUS:COMPLETED\nX-TWYDO-COPY-OF:src\n"),
+        ("work", "cp-kid", "RELATED-TO;RELTYPE=PARENT:cp\n"),
+        ("work", "done-parent", "STATUS:COMPLETED\n"),
+        (
+            "work",
+            "done-kid",
+            "RELATED-TO;RELTYPE=PARENT:done-parent\n",
+        ),
+        ("work", "loose", ""),
+    ])
+}
+
+const NO_COPY_SUBTASKS: &str = "a completed copy takes no subtasks";
+
+#[test]
+fn a_completed_copy_takes_no_subtasks() {
+    let s = copy_family();
+    assert_eq!(
+        s.tasks[s.find("cp").unwrap()].copy_of.as_deref(),
+        Some("src")
+    );
+    let create = Op::Create(new_in("work", "New", Some("cp")));
+    assert_eq!(blocked(&s, &create), NO_COPY_SUBTASKS);
+    let beside = Op::CreateAt {
+        task: new_in("work", "Beside", None),
+        anchor: "cp-kid".into(),
+        placement: Placement::After,
+    };
+    assert_eq!(blocked(&s, &beside), NO_COPY_SUBTASKS);
+    let onto = Op::Reparent {
+        uid: "loose".into(),
+        collection: "work".into(),
+        parent: Some("cp".into()),
+    };
+    assert_eq!(blocked(&s, &onto), NO_COPY_SUBTASKS);
+}
+
+#[test]
+fn a_completed_parent_still_takes_subtasks() {
+    let s = copy_family();
+    ok(&s, &Op::Create(new_in("work", "New", Some("done-parent"))));
+    ok(
+        &s,
+        &Op::CreateAt {
+            task: new_in("work", "Beside", None),
+            anchor: "done-kid".into(),
+            placement: Placement::After,
+        },
+    );
+    ok(
+        &s,
+        &Op::Reparent {
+            uid: "loose".into(),
+            collection: "work".into(),
+            parent: Some("done-parent".into()),
+        },
+    );
+}

@@ -11,6 +11,9 @@ use common::own::OwnEnv;
 use twydo_core::config::{StorageFormat, SyncConfig};
 use twydo_core::conflicts::{ConflictKind, ConflictStore, Side};
 use twydo_core::edit::{Change, NewTask, Op, Placement};
+use twydo_core::ical;
+use twydo_core::model::own::tasks_from_calendar;
+use twydo_core::remind::{Plan, Sent, Settings, plan_with};
 use twydo_core::store::fsio::VdirLock;
 use twydo_core::store::journal::Journal;
 use twydo_core::store::{DrainOutcome, Submitted, bind_vdir_state};
@@ -458,6 +461,30 @@ impl Desktops {
     }
 }
 
+/// A timed due in Warsaw with an alert 30 minutes before it.
+const TIMED: &str = "DUE;TZID=Europe/Warsaw:20270305T090000\nBEGIN:VALARM\nACTION:DISPLAY\n\
+                     DESCRIPTION:x\nTRIGGER;RELATED=END:-PT30M\nEND:VALARM\n";
+
+fn parsed(text: &str) -> Vec<twydo_core::model::Task> {
+    let cal = ical::parse(text.as_bytes()).unwrap();
+    tasks_from_calendar(&cal, "work", std::path::Path::new("work/t.ics"))
+}
+
+/// Alert keys for desktop `a`'s snapshot beside `others`, at a clock past every alert.
+fn alert_keys(env: &OwnEnv, others: &[&str], clock: DateTime<Utc>) -> Vec<String> {
+    let others: Vec<_> = others.iter().flat_map(|t| parsed(t)).collect();
+    let s = Settings {
+        tz: chrono_tz::Europe::Warsaw,
+        // After every instant tested, so no digest interferes.
+        morning: chrono::NaiveTime::from_hms_opt(23, 59, 0).unwrap(),
+        catch_up: chrono::Duration::hours(24 * 90),
+    };
+    let plan: Plan = plan_with(&env.snap(), &others, &Sent::new(), clock, &s);
+    let mut keys: Vec<_> = plan.due.into_iter().map(|d| d.key).collect();
+    keys.sort();
+    keys
+}
+
 fn copies_of(env: &OwnEnv, of: &str) -> Vec<String> {
     env.files()
         .into_iter()
@@ -468,7 +495,7 @@ fn copies_of(env: &OwnEnv, of: &str) -> Vec<String> {
 
 #[test]
 fn identical_completion_on_two_desktops() {
-    let d = desktops("DUE;VALUE=DATE:20270305\nRRULE:FREQ=MONTHLY;BYMONTHDAY=5\n");
+    let d = desktops(&format!("{TIMED}RRULE:FREQ=MONTHLY;BYMONTHDAY=5\n"));
     // Both complete it in the same minute.
     for env in [&d.a, &d.b] {
         env.store()
@@ -483,7 +510,11 @@ fn identical_completion_on_two_desktops() {
     assert!(d.sync(later(1)).is_empty(), "the advance needs no conflict");
     for env in [&d.a, &d.b] {
         let t = env.file("work/t.ics");
-        assert_eq!(line(&t, "DUE").as_deref(), Some("20270405"), "one advance");
+        assert_eq!(
+            line(&t, "DUE").as_deref(),
+            Some("20270405T090000"),
+            "one advance"
+        );
         let copies = copies_of(env, "t");
         assert_eq!(copies.len(), 2, "nothing lost");
         assert_ne!(
@@ -493,17 +524,26 @@ fn identical_completion_on_two_desktops() {
         );
         for c in &copies {
             assert_eq!(line(c, "STATUS").as_deref(), Some("COMPLETED"));
-            assert_eq!(line(c, "DUE").as_deref(), Some("20270305"));
+            assert_eq!(line(c, "DUE").as_deref(), Some("20270305T090000"));
         }
         assert!(env.snap().tasks.iter().all(|t| t.blocked.is_none()));
     }
     assert_eq!(every_file(&d.a), every_file(&d.b));
+    // The planner: one key per instant (the 08:30 alert and the 09:00 due, Warsaw) for the one
+    // live task, none for the completed copies.
+    let clock = now() + chrono::Duration::days(60);
+    let keys = alert_keys(&d.a, &[], clock);
+    assert_eq!(
+        keys,
+        ["t:t@2027-04-05T06:30:00Z", "t:t@2027-04-05T07:00:00Z"]
+    );
+    assert_eq!(alert_keys(&d.a, &[&d.b.file("work/t.ics")], clock), keys);
 }
 
 #[test]
 fn divergent_completion_on_two_desktops() {
-    let body = "DUE;VALUE=DATE:20270305\nRRULE:FREQ=MONTHLY\nX-TWYDO-REPEAT-FROM:COMPLETION\n";
-    let d = desktops(body);
+    let body = format!("{TIMED}RRULE:FREQ=MONTHLY\nX-TWYDO-REPEAT-FROM:COMPLETION\n");
+    let d = desktops(&body);
     d.a.store()
         .apply(&d.a.snap(), &complete("t"), now())
         .unwrap();
@@ -565,10 +605,175 @@ fn divergent_completion_on_two_desktops() {
         assert_ne!(line(&copies[0], "COMPLETED"), line(&copies[1], "COMPLETED"));
         assert!(env.snap().tasks.iter().all(|t| t.blocked.is_none()));
     }
+    // Reminders: each version gives its own 08:30 alert and 09:00 due, at different instants
+    // (the keys are all for the live UID, none for the copies).
+    let clock = now() + chrono::Duration::days(60);
+    assert_eq!(
+        alert_keys(&d.a, &[&theirs], clock),
+        [
+            "t:t@2027-04-01T06:30:00Z",
+            "t:t@2027-04-01T07:00:00Z",
+            "t:t@2027-04-06T06:30:00Z",
+            "t:t@2027-04-06T07:00:00Z",
+        ]
+    );
+    assert_eq!(alert_keys(&d.a, &[], clock).len(), 2, "the snapshot alone");
     // A second sync records nothing new.
     let again = d.sync(later(2));
     assert!(
         matches!(&again[..], [HookOutcome::Unchanged(i)] if i == id),
         "{again:?}"
     );
+}
+
+// ---- undo after another device added a sibling ----
+
+fn par_family() -> OwnEnv {
+    OwnEnv::from_files(&[
+        ("work", "par", &ics("par", "")),
+        (
+            "work",
+            "m1",
+            &ics("m1", "RELATED-TO;RELTYPE=PARENT:par\nX-TWYDO-ORDER:1\n"),
+        ),
+        (
+            "work",
+            "m2",
+            &ics("m2", "RELATED-TO;RELTYPE=PARENT:par\nX-TWYDO-ORDER:2\n"),
+        ),
+        (
+            "work",
+            "m3",
+            &ics("m3", "RELATED-TO;RELTYPE=PARENT:par\nX-TWYDO-ORDER:3\n"),
+        ),
+    ])
+}
+
+/// Another device adds a subtask to `par`.
+fn sibling_arrives(env: &OwnEnv) {
+    fs::write(
+        env.vdir.join("work/late.ics"),
+        ics("late", "RELATED-TO;RELTYPE=PARENT:par\nX-TWYDO-ORDER:9\n"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn undo_subtask_edit_reorder_and_plain_completion_after_a_sibling_arrived() {
+    let ops = [
+        retitle("m2", "Renamed"),
+        Op::Reorder {
+            uid: "m3".into(),
+            anchor: "m1".into(),
+            placement: Placement::Before,
+        },
+        complete("m2"),
+    ];
+    for op in ops {
+        let env = par_family();
+        let before = every_file(&env);
+        let mut store = env.store();
+        store.apply(&env.snap(), &op, later(1)).unwrap();
+        sibling_arrives(&env);
+        store
+            .undo_last(later(2))
+            .unwrap_or_else(|e| panic!("{op:?}: {e:?}"));
+        fs::remove_file(env.vdir.join("work/late.ics")).unwrap();
+        assert_eq!(every_file(&env), before, "{op:?}");
+    }
+}
+
+#[test]
+fn completing_a_parent_is_stale_when_a_sibling_arrives_after_the_snapshot() {
+    let env = par_family();
+    let mut store = env.store();
+    let snap = env.snap();
+    sibling_arrives(&env);
+    let files = every_file(&env);
+    let err = store.apply(&snap, &complete("par"), later(1)).unwrap_err();
+    assert!(
+        matches!(err, twydo_core::store::WriteError::Stale(_)),
+        "{err:?}"
+    );
+    assert_eq!(every_file(&env), files, "a stale write changes nothing");
+}
+
+#[test]
+fn undo_subtask_create_after_a_sibling_arrived_is_refused() {
+    let env = par_family();
+    let mut store = env.store();
+    let mut task = NewTask::plain("work", "Made");
+    task.parent = Some("par".into());
+    store
+        .apply(&env.snap(), &Op::Create(task), later(1))
+        .unwrap();
+    sibling_arrives(&env);
+    let files = every_file(&env);
+    let err = store.undo_last(later(2)).unwrap_err();
+    assert!(
+        matches!(err, twydo_core::store::WriteError::Stale(_)),
+        "{err:?}"
+    );
+    assert_eq!(every_file(&env), files, "a refused undo writes nothing");
+}
+
+#[test]
+fn a_roll_forward_of_a_family_op_still_checks_its_guards() {
+    let env = par_family();
+    let mut task = NewTask::plain("work", "Made");
+    task.parent = Some("par".into());
+    let planned = env
+        .store()
+        .writer
+        .plan(&env.snap(), &Op::Create(task), now())
+        .unwrap()
+        .entry;
+    assert!(!planned.families.is_empty() || planned.family.is_some());
+    let id = env.crash_during(&planned, 0, now());
+    sibling_arrives(&env);
+    let (_store, report) = common::store::Store::open(&env.cfg).unwrap();
+    assert!(report.resumed.is_empty(), "{:?}", report.resumed);
+    assert_eq!(report.stuck.len(), 1);
+    assert_eq!(report.stuck[0].0, id);
+}
+
+// ---- the clock of a drained completion ----
+
+#[test]
+fn drain_after_midnight_keeps_the_planned_completion() {
+    let env = OwnEnv::from_files(&[(
+        "work",
+        "r",
+        &ics(
+            "r",
+            "DUE;VALUE=DATE:20270110\nRRULE:FREQ=DAILY;UNTIL=20270116\n\
+             X-TWYDO-REPEAT-FROM:COMPLETION\n",
+        ),
+    )]);
+    // 23:59 on Jan 15 in Warsaw, then 00:01 on Jan 16.
+    let submitted_at = Utc.with_ymd_and_hms(2027, 1, 15, 22, 59, 0).unwrap();
+    let drained_at = Utc.with_ymd_and_hms(2027, 1, 15, 23, 1, 0).unwrap();
+    let mut store = env.store();
+    let held = VdirLock::exclusive(&env.state).unwrap();
+    let submitted = store
+        .submit(
+            &env.snap(),
+            &complete("r"),
+            "complete",
+            "test",
+            submitted_at,
+        )
+        .unwrap();
+    drop(held);
+    assert!(matches!(submitted, Submitted::Queued(_)), "{submitted:?}");
+    let drained = store.drain(drained_at).unwrap();
+    let [step] = &drained[..] else {
+        panic!("{drained:?}")
+    };
+    assert!(matches!(step.outcome, DrainOutcome::Applied(_)), "{step:?}");
+    let text = env.file("work/r.ics");
+    assert_eq!(line(&text, "DUE").as_deref(), Some("20270116"), "{text}");
+    assert!(text.contains("DUE;VALUE=DATE:20270116"), "{text}");
+    assert!(!text.contains("STATUS:COMPLETED"), "still open: {text}");
+    assert_eq!(copies_of(&env, "r").len(), 1, "one history copy");
 }

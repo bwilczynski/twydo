@@ -33,6 +33,9 @@ const CLOSE_WAIT: Duration = Duration::from_secs(1);
 /// After a revoke, how long the connection gets to finish by itself (the policy close frame)
 /// before the watcher shuts the whole socket, which also ends a pump blocked in a write.
 const REVOKE_GRACE: Duration = Duration::from_secs(1);
+/// Close code of a page older than its daemon; the page shows "reload" and stops retrying.
+const RELOAD: u16 = 4006;
+const RELOAD_REASON: &str = "reload: Twydo was updated";
 const INTERNAL: i64 = -32603;
 /// Requests waiting for the worker; more are refused.
 const QUEUE: usize = 32;
@@ -139,7 +142,11 @@ enum End {
 }
 
 /// Serve one upgraded connection until it ends. `key` is the device's credential.
-pub(crate) fn run(stream: TcpStream, ctx: &Ctx, device: Device, key: &str) {
+///
+/// `page` is the protocol generation the page opened the socket for. A daemon on a newer
+/// generation than the page closes it (code 4006) before anything is forwarded: a page cached
+/// before the daemon was upgraded must reload. A page that names no generation is a legacy one.
+pub(crate) fn run(stream: TcpStream, ctx: &Ctx, device: Device, key: &str, page: Option<u32>) {
     let _ = stream.set_read_timeout(Some(POLL));
     let _ = stream.set_nodelay(true);
     let config = WebSocketConfig::default()
@@ -154,6 +161,13 @@ pub(crate) fn run(stream: TcpStream, ctx: &Ctx, device: Device, key: &str) {
             return;
         }
     };
+    if page.unwrap_or(twydo_daemon::PROTOCOL) < hello.protocol {
+        close(
+            &mut ws,
+            close_frame(CloseCode::Library(RELOAD), RELOAD_REASON),
+        );
+        return;
+    }
     // A device revoked while connecting no longer exists: `touch` says so.
     if let Err(StateError::NoSuchDevice) =
         ctx.store

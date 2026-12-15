@@ -47,9 +47,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
             Style::new()
         };
         let head = format!(
-            "{} · {}",
+            "{} · {}{}",
             list_name(&app.snapshot, &c.collection),
-            title(app, c)
+            title(app, c),
+            c.format_label()
         );
         lines.push(Line::from(Span::styled(truncate(&head, w), sel)));
         let mut spans = vec![Span::styled(

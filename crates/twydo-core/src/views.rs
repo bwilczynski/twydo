@@ -7,13 +7,17 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use chrono::{DateTime, NaiveDate};
 use chrono_tz::Tz;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::config::{Config, ListPrefs, Sort, SortField, StorageFormat};
 use crate::ical::value::{IcalDateTime, Resolved};
+use crate::model::own::parent_links;
 use crate::model::repeat::{parse_rrule, rule_class};
 use crate::model::{Status, Task, TaskKind};
 use crate::vdir::{Collection, LoadReport};
@@ -21,6 +25,16 @@ use crate::vdir::{Collection, LoadReport};
 const BROKEN_PARENT: &str = "broken parent link";
 const UNTYPED_PARENT: &str = "parent type not encoded; shown as project";
 const UNSUPPORTED_REPEAT: &str = "unsupported repeat rule";
+
+/// What a family needs a client to know about a task, read from the files' own parent links
+/// (new format only). Computed by the daemon; a client rebuilt from the wire carries it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FamilyFacts {
+    /// Direct subtasks that completing the task would complete.
+    pub open_subtasks: u32,
+    /// Whether a subtask can be added under the task.
+    pub addable: bool,
+}
 
 /// Loaded tasks plus the parent/child structure derived from `RELATED-TO`.
 #[derive(Debug, Clone)]
@@ -35,8 +49,77 @@ pub struct Snapshot {
     sources: HashMap<PathBuf, Vec<u8>>,
     /// UIDs of tasks with a queued edit laid over them.
     pending: HashSet<String>,
+    /// UIDs a queued completion touches, including a series the overlay advanced to its next
+    /// occurrence (still open, so not recognisable by status).
+    completing: HashSet<String>,
     /// uid -> [`rev_of`] the file's bytes.
     revs: HashMap<String, String>,
+    /// uid -> index of the first task with it.
+    by_uid: HashMap<String, usize>,
+    /// Parent links read from the original bytes; built on first use, reset by `set_source`.
+    links: OnceLock<ParentIndex>,
+    /// Family facts a daemon computed, by task index; a client has no file bytes to read.
+    family: Option<Vec<Option<FamilyFacts>>>,
+}
+
+/// What one task's file says about its parent links.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// No bytes were loaded for the task's path.
+    Absent,
+    /// The bytes do not parse, or hold no master `VTODO`.
+    Unparseable,
+    /// The master's parent links (the reader's predicate), trimmed, in file order.
+    Links(Vec<String>),
+}
+
+/// Parent links of every task, read once from the snapshot's original bytes.
+#[derive(Debug, Clone)]
+pub(crate) struct ParentIndex {
+    /// By task index.
+    pub(crate) sources: Vec<Source>,
+    /// Parent UID -> tasks linking to it, in task order, each listed once.
+    pub(crate) by_parent: HashMap<String, Vec<usize>>,
+    /// Tasks whose membership cannot be read from `sources` alone: no bytes, bytes that do
+    /// not parse, or a task classified `unreadable`. In task order.
+    pub(crate) unsure: Vec<usize>,
+}
+
+impl ParentIndex {
+    fn build(snap: &Snapshot) -> ParentIndex {
+        let mut sources = Vec::with_capacity(snap.tasks.len());
+        let mut by_parent: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut unsure = Vec::new();
+        for (j, t) in snap.tasks.iter().enumerate() {
+            let source = match snap.source(&t.path) {
+                None => Source::Absent,
+                Some(bytes) => match crate::ical::parse(bytes)
+                    .ok()
+                    .and_then(|cal| crate::model::own::master_todo(&cal).map(parent_links))
+                {
+                    None => Source::Unparseable,
+                    Some(l) => Source::Links(l),
+                },
+            };
+            if let Source::Links(l) = &source {
+                for p in l {
+                    let v = by_parent.entry(p.clone()).or_default();
+                    if v.last() != Some(&j) {
+                        v.push(j);
+                    }
+                }
+            }
+            if !matches!(source, Source::Links(_)) || t.blocked.as_deref() == Some("unreadable") {
+                unsure.push(j);
+            }
+            sources.push(source);
+        }
+        ParentIndex {
+            sources,
+            by_parent,
+            unsure,
+        }
+    }
 }
 
 /// A task file's revision: the first 16 lowercase hex digits of the SHA-256 of its bytes.
@@ -53,9 +136,9 @@ impl Snapshot {
     /// projects; tasks whose repeat rule does not parse are blocked from editing.
     pub fn new(report: LoadReport, config: Config) -> Snapshot {
         let mut tasks = report.tasks;
-        let mut by_uid: HashMap<&str, usize> = HashMap::new();
+        let mut by_uid: HashMap<String, usize> = HashMap::new();
         for (i, t) in tasks.iter().enumerate() {
-            by_uid.entry(t.uid.as_str()).or_insert(i);
+            by_uid.entry(t.uid.clone()).or_insert(i);
         }
 
         let mut parents: Vec<Option<usize>> = Vec::with_capacity(tasks.len());
@@ -71,7 +154,6 @@ impl Snapshot {
                 None => parents.push(None),
             }
         }
-        drop(by_uid);
         cut_cycles(&mut parents, &mut broken);
 
         let mut children = vec![Vec::new(); tasks.len()];
@@ -134,7 +216,11 @@ impl Snapshot {
             children,
             sources: report.sources,
             pending: HashSet::new(),
+            completing: HashSet::new(),
             revs,
+            by_uid,
+            links: OnceLock::new(),
+            family: None,
         }
     }
 
@@ -148,6 +234,26 @@ impl Snapshot {
     pub fn with_revs(mut self, revs: HashMap<String, String>) -> Snapshot {
         self.revs = revs;
         self
+    }
+
+    /// Uses these family facts (by task index) instead of reading them from file bytes.
+    pub fn with_family(mut self, family: Vec<Option<FamilyFacts>>) -> Snapshot {
+        self.family = Some(family);
+        self
+    }
+
+    /// The family facts of task `idx`: none on the legacy format. On the new format they come
+    /// from the files' own parent links (never from the repaired display children), or from
+    /// the facts a daemon sent.
+    pub fn family(&self, idx: usize) -> Option<FamilyFacts> {
+        if let Some(f) = &self.family {
+            return f.get(idx).copied().flatten();
+        }
+        // Without the files' bytes there is nothing to derive them from: a client that was sent
+        // no facts has none, rather than guessing a childless, closed family.
+        (self.storage_format() == StorageFormat::New
+            && self.source(&self.tasks[idx].path).is_some())
+        .then(|| crate::own::family_facts(self, idx))
     }
 
     /// The storage format of the vdir this snapshot describes: the daemon's bound format, or
@@ -165,6 +271,17 @@ impl Snapshot {
     pub fn with_pending(mut self, uids: HashSet<String>) -> Snapshot {
         self.pending = uids;
         self
+    }
+
+    /// Marks the UIDs a queued completion touches.
+    pub fn with_completing(mut self, uids: HashSet<String>) -> Snapshot {
+        self.completing = uids;
+        self
+    }
+
+    /// Whether a queued completion touches `uid`.
+    pub fn is_completing(&self, uid: &str) -> bool {
+        self.completing.contains(uid)
     }
 
     /// Whether task `idx` shows a queued edit that is not on disk yet.
@@ -203,11 +320,17 @@ impl Snapshot {
     /// on what its earlier part wrote. The parsed tasks are left as they are.
     pub(crate) fn set_source(&mut self, path: &Path, bytes: Vec<u8>) {
         self.sources.insert(path.to_path_buf(), bytes);
+        self.links = OnceLock::new();
+    }
+
+    /// The parent links of every task, read from the original bytes on first use.
+    pub(crate) fn links(&self) -> &ParentIndex {
+        self.links.get_or_init(|| ParentIndex::build(self))
     }
 
     /// Index of the first task with `uid`.
     pub fn find(&self, uid: &str) -> Option<usize> {
-        self.tasks.iter().position(|t| t.uid == uid)
+        self.by_uid.get(uid).copied()
     }
 
     /// The configured timezone (see [`Config::tz`]).
@@ -384,6 +507,7 @@ pub fn sidebar(snap: &Snapshot) -> Vec<SidebarEntry> {
         .iter()
         .map(|id| View::List(id.clone()))
         .chain([View::Today, View::All, View::Scheduled, View::Done])
+        .filter(|v| *v != View::Scheduled || s.storage_format() == StorageFormat::Legacy)
         .map(SidebarEntry::Item)
         .collect();
 
@@ -584,7 +708,14 @@ fn eligible(s: &Snapshot, idx: usize, v: &View, c: &Clock) -> bool {
     let visible = !p.archived && !p.hidden;
     let open = t.status == Status::Open;
     let current = open && !c.future_start(t);
+    let new = s.storage_format() == StorageFormat::New;
     match v {
+        // One predicate: a task still waiting for its start is in Today when it is overdue or
+        // due today.
+        View::Today if new => {
+            open && visible && p.show_in_today && (c.due_today(t) || c.overdue(t) || c.started(t))
+        }
+        View::Scheduled if new => false,
         View::Today => {
             current
                 && visible
@@ -650,10 +781,22 @@ fn group_by(s: &Snapshot, idx: usize, c: &Clock, in_today: bool, field: SortFiel
     if c.overdue(t) {
         return DateGroup::Overdue;
     }
-    if in_today && c.started(t) {
+    if in_today && s.storage_format() == StorageFormat::New {
+        match c.when(t.due.as_ref()) {
+            Some(When::At(due)) if due.date_naive() == c.today && due >= c.now => {
+                return DateGroup::LaterToday;
+            }
+            Some(w) if w.date() == c.today => return DateGroup::Today,
+            _ => {}
+        }
+        if c.started(t) {
+            return DateGroup::InProgress;
+        }
+    } else if in_today && c.started(t) {
         return DateGroup::InProgress;
     }
     if in_today
+        && s.storage_format() == StorageFormat::Legacy
         && let Some(When::At(due)) = c.when(t.due.as_ref())
         && due.date_naive() == c.today
         && due >= c.now
@@ -818,6 +961,17 @@ impl FromIterator<String> for Expansion {
 
 impl Expansion {
     fn opens_by_default(s: &Snapshot, v: &View, idx: usize) -> bool {
+        if s.storage_format() == StorageFormat::New {
+            // A parent with a step (an open subtask with neither due nor start) starts open.
+            return plan(s, v).items
+                && s.children(idx).iter().any(|&k| {
+                    let t = &s.tasks[k];
+                    t.status == Status::Open
+                        && t.due.is_none()
+                        && t.start.is_none()
+                        && t.copy_of.is_none()
+                });
+        }
         plan(s, v).items && s.tasks[idx].kind == TaskKind::Checklist
     }
 
@@ -876,7 +1030,7 @@ fn tree_section(s: &Snapshot, c: &Clock, in_view: &[bool], idx: usize) -> TreeSe
     if t.status == Status::Completed {
         return TreeSection::Completed;
     }
-    if c.future_start(t) {
+    if s.storage_format() == StorageFormat::Legacy && c.future_start(t) {
         return TreeSection::Future;
     }
     match s.parent(idx) {
