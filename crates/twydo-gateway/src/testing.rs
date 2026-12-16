@@ -73,6 +73,9 @@ impl FakePush {
         let ca_file = dir.path().join("ca.pem");
         std::fs::write(&ca_file, ca_cert.pem()).unwrap();
 
+        // rustls 0.23.48 deprecates the ring provider for lacking post-quantum key exchange; the
+        // client uses ureq's ring backend too, so this test server matches it.
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = Arc::new(
             ServerConfig::builder_with_provider(provider)

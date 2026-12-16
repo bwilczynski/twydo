@@ -84,6 +84,9 @@ struct Listener {
 
 /// Answers every request with the multistatus above, one request per connection.
 fn serve(identity: &Pair) -> Listener {
+    // rustls 0.23.48 deprecates the ring provider for lacking post-quantum key exchange; the
+    // client uses ureq's ring backend too, so this test server matches it.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
