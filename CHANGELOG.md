@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0](https://github.com/bwilczynski/twydo/compare/v0.7.5...v0.8.0) - 2026-12-16
+
+### Added
+
+- *(core)* [**breaking**] make the twydo task format the sole runtime format
+- *(cli)* add tdo import to copy a frozen account
+- views, reminders, tui and phone app on the twydo format
+- *(core)* run every task write on the twydo format
+- *(core)* add the offline 2do import engine
+- *(core)* read, create and edit tasks in the twydo format
+- *(core)* add the repeat engine for twydo's own task format
+
+### Fixed
+
+- *(sync)* refuse list deletion cleanly when the server cannot delete
+
 ## [0.7.5](https://github.com/bwilczynski/twydo/compare/v0.7.4...v0.7.5) - 2026-12-02
 
 ### Added
