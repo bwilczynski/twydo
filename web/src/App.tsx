@@ -21,7 +21,7 @@ import { ViewsScreen } from "./components/ViewsScreen";
 
 const TAB_KEY = "twydo.tab";
 const OPEN_KEY = "twydo.open";
-const VIEWS: string[] = ["inbox", "today", "all", "done", "next_3_days", "list"];
+const VIEWS: string[] = ["inbox", "today", "all", "done", "next_days", "list"];
 
 function loadTab(): Tab {
   // A notification's cold open: the digest names no task (spec §8.2).
@@ -51,9 +51,19 @@ function loadOpen(): Opened | undefined {
       saveOpen(today);
       return today;
     }
+    if (v?.view === "next_3_days") {
+      const week = { view: "next_days", days: 7 } as const;
+      saveOpen(week);
+      return week;
+    }
     if (!v || typeof v !== "object" || typeof v.view !== "string" || !VIEWS.includes(v.view)) return undefined;
-    // A list names its collection; no other view does.
-    return (v.view === "list") === (typeof v.list === "string") ? v : undefined;
+    // A list names its collection and Next N Days its day count; no other view has either key.
+    const hasList = Object.hasOwn(v, "list");
+    const hasDays = Object.hasOwn(v, "days");
+    if (hasList !== (v.view === "list") || hasDays !== (v.view === "next_days")) return undefined;
+    if (hasList && typeof v.list !== "string") return undefined;
+    if (hasDays && !(Number.isInteger(v.days) && v.days >= 1 && v.days <= 365)) return undefined;
+    return v;
   } catch {
     return undefined;
   }

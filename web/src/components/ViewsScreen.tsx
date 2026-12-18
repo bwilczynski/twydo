@@ -1,5 +1,5 @@
 import type { ViewsListItem, ViewsListResult } from "../gen/protocol";
-import type { ViewRef } from "../data";
+import { viewKey, type ViewRef } from "../data";
 import { CalendarDayIcon, ChevronRightIcon, ListIcon, MailboxIcon } from "./Icons";
 
 const isItem = (e: ViewsListResult["entries"][number]): e is ViewsListItem => "view" in e;
@@ -42,7 +42,7 @@ export function ViewsScreen({
             {g.heading && <h2>{g.heading}</h2>}
             <ul class="card">
               {g.items.map((item) => (
-                <li key={item.view.view + (item.view.list ?? "")}>
+                <li key={viewKey(item.view)}>
                   <button type="button" class="view-cell" onClick={() => onOpen(item.view)}>
                     <Glyph item={item} day={day} />
                     <span class="view-name">{item.name}</span>
