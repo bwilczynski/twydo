@@ -71,17 +71,24 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   `tdo sync --force-delete` command), conflicts or automatic sync off. It informs only.
   `reminders` (`{error}`) is present while the notifier cannot deliver; `error` is the daemon's
   `notifier_error` text, and a phone shows it as a warning.
-  `view` is `inbox`, `today`, `all`, `done`, `next_3_days`, `list` or
+  `view` is `inbox`, `today`, `all`, `done`, `next_days`, `list` or
   `dashboard`; the set is open, so a client treats an unknown value it receives as unknown.
   `list` names one list by its collection id in `list`, which is required for `list` and
-  refused (error kind `invalid`) for every other view. A list id that does not exist, an unknown `view` and a missing `list`
-  are refused the same way. `inbox` and `today` return exactly what they always did. The `title`
-  of any other view is its sidebar name, and `capture` is the list that view's new tasks go to
-  (the named list for `list`, the default list for the others; `today` also sets its due date).
+  refused (error kind `invalid`) for every other view. A list id that does not exist, an
+  unknown `view` and a missing `list` are refused the same way.
+  `next_days` covers the next `days` days (an integer from 1 to 365): All's open tasks due no
+  later than today + `days` − 1, overdue included, in All's order and groups. `days` is
+  required for `next_days` and refused for every other view; `days: null` counts as absent,
+  like `list: null`. `next_3_days` is a deprecated alias for `{view: "next_days", days: 3}`,
+  still accepted and never sent.
+  `inbox` and `today` return exactly what they always did. The `title` of any other view is its
+  sidebar name; for `next_days` that is "Next N Days" for any `days`, also one the sidebar does
+  not list. `capture` is the list that view's new tasks go to (the named list for `list`, the
+  default list for the others; `today` also sets its due date).
 - `dashboard` is for a display device: one result composed from the core views, with its own
   title, `Dashboard` (it is not a sidebar view), with the default list as `capture`. Its sections come in this order: `overdue`
   (Today's overdue group), `today`, `completed` (Done's group for today, with `date` set to
-  today), `tomorrow`, `day_after_tomorrow` (Next 3 Days' groups), then All's `next7_days`,
+  today), `tomorrow`, `day_after_tomorrow` (Next 7 Days' groups), then All's `next7_days`,
   `next2_weeks`, `next30_days` and `future`. Only top-level rows (`depth` 0) appear, and a
   task appears once: completed today wins over overdue, overdue over a day, a day over
   upcoming. The upcoming sections hold open tasks due after the day after tomorrow, in All's
@@ -94,10 +101,9 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   (`{heading}`, such as a configured group or "Lists") or a view `{view, name, color,
   open_count, due_count}`. `view` is the `views.get` params that open it, so a client passes it
   back unchanged. The focus lists come first (the Inbox list as `{view: "inbox"}`, then
-  `today`, `all`, `done`), then the other visible lists as `{view: "list", list}`
-  under their headings, then the "Smart lists" heading with `next_3_days`. Hidden and archived
-  lists are left out. `color` is `#rrggbb` for a list (the Inbox entry carries its list's
-  colour) and null for Today, All, Done and Next 3 Days.
+  `today`, `{view: "next_days", days: 7}`, `all`, `done`), then the other visible lists as
+  `{view: "list", list}` under their headings. Hidden and archived lists are left out. `color` is `#rrggbb` for a list (the Inbox entry carries its list's
+  colour) and null for Today, Next 7 Days, All and Done.
   `open_count` and `due_count` are the counts the TUI sidebar shows: the open tasks, and those
   due today or overdue.
 - `settings.get` takes no parameters and returns what a phone's Settings screen shows: the

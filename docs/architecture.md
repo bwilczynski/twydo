@@ -123,7 +123,7 @@ The repository is a Cargo workspace.
 | `ical` | A lossless iCalendar line layer: every line keeps its original bytes (folds and line endings included), so an unchanged file is written back byte for byte |
 | `model` | Reading a `VTODO` into a `Task`: dates, status, parent links, repeat rules and structural classification |
 | `vdir` | Loading a vdir into a snapshot (read only) |
-| `views` | Today, Next 3 Days, All, Done, lists and smart lists: membership, date groups, sorting and counts. Pure functions of a snapshot and "now" |
+| `views` | Today, Next N Days, All, Done and lists: membership, date groups, sorting and counts. Pure functions of a snapshot and "now" |
 | `dateinput` | The date grammar of the edit card (`fri 5pm`, `3d`, `15th`, …) |
 | `repeatinput` | The typed repeat grammar (`daily`, `2w`, `mon thu`, `last day`, `2nd tue`, `after done`) and its preview line |
 | `edit::own` | Standard task file edits with lossless preservation of untouched properties |

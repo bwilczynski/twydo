@@ -14,7 +14,7 @@ edits a task; data structures it does not support are shown read-only with a rea
 
 **Works today**
 
-- Views: Today, All, Done, Next 3 Days, and your lists, grouped by date
+- Views: Today, Next 7 Days, All, Done, and your lists, grouped by date
 - Complete, reopen, delete, move to another list, undo and redo
 - Edit titles, notes, due and start dates, repeats and alerts
 - Tasks with subtasks, including recurring tasks and their completed history
