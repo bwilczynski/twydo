@@ -484,7 +484,9 @@ fn every_view_matches_build_view() {
     let cases = [
         (json!({"view": "all"}), View::All),
         (json!({"view": "done"}), View::Done),
-        (json!({"view": "next_3_days"}), View::Next3Days),
+        (json!({"view": "next_days", "days": 7}), View::NextDays(7)),
+        (json!({"view": "next_days", "days": 14}), View::NextDays(14)),
+        (json!({"view": "next_3_days"}), View::NextDays(3)),
         (
             json!({"view": "list", "list": "work"}),
             View::List("work".into()),
@@ -523,9 +525,14 @@ fn capture_for_new_views() {
         .capture
         .unwrap();
     assert_eq!((c.collection.as_str(), c.due), ("work", None));
-    for view in ["all", "done", "next_3_days"] {
-        let c = get_ref(&td, json!({ "view": view })).capture.unwrap();
-        assert_eq!((c.collection.as_str(), c.due), ("inbox", None), "{view}");
+    for params in [
+        json!({"view": "all"}),
+        json!({"view": "done"}),
+        json!({"view": "next_days", "days": 7}),
+        json!({"view": "next_3_days"}),
+    ] {
+        let c = get_ref(&td, params.clone()).capture.unwrap();
+        assert_eq!((c.collection.as_str(), c.due), ("inbox", None), "{params}");
     }
 }
 
@@ -543,6 +550,78 @@ fn list_param_must_match_view() {
             .unwrap_err();
         assert_eq!(kind(&e), ErrorKind::Invalid, "{params}");
     }
+}
+
+#[test]
+fn days_param_must_match_view() {
+    let td = start(&fx(), |_| {});
+    for params in [
+        json!({"view": "next_days"}),
+        json!({"view": "next_days", "days": null}),
+        json!({"view": "next_days", "days": 0}),
+        json!({"view": "next_days", "days": 366}),
+        json!({"view": "next_days", "days": -1}),
+        json!({"view": "next_days", "days": 1.5}),
+        json!({"view": "next_days", "days": "7"}),
+        json!({"view": "next_days", "days": 7, "list": "work"}),
+        json!({"view": "today", "days": 7}),
+        json!({"view": "list", "list": "work", "days": 7}),
+        json!({"view": "dashboard", "days": 7}),
+        json!({"view": "next_3_days", "days": 3}),
+    ] {
+        let e = td
+            .client()
+            .call::<_, ViewsGetResult>("views.get", params.clone())
+            .unwrap_err();
+        assert_eq!(kind(&e), ErrorKind::Invalid, "{params}");
+    }
+    for params in [
+        json!({"view": "next_days", "days": 1}),
+        json!({"view": "next_days", "days": 365}),
+        json!({"view": "today", "days": null}),
+    ] {
+        get_ref(&td, params);
+    }
+    assert_eq!(
+        get_ref(&td, json!({"view": "next_days", "days": 1})).title,
+        "Next 1 Day"
+    );
+}
+
+#[test]
+fn views_list_offers_next_7_days_after_today() {
+    let td = start(&fx(), |_| {});
+    let r = list_entries(&td);
+    let views = items(&r);
+    let at = views
+        .iter()
+        .position(|i| i.view.view == ViewName::Today)
+        .unwrap();
+    let next = &views[at + 1];
+    assert_eq!(
+        next.view,
+        ViewsGetParams {
+            view: ViewName::NextDays,
+            list: None,
+            days: Some(7),
+        }
+    );
+    assert_eq!(next.name, "Next 7 Days");
+    assert_eq!(next.color, None);
+    assert!(
+        views
+            .iter()
+            .filter(|i| i.view.view != ViewName::NextDays)
+            .all(|i| i.view.days.is_none())
+    );
+    assert!(
+        !r.entries
+            .iter()
+            .any(|e| matches!(e, ViewsEntry::Heading { heading } if heading == "Smart lists"))
+    );
+    // The entry opens through views.get as sent.
+    let v = get_ref(&td, serde_json::to_value(&next.view).unwrap());
+    assert_eq!(v.title, "Next 7 Days");
 }
 
 #[test]
@@ -612,7 +691,8 @@ fn views_list_matches_sidebar() {
         items(&r)[0].view,
         ViewsGetParams {
             view: ViewName::Inbox,
-            list: None
+            list: None,
+            days: None,
         }
     );
     assert!(
@@ -960,8 +1040,8 @@ fn dashboard_skips_children() {
         ),
     );
     let td = start(&fx, |_| {});
-    // The checklist's item is a nested row of Next 3 Days.
-    assert_eq!(row(&get(&td, "next_3_days"), "item").depth, 1);
+    // The undated item is not in Next 7 Days at all.
+    assert!(!uids(&get_ref(&td, json!({"view": "next_days", "days": 7}))).contains(&"item".into()));
     let v = dashboard(&td);
     assert!(
         v.sections
@@ -972,6 +1052,77 @@ fn dashboard_skips_children() {
     let got = uids(&v);
     assert!(got.contains(&"p".to_string()) && got.contains(&"chk".to_string()));
     assert!(!got.contains(&"c".to_string()) && !got.contains(&"item".to_string()));
+}
+
+#[test]
+fn dashboard_lists_dated_children_under_their_parent() {
+    let fx = Fixture::new(&[]);
+    fx.write(
+        "inbox/p.ics",
+        &ics("p", "Synthetic parent", "DUE;VALUE=DATE:20261118\r\n"),
+    );
+    fx.write(
+        "inbox/c.ics",
+        &ics(
+            "c",
+            "Synthetic child",
+            "RELATED-TO;RELTYPE=PARENT:p\r\nDUE;VALUE=DATE:20261119\r\n",
+        ),
+    );
+    let td = start(&fx, |_| {});
+    let v = dashboard(&td);
+    let section = |k: SectionKey| -> Vec<String> {
+        v.sections
+            .iter()
+            .filter(|s| s.group == k)
+            .flat_map(|s| s.rows.iter().map(|r| r.uid.clone()))
+            .collect()
+    };
+    assert_eq!(section(SectionKey::Tomorrow), ["p"]);
+    assert!(!uids(&v).contains(&"c".to_string()));
+}
+
+#[test]
+fn dashboard_follows_next_days_rules() {
+    let fx = Fixture::new(&[]);
+    fx.write(
+        "inbox/later-start.ics",
+        &ics(
+            "later-start",
+            "Synthetic",
+            "DUE;VALUE=DATE:20261118\r\nDTSTART;VALUE=DATE:20261119\r\n",
+        ),
+    );
+    fx.write(
+        "quiet/q-now.ics",
+        &ics("q-now", "Synthetic", "DUE;VALUE=DATE:20261117\r\n"),
+    );
+    fx.write(
+        "quiet/q-next.ics",
+        &ics("q-next", "Synthetic", "DUE;VALUE=DATE:20261118\r\n"),
+    );
+    fx.write(
+        "quiet/q-after.ics",
+        &ics("q-after", "Synthetic", "DUE;VALUE=DATE:20261119\r\n"),
+    );
+    let td = start(&fx, |c| {
+        let p = twydo_core::config::ListPrefs {
+            show_in_all: false,
+            ..Default::default()
+        };
+        c.lists.insert("quiet".into(), p);
+    });
+    let v = dashboard(&td);
+    let section = |k: SectionKey| -> Vec<String> {
+        v.sections
+            .iter()
+            .filter(|s| s.group == k)
+            .flat_map(|s| s.rows.iter().map(|r| r.uid.clone()))
+            .collect()
+    };
+    assert_eq!(section(SectionKey::Tomorrow), ["later-start"]);
+    assert!(section(SectionKey::DayAfterTomorrow).is_empty());
+    assert_eq!(section(SectionKey::Today), ["q-now"]);
 }
 
 #[test]

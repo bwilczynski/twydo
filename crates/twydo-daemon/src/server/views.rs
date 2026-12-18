@@ -12,8 +12,8 @@ use twydo_core::format::start_ahead;
 use twydo_core::ical::value::{IcalDateTime, Resolved as IcalResolved};
 use twydo_core::model::{Status, Task};
 use twydo_core::views::{
-    DateGroup, Expansion, Row, SidebarEntry, Snapshot, View, build_view, counts, date_group,
-    default_list, group_label, inbox_list, sidebar, view_name,
+    DateGroup, Expansion, NEXT_7_DAYS, Row, SidebarEntry, Snapshot, View, build_view, counts,
+    date_group, default_list, group_label, inbox_list, sidebar, view_name,
 };
 
 use super::Shared;
@@ -38,12 +38,19 @@ pub(crate) fn resolve(snap: &Snapshot, p: &ViewsGetParams) -> Result<Resolved, R
     if p.list.is_some() && p.view != ViewName::List {
         return Err(invalid("list is only for the list view"));
     }
+    if p.days.is_some() && p.view != ViewName::NextDays {
+        return Err(invalid("days is only for the next_days view"));
+    }
     Ok(Resolved::Core(match p.view {
         ViewName::Inbox => View::List(inbox_list(snap).unwrap_or_else(|| default_list(snap))),
         ViewName::Today => View::Today,
         ViewName::All => View::All,
         ViewName::Done => View::Done,
-        ViewName::Next3Days => View::Next3Days,
+        ViewName::NextDays => match p.days {
+            Some(n @ 1..=365) => View::NextDays(n),
+            _ => return Err(invalid("next_days needs days from 1 to 365")),
+        },
+        ViewName::Next3Days => View::NextDays(3),
         ViewName::Dashboard => return Ok(Resolved::Dashboard),
         ViewName::List => {
             let id = p
@@ -193,11 +200,11 @@ fn dashboard_parts(
             .collect()
     };
     let today_view = groups(&View::Today);
-    let next = groups(&View::Next3Days);
+    let next = groups(&NEXT_7_DAYS);
     let done = groups(&View::Done);
     let all = groups(&View::All);
     // Today's own groups feed the dashboard, so every Today-eligible root
-    // shows once in a Today-related section; the day sections still come from Next 3 Days.
+    // shows once in a Today-related section; the day sections come from Next 7 Days.
     DashboardParts {
         overdue: take(&today_view, DateGroup::Overdue),
         today: [
@@ -352,46 +359,26 @@ pub fn list(shared: &Arc<Shared>) -> Result<Value, RpcError> {
             SidebarEntry::Heading(heading) => ViewsEntry::Heading { heading },
             SidebarEntry::Item(v) => {
                 let c = counts(snap, &v, now);
+                let params = |view, list| ViewsGetParams {
+                    view,
+                    list,
+                    days: None,
+                };
                 let (params, color) = match &v {
-                    View::List(id) if Some(id) == inbox.as_ref() => (
-                        ViewsGetParams {
-                            view: ViewName::Inbox,
-                            list: None,
-                        },
-                        list_color(snap, id),
-                    ),
+                    View::List(id) if Some(id) == inbox.as_ref() => {
+                        (params(ViewName::Inbox, None), list_color(snap, id))
+                    }
                     View::List(id) => (
-                        ViewsGetParams {
-                            view: ViewName::List,
-                            list: Some(id.clone()),
-                        },
+                        params(ViewName::List, Some(id.clone())),
                         list_color(snap, id),
                     ),
-                    View::Today => (
+                    View::Today => (params(ViewName::Today, None), None),
+                    View::All => (params(ViewName::All, None), None),
+                    View::Done => (params(ViewName::Done, None), None),
+                    View::NextDays(n) => (
                         ViewsGetParams {
-                            view: ViewName::Today,
-                            list: None,
-                        },
-                        None,
-                    ),
-                    View::All => (
-                        ViewsGetParams {
-                            view: ViewName::All,
-                            list: None,
-                        },
-                        None,
-                    ),
-                    View::Done => (
-                        ViewsGetParams {
-                            view: ViewName::Done,
-                            list: None,
-                        },
-                        None,
-                    ),
-                    View::Next3Days => (
-                        ViewsGetParams {
-                            view: ViewName::Next3Days,
-                            list: None,
+                            days: Some(*n),
+                            ..params(ViewName::NextDays, None)
                         },
                         None,
                     ),
