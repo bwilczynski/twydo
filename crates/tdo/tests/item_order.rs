@@ -76,7 +76,7 @@ impl Env {
     }
     fn app(&self) -> App {
         let mut a = App::new(self.snap(), now().with_timezone(&chrono_tz::UTC));
-        a.handle_key(key('2'));
+        a.handle_key(key('3'));
         a.focus = Pane::Tasks;
         a.expansion.expanded.insert(self.parent.clone());
         a
@@ -303,7 +303,7 @@ fn boundaries_overlays_detached_rows_and_flat_projects_do_not_write() {
     a.handle_key(key('1'));
     select(&mut a, "Zulu");
     assert_eq!(a.handle_key(key('J')), Outcome::Continue);
-    a.handle_key(key('2'));
+    a.handle_key(key('3'));
     let mut s = env.snap();
     let i = s.tasks.iter().position(|t| t.summary == "Zulu").unwrap();
     s.tasks[i].status = twydo_core::model::Status::Completed;

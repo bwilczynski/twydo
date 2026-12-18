@@ -11,8 +11,10 @@ use tdo::write::Request;
 use twydo_core::config::Config;
 use twydo_core::dateinput::{DueShift, shift_due};
 use twydo_core::edit::{Change, Due, NewTask, Op};
+use twydo_core::ical::value::IcalDateTime;
+use twydo_core::model::Status;
 use twydo_core::sync::resolve::Keep;
-use twydo_core::views::{Snapshot, View};
+use twydo_core::views::{NEXT_7_DAYS, Snapshot, View};
 
 const NY: Tz = chrono_tz::America::New_York;
 
@@ -92,9 +94,9 @@ fn jk_gg_G_move_and_clamp() {
 fn number_keys_switch_views() {
     let mut a = app();
     for (key_number, view) in [
-        ('2', View::All),
-        ('4', View::Next3Days),
-        ('3', View::Done),
+        ('2', NEXT_7_DAYS),
+        ('4', View::Done),
+        ('3', View::All),
         ('1', View::Today),
     ] {
         a.handle_key(key(key_number));
@@ -105,7 +107,7 @@ fn number_keys_switch_views() {
 #[test]
 fn enter_toggles_parent() {
     let mut a = app();
-    a.handle_key(key('2'));
+    a.handle_key(key('3'));
     let before = a.visible_rows().len();
     let pos = titles(&a)
         .iter()
@@ -157,7 +159,7 @@ fn enter_toggles_parents_in_date_views() {
     assert_eq!(open.len(), before.len() + 2);
     assert!(open[p + 1..p + 3].contains(&"Collect receipts".to_string()));
     // The expansion carries into All, where the project's tasks nest beneath it.
-    a.handle_key(key('2'));
+    a.handle_key(key('3'));
     let all = titles(&a);
     let p = all.iter().position(|t| t == "Prepare tax return").unwrap();
     assert!(all[p + 1..p + 3].contains(&"Collect receipts".to_string()));
@@ -219,7 +221,7 @@ fn x_requests_complete_or_reopen() {
     let mut a = app();
     let uid = selected_uid(&a);
     assert_eq!(write_op(a.handle_key(key('x'))), Op::Complete { uid });
-    a.handle_key(key('3'));
+    a.handle_key(key('4'));
     let uid = selected_uid(&a);
     assert_eq!(
         a.snapshot.tasks[a.selected().unwrap()].status,
@@ -472,7 +474,7 @@ fn esc_closes_conflicts() {
 #[test]
 fn search_filters_and_n_cycles() {
     let mut a = app();
-    a.handle_key(key('2'));
+    a.handle_key(key('3'));
     let all = a.visible_rows().len();
     a.handle_key(key('/'));
     assert_eq!(a.mode, Mode::Search);
@@ -502,7 +504,7 @@ fn search_filters_and_n_cycles() {
 #[test]
 fn search_matches_notes_and_esc_clears() {
     let mut a = app();
-    a.handle_key(key('2'));
+    a.handle_key(key('3'));
     a.handle_key(key('/'));
     type_str(&mut a, "zzzz-no-such");
     assert!(a.visible_rows().is_empty());
@@ -538,11 +540,11 @@ fn sidebar_navigation_opens_views() {
         vec![
             View::List("inbox".into()),
             View::Today,
+            NEXT_7_DAYS,
             View::All,
             View::Done,
             View::List("bills".into()),
             View::List("personal".into()),
-            View::Next3Days,
         ]
     );
     assert_eq!(items[a.sidebar_cursor], View::Today, "opens on Today");
@@ -550,7 +552,7 @@ fn sidebar_navigation_opens_views() {
     assert_eq!(a.focus, tdo::app::Pane::Sidebar);
     a.handle_key(key('j'));
     a.handle_key(code(KeyCode::Enter));
-    assert_eq!(a.view, View::All);
+    assert_eq!(a.view, NEXT_7_DAYS);
     assert_eq!(a.focus, tdo::app::Pane::Tasks);
 }
 
@@ -571,6 +573,7 @@ fn inbox_heads_the_focus_lists() {
         vec![
             item(View::List("inbox".into())),
             item(View::Today),
+            item(NEXT_7_DAYS),
             item(View::All),
             item(View::Done),
         ]
@@ -662,7 +665,7 @@ fn reload_keeps_selection_by_uid() {
 fn sidebar_j_from_done_lands_on_first_list() {
     let mut a = app();
     a.handle_key(key('h'));
-    for _ in 0..2 {
+    for _ in 0..3 {
         a.handle_key(key('j'));
     }
     assert_eq!(a.sidebar_items()[a.sidebar_cursor], View::Done);
@@ -674,7 +677,7 @@ fn sidebar_j_from_done_lands_on_first_list() {
 #[test]
 fn sidebar_movement_keys_open_the_view_under_the_cursor() {
     let mut a = app();
-    a.handle_key(key('2'));
+    a.handle_key(key('3'));
     a.cursor = 1;
     a.handle_key(key('h'));
     let opened = |a: &App| {
@@ -716,7 +719,7 @@ fn sidebar_movement_keys_open_the_view_under_the_cursor() {
 #[test]
 fn reopening_the_open_view_keeps_its_search_and_cursor() {
     let mut a = app();
-    a.handle_key(key('2'));
+    a.handle_key(key('3'));
     a.handle_key(key('/'));
     type_str(&mut a, "pay");
     a.handle_key(code(KeyCode::Enter));
@@ -733,9 +736,9 @@ fn reopening_the_open_view_keeps_its_search_and_cursor() {
     a.handle_key(key('h'));
     a.handle_key(code(KeyCode::Enter));
     kept(&a, "h then Enter");
-    a.handle_key(key('2'));
-    kept(&a, "2 on All");
     a.handle_key(key('3'));
+    kept(&a, "2 on All");
+    a.handle_key(key('4'));
     assert_eq!(
         (a.cursor, a.search.as_deref()),
         (0, None),
@@ -828,8 +831,9 @@ fn successful_reload_clears_reload_failed_message() {
 fn reload_keeps_sidebar_cursor() {
     let mut a = app();
     a.handle_key(key('h'));
-    a.handle_key(key('j'));
-    a.handle_key(key('j'));
+    for _ in 0..3 {
+        a.handle_key(key('j'));
+    }
     let before = a.sidebar_cursor;
     assert_eq!(a.sidebar_items()[before], View::Done);
     a.reload(snapshot_of(report()));
@@ -955,7 +959,7 @@ fn m_with_single_list_shows_message() {
     r.tasks.truncate(1);
     r.collections.retain(|c| c.id == keep);
     let mut a = App::new(snapshot_of(r), now());
-    a.handle_key(key('2'));
+    a.handle_key(key('3'));
     a.handle_key(key('m'));
     assert!(a.picker.is_none());
     assert_eq!(a.message.as_deref(), Some("no other list to move to"));
@@ -995,7 +999,7 @@ fn r_opens_repeat_on_a_plain_task() {
 
     // A subtask has a repeat field too.
     let mut a = app();
-    a.handle_key(key('2'));
+    a.handle_key(key('3'));
     select(&mut a, "Packing list");
     a.handle_key(code(KeyCode::Enter));
     select(&mut a, "Passport");
@@ -1013,7 +1017,7 @@ fn capital_a_opens_card_on_alert() {
     assert_eq!(a.mode, Mode::Insert);
 
     let mut a = app();
-    a.handle_key(key('2'));
+    a.handle_key(key('3'));
     select(&mut a, "Packing list");
     a.handle_key(code(KeyCode::Enter));
     select(&mut a, "Passport");
@@ -1405,27 +1409,69 @@ fn failed_reload_after_a_write_stays_visible() {
     assert!(a.message.is_some());
 }
 
-/// Next 3 Days just before midnight: "Water plants" (due Nov 4) is selected and leaves the
-/// view at midnight, when it becomes overdue.
-fn next3_before_midnight() -> (App, DateTime<Tz>) {
+/// All just before midnight: "Aged synthetic task", completed 29 local days earlier, is
+/// selected and leaves All at midnight, when its completion is 30 days old. No open task leaves
+/// a view on time alone, so completed work is the clock-driven case.
+fn all_before_completion_ages_out() -> (App, DateTime<Tz>) {
+    let before = NY.with_ymd_and_hms(2026, 11, 4, 23, 59, 59).unwrap();
+    let after = NY.with_ymd_and_hms(2026, 11, 5, 0, 0, 1).unwrap();
+    let mut r = report();
+    let mut t = r
+        .tasks
+        .iter()
+        .find(|t| t.summary == "Renew library books")
+        .unwrap()
+        .clone();
+    t.uid = "aged-synthetic".into();
+    t.summary = "Aged synthetic task".into();
+    t.status = Status::Completed;
+    // Noon in New York on Oct 6; midnight UTC would be Oct 5 locally.
+    t.completed = Some(IcalDateTime::Utc(
+        chrono::Utc.with_ymd_and_hms(2026, 10, 6, 16, 0, 0).unwrap(),
+    ));
+    t.due = None;
+    t.parent = None;
+    r.tasks.push(t);
+    let mut a = App::new(snapshot_of(r), before);
+    a.handle_key(key('3'));
+    assert_eq!(a.view, View::All);
+    a.cursor = titles(&a)
+        .iter()
+        .position(|t| t == "Aged synthetic task")
+        .expect("in All before midnight");
+    assert_eq!(selected_uid(&a), "aged-synthetic");
+    (a, after)
+}
+
+/// Whether the selection is no longer the aged task.
+fn moved_off_aged(a: &App) -> bool {
+    a.selected().map(|i| a.snapshot.tasks[i].uid.as_str()) != Some("aged-synthetic")
+}
+
+#[test]
+fn next_days_keeps_a_task_that_becomes_overdue() {
     let before = NY.with_ymd_and_hms(2026, 11, 4, 23, 59, 59).unwrap();
     let after = NY.with_ymd_and_hms(2026, 11, 5, 0, 0, 1).unwrap();
     let mut a = App::new(snapshot_of(report()), before);
-    a.handle_key(key('4'));
-    assert_eq!(titles(&a)[a.cursor], "Water plants");
-    (a, after)
+    a.handle_key(key('2'));
+    assert_eq!(a.view, NEXT_7_DAYS);
+    a.cursor = titles(&a).iter().position(|t| t == "Water plants").unwrap();
+    let uid = selected_uid(&a);
+    a.tick(after);
+    assert_eq!(selected_uid(&a), uid);
 }
 
 #[test]
 fn key_is_dropped_when_the_clock_moves_the_selection() {
-    let (mut a, after) = next3_before_midnight();
+    let (mut a, after) = all_before_completion_ages_out();
     assert_eq!(a.key_at(key('x'), after), Outcome::Continue);
     assert!(a.message.is_some(), "the user is told why nothing happened");
+    assert!(moved_off_aged(&a));
 }
 
 #[test]
 fn pending_d_does_not_carry_over_to_another_task() {
-    let (mut a, after) = next3_before_midnight();
+    let (mut a, after) = all_before_completion_ages_out();
     let before = a.now;
     assert_eq!(a.key_at(key('d'), before), Outcome::Continue);
     assert_eq!(a.key_at(key('d'), after), Outcome::Continue);
@@ -1434,13 +1480,15 @@ fn pending_d_does_not_carry_over_to_another_task() {
         Outcome::Continue,
         "the dropped second d does not arm a new pending d"
     );
+    assert!(moved_off_aged(&a));
 }
 
 #[test]
 fn tick_that_moves_the_selection_clears_a_pending_d() {
-    let (mut a, after) = next3_before_midnight();
+    let (mut a, after) = all_before_completion_ages_out();
     a.handle_key(key('d'));
     a.tick(after);
+    assert!(moved_off_aged(&a));
     assert_eq!(a.handle_key(key('d')), Outcome::Continue);
 }
 
@@ -1455,7 +1503,7 @@ fn successful_reload_clears_a_reload_error_shown_after_a_write() {
 
 #[test]
 fn form_input_survives_the_clock_moving_the_selection() {
-    let (mut a, after) = next3_before_midnight();
+    let (mut a, after) = all_before_completion_ages_out();
     let before = a.now;
     let uid = selected_uid(&a);
     a.key_at(key('i'), before);
@@ -1471,34 +1519,39 @@ fn form_input_survives_the_clock_moving_the_selection() {
             to: None,
         }
     );
+    assert!(moved_off_aged(&a));
 }
 
 #[test]
 fn command_and_search_input_survive_the_clock_moving_the_selection() {
-    let (mut a, after) = next3_before_midnight();
+    let (mut a, after) = all_before_completion_ages_out();
     a.key_at(key(':'), a.now);
     a.key_at(key('q'), after);
     assert_eq!(a.key_at(code(KeyCode::Enter), after), Outcome::Quit);
+    assert!(moved_off_aged(&a));
 
-    let (mut a, after) = next3_before_midnight();
+    let (mut a, after) = all_before_completion_ages_out();
     a.key_at(key('/'), a.now);
     a.key_at(key('w'), after);
     assert_eq!(a.search.as_deref(), Some("w"));
+    assert!(moved_off_aged(&a));
 }
 
 #[test]
 fn picker_survives_the_clock_moving_the_selection() {
-    let (mut a, after) = next3_before_midnight();
+    let (mut a, after) = all_before_completion_ages_out();
     let uid = selected_uid(&a);
     a.key_at(key('m'), a.now);
+    // The picker's first choice for an Inbox task is a parent there, so it reparents.
     match write_op(a.key_at(code(KeyCode::Enter), after)) {
-        Op::Move { uid: moved, .. } => assert_eq!(moved, uid),
-        other => panic!("expected a move, got {other:?}"),
+        Op::Move { uid: moved, .. } | Op::Reparent { uid: moved, .. } => assert_eq!(moved, uid),
+        other => panic!("expected a move or reparent, got {other:?}"),
     }
+    assert!(moved_off_aged(&a));
 }
 
 fn select_tax_return(a: &mut App) {
-    a.handle_key(key('2'));
+    a.handle_key(key('3'));
     a.cursor = titles(a)
         .iter()
         .position(|t| t == "Prepare tax return")
@@ -1560,35 +1613,45 @@ fn reload_drops_parent_confirmation_and_its_message() {
     assert_eq!(a.message.as_deref(), Some("something else"));
 }
 
-#[test]
-fn tick_moving_the_selection_drops_parent_confirmation_and_its_message() {
+/// Next 7 Days with "Prepare tax return" (a parent with open items) due today, selected, and
+/// `x` asking to confirm.
+fn tax_return_confirming() -> (App, String) {
     let mut r = report();
     let parent = r
         .tasks
         .iter_mut()
         .find(|t| t.summary == "Prepare tax return")
         .unwrap();
-    parent.due = Some(twydo_core::ical::value::IcalDateTime::Date(
-        now().date_naive(),
-    ));
+    parent.due = Some(IcalDateTime::Date(now().date_naive()));
     let uid = parent.uid.clone();
     let mut a = App::new(snapshot_of(r), now());
-    a.view = View::Next3Days;
+    a.handle_key(key('2'));
+    assert_eq!(a.view, NEXT_7_DAYS);
     a.cursor = titles(&a)
         .iter()
         .position(|t| t == "Prepare tax return")
         .unwrap();
     a.handle_key(key('x'));
     assert!(a.message.is_some());
-    // Tomorrow the parent is overdue, leaving Next 3 Days and moving the selection.
-    a.tick(now() + chrono::Duration::days(1));
-    assert_ne!(selected_uid(&a), uid);
+    (a, uid)
+}
+
+#[test]
+fn tick_moving_the_selection_drops_parent_confirmation_and_its_message() {
+    let (mut a, _) = tax_return_confirming();
+    // Eight days earlier the parent is due past the window and leaves the view; nothing in
+    // the standard fixture is left in it then.
+    a.tick(now() - chrono::Duration::days(8));
+    assert!(a.selected().is_none());
     assert!(a.message.is_none(), "the confirmation no longer applies");
-    // A tick that keeps the selection keeps the confirmation.
-    let mut a = app();
-    select_tax_return(&mut a);
-    a.handle_key(key('x'));
-    a.tick(a.now);
+}
+
+#[test]
+fn tick_keeping_the_selection_keeps_parent_confirmation() {
+    let (mut a, uid) = tax_return_confirming();
+    // Tomorrow the parent is overdue and stays in Next 7 Days.
+    a.tick(now() + chrono::Duration::days(1));
+    assert_eq!(selected_uid(&a), uid);
     assert!(a.message.is_some());
 }
 
@@ -1753,7 +1816,7 @@ fn with_task(
 
 /// The All view with the cursor on `title`.
 fn in_all(a: &mut App, title: &str) {
-    a.handle_key(key('2'));
+    a.handle_key(key('3'));
     select(a, title);
 }
 
@@ -2564,7 +2627,7 @@ fn done_history_selection_requests_reopen_of_the_selected_uid() {
     let r = captured_report("complete/family-lifecycle", "complete-parent/list1");
     let uid = "14b5a37a52224e8c959b5002e2275fc9";
     let mut a = App::new(snapshot_of(r), now());
-    a.handle_key(key('3'));
+    a.handle_key(key('4'));
     a.cursor = a
         .visible_rows()
         .iter()
@@ -2592,7 +2655,7 @@ fn delete_targets_the_selected_item_and_reload_keeps_its_empty_parent() {
         let at = NY.with_ymd_and_hms(2026, 11, 7, 11, 0, 0).unwrap();
         let mut a = App::new(snapshot_of(r.clone()), at);
         a.expansion.expanded.insert(parent.clone());
-        a.handle_key(key(if done { '3' } else { '2' }));
+        a.handle_key(key(if done { '4' } else { '3' }));
         a.cursor = a
             .visible_rows()
             .iter()
@@ -2608,7 +2671,7 @@ fn delete_targets_the_selected_item_and_reload_keeps_its_empty_parent() {
         r.tasks.retain(|task| task.uid != uid);
         a.reload(snapshot_of(r));
         a.write_finished(Ok("deleted · u to undo".into()));
-        a.handle_key(key('2'));
+        a.handle_key(key('3'));
         assert!(
             a.visible_rows()
                 .iter()

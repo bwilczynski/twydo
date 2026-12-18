@@ -427,7 +427,7 @@ fn row_line(app: &App, r: &Row, selected: bool, width: usize, cols: &Cols) -> Li
     // Keep parent context for independently displayed Today rows and detached tree roots;
     // rows nested beneath their parent need none.
     let parent_hint = match (&app.view, r.parent_hint) {
-        (View::Today | View::All | View::List(_), Some(p)) if r.depth == 0 => {
+        (View::Today | View::All | View::NextDays(_) | View::List(_), Some(p)) if r.depth == 0 => {
             Some(format!("  ↳ {}", app.snapshot.tasks[p].summary))
         }
         _ => None,
