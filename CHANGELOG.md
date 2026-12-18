@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1](https://github.com/bwilczynski/twydo/compare/v0.8.0...v0.8.1) - 2026-12-18
+
+### Added
+
+- *(tui)* put next 7 days after today on the number keys
+- *(core)* replace next 3 days with a next n days view
+- *(daemon)* serve next_days views with a days parameter
+- *(web)* open next n days views with their day count
+
 ## [0.8.0](https://github.com/bwilczynski/twydo/compare/v0.7.5...v0.8.0) - 2026-12-16
 
 ### Added
