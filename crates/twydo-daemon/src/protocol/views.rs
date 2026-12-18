@@ -15,6 +15,10 @@ pub enum ViewName {
     Today,
     All,
     Done,
+    // The next `days` days: All's open tasks trimmed by due date.
+    NextDays,
+    // Deprecated alias for `next_days` with 3 days; still accepted, never sent.
+    // Plain comments: a doc comment here would split the schema enum.
     #[serde(rename = "next_3_days")]
     Next3Days,
     List,
@@ -33,6 +37,10 @@ pub struct ViewsGetParams {
     /// The list's collection id; required for `list`, refused for every other view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list: Option<String>,
+    /// How many days `next_days` covers, from 1 to 365; required for `next_days`, refused for
+    /// every other view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<u32>,
 }
 
 /// `views.list`: the sidebar's entries, in display order, for a thin client's view picker.

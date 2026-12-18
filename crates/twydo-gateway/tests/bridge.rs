@@ -141,6 +141,19 @@ fn views_get_list_param_forwarded() {
 }
 
 #[test]
+fn views_get_days_param_forwarded() {
+    for role in [Role::Phone, Role::Display] {
+        let (_, p) = run(
+            role,
+            "views.get",
+            Some(json!({"view": "next_days", "days": 7})),
+        )
+        .unwrap();
+        assert_eq!(p, json!({"view": "next_days", "days": 7}));
+    }
+}
+
+#[test]
 fn views_get_unknown_view_refused() {
     assert_refused(run(
         Role::Phone,
