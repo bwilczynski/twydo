@@ -11,20 +11,20 @@
 ╭ Views ───────╮╭ Today · Monday 2 Nov ────────────────╮╭ Details ──────────────╮
 │ ▌ Inbox   1│2││ OVERDUE                            1 ││ Renew library books   │
 │ ◷ Today  2│3 ││ ▌○   Renew library books   Yesterday ││                       │
-│   All   2│10 ││                                      ││ List    Inbox         │
-│ TODAY                              2 ││ Type    Task          │
+│   Next 7 Days││                                      ││ List    Inbox         │
+│   All   2│10 ││ TODAY                              2 ││ Type    Task          │
 │   Done      2││ ▌↺   Water plants      weekly  Today ││ Due     Yesterday     │
 │ ─ Lists ──── ││ ▌○ Packing list [2/3]          Today ││                       │
 │ ▌ Bills     6││                                      ││                       │
 │ ▌ Personal1│2││                                      ││                       │
-│ ─ Smart lists││                                      ││                       │
-│   Next 3 Days││                                      ││                       │
+│              ││                                      ││                       │
+│              ││                                      ││                       │
 ╰──────────────╯╰──────────────────────────────────────╯╰───────────────────────╯
  NORMAL Tasks · j/k move  x done  t today  ] +1d  o new  / search  : cmd  ? help   Today·1/2
 ```
 
-- **Views** (left): the focus lists (your Inbox, then the views), your other lists with their
-  colour bars, and smart lists. The Inbox is the `default_list` from [config.md](config.md),
+- **Views** (left): the focus lists (your Inbox, then Today, Next 7 Days, All and Done), and
+  your other lists with their colour bars. The Inbox is the `default_list` from [config.md](config.md),
   else the list named Inbox; without either, the focus lists start at Today. `2│3` is
   "due today or overdue │ all"; see [tasks.md](tasks.md#views-and-date-groups) for what each view
   shows. List groups come from `[[groups]]` in [config.md](config.md).
@@ -77,7 +77,7 @@ gets no answer within 8 seconds, it says
 | `j` / `k`, `gg` / `G`, `Ctrl-d` / `Ctrl-u` | move down / up, to the top / bottom, half a page. With Details focused they scroll it instead |
 | `h` / `l`, `Tab` | focus the previous / next pane |
 | `0` | the Inbox, even when it is hidden or archived (like `:list`) |
-| `1`–`4` | Today, All, Done, Next 3 Days |
+| `1`–`4` | Today, Next 7 Days, All, Done |
 | moving in the sidebar | opens the view or list under the cursor; focus stays in the sidebar |
 | `Enter` / `l` in the sidebar | focus the opened view's tasks |
 | `o` / `i` in the sidebar | create / edit a list |
@@ -189,7 +189,7 @@ See [deleted lists and recovery](sync.md#deleted-lists-and-recovery) for storage
 
 ## Views and completed work
 
-No Scheduled view exists. Future-start tasks remain visible in All and their lists. Today includes started open tasks, placed in In Progress unless due today or overdue. Next 3 Days excludes tasks whose start is still in the future. All and list views include completed work from the last 30 days under Done; the Done view includes completed tasks grouped by completion date.
+No Scheduled view exists. Future-start tasks remain visible in All and their lists. Today includes started open tasks, placed in In Progress unless due today or overdue. Next 7 Days shows what All shows, trimmed to open tasks due within the next seven days (overdue tasks included, completed work and undated tasks left out); a subtask whose parent is not in the view shows on its own row with its parent's name. All and list views include completed work from the last 30 days under Done; the Done view includes completed tasks grouped by completion date.
 
 Sidebar counts describe unfinished work, including future-start tasks; completed rows do not
 increase them. The dedicated Done view shows its completed total. A completed child of an open parent appears separately in Done with parent context;
@@ -210,7 +210,7 @@ list; the status line shows where the task will go:
 |---|---|
 | a list | goes into that list |
 | Today | goes to the default list, due today |
-| All, Done, Next 3 Days | goes to the default list, with no dates |
+| All, Done, Next 7 Days | goes to the default list, with no dates |
 | a selected task | `a` adds a subtask under it |
 
 The default list is `default_list` from the config ([config.md](config.md)), else the list named

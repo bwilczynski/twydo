@@ -16,9 +16,10 @@ due, start, repeat, alerts and notes. `a` adds a subtask without a type choice. 
 last subtask is removed becomes an ordinary task. Subtask ordering uses `X-TWYDO-ORDER`, then
 creation time and UID.
 
-Undated subtasks appear beneath their parent. Dated subtasks also appear in their own date views;
-views deduplicate them. Parents start collapsed, except that parents with undated subtasks start
-expanded in Today and Next 3 Days. Completing all subtasks does not complete the parent. Completing
+Undated subtasks appear beneath their parent, in views that include them: Next 7 Days leaves
+undated and completed subtasks out, so an expanded parent there shows only its subtasks due in
+the window. Dated subtasks also appear in their own date views; views deduplicate them. Parents start collapsed, except that parents with undated subtasks start
+expanded in Today. Completing all subtasks does not complete the parent. Completing
 a parent with open subtasks asks for confirmation, then completes the parent and every open
 subtask. Reopening a parent reopens its completed subtasks. Family operations refuse atomically
 when a member cannot safely be changed.
@@ -76,7 +77,7 @@ place at their final occurrence. See [data-model.md](data-model.md) for the iCal
 | **Today** | Open tasks overdue, due today or started |
 | **All** | Open tasks, including future-start tasks, and recent completed tasks |
 | **Done** | Completed tasks grouped by completion date |
-| **Next 3 Days** | Open tasks due today, tomorrow or the day after; future-start tasks are excluded |
+| **Next 7 Days** | All, trimmed to open tasks due within the next seven days: overdue tasks and future-start tasks included, undated and completed tasks left out |
 | **a list** | That list's open and recent completed tasks |
 
 There is no Scheduled view. All and list views include future-start tasks in their due-date groups; a task without a due date
@@ -86,9 +87,9 @@ and Done. The list sidebar counts open tasks and due-today-or-overdue tasks; com
 not increase those counts.
 
 Subtasks follow their parent in the same section when they have no independent view row. Dated
-subtasks can appear separately in date views. Completed subtasks remain reachable under Done and
-within their expanded parent. `X-TWYDO-ORDER` controls sibling order; list sorting does not change
-subtask order.
+subtasks can appear separately in date views. Completed subtasks remain reachable under Done,
+within their expanded parent in All and list views, and on the parent's task screen on the phone.
+`X-TWYDO-ORDER` controls sibling order; list sorting does not change subtask order.
 
 
 ## Alerts

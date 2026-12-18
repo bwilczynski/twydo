@@ -73,7 +73,7 @@ Escape
 Sleep 1.5s
 
 # 5. All tasks: find the water bill and add a line to its note in the editor.
-Type "2"
+Type "3"
 Sleep 1.5s
 Type "/"
 Type@100ms "water bill"

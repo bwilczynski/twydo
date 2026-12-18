@@ -153,8 +153,8 @@ The version probe is killed after 10 seconds.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `archived` | bool | `false` | Treat the list as archived: like `hidden`, except its completed tasks stay in Done (subject to `show_in_done`). |
-| `hidden` | bool | `false` | Hide the list from the list pane, and its tasks from Today, All, Next 3 Days and Done. `:list <name>` still opens it. |
-| `show_in_all` | bool | `true` | Include its tasks in the All view. |
+| `hidden` | bool | `false` | Hide the list from the list pane, and its tasks from Today, Next 7 Days, All and Done. `:list <name>` still opens it. |
+| `show_in_all` | bool | `true` | Include its tasks in the All and Next 7 Days views. |
 | `show_in_today` | bool | `true` | Include its tasks in the Today view. |
 | `show_in_done` | bool | `true` | Include its tasks in the Done view. |
 | `sort` | `{ field, descending }` | `{ field = "due", descending = false }` | `field` is one of `due`, `start`, `creation`, `title`. |

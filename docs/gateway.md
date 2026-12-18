@@ -114,14 +114,16 @@ every screen change is instant; Safari's own swipe back keeps its own animation.
 ## Views
 
 The app has three tabs: Inbox, Today and Views. Views lists what the desktop sidebar shows,
-from `views.list`: Inbox, Today, All and Done, then your lists (under their group
-headings, or "Lists") and the Next 3 Days smart list, each a button with its colour or icon, the
-number due today and the number open. Tapping one opens that view in the same tab, with a
+from `views.list`: Inbox, Today, Next 7 Days, All and Done, then your lists (under their group
+headings, or "Lists"), each a button with its colour or icon, the number due today and the
+number open. Tapping one opens that view in the same tab, with a
 **Views** button above the title to go back; tapping the Views tab again also goes back. The
 phone remembers the opened view in this browser (not on the server) and shows it again next
 time. If that list is deleted, the phone returns to the Views list and says "That list is
-gone". Tapping a task opens its screen with its subtasks; subtasks
-can be ticked and unticked there, with the same Undo banner. A done task or item shows a grey
+gone". A saved Next 3 Days view, from before that view was replaced, reopens as Next 7 Days. A
+phone page left open through the upgrade needs a reload before Next 7 Days opens.
+
+Tapping a task opens its screen with its subtasks; subtasks can be ticked and unticked there, with the same Undo banner. A done task or item shows a grey
 tick in an unfilled circle and a grey, struck-through title.
 
 ## Settings
