@@ -270,7 +270,7 @@ fn today_membership() {
 }
 
 #[test]
-fn next3days_boundaries() {
+fn next_days_boundaries() {
     let s = snapshot(
         vec![
             TaskBuilder::new("today", "inbox").due("2026-11-04").build(),
@@ -287,17 +287,41 @@ fn next3days_boundaries() {
         ],
         &[],
     );
-    let r = build_view(&s, &View::Next3Days, now(), &no_expand());
+    let r = build_view(&s, &View::NextDays(3), now(), &no_expand());
     let got: Vec<(DateGroup, String)> = flat(&s, &r).into_iter().map(|(g, u, _)| (g, u)).collect();
     assert_eq!(
         got,
         vec![
+            (DateGroup::Overdue, "overdue-0900".to_string()),
             (DateGroup::Today, "today".to_string()),
             (DateGroup::DayAfterTomorrow, "late-2359".to_string()),
         ]
     );
-    assert_eq!(r.counts.total, 2);
-    assert_eq!(r.counts.due_or_overdue, 1);
+    assert_eq!(r.counts.total, 3);
+    assert_eq!(r.counts.due_or_overdue, 2);
+}
+
+#[test]
+fn next_days_hides_completed_work() {
+    let s = snapshot(
+        vec![
+            TaskBuilder::new("done-yesterday", "inbox")
+                .due("2026-11-04")
+                .completed_at("2026-11-03 09:00")
+                .build(),
+            TaskBuilder::new("open", "inbox").due("2026-11-04").build(),
+        ],
+        &[],
+    );
+    let all = build_view(&s, &View::All, now(), &no_expand());
+    assert!(
+        flat(&s, &all)
+            .iter()
+            .any(|(g, u, _)| *g == DateGroup::Done && u == "done-yesterday")
+    );
+    let next = build_view(&s, &View::NextDays(7), now(), &no_expand());
+    assert_eq!(uids(&s, &next), ["open"]);
+    assert!(next.groups.iter().all(|(g, _)| *g != DateGroup::Done));
 }
 
 #[test]
@@ -635,7 +659,7 @@ fn list_view_opens_archived_and_ignores_show_in_all() {
 fn build_view_is_deterministic() {
     let report = load(sample()).unwrap();
     let s = Snapshot::new(report, config(&[]));
-    for v in [View::Today, View::All, View::Done, View::Next3Days] {
+    for v in [View::Today, View::All, View::Done, View::NextDays(7)] {
         let a = build_view(&s, &v, now(), &no_expand());
         let b = build_view(&s, &v, now(), &no_expand());
         assert_eq!(a, b);
@@ -875,27 +899,57 @@ fn expanding_a_project_in_done_adds_nothing_when_its_children_are_rows() {
 }
 
 #[test]
-fn next_3_days_nests_started_children_only() {
+fn next_days_nests_only_eligible_children() {
     let s = snapshot(
         vec![
-            TaskBuilder::new("p", "inbox").due("2026-11-05").build(),
+            TaskBuilder::new("p", "inbox").due("2026-11-04").build(),
+            TaskBuilder::new("in", "inbox")
+                .parent("p")
+                .due("2026-11-06")
+                .build(),
+            TaskBuilder::new("after", "inbox")
+                .parent("p")
+                .due("2026-11-20")
+                .build(),
             TaskBuilder::new("undated", "inbox").parent("p").build(),
             TaskBuilder::new("later", "inbox")
                 .parent("p")
                 .start("2026-11-10")
+                .due("2026-11-07")
                 .build(),
         ],
         &[],
     );
     let p = idx(&s, "p");
-    assert_eq!(nested_count(&s, &View::Next3Days, now(), p), 1);
+    assert_eq!(nested_count(&s, &View::NextDays(7), now(), p), 2);
     assert_eq!(
         rows_of(
             &s,
-            &build_view(&s, &View::Next3Days, now(), &expand(&["p"]))
+            &build_view(&s, &View::NextDays(7), now(), &expand(&["p"]))
         ),
-        [row("p", 0), row("undated", 1)]
+        [row("p", 0), row("in", 1), row("later", 1)]
     );
+}
+
+#[test]
+fn next_days_shows_a_child_of_an_absent_parent_as_a_root() {
+    let s = snapshot(
+        vec![
+            TaskBuilder::new("far", "inbox").due("2026-11-30").build(),
+            TaskBuilder::new("soon", "inbox")
+                .parent("far")
+                .due("2026-11-04")
+                .build(),
+        ],
+        &[],
+    );
+    let e = expand(&["far"]);
+    assert_eq!(
+        rows_of(&s, &build_view(&s, &View::NextDays(7), now(), &e)),
+        [row("soon", 0)]
+    );
+    // In All the parent is in the view, so the same child nests under it.
+    assert!(rows_of(&s, &build_view(&s, &View::All, now(), &e)).contains(&row("soon", 1)));
 }
 
 #[test]

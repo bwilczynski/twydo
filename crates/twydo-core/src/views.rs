@@ -346,10 +346,14 @@ pub enum View {
     Today,
     All,
     Done,
-    Next3Days,
+    /// All's open tasks due within the next `n` days (overdue included).
+    NextDays(u32),
     /// One collection, by id.
     List(String),
 }
+
+/// The Next N Days view the sidebar shows.
+pub const NEXT_7_DAYS: View = View::NextDays(7);
 
 /// Section headers, in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -423,9 +427,9 @@ pub enum SidebarEntry {
     Item(View),
 }
 
-/// The sidebar in display order: the focus lists (the visible [`inbox_list`], then the four
-/// main views), then the other visible lists (each configured group under its heading, in
-/// order; the rest by display name under "Lists"), then the smart lists. The renderer
+/// The sidebar in display order: the focus lists (the visible [`inbox_list`], then Today,
+/// Next 7 Days, All and Done), then the other visible lists (each configured group under its
+/// heading, in order; the rest by display name under "Lists"). The renderer
 /// draws exactly this, so navigation follows what is shown.
 pub fn sidebar(snap: &Snapshot) -> Vec<SidebarEntry> {
     let s = snap;
@@ -438,7 +442,7 @@ pub fn sidebar(snap: &Snapshot) -> Vec<SidebarEntry> {
     let mut out: Vec<SidebarEntry> = inbox
         .iter()
         .map(|id| View::List(id.clone()))
-        .chain([View::Today, View::All, View::Done])
+        .chain([View::Today, NEXT_7_DAYS, View::All, View::Done])
         .map(SidebarEntry::Item)
         .collect();
 
@@ -472,9 +476,6 @@ pub fn sidebar(snap: &Snapshot) -> Vec<SidebarEntry> {
                 .map(|c| SidebarEntry::Item(View::List(c.id.clone()))),
         );
     }
-
-    out.push(SidebarEntry::Heading("Smart lists".into()));
-    out.push(SidebarEntry::Item(View::Next3Days));
     out
 }
 
@@ -484,7 +485,8 @@ pub fn view_name(snap: &Snapshot, view: &View) -> String {
         View::Today => "Today".into(),
         View::All => "All".into(),
         View::Done => "Done".into(),
-        View::Next3Days => "Next 3 Days".into(),
+        View::NextDays(1) => "Next 1 Day".into(),
+        View::NextDays(n) => format!("Next {n} Days"),
         View::List(id) => list_name(snap, id),
     }
 }
@@ -637,7 +639,6 @@ fn eligible(s: &Snapshot, idx: usize, v: &View, c: &Clock) -> bool {
     let p = s.prefs(idx);
     let visible = !p.archived && !p.hidden;
     let open = t.status == Status::Open;
-    let current = open && !c.future_start(t);
     match v {
         View::Today => {
             open && visible && p.show_in_today && (c.due_today(t) || c.overdue(t) || c.started(t))
@@ -645,14 +646,11 @@ fn eligible(s: &Snapshot, idx: usize, v: &View, c: &Clock) -> bool {
         View::All => (open || c.recently_completed(t)) && visible && p.show_in_all,
         View::List(id) => (open || c.recently_completed(t)) && &t.collection == id,
         View::Done => t.status == Status::Completed && p.show_in_done && !p.hidden,
-        View::Next3Days => {
-            current
-                && visible
-                && !c.overdue(t)
-                && c.when(t.due.as_ref()).is_some_and(|w| {
-                    let d = (w.date() - c.today).num_days();
-                    (0..3).contains(&d)
-                })
+        View::NextDays(n) => {
+            open && visible
+                && p.show_in_all
+                && c.when(t.due.as_ref())
+                    .is_some_and(|w| (w.date() - c.today).num_days() < i64::from(*n))
         }
     }
 }
@@ -818,9 +816,9 @@ fn plan(s: &Snapshot, v: &View) -> Plan {
         items,
     };
     match v {
-        View::Today | View::Next3Days => flat(Key::Field(SortField::Due), true),
+        View::Today => flat(Key::Field(SortField::Due), true),
         View::Done => flat(Key::Completed, false),
-        View::All => Plan {
+        View::All | View::NextDays(_) => Plan {
             key: Key::Field(Sort::default().field),
             descending: Sort::default().descending,
             tree: true,
@@ -840,7 +838,7 @@ fn plan(s: &Snapshot, v: &View) -> Plan {
 
 /// Which parents show their children, shared by every view: expanding or collapsing a parent in
 /// one view does the same in the others. Parents with open undated steps start expanded
-/// in Today and Next 3 Days.
+/// in Today.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Expansion {
     pub expanded: HashSet<String>,
@@ -898,8 +896,8 @@ impl Expansion {
 }
 
 /// Whether child `k` of an open parent belongs beneath it in flat view `v`, when it is not a
-/// row of its own: completed children in Done, open ones elsewhere (in Today and Next 3 Days
-/// only those already started).
+/// row of its own: completed children in Done, open ones elsewhere (in Today only those
+/// already started).
 fn flat_child(s: &Snapshot, v: &View, c: &Clock, k: usize) -> bool {
     let t = &s.tasks[k];
     match v {
