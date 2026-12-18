@@ -294,6 +294,62 @@ test("restores Today from a saved Scheduled view", async ({ page }) => {
   expect(await page.evaluate(() => localStorage.getItem("twydo.open"))).toBe(JSON.stringify({ view: "today" }));
 });
 
+test("restores Next 7 Days from a saved Next 3 Days view", async ({ page }) => {
+  await page.evaluate(() => {
+    localStorage.setItem("twydo.tab", "views");
+    localStorage.setItem("twydo.open", JSON.stringify({ view: "next_3_days" }));
+  });
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Next 7 Days" })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("twydo.open"))).toBe(
+    JSON.stringify({ view: "next_days", days: 7 }),
+  );
+});
+
+test("restores a saved 14-day view", async ({ page }) => {
+  const saved = JSON.stringify({ view: "next_days", days: 14 });
+  await page.evaluate((v) => {
+    localStorage.setItem("twydo.tab", "views");
+    localStorage.setItem("twydo.open", v);
+  }, saved);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Next 14 Days" })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("twydo.open"))).toBe(saved);
+});
+
+test("opens Next 7 Days from Views", async ({ page }) => {
+  await page.getByRole("tab", { name: "Views" }).click();
+  await expect(page.getByRole("heading", { name: "Views" })).toBeVisible();
+  await page.getByRole("button", { name: /^Next 7 Days/ }).click();
+  await expect(page.getByRole("heading", { name: "Next 7 Days" })).toBeVisible();
+  // The view loads: a task due today is listed.
+  await expect(
+    page.getByRole("checkbox", { name: "Complete Synthetic also due today" }),
+  ).toBeVisible();
+});
+
+test("ignores a malformed saved view", async ({ page }) => {
+  for (const bad of [
+    { view: "next_days" },
+    { view: "next_days", days: 0 },
+    { view: "next_days", days: 366 },
+    { view: "next_days", days: 1.5 },
+    { view: "next_days", days: "7" },
+    { view: "next_days", days: null },
+    { view: "next_days", days: 7, list: "work" },
+    { view: "today", days: 7 },
+    { view: "today", days: null },
+    { view: "today", list: null },
+  ]) {
+    await page.evaluate((v) => {
+      localStorage.setItem("twydo.tab", "views");
+      localStorage.setItem("twydo.open", v);
+    }, JSON.stringify(bad));
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Views" }), JSON.stringify(bad)).toBeVisible();
+  }
+});
+
 test("settings opens from the views screen", async ({ page }) => {
   await page.getByRole("tab", { name: "Views" }).click();
   await expect(page.getByRole("heading", { name: "Views" })).toBeVisible();

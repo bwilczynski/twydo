@@ -27,7 +27,8 @@ export type TaskRef = { task: string };
 /** What the screen shows: a view, the Views tab's own list of views, or one task. */
 export type Visible = ViewRef | "views" | "settings" | TaskRef;
 export const isTask = (v: Visible): v is TaskRef => typeof v === "object" && "task" in v;
-export const viewKey = (ref: ViewRef): string => (ref.view === "list" ? `list:${ref.list}` : ref.view);
+export const viewKey = (ref: ViewRef): string =>
+  ref.view === "list" ? `list:${ref.list}` : ref.view === "next_days" ? `next_days:${ref.days}` : ref.view;
 /** `updated`: the server is newer than this page, which can only be reloaded. */
 export type Connection = "connecting" | "open" | "closed" | "unpaired" | "updated";
 /** The protocol generation this page speaks; a newer daemon closes an older page. */
@@ -263,7 +264,12 @@ export function createDataSource(opts: DataSourceOptions = {}): DataSource {
               throw e;
             }
           } else {
-            const params: ViewsGetParams = target.view === "list" ? { view: "list", list: target.list } : { view: target.view };
+            const params: ViewsGetParams =
+              target.view === "list"
+                ? { view: "list", list: target.list }
+                : target.view === "next_days"
+                  ? { view: "next_days", days: target.days }
+                  : { view: target.view };
             let v: ViewsGetResult;
             const t = ticket();
             try {

@@ -636,6 +636,23 @@ describe("all views", () => {
     expect(viewKey({ view: "done" })).toBe("done");
   });
 
+  it("view_key_tells_next_days_views_apart", () => {
+    expect(viewKey({ view: "next_days", days: 7 })).toBe("next_days:7");
+    expect(viewKey({ view: "next_days", days: 7 })).not.toBe(viewKey({ view: "next_days", days: 14 }));
+  });
+
+  it("next_days_requests_carry_days_and_cache_apart", async () => {
+    const ds = setup();
+    FakeWebSocket.handlers["views.get"] = (p) => view(p.view === "next_days" ? `Next ${p.days} Days` : "Inbox", revision);
+    await opened();
+    await ds.refresh({ view: "next_days", days: 7 });
+    expect(viewsGets().at(-1)!.params).toEqual({ view: "next_days", days: 7 });
+    await ds.refresh({ view: "next_days", days: 14 });
+    expect(viewsGets().at(-1)!.params).toEqual({ view: "next_days", days: 14 });
+    expect(ds.view({ view: "next_days", days: 7 }).value?.title).toBe("Next 7 Days");
+    expect(ds.view({ view: "next_days", days: 14 }).value?.title).toBe("Next 14 Days");
+  });
+
   it("refresh_views_fetches_views_list", async () => {
     const ds = setup();
     await opened();
