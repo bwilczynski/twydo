@@ -1,6 +1,6 @@
 //! Compares the old (2Do-format, legacy rules) and the new (converted, new-format rules)
-//! semantics of an account: scheduled deliveries, the digest, repeat projections, Today and
-//! Next 3 Days membership and families (design section 11, step 4). Every difference is either
+//! semantics of an account: scheduled deliveries, the digest, repeat projections, Today
+//! membership and families (design section 11, step 4). Every difference is either
 //! allowed by a closed list of reasons, each verified from the values, or unexpected.
 
 use std::cell::RefCell;
@@ -42,7 +42,6 @@ pub enum Field {
         what: &'static str,
     },
     Today,
-    Next3,
     Parent,
     Order,
     /// The current start of a converted task against its legacy start.
@@ -256,9 +255,9 @@ fn completion(date: NaiveDate, tz: Tz) -> DateTime<Utc> {
     local_at(date, 12, tz).with_timezone(&Utc)
 }
 
-/// A view difference: the UID, 0 for Today and 1 for Next 3 Days, whether it is the old side
-/// that has the task, and the reason it is allowed.
-type ViewKey = (String, u8, bool, Option<Allowed>);
+/// A Today difference: the UID, whether it is the old side that has the task, and the reason
+/// it is allowed.
+type ViewKey = (String, bool, Option<Allowed>);
 
 struct Cx<'a> {
     old: &'a LegacySnapshot,
@@ -596,7 +595,7 @@ impl<'a> Cx<'a> {
         for uid in uids {
             self.not_run.push(NotRun {
                 key: self.key(&uid),
-                check: "projections, Today, Next 3 Days and families".into(),
+                check: "projections, Today and families".into(),
                 why: "read-only: not converted".into(),
                 blocking: false,
             });
@@ -645,34 +644,28 @@ impl<'a> Cx<'a> {
         let tz = self.tz;
         let samples = self.sample_instants();
         let mut found: BTreeMap<ViewKey, Vec<DateTime<Utc>>> = BTreeMap::new();
+        let view = &View::Today;
         for at in samples {
             let local = at.with_timezone(&tz);
-            for (n, view) in [View::Today, View::Next3Days].iter().enumerate() {
-                let o = legacy::view_members(self.old, view, local);
-                let nw = Self::view_members(self.new, view, local);
-                for uid in o.symmetric_difference(&nw) {
-                    if !self.converted(uid) {
-                        continue;
-                    }
-                    let old_only = o.contains(uid);
-                    let allowed = self.view_allowed(uid, view, old_only, local);
-                    found
-                        .entry((uid.clone(), n as u8, old_only, allowed))
-                        .or_default()
-                        .push(at);
+            let o = legacy::view_members(self.old, view, local);
+            let nw = Self::view_members(self.new, view, local);
+            for uid in o.symmetric_difference(&nw) {
+                if !self.converted(uid) {
+                    continue;
                 }
+                let old_only = o.contains(uid);
+                let allowed = self.view_allowed(uid, view, old_only, local);
+                found
+                    .entry((uid.clone(), old_only, allowed))
+                    .or_default()
+                    .push(at);
             }
         }
-        for ((uid, n, old_only, allowed), at) in found {
-            let (field, name) = if n == 0 {
-                (Field::Today, "Today")
-            } else {
-                (Field::Next3, "Next 3 Days")
-            };
-            let inn = format!("in {name} at {} ({} samples)", when(at[0], tz), at.len());
-            let out = format!("not in {name}");
+        for ((uid, old_only, allowed), at) in found {
+            let inn = format!("in Today at {} ({} samples)", when(at[0], tz), at.len());
+            let out = "not in Today".to_string();
             let (old, new) = if old_only { (inn, out) } else { (out, inn) };
-            self.push(&uid, field, old, new, allowed);
+            self.push(&uid, Field::Today, old, new, allowed);
         }
     }
 

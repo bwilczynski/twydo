@@ -177,7 +177,7 @@ pub(in crate::import) fn compare_items(s: &Snapshot, tz: Tz, a: usize, b: usize)
         .then_with(|| a.uid.cmp(&b.uid))
 }
 
-/// Membership of the fully expanded Today and Next 3 Days views used by the comparison.
+/// Membership of the fully expanded Today view used by the comparison.
 pub(in crate::import) fn view_members(
     s: &Snapshot,
     view: &View,
@@ -216,16 +216,6 @@ pub(in crate::import) fn view_members(
                                 }
                             }))
                 }
-                View::Next3Days => due.is_some_and(|d| {
-                    let date = match d {
-                        Resolved::Date(date) => date,
-                        Resolved::Instant(at) if at >= now => {
-                            at.with_timezone(&now.timezone()).date_naive()
-                        }
-                        Resolved::Instant(_) => return false,
-                    };
-                    (0..3).contains(&(date - today).num_days())
-                }),
                 _ => false,
             }
         })

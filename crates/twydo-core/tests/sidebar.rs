@@ -52,14 +52,13 @@ fn sidebar_order() {
         vec![
             list("inbox"),
             item(View::Today),
+            item(View::NextDays(7)),
             item(View::All),
             item(View::Done),
             head("G"),
             list("home"),
             head("Lists"),
             list("work"),
-            head("Smart lists"),
-            item(View::Next3Days),
         ]
     );
 }
@@ -78,7 +77,9 @@ fn view_names() {
     assert_eq!(n(View::Today), "Today");
     assert_eq!(n(View::All), "All");
     assert_eq!(n(View::Done), "Done");
-    assert_eq!(n(View::Next3Days), "Next 3 Days");
+    assert_eq!(n(View::NextDays(7)), "Next 7 Days");
+    assert_eq!(n(View::NextDays(1)), "Next 1 Day");
+    assert_eq!(n(View::NextDays(14)), "Next 14 Days");
     assert_eq!(n(View::List("work".into())), "work");
     assert_eq!(n(View::List("inbox".into())), "Inbox");
 }

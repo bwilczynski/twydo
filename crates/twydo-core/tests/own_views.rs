@@ -144,18 +144,16 @@ fn today_count_is_the_predicate() {
 }
 
 #[test]
-fn parent_starts_expanded_in_today_and_next_3_days() {
+fn parent_starts_expanded_in_today() {
     let s = snap();
     let e = Expansion::default();
-    for v in [View::Today, View::Next3Days] {
-        let r = build_view(&s, &v, now(), &e);
-        let nested: Vec<String> = r
-            .groups
-            .iter()
-            .flat_map(|(_, v)| v.iter().filter(|x| x.depth > 0).map(|x| uid(&s, x)))
-            .collect();
-        assert_eq!(nested, ["sub-undated"], "{v:?}");
-    }
+    let r = build_view(&s, &View::Today, now(), &e);
+    let nested: Vec<String> = r
+        .groups
+        .iter()
+        .flat_map(|(_, v)| v.iter().filter(|x| x.depth > 0).map(|x| uid(&s, x)))
+        .collect();
+    assert_eq!(nested, ["sub-undated"]);
     let p = s.find("parent").unwrap();
     assert!(!e.is_open(&s, &View::All, p));
     let r = build_view(&s, &View::All, now(), &e);
@@ -193,18 +191,89 @@ fn all_has_no_start_future() {
     assert!(in_group(&s, &l, DateGroup::Future, "start-far"));
 }
 
-#[test]
-fn next_3_days_unchanged() {
-    let s = snap();
-    let early = all_uids(&s, &View::Next3Days, &Expansion::default());
-    assert!(!early.contains("due-1800-start-1500"));
-    let r = build_view(&s, &View::Next3Days, at(15), &Expansion::default());
-    let late: BTreeSet<String> = r
+fn roots(s: &Snapshot, v: &View, e: &Expansion) -> BTreeSet<String> {
+    build_view(s, v, now(), e)
         .groups
         .iter()
-        .flat_map(|(_, v)| v.iter().map(|x| uid(&s, x)))
+        .flat_map(|(_, rows)| rows.iter().filter(|r| r.depth == 0).map(|r| uid(s, r)))
+        .collect()
+}
+
+#[test]
+fn next_days_is_all_trimmed_by_due_date() {
+    let s = snap();
+    let e = Expansion::default();
+    let week = View::NextDays(7);
+    let r = build_view(&s, &week, now(), &e);
+    assert_eq!(
+        group(&s, &r.groups, DateGroup::Overdue),
+        ["overdue-start-future"]
+    );
+    assert_eq!(
+        group(&s, &r.groups, DateGroup::Today)
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
+        set(&["due-today", "due-1800-start-1500", "parent"])
+    );
+    assert_eq!(
+        group(&s, &r.groups, DateGroup::Next7Days),
+        ["future-start-due-5d"]
+    );
+    // started-due-later is due today + 7: out of a 7-day window, in an 8-day one.
+    assert!(!roots(&s, &week, &e).contains("started-due-later"));
+    assert!(roots(&s, &View::NextDays(8), &e).contains("started-due-later"));
+    for gone in [
+        "far",
+        "started-undated",
+        "future-start-undated",
+        "start-far",
+    ] {
+        assert!(!roots(&s, &week, &e).contains(gone), "{gone}");
+    }
+    // Counts include the eligible child sub-due-today regardless of expansion.
+    let all_open: Expansion = s.tasks.iter().map(|t| t.uid.clone()).collect();
+    let six = Counts {
+        total: 6,
+        due_or_overdue: 5,
+    };
+    assert_eq!(counts(&s, &week, now()), six);
+    assert_eq!(build_view(&s, &week, now(), &e).counts, six);
+    assert_eq!(build_view(&s, &week, now(), &all_open).counts, six);
+    assert_eq!(roots(&s, &week, &e), roots(&s, &week, &all_open));
+    // Expanded, the parent gains exactly its due child, nested.
+    let nested: Vec<String> = build_view(&s, &week, now(), &all_open)
+        .groups
+        .iter()
+        .flat_map(|(_, v)| v.iter().filter(|r| r.depth == 1).map(|r| uid(&s, r)))
         .collect();
-    assert!(late.contains("due-1800-start-1500"));
+    assert_eq!(nested, ["sub-due-today"]);
+}
+
+#[test]
+fn next_days_follows_all_list_preferences() {
+    type Tweak = (&'static str, fn(&mut ListPrefs));
+    let tweaks: [Tweak; 3] = [
+        ("show_in_all", |p| p.show_in_all = false),
+        ("hidden", |p| p.hidden = true),
+        ("archived", |p| p.archived = true),
+    ];
+    for (label, tweak) in tweaks {
+        let mut s = snap();
+        let mut p = ListPrefs::default();
+        tweak(&mut p);
+        s.config.lists.insert("work".into(), p);
+        assert!(
+            all_uids(&s, &View::NextDays(7), &Expansion::default()).is_empty(),
+            "{label}"
+        );
+    }
+    let mut s = snap();
+    let p = ListPrefs {
+        show_in_today: false,
+        ..ListPrefs::default()
+    };
+    s.config.lists.insert("work".into(), p);
+    assert!(roots(&s, &View::NextDays(7), &Expansion::default()).contains("due-today"));
 }
 
 #[test]
