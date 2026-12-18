@@ -19,7 +19,7 @@ use tdo::ui::draw;
 use tdo::write::{Request, result_text};
 use twydo_core::config::{Config, StorageFormat};
 use twydo_core::edit::Op;
-use twydo_core::views::{Snapshot, View};
+use twydo_core::views::{NEXT_7_DAYS, Snapshot, View};
 use twydo_daemon::protocol::methods::{WriteOutcome, WriteResult};
 use twydo_daemon::protocol::wire::{from_wire, to_wire};
 
@@ -132,25 +132,26 @@ fn write_op(o: Outcome) -> Op {
 fn number_keys_skip_scheduled() {
     let mut a = app_on("views");
     press(&mut a, "2");
-    assert_eq!(a.view, View::All);
+    assert_eq!(a.view, NEXT_7_DAYS);
     press(&mut a, "3");
-    assert_eq!(a.view, View::Done);
+    assert_eq!(a.view, View::All);
     press(&mut a, "4");
-    assert_eq!(a.view, View::Next3Days);
+    assert_eq!(a.view, View::Done);
     press(&mut a, "5");
-    assert_eq!(a.view, View::Next3Days, "no fifth view");
+    assert_eq!(a.view, View::Done, "no fifth view");
     press(&mut a, "1");
     assert_eq!(a.view, View::Today);
     press(&mut a, "?");
     let help = render(&mut a, 120, 60);
     assert!(help.contains("0-4"), "{help}");
+    assert!(help.contains("Inbox Today Next 7 Days All Done"), "{help}");
     assert!(!help.contains("Scheduled"), "{help}");
 }
 
 #[test]
 fn a_opens_a_subtask_row() {
     let mut a = app_on("views");
-    press(&mut a, "2");
+    press(&mut a, "3");
     select(&mut a, "parent");
     press(&mut a, "a");
     assert_eq!(a.message, None, "no question about a type");
@@ -170,7 +171,7 @@ fn a_opens_a_subtask_row() {
 #[test]
 fn a_on_a_subtask_adds_a_sibling() {
     let mut a = app_on("views");
-    press(&mut a, "2");
+    press(&mut a, "3");
     select(&mut a, "parent");
     a.handle_key(code(KeyCode::Enter));
     select(&mut a, "sub-undated");
@@ -183,7 +184,7 @@ fn a_on_a_subtask_adds_a_sibling() {
 #[test]
 fn a_on_the_orphan_is_refused() {
     let mut a = app_on("orphan");
-    press(&mut a, "2");
+    press(&mut a, "3");
     select(&mut a, "orphan");
     press(&mut a, "a");
     assert_eq!(
@@ -197,7 +198,7 @@ fn a_on_the_orphan_is_refused() {
 #[test]
 fn type_keys_are_refused() {
     let mut a = app_on("views");
-    press(&mut a, "2");
+    press(&mut a, "3");
     select(&mut a, "parent");
     for k in ["ct", "cp", "cc"] {
         let o = press(&mut a, k);
@@ -267,7 +268,7 @@ fn indent_skips_a_parent_that_takes_no_subtask() {
 #[test]
 fn confirm_uses_family_facts() {
     let mut a = app_on("views");
-    press(&mut a, "2");
+    press(&mut a, "3");
     select(&mut a, "parent");
     let o = press(&mut a, "x");
     assert_eq!(o, Outcome::Continue);
@@ -285,7 +286,7 @@ fn confirm_uses_family_facts() {
 
     // The files say top has one subtask; the repaired display shows two children.
     let (_dir, mut b) = family(&[("top", None), ("mid", Some("top")), ("deep", Some("mid"))]);
-    press(&mut b, "2");
+    press(&mut b, "3");
     let top = b.snapshot.find("top").unwrap();
     assert_eq!(b.snapshot.children(top).len(), 2, "display repaired");
     select(&mut b, "top");
@@ -297,7 +298,7 @@ fn confirm_uses_family_facts() {
 
     // A task without subtasks completes at once.
     let (_dir, mut c) = family(&[("solo", None)]);
-    press(&mut c, "2");
+    press(&mut c, "3");
     let op = write_op(press(&mut c, "x"));
     assert_eq!(op, Op::Complete { uid: "solo".into() });
 }
@@ -305,7 +306,7 @@ fn confirm_uses_family_facts() {
 #[test]
 fn row_shows_count_and_start_hint() {
     let mut a = app_on("views");
-    press(&mut a, "2");
+    press(&mut a, "3");
     let t = render(&mut a, 140, 40);
     let line = |name: &str| {
         t.lines()
@@ -327,7 +328,7 @@ fn row_shows_count_and_start_hint() {
 #[test]
 fn details_and_card_show_read_only_reason() {
     let mut a = app_on("orphan");
-    press(&mut a, "2");
+    press(&mut a, "3");
     select(&mut a, "orphan");
     let t = render(&mut a, 140, 30);
     assert!(t.contains("Read-only: parent not found"), "{t}");
@@ -339,7 +340,7 @@ fn details_and_card_show_read_only_reason() {
     assert!(t.contains("Read-only: parent not found"), "{t}");
 
     let mut b = app_on("views");
-    press(&mut b, "2");
+    press(&mut b, "3");
     select(&mut b, "parent");
     let t = render(&mut b, 140, 40);
     assert!(t.contains("Subtasks 1/3"), "{t}");
@@ -374,7 +375,7 @@ fn notices_reach_the_status_line() {
 fn delete_of_a_parent_asks_about_open_subtasks() {
     let mut a = app_on("views");
     a.snapshot_revision = 7;
-    press(&mut a, "2");
+    press(&mut a, "3");
     select(&mut a, "parent");
 
     // `dd` alone only asks; any other key then drops the question and writes nothing.
@@ -404,7 +405,7 @@ fn delete_of_a_parent_asks_about_open_subtasks() {
 #[test]
 fn delete_question_goes_stale_when_a_subtask_arrives() {
     let (dir, mut a) = family(&[("top", None), ("one", Some("top"))]);
-    press(&mut a, "2");
+    press(&mut a, "3");
     select(&mut a, "top");
     press(&mut a, "dd");
     assert_eq!(
@@ -430,7 +431,7 @@ fn delete_question_goes_stale_when_a_subtask_arrives() {
 #[test]
 fn delete_without_open_subtasks_keeps_dd() {
     let (_dir, mut a) = family(&[("solo", None)]);
-    press(&mut a, "2");
+    press(&mut a, "3");
     assert_eq!(press(&mut a, "d"), Outcome::Continue);
     let op = write_op(press(&mut a, "d"));
     assert_eq!(op, Op::Delete { uid: "solo".into() });
@@ -439,7 +440,7 @@ fn delete_without_open_subtasks_keeps_dd() {
 #[test]
 fn completion_keys_on_a_blocked_row_write_nothing() {
     let mut a = app_on("orphan");
-    press(&mut a, "2");
+    press(&mut a, "3");
     select(&mut a, "orphan");
     for k in ["x", " "] {
         a.message = None;
@@ -466,7 +467,7 @@ fn two_digit_counts_show_in_full() {
         fs::write(&f, s.replace("SUMMARY", "STATUS:COMPLETED\r\nSUMMARY")).unwrap();
     }
     let mut a = App::new(snapshot_of(dir.path()), now());
-    press(&mut a, "2");
+    press(&mut a, "3");
     let t = render(&mut a, 140, 40);
     let line = t
         .lines()

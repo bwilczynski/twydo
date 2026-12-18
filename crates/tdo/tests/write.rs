@@ -95,7 +95,7 @@ fn sync_while_form_open_is_stale_not_overwritten() {
     let w = writer(&env.config());
     let tz = chrono_tz::America::New_York;
     let mut app = App::new(env.snapshot(), now().with_timezone(&tz));
-    app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE));
     let row = app
         .visible_rows()
         .iter()
@@ -255,7 +255,7 @@ fn enter_chain_writes_items_until_the_parent_is_gone() {
     let w = writer(&cfg);
     let tz = chrono_tz::America::New_York;
     let mut app = App::new(env.snapshot(), now().with_timezone(&tz));
-    app.handle_key(key(KeyCode::Char('2')));
+    app.handle_key(key(KeyCode::Char('3')));
     app.cursor = app
         .visible_rows()
         .iter()
@@ -338,7 +338,7 @@ fn capability_move_card_save_is_atomic_and_retains_refused_text() {
     let original = fs::read(env.task_file()).unwrap();
     let tz = chrono_tz::America::New_York;
     let mut app = App::new(env.snapshot(), now().with_timezone(&tz));
-    app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE));
     app.cursor = app
         .visible_rows()
         .iter()
@@ -375,7 +375,7 @@ fn capability_move_refused_schedule_keeps_card_text() {
         env.snapshot(),
         now().with_timezone(&chrono_tz::America::New_York),
     );
-    app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE));
     app.cursor = app
         .visible_rows()
         .iter()

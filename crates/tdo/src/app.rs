@@ -29,7 +29,7 @@ use twydo_core::dateinput::{DueShift, shift_due};
 use twydo_core::edit::{Change, Op};
 use twydo_core::model::Status;
 use twydo_core::sync::resolve::Keep;
-use twydo_core::views::{Expansion, Row, Snapshot, View, build_view, nested_count};
+use twydo_core::views::{Expansion, NEXT_7_DAYS, Row, Snapshot, View, build_view, nested_count};
 use twydo_daemon::protocol::admin::ConflictView;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +65,7 @@ pub fn read_only(reason: &str) -> String {
 }
 
 /// The views behind the number keys 1-4 on the new format, which has no Scheduled.
-const NUMBERED_VIEWS: [View; 4] = [View::Today, View::All, View::Done, View::Next3Days];
+const NUMBERED_VIEWS: [View; 4] = [View::Today, NEXT_7_DAYS, View::All, View::Done];
 
 /// The views behind the number keys, in order, on storage format `f`.
 pub fn numbered_views() -> &'static [View] {

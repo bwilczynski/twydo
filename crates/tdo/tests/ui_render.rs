@@ -15,7 +15,7 @@ use ratatui::style::{Color, Modifier};
 use tdo::app::{App, Mode, Pane};
 use tdo::ui::draw;
 use twydo_core::config::{Config, ListPrefs, Sort, SortField};
-use twydo_core::views::{Snapshot, View, counts};
+use twydo_core::views::{NEXT_7_DAYS, Snapshot, View, counts};
 
 const NY: Tz = chrono_tz::America::New_York;
 
@@ -227,7 +227,7 @@ fn glyphs_and_counts() {
     let water = row_text(&buf, "Water plants");
     assert!(water.contains('↺') && water.contains("weekly"), "{water}");
     assert!(!water.contains('▤') && !water.contains('≡'), "{water}");
-    for v in [View::Today, View::All, View::Next3Days] {
+    for v in [View::Today, NEXT_7_DAYS, View::All] {
         let c = counts(&a.snapshot, &v, now());
         let want = if c.due_or_overdue > 0 {
             format!("{}│{}", c.due_or_overdue, c.total)
@@ -379,7 +379,7 @@ fn sidebar_renders_in_navigation_order() {
             View::All => "All".to_string(),
 
             View::Done => "Done".to_string(),
-            View::Next3Days => "Next 3 Days".to_string(),
+            View::NextDays(n) => format!("Next {n} Days"),
             View::List(id) => {
                 let mut c = id.chars();
                 c.next().unwrap().to_uppercase().chain(c).collect()
@@ -396,6 +396,11 @@ fn sidebar_renders_in_navigation_order() {
         );
         last = Some(y);
     }
+    assert!(
+        !lines.iter().any(|l| l.contains("Smart lists")),
+        "{}",
+        text(&buf)
+    );
 }
 
 fn vdir_with(files: &[(&str, &str)]) -> tempfile::TempDir {
@@ -861,22 +866,21 @@ fn sidebar_active_style_matches_tasks_and_disappears_on_leaving() {
     // Find the cursor's row by its text rather than assuming the sidebar layout.
     let name = view_name_at_cursor(&a);
     let buf = render(&mut a, 160, 30);
-    let (x, y) = find_in_sidebar(&buf, name);
+    let (x, y) = find_in_sidebar(&buf, &name);
     assert_eq!(buf[(x, y)].bg, Color::DarkGray);
     assert!(!buf[(x, y)].modifier.contains(Modifier::REVERSED));
     a.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
     let buf = render(&mut a, 160, 30);
-    assert_eq!(find_in_sidebar(&buf, name), (x, y));
+    assert_eq!(find_in_sidebar(&buf, &name), (x, y));
     assert_eq!(buf[(x, y)].bg, Color::Reset);
 }
 
-fn view_name_at_cursor(a: &App) -> &'static str {
+fn view_name_at_cursor(a: &App) -> String {
     match &a.sidebar_items()[a.sidebar_cursor] {
-        View::Today => "Today",
-        View::All => "All",
-
-        View::Done => "Done",
-        View::Next3Days => "Next 3 Days",
+        View::Today => "Today".into(),
+        View::All => "All".into(),
+        View::Done => "Done".into(),
+        View::NextDays(n) => format!("Next {n} Days"),
         View::List(id) => panic!("cursor unexpectedly on list {id}"),
     }
 }
@@ -1243,10 +1247,37 @@ fn rows_nested_under_their_parent_have_no_parent_hint() {
 }
 
 #[test]
+fn next_days_shows_the_parent_hint_on_a_detached_child() {
+    let parent = todo(
+        "far",
+        "Far parent",
+        "DUE;VALUE=DATE:20261130\r\nSTATUS:NEEDS-ACTION\r\n",
+    );
+    let child = todo(
+        "soon",
+        "Soon child",
+        "RELATED-TO:far\r\nDUE;VALUE=DATE:20261104\r\nSTATUS:NEEDS-ACTION\r\n",
+    );
+    let dir = vdir_with(&[("far.ics", parent.as_str()), ("soon.ics", child.as_str())]);
+    let mut a = App::new(snapshot_at(dir.path()), now());
+    a.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
+    assert_eq!(a.view, NEXT_7_DAYS);
+    let buf = render(&mut a, 140, 30);
+    let (_, y) = find_in_tasks(&buf, "Soon child");
+    assert!(line(&buf, y).contains("↳ Far parent"), "{}", text(&buf));
+    let rows: Vec<String> = a
+        .visible_rows()
+        .iter()
+        .map(|r| a.snapshot.tasks[r.task].summary.clone())
+        .collect();
+    assert_eq!(rows, ["Soon child"]);
+}
+
+#[test]
 fn new_item_row_follows_nested_items_not_detached_children() {
-    // In Next 3 Days the child due tomorrow is its own row in a later group.
-    let (_dir, mut a) = family_app("DUE;VALUE=DATE:20261105\r\n", true);
-    a.view = View::Next3Days;
+    // In Today the child due today is a row of its own; the undated child is nested.
+    let (_dir, mut a) = family_app("DUE;VALUE=DATE:20261104\r\n", true);
+    assert_eq!(a.view, View::Today);
     cursor_on(&mut a, "Synthetic project");
     a.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
     let row = a.new_row.as_ref().expect("the item row opens");
