@@ -1,0 +1,305 @@
+//! The one-line editor shared by every TUI text field.
+
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use tdo::lineedit::{Caret, Edit, edit, insert, window};
+use unicode_width::UnicodeWidthStr;
+
+fn key(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+}
+
+fn ctrl(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+}
+
+fn alt(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT)
+}
+
+fn code(c: KeyCode) -> KeyEvent {
+    KeyEvent::new(c, KeyModifiers::NONE)
+}
+
+fn with(c: KeyCode, m: KeyModifiers) -> KeyEvent {
+    KeyEvent::new(c, m)
+}
+
+/// `keys` applied to `text` with the cursor at `caret`.
+fn run(text: &str, caret: Caret, keys: &[KeyEvent]) -> (String, Caret) {
+    let mut t = text.to_string();
+    let mut c = caret;
+    for k in keys {
+        edit(&mut t, &mut c, *k);
+    }
+    (t, c)
+}
+
+#[test]
+fn typing_inserts_at_caret() {
+    assert_eq!(
+        run("helo", Caret::At(3), &[key('l')]),
+        ("hello".into(), Caret::At(4))
+    );
+}
+
+#[test]
+fn typing_at_end_stays_end() {
+    assert_eq!(
+        run("ab", Caret::End, &[key('c')]),
+        ("abc".into(), Caret::End)
+    );
+}
+
+#[test]
+fn left_right_and_ctrl_b_f() {
+    let left = code(KeyCode::Left);
+    let right = code(KeyCode::Right);
+    assert_eq!(run("abc", Caret::End, &[left]).1, Caret::At(2));
+    assert_eq!(run("abc", Caret::End, &[left, ctrl('b')]).1, Caret::At(1));
+    assert_eq!(
+        run("abc", Caret::End, &[left, ctrl('b'), right]).1,
+        Caret::At(2)
+    );
+    assert_eq!(
+        run("abc", Caret::End, &[left, ctrl('b'), right, ctrl('f')]).1,
+        Caret::End
+    );
+    let mut t = "abc".to_string();
+    let mut c = Caret::End;
+    assert_eq!(edit(&mut t, &mut c, right), Edit::Moved);
+    assert_eq!((t.as_str(), c), ("abc", Caret::End));
+}
+
+#[test]
+fn home_end_ctrl_a_e() {
+    assert_eq!(
+        run("abc", Caret::End, &[code(KeyCode::Home)]).1,
+        Caret::At(0)
+    );
+    assert_eq!(
+        run("abc", Caret::At(1), &[code(KeyCode::End)]).1,
+        Caret::End
+    );
+    assert_eq!(run("abc", Caret::End, &[ctrl('a')]).1, Caret::At(0));
+    assert_eq!(run("abc", Caret::At(0), &[ctrl('e')]).1, Caret::End);
+}
+
+#[test]
+fn word_motions() {
+    let s = "fix the  typo";
+    let cl = with(KeyCode::Left, KeyModifiers::CONTROL);
+    let al = with(KeyCode::Left, KeyModifiers::ALT);
+    let cr = with(KeyCode::Right, KeyModifiers::CONTROL);
+    let ar = with(KeyCode::Right, KeyModifiers::ALT);
+    assert_eq!(run(s, Caret::End, &[alt('b')]).1, Caret::At(9));
+    assert_eq!(run(s, Caret::End, &[alt('b'), cl]).1, Caret::At(4));
+    assert_eq!(run(s, Caret::End, &[alt('b'), cl, al]).1, Caret::At(0));
+    assert_eq!(run(s, Caret::At(0), &[alt('f')]).1, Caret::At(3));
+    assert_eq!(run(s, Caret::At(0), &[alt('f'), cr]).1, Caret::At(7));
+    assert_eq!(run(s, Caret::At(0), &[alt('f'), cr, ar]).1, Caret::End);
+}
+
+#[test]
+fn backspace_and_delete() {
+    assert_eq!(
+        run("abc", Caret::At(1), &[code(KeyCode::Backspace)]),
+        ("bc".into(), Caret::At(0))
+    );
+    assert_eq!(
+        run("abc", Caret::At(1), &[code(KeyCode::Delete)]),
+        ("ac".into(), Caret::At(1))
+    );
+    let mut t = "abc".to_string();
+    let mut c = Caret::End;
+    assert_eq!(edit(&mut t, &mut c, ctrl('d')), Edit::Moved);
+    assert_eq!(t, "abc");
+}
+
+#[test]
+fn ctrl_w_works_like_a_shell() {
+    let w = ctrl('w');
+    assert_eq!(
+        run("Call the plumber", Caret::End, &[w]),
+        ("Call the ".into(), Caret::End)
+    );
+    assert_eq!(
+        run("Zażółć gęśl", Caret::End, &[w]),
+        ("Zażółć ".into(), Caret::End)
+    );
+    assert_eq!(
+        run("Zażółć gęśl", Caret::End, &[w, w]),
+        ("".into(), Caret::End)
+    );
+    assert_eq!(run("abc  ", Caret::End, &[w]), ("".into(), Caret::End));
+    assert_eq!(
+        run("fix teh typo", Caret::At(7), &[w]),
+        ("fix  typo".into(), Caret::At(4))
+    );
+    assert_eq!(run("   ", Caret::End, &[w]), ("".into(), Caret::End));
+}
+
+#[test]
+fn ctrl_u_and_ctrl_k() {
+    assert_eq!(
+        run("fix teh typo", Caret::At(4), &[ctrl('u')]),
+        ("teh typo".into(), Caret::At(0))
+    );
+    assert_eq!(
+        run("fix teh typo", Caret::At(4), &[ctrl('k')]),
+        ("fix ".into(), Caret::End)
+    );
+    assert_eq!(
+        run("fix teh typo", Caret::End, &[ctrl('u')]),
+        ("".into(), Caret::End)
+    );
+}
+
+#[test]
+fn alt_letter_is_not_typed() {
+    let mut t = "ab".to_string();
+    let mut c = Caret::End;
+    assert_eq!(edit(&mut t, &mut c, alt('x')), Edit::Ignored);
+    assert_eq!(t, "ab");
+    let shifted = with(KeyCode::Char('X'), KeyModifiers::SHIFT);
+    assert_eq!(edit(&mut t, &mut c, shifted), Edit::Changed);
+    assert_eq!(t, "abX");
+}
+
+#[test]
+fn form_keys_are_ignored() {
+    for k in [
+        KeyCode::Esc,
+        KeyCode::Enter,
+        KeyCode::Tab,
+        KeyCode::BackTab,
+        KeyCode::Up,
+        KeyCode::Down,
+    ] {
+        let mut t = "abc".to_string();
+        let mut c = Caret::At(1);
+        assert_eq!(edit(&mut t, &mut c, code(k)), Edit::Ignored, "{k:?}");
+        assert_eq!((t.as_str(), c), ("abc", Caret::At(1)), "{k:?}");
+    }
+}
+
+#[test]
+fn edits_multibyte_text() {
+    assert_eq!(
+        run("zażółć", Caret::At(3), &[code(KeyCode::Backspace)]),
+        ("zaółć".into(), Caret::At(2))
+    );
+    assert_eq!(
+        run(
+            "zażółć",
+            Caret::At(3),
+            &[
+                code(KeyCode::Backspace),
+                code(KeyCode::Right),
+                code(KeyCode::Delete)
+            ]
+        ),
+        ("zaóć".into(), Caret::At(3))
+    );
+}
+
+#[test]
+fn stale_caret_clamps_to_end() {
+    assert_eq!(Caret::At(5).index(""), 0);
+    assert_eq!(run("", Caret::At(5), &[key('a')]), ("a".into(), Caret::End));
+}
+
+#[test]
+fn insert_pastes_at_caret() {
+    let mut t = "ab".to_string();
+    let mut c = Caret::At(1);
+    insert(&mut t, &mut c, "XY");
+    assert_eq!((t.as_str(), c), ("aXYb", Caret::At(3)));
+}
+
+#[test]
+fn window_shows_cursor_mid_text() {
+    assert_eq!(window("abcdef", Caret::At(2), 20), "ab▏cdef");
+}
+
+#[test]
+fn window_keeps_tail_near_end() {
+    assert_eq!(window("abcdefghij", Caret::End, 5), "ghij▏");
+}
+
+#[test]
+fn window_follows_cursor_far_from_end() {
+    assert_eq!(window("abcdefghij", Caret::At(1), 6), "a▏bcde");
+    assert_eq!(window("abcdefghij", Caret::At(3), 6), "bc▏def");
+}
+
+#[test]
+fn window_tiny_widths() {
+    assert_eq!(window("abc", Caret::At(1), 0), "");
+    assert_eq!(window("abc", Caret::At(1), 1), "▏");
+}
+
+#[test]
+fn window_counts_wide_chars() {
+    assert_eq!(window("日本語テキスト", Caret::End, 6), "スト▏");
+    assert_eq!(window("日本語テキスト", Caret::At(0), 6), "▏日本");
+    assert!(window("日本語テキスト", Caret::At(3), 6).width() <= 6);
+}
+
+#[test]
+fn window_flattens_control_chars() {
+    assert_eq!(window("a\tb", Caret::End, 10), "a b▏");
+}
+
+#[test]
+fn window_fits_emoji_sequences() {
+    // Each is one char wider on screen than the sum of its chars' widths.
+    for s in ["❤\u{fe0f}", "1\u{fe0f}\u{20e3}"] {
+        let shown = window(s, Caret::End, 2);
+        assert!(shown.width() <= 2, "{s:?} -> {shown:?}");
+        assert!(shown.ends_with('▏'), "{s:?} -> {shown:?}");
+        let shown = window(&format!("ab{s}cd"), Caret::At(1), 4);
+        assert!(shown.width() <= 4, "{s:?} -> {shown:?}");
+        assert!(shown.contains('▏'), "{s:?} -> {shown:?}");
+    }
+}
+
+#[test]
+fn window_width_one_is_only_the_cursor() {
+    assert_eq!(window("e\u{301}x", Caret::At(2), 1), "▏");
+    assert_eq!(window("e\u{301}", Caret::End, 1), "▏");
+}
+
+#[test]
+fn no_op_delete_normalises_a_stale_caret() {
+    let mut t = "a".to_string();
+    let mut c = Caret::At(5);
+    assert_eq!(edit(&mut t, &mut c, code(KeyCode::Delete)), Edit::Moved);
+    assert_eq!(c, Caret::End);
+}
+
+#[test]
+fn unbound_modifier_combinations_are_ignored() {
+    for k in [
+        with(KeyCode::Char('x'), KeyModifiers::SUPER),
+        with(
+            KeyCode::Char('x'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        ),
+        with(KeyCode::Left, KeyModifiers::CONTROL | KeyModifiers::ALT),
+        with(
+            KeyCode::Char('w'),
+            KeyModifiers::CONTROL | KeyModifiers::SUPER,
+        ),
+    ] {
+        let mut t = "ab".to_string();
+        let mut c = Caret::End;
+        assert_eq!(edit(&mut t, &mut c, k), Edit::Ignored, "{k:?}");
+        assert_eq!((t.as_str(), c), ("ab", Caret::End), "{k:?}");
+    }
+}
+
+#[test]
+fn window_keeps_the_real_cursor_beside_a_typed_cursor_glyph() {
+    assert_eq!(window("▏❤\u{fe0f}", Caret::End, 3), "❤\u{fe0f}▏");
+    assert_eq!(window("❤\u{fe0f}▏", Caret::At(0), 3), "▏❤\u{fe0f}");
+}
