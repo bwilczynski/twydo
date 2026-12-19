@@ -9,6 +9,7 @@ use twydo_daemon::protocol::methods::WireCollState;
 
 use super::{bar_color, dim, overlay_rect, theme, truncate};
 use crate::app::{App, ListPicker, ListPickerAction, PickerTarget};
+use crate::lineedit;
 
 pub fn render(f: &mut Frame, area: Rect, app: &App, p: &ListPicker) {
     let (title, hint) = match p.action {
@@ -76,9 +77,16 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, p: &ListPicker) {
         targets.len().saturating_add(4).min(u16::MAX as usize) as u16,
     );
     let w = rect.width.saturating_sub(4) as usize;
-    // Rows left for lists after the borders, the blank line and the hint; scroll so the
-    // cursor is always among them.
-    let rows = (rect.height as usize).saturating_sub(4).max(1);
+    // Rows left for lists after the borders, the filter and the hint; scroll so the cursor is
+    // always among them. On a short screen the hint goes first, then the lists: the filter row
+    // always stays.
+    let show_hint = rect.height >= 5;
+    let mut rows = (rect.height as usize).saturating_sub(3 + usize::from(show_hint));
+    // With room for one row only: the selected list until a filter is being typed.
+    let show_filter = rows > 0 || p.filtering;
+    if !show_filter {
+        rows = 1;
+    }
     let skip = (p.cursor + 1).saturating_sub(rows);
     let mut lines: Vec<Line> = targets
         .iter()
@@ -103,8 +111,23 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, p: &ListPicker) {
             }
         })
         .collect();
-    lines.push(Line::raw(format!("Filter: {}", p.query)));
-    lines.push(Line::styled(hint, dim()));
+    // While typing a filter it shows its cursor, in the width left after the label.
+    let filter = if p.filtering {
+        let inner = rect.width.saturating_sub(2) as usize;
+        lineedit::window(
+            &p.query,
+            p.query_caret,
+            inner.saturating_sub("Filter: ".len()),
+        )
+    } else {
+        p.query.clone()
+    };
+    if show_filter {
+        lines.push(Line::raw(format!("Filter: {filter}")));
+    }
+    if show_hint {
+        lines.push(Line::styled(hint, dim()));
+    }
     f.render_widget(Clear, rect);
     f.render_widget(
         Paragraph::new(lines).block(

@@ -1,4 +1,5 @@
-use super::{dim, overlay_rect, theme};
+use super::{dim, overlay_rect, theme, truncate};
+use crate::lineedit;
 use crate::listform::{ListField, ListForm};
 use ratatui::{
     Frame,
@@ -6,13 +7,38 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, BorderType, Clear, Paragraph, Wrap},
 };
+use unicode_width::UnicodeWidthStr;
+
+/// The card's width before it is fitted to the screen.
+const WIDTH: u16 = 76;
+const PRESETS: &str = "  (Left/Right: presets)";
 
 pub fn render(f: &mut Frame, area: Rect, form: &ListForm) {
-    let mut lines = vec![Line::styled(format!("ID: {}", form.id), dim())];
+    // Text width inside the border, after the `› ` marker.
+    let inner = (WIDTH.min(area.width.saturating_sub(2)) as usize).saturating_sub(4);
+    // A text field on one line: focused, with its cursor in view; otherwise cut to fit.
+    let value = |label: &str, text: &str, field: ListField| {
+        let w = inner.saturating_sub(label.width());
+        if form.focus == field {
+            format!("{label}{}", lineedit::window(text, form.caret(), w))
+        } else {
+            format!("{label}{}", truncate(text, w))
+        }
+    };
+    let mut lines = vec![Line::styled(
+        truncate(&format!("ID: {}", form.id), inner + 2),
+        dim(),
+    )];
     for field in form.fields() {
         let text = match field {
-            ListField::Name => format!("Name: {}", form.name),
-            ListField::Color => format!("Color: {}  (Left/Right: presets)", form.color),
+            ListField::Name => value("Name: ", &form.name, field),
+            ListField::Color => {
+                let mut t = value("Color: ", &form.color, field);
+                if t.width() + PRESETS.width() <= inner {
+                    t.push_str(PRESETS);
+                }
+                t
+            }
             ListField::Save => "Save to CalDAV".into(),
             ListField::Archive => if form.original.as_ref().is_some_and(|s| s.archived) {
                 "Unarchive on this desktop"
@@ -24,6 +50,8 @@ pub fn render(f: &mut Frame, area: Rect, form: &ListForm) {
             ListField::Reconcile => "Check pending save".into(),
             ListField::KeepServer => "Keep server values".into(),
         };
+        // One line each, so the scroll below can count rows.
+        let text = truncate(&text, inner);
         let selected = field == form.focus;
         lines.push(Line::from(vec![
             Span::raw(if selected { "› " } else { "  " }),
@@ -91,20 +119,29 @@ pub fn render(f: &mut Frame, area: Rect, form: &ListForm) {
     }
     let rect = overlay_rect(
         area,
-        76,
+        WIDTH,
         (lines.len() * 2 + 2).min(u16::MAX as usize) as u16,
     );
+    // The ID and the fields are one line each, so a short card scrolls by lines to keep the
+    // focused field in view.
+    let focused = 1 + form
+        .fields()
+        .iter()
+        .position(|f| *f == form.focus)
+        .unwrap_or(0);
+    let scroll = (focused + 1).saturating_sub(rect.height.saturating_sub(2) as usize);
     f.render_widget(Clear, rect);
     f.render_widget(
-        Paragraph::new(lines).wrap(Wrap { trim: false }).block(
-            Block::bordered().border_type(BorderType::Rounded).title(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .scroll((scroll.min(u16::MAX as usize) as u16, 0))
+            .block(Block::bordered().border_type(BorderType::Rounded).title(
                 if form.original.is_none() && form.operation.is_none() {
                     " New list "
                 } else {
                     " Manage list "
                 },
-            ),
-        ),
+            )),
         rect,
     );
 }

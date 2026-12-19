@@ -81,6 +81,7 @@ impl App {
                 targets: lists.into_iter().map(PickerTarget::List).collect(),
                 revision: self.snapshot_revision,
                 query: String::new(),
+                query_caret: Default::default(),
                 filtering: false,
                 cursor: 0,
             });
@@ -235,8 +236,7 @@ impl App {
 
     pub(super) fn recovery_key(&mut self, k: KeyEvent) -> Outcome {
         if k.code == KeyCode::Char(':') {
-            self.mode = Mode::Command;
-            self.input.clear();
+            self.open_prompt(Mode::Command);
             return Outcome::Continue;
         }
         let panel = self.recovery.as_mut().expect("recovery panel");

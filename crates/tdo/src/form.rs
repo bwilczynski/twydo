@@ -173,26 +173,6 @@ impl EditForm {
     }
 }
 
-/// The line-editing keys shared by the card's text fields and the new row: typing,
-/// `Backspace`, `Ctrl-u` clears, `Ctrl-w` deletes the last word. Returns whether `k` was one.
-pub(crate) fn edit_line(t: &mut String, k: KeyEvent) -> bool {
-    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-    match (k.code, ctrl) {
-        (KeyCode::Char('u'), true) => t.clear(),
-        (KeyCode::Char('w'), true) => {
-            let kept = t.trim_end().trim_end_matches(|c: char| !c.is_whitespace());
-            let kept = kept.trim_end().len();
-            t.truncate(kept);
-        }
-        (KeyCode::Backspace, _) => {
-            t.pop();
-        }
-        (KeyCode::Char(c), false) => t.push(c),
-        _ => return false,
-    }
-    true
-}
-
 /// Pasted text as one line: line breaks become spaces, a trailing one is dropped, other
 /// control characters become spaces.
 pub(crate) fn one_line(text: &str) -> String {

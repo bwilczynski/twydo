@@ -1815,3 +1815,184 @@ fn new_row_draws_cursor_mid_title() {
     let buf = render(&mut a, 120, 30);
     find_in_tasks(&buf, "ab▏cd");
 }
+
+#[test]
+fn search_prompt_draws_cursor_mid_query() {
+    let mut a = app();
+    a.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    for c in "abcd".chars() {
+        a.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    a.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    a.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    let s = status_line(&render(&mut a, 120, 30));
+    assert!(s.contains("/ab▏cd"), "{s}");
+}
+
+#[test]
+fn long_prompt_keeps_cursor_visible() {
+    let mut a = app();
+    a.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    for _ in 0..60 {
+        a.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+    }
+    a.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+    let s = status_line(&render(&mut a, 40, 20));
+    assert!(s.contains("/▏q"), "{s}");
+}
+
+#[test]
+fn picker_and_list_card_draw_cursor() {
+    let mut a = app();
+    a.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+    for c in "ab".chars() {
+        a.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    a.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    let t = text(&render(&mut a, 120, 30));
+    assert!(t.contains("Filter: a▏b"), "{t}");
+
+    let mut a = app();
+    a.list_form = Some(tdo::listform::ListForm::new(0));
+    a.mode = Mode::Insert;
+    for c in "Name".chars() {
+        a.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    a.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    a.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    let t = text(&render(&mut a, 120, 30));
+    assert!(t.contains("Na▏me"), "{t}");
+}
+
+#[test]
+fn prompt_stays_visible_beside_long_warnings() {
+    let mut a = app();
+    for i in 0..3 {
+        a.snapshot.errors.push((
+            PathBuf::from(format!("bills/broken-{i}.ics")),
+            "synthetic parse error".into(),
+        ));
+    }
+    a.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    for c in "garden".chars() {
+        a.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    let s = status_line(&render(&mut a, 30, 20));
+    assert!(s.contains("/garden▏"), "{s}");
+    assert!(s.contains('!'), "the unreadable warning keeps a mark: {s}");
+}
+
+#[test]
+fn picker_filter_stays_visible_on_a_short_screen() {
+    let mut a = app();
+    a.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+    a.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+    let t = text(&render(&mut a, 120, 4));
+    assert!(t.contains("Filter: a▏"), "{t}");
+}
+
+#[test]
+fn picker_filter_uses_the_full_inner_width() {
+    let mut a = app();
+    a.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+    for _ in 0..200 {
+        a.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+    }
+    let buf = render(&mut a, 120, 30);
+    let l = (0..buf.area.height)
+        .map(|y| line(&buf, y))
+        .find(|l| l.contains("Filter: "))
+        .expect("filter row");
+    // The cursor sits right against the border: no cells are left unused.
+    assert!(l.contains("▏│"), "{l}");
+}
+
+#[test]
+fn list_card_keeps_the_focused_color_in_view() {
+    let mut a = app();
+    let mut form = tdo::listform::ListForm::new(0);
+    form.name = "n".repeat(400);
+    a.list_form = Some(form);
+    a.mode = Mode::Insert;
+    a.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    let t = text(&render(&mut a, 40, 20));
+    assert!(t.contains("Color: "), "{t}");
+    assert!(t.contains('▏'), "{t}");
+}
+
+#[test]
+fn short_picker_shows_the_selected_list_and_the_filter() {
+    let mut a = app();
+    a.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+    let p = a.picker.as_ref().unwrap();
+    let first = p.visible_targets(&a.snapshot)[0].label(&a.snapshot);
+    let t = text(&render(&mut a, 120, 4));
+    assert!(t.contains(&first), "inactive: {t}");
+    assert!(t.contains("Filter: "), "inactive: {t}");
+    let c = first.chars().next().unwrap().to_ascii_lowercase();
+    a.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    let p = a.picker.as_ref().unwrap();
+    let selected = p.visible_targets(&a.snapshot)[0].label(&a.snapshot);
+    let t = text(&render(&mut a, 120, 4));
+    assert!(t.contains(&selected), "filtering: {t}");
+    assert!(t.contains(&format!("Filter: {c}▏")), "filtering: {t}");
+}
+
+#[test]
+fn status_keeps_a_warning_that_fits_beside_a_short_prompt() {
+    let mut a = app();
+    a.snapshot.errors.push((
+        PathBuf::from("bills/broken.ics"),
+        "synthetic parse error".into(),
+    ));
+    a.handle_key(KeyEvent::new(KeyCode::Char(':'), KeyModifiers::NONE));
+    a.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+    let s = status_line(&render(&mut a, 40, 20));
+    assert!(s.contains("! 1 file unreadable"), "{s}");
+    assert!(s.contains(":x▏"), "{s}");
+}
+
+#[test]
+fn short_list_card_keeps_the_focused_row_in_view() {
+    let mut a = app();
+    let mut form = tdo::listform::ListForm::new(0);
+    form.id = "x".repeat(300);
+    form.name = "❤\u{fe0f}".repeat(100);
+    a.list_form = Some(form);
+    a.mode = Mode::Insert;
+    a.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    let t = text(&render(&mut a, 60, 4));
+    assert!(t.contains("Color: "), "{t}");
+    assert!(t.contains('▏'), "{t}");
+}
+
+#[test]
+fn three_row_picker_shows_the_selected_list_until_filtering() {
+    let mut a = app();
+    a.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+    let p = a.picker.as_ref().unwrap();
+    let first = p.visible_targets(&a.snapshot)[0].label(&a.snapshot);
+    let t = text(&render(&mut a, 120, 3));
+    assert!(t.contains(&first), "inactive: {t}");
+    a.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    a.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+    let t = text(&render(&mut a, 120, 3));
+    assert!(t.contains("Filter: q▏"), "filtering: {t}");
+}
+
+#[test]
+fn narrow_short_list_card_keeps_the_focused_action_in_view() {
+    let mut a = app();
+    let mut form = tdo::listform::ListForm::edit(twydo_core::lists::ListState {
+        id: "synthetic".into(),
+        name: "Synthetic".into(),
+        color: None,
+        archived: false,
+        order: None,
+    });
+    form.set_focus(tdo::listform::ListField::Delete);
+    a.list_form = Some(form);
+    a.mode = Mode::Insert;
+    let t = text(&render(&mut a, 24, 6));
+    assert!(t.contains("› Preview"), "{t}");
+}

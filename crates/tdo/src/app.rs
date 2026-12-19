@@ -25,7 +25,8 @@ use chrono::DateTime;
 use chrono_tz::Tz;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::form::{EditForm, Field, FormAction, NO_CHANGES};
+use crate::form::{EditForm, Field, FormAction, NO_CHANGES, one_line};
+use crate::lineedit::{self, Caret, Edit};
 use crate::write::Request;
 use twydo_core::dateinput::{DueShift, shift_due};
 use twydo_core::edit::{Change, Op};
@@ -164,6 +165,8 @@ pub struct ListPicker {
     pub revision: u64,
     pub cursor: usize,
     pub query: String,
+    /// The cursor in `query`.
+    pub query_caret: Caret,
     pub filtering: bool,
 }
 impl ListPicker {
@@ -194,6 +197,8 @@ pub struct App {
     pub mode: Mode,
     /// The text being typed in Search or Command mode.
     pub input: String,
+    /// The cursor in `input`.
+    pub input_caret: Caret,
     /// The active search filter (live while typing, kept after Enter).
     pub search: Option<String>,
     pub message: Option<String>,
@@ -276,6 +281,7 @@ impl App {
             expansion: Expansion::default(),
             mode: Mode::Normal,
             input: String::new(),
+            input_caret: Caret::End,
             search: None,
             message: None,
             transient: None,
@@ -886,16 +892,12 @@ impl App {
                 }
             }
             '/' => {
-                self.mode = Mode::Search;
-                self.input.clear();
+                self.open_prompt(Mode::Search);
                 self.search = None;
             }
             'n' => self.step_match(1),
             'N' => self.step_match(-1),
-            ':' => {
-                self.mode = Mode::Command;
-                self.input.clear();
-            }
+            ':' => self.open_prompt(Mode::Command),
             '?' => self.show_help = !self.show_help,
             'd' if pending != Some('d') => self.pending = Some('d'),
             'u' => return Outcome::Write(Request::Undo),
@@ -1072,7 +1074,7 @@ impl App {
             });
             return;
         }
-        form.focus = focus;
+        form.set_focus(focus);
         self.form = Some(form);
         self.hold_form_base();
         self.mode = Mode::Insert;
@@ -1140,7 +1142,7 @@ impl App {
             // `Esc` still asks before discarding it.
             let (mut f, rebased) = form.rebase(self.card_for(now_idx));
             if f.fields().contains(&focus) {
-                f.focus = focus;
+                f.set_focus(focus);
             }
             let names = |fs: &[Field]| fs.iter().map(|f| f.name()).collect::<Vec<_>>().join(", ");
             let mut msg = format!("{error}; the form now shows the saved version");
@@ -1274,6 +1276,7 @@ impl App {
             revision: self.snapshot_revision,
             cursor: 0,
             query: String::new(),
+            query_caret: Default::default(),
             filtering: false,
         });
     }
@@ -1288,18 +1291,13 @@ impl App {
             KeyCode::Esc => self.picker = None,
             KeyCode::Down => p.cursor = (p.cursor + 1).min(last),
             KeyCode::Up => p.cursor = p.cursor.saturating_sub(1),
-            KeyCode::Char('j') if !p.filtering => p.cursor = (p.cursor + 1).min(last),
-            KeyCode::Char('k') if !p.filtering => p.cursor = p.cursor.saturating_sub(1),
-            KeyCode::Char('/') if !p.filtering => p.filtering = true,
-            KeyCode::Backspace => {
-                p.query.pop();
-                p.cursor = 0;
+            KeyCode::Char('j') if !p.filtering && k.modifiers.is_empty() => {
+                p.cursor = (p.cursor + 1).min(last)
             }
-            KeyCode::Char(c) if k.modifiers.is_empty() || k.modifiers == KeyModifiers::SHIFT => {
-                p.filtering = true;
-                p.query.push(c);
-                p.cursor = 0;
+            KeyCode::Char('k') if !p.filtering && k.modifiers.is_empty() => {
+                p.cursor = p.cursor.saturating_sub(1)
             }
+            KeyCode::Char('/') if !p.filtering && k.modifiers.is_empty() => p.filtering = true,
             KeyCode::Enter => {
                 // A reload since the picker opened can complete an offered parent (which the
                 // core accepts) or give the task subtasks, widening the move: choose again.
@@ -1347,20 +1345,50 @@ impl App {
                     ListPickerAction::Manage => self.open_list_card(Some(target.collection())),
                 }
             }
-            _ => {}
+            _ => {
+                if lineedit::edit(&mut p.query, &mut p.query_caret, k) == Edit::Changed {
+                    p.filtering = true;
+                    p.cursor = 0;
+                }
+            }
         }
         Outcome::Continue
     }
 
-    /// Pasted text (bracketed paste). It only ever fills a form field: a paste never runs
-    /// as keys, so a pasted newline cannot save, complete or delete anything.
+    /// Open the `/` or `:` prompt, empty, with the cursor at its end.
+    pub(super) fn open_prompt(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.input.clear();
+        self.input_caret = Caret::End;
+    }
+
+    /// Close the `/` or `:` prompt, back to Normal, empty.
+    fn close_prompt(&mut self) {
+        self.open_prompt(Mode::Normal);
+    }
+
+    /// Pasted text (bracketed paste), flattened to one line and inserted at the cursor of the
+    /// text field that has the keys. It never runs as keys, so a pasted newline cannot save,
+    /// run a command, complete or delete anything.
     pub fn paste(&mut self, text: &str) -> Outcome {
-        if let Some(form) = self.list_form.as_mut() {
+        // The same order as keys go in (`dispatch_key`): the picker sits over the card.
+        if self.confirmation.is_some() {
+        } else if let Some(p) = self.picker.as_mut() {
+            lineedit::insert(&mut p.query, &mut p.query_caret, &one_line(text));
+            p.filtering = true;
+            p.cursor = 0;
+        } else if let Some(form) = self.list_form.as_mut() {
             form.paste(text);
         } else if let Some(form) = self.form.as_mut() {
             form.paste(text);
-        } else {
+        } else if self.new_row.is_some() {
             self.row_paste(text);
+        } else if matches!(self.mode, Mode::Search | Mode::Command) {
+            lineedit::insert(&mut self.input, &mut self.input_caret, &one_line(text));
+            if self.mode == Mode::Search {
+                self.search = Some(self.input.clone());
+                self.cursor = 0;
+            }
         }
         Outcome::Continue
     }
@@ -1455,45 +1483,32 @@ impl App {
     fn search_key(&mut self, k: KeyEvent) {
         match k.code {
             KeyCode::Esc => {
-                self.mode = Mode::Normal;
-                self.input.clear();
+                self.close_prompt();
                 self.search = None;
             }
-            KeyCode::Enter => {
-                self.mode = Mode::Normal;
-                self.input.clear();
-            }
-            KeyCode::Backspace => {
-                self.input.pop();
+            KeyCode::Enter => self.close_prompt(),
+            _ => {
+                if lineedit::edit(&mut self.input, &mut self.input_caret, k) != Edit::Changed {
+                    return;
+                }
                 self.search = Some(self.input.clone());
             }
-            KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.input.push(c);
-                self.search = Some(self.input.clone());
-            }
-            _ => return,
         }
         self.cursor = 0;
     }
 
     fn command_key(&mut self, k: KeyEvent) -> Outcome {
         match k.code {
-            KeyCode::Esc => {
-                self.mode = Mode::Normal;
-                self.input.clear();
-            }
-            KeyCode::Backspace => {
-                if self.input.pop().is_none() {
-                    self.mode = Mode::Normal;
-                }
-            }
+            KeyCode::Esc => self.close_prompt(),
+            KeyCode::Backspace if self.input.is_empty() => self.close_prompt(),
             KeyCode::Enter => {
                 let line = std::mem::take(&mut self.input);
-                self.mode = Mode::Normal;
+                self.close_prompt();
                 return self.run_command(line.trim());
             }
-            KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => self.input.push(c),
-            _ => {}
+            _ => {
+                lineedit::edit(&mut self.input, &mut self.input_caret, k);
+            }
         }
         Outcome::Continue
     }

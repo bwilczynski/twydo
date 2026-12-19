@@ -10,9 +10,10 @@ use unicode_width::UnicodeWidthStr;
 
 use twydo_daemon::protocol::methods::WireCollState;
 
-use super::{dim, list_name, theme, view_name};
+use super::{dim, list_name, theme, truncate, view_name};
 use crate::app::{App, Mode};
 use crate::form::Field;
+use crate::lineedit;
 
 const HINTS: &str = "j/k move  x done  t today  ] +1d  o new  / search  : cmd  ? help";
 
@@ -27,8 +28,9 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
             }),
         ),
         Mode::Normal => ("NORMAL", None),
-        Mode::Search => ("SEARCH", Some(format!("/{}▏", app.input))),
-        Mode::Command => ("COMMAND", Some(format!(":{}▏", app.input))),
+        // Drawn below, once the width left for them is known.
+        Mode::Search => ("SEARCH", None),
+        Mode::Command => ("COMMAND", None),
         Mode::Insert if let Some(row) = &app.new_row => {
             let list = list_name(&app.snapshot, &row.target.collection);
             let hint = match &row.error {
@@ -78,6 +80,33 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         rest.extend(sync.into_iter().map(|(t, s)| Span::styled(t, s)));
         rest.push(Span::raw("  "));
     }
+    // The `/` or `:` prompt gets the width the badge and warnings leave, with its cursor in
+    // view; it goes before the focus label and the position.
+    let width = |spans: &[Span]| spans.iter().map(|s| s.content.width()).sum::<usize>();
+    let prefix = match app.mode {
+        Mode::Search => Some('/'),
+        Mode::Command => Some(':'),
+        _ => None,
+    };
+    let prompt = match prefix {
+        Some(c) => {
+            // Warnings give way to the prompt when both do not fit: the prompt keeps what it
+            // needs, up to half the line after the badge (at least 12 cells on a narrow one),
+            // and the warnings are cut to what remains.
+            let avail = (area.width as usize).saturating_sub(width(&badge));
+            let needs = 2 + app.input.width();
+            let reserve = needs.min((avail / 2).max(avail.min(12)));
+            if width(&rest) + reserve > avail {
+                rest = cut(rest, avail - reserve);
+            }
+            let left = avail.saturating_sub(width(&rest));
+            Some(format!(
+                "{c}{}",
+                lineedit::window(&app.input, app.input_caret, left.saturating_sub(1))
+            ))
+        }
+        None => prompt,
+    };
     rest.push(match (prompt, &app.message) {
         // A refused new row's reason.
         (Some(p), _) if app.new_row.as_ref().is_some_and(|r| r.error.is_some()) => {
@@ -88,7 +117,6 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         (None, None) => Span::styled(HINTS, dim()),
     });
     // The focus label is optional: it only goes in when everything else still fits.
-    let width = |spans: &[Span]| spans.iter().map(|s| s.content.width()).sum::<usize>();
     let focus = Span::styled(format!("{} · ", app.focus.name()), theme::accent());
     let mut spans = badge;
     if width(&spans) + focus.content.width() + width(&rest) <= area.width as usize {
@@ -104,6 +132,26 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         let r = Rect::new(area.x + area.width - w, area.y, w, area.height.min(1));
         f.render_widget(Paragraph::new(pos).alignment(Alignment::Right), r);
     }
+}
+
+/// `spans` cut to at most `w` cells, the last one that fits partly ending in `…`.
+fn cut(spans: Vec<Span<'static>>, w: usize) -> Vec<Span<'static>> {
+    let mut out = Vec::new();
+    let mut used = 0;
+    for s in spans {
+        let sw = s.content.width();
+        if used + sw <= w {
+            used += sw;
+            out.push(s);
+        } else {
+            let left = w - used;
+            if left > 0 {
+                out.push(Span::styled(truncate(&s.content, left), s.style));
+            }
+            break;
+        }
+    }
+    out
 }
 
 /// `! N file(s) unreadable`, or nothing when every file loaded.

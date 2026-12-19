@@ -223,6 +223,12 @@ pub(crate) fn truncate(s: &str, width: usize) -> String {
         used += w;
     }
     out.push('…');
+    // A sequence such as an emoji with a variation selector draws wider than its chars add up
+    // to: cut further until the result fits as drawn.
+    while out.width() > width && out.chars().count() > 1 {
+        let keep = out.chars().count() - 2;
+        out = out.chars().take(keep).chain(['…']).collect();
+    }
     out
 }
 

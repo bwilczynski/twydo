@@ -83,7 +83,7 @@ gets no answer within 8 seconds, it says
 | `o` / `i` in the sidebar | create / edit a list |
 | `m` in the sidebar | move the selected list within its heading ([Reordering lists](#reordering-lists)) |
 | `Enter` on a parent | expand or collapse its items, in every view |
-| `/`, then `n` / `N` | search the current view by title; `Enter` keeps the filter, `Esc` clears it |
+| `/`, then `n` / `N` | search the current view by title; `Enter` keeps the filter, `Esc` clears it. The query is edited like any [text field](#editing-text) |
 | `?` | help; `Esc` closes it |
 
 ### Changing tasks
@@ -98,7 +98,7 @@ These act when the Tasks or Details pane has focus.
 | `}` / `{` | due one week later / earlier |
 | `dd` | delete |
 | `u` / `Ctrl-r` | undo / redo the last write of this session |
-| `m` | choose a destination: another list, or (`↳`) an eligible parent in the same list (an open, writable top-level task, not the current parent). Parents are offered only to an open, writable task without subtasks; to put a task under a parent in another list, move it there first. On a subtask, its own list moves it back to the top level and another list moves it there alone. A read-only task opens no picker. `j`/`k` or arrows navigate, typing filters (`/` starts a filter with j/k), `Enter` chooses, `Esc` cancels. Moving a parent moves its subtasks with it |
+| `m` | choose a destination: another list, or (`↳`) an eligible parent in the same list (an open, writable top-level task, not the current parent). Parents are offered only to an open, writable task without subtasks; to put a task under a parent in another list, move it there first. On a subtask, its own list moves it back to the top level and another list moves it there alone. A read-only task opens no picker. `j`/`k` or arrows navigate, typing filters (`/` starts a filter with j/k; the filter is a [text field](#editing-text)), `Enter` chooses, `Esc` cancels. Moving a parent moves its subtasks with it |
 | `>>` / `<<` | indent the selected task under the preceding eligible task / outdent it, subject to the one-level nesting rule |
 | `o` / `O` | new task below / above the selected one ([Adding tasks](#adding-tasks)) |
 | `J` / `K` | move a subtask after/before its next/previous visible sibling in the Tasks pane |
@@ -110,6 +110,27 @@ These act when the Tasks or Details pane has focus.
 
 On a parent, family operations act on its subtasks; see
 [tasks.md](tasks.md#completing-reopening-moving-deleting).
+
+### Editing text
+
+Every text field — the [new row](#adding-tasks), the [edit card](#the-edit-card)'s fields, the
+list card's name and colour, the `/` search, the `:` command line and the picker's filter — has
+a movable cursor (`▏`) and the keys of a shell prompt:
+
+| Key | What it does |
+|---|---|
+| `←` / `→`, `Ctrl-b` / `Ctrl-f` | one character left / right |
+| `Alt-b` / `Alt-f`, `Ctrl-←` / `Ctrl-→`, `Alt-←` / `Alt-→` | one word left / right |
+| `Home` / `End`, `Ctrl-a` / `Ctrl-e` | the start / end |
+| `Backspace` | delete the character before the cursor |
+| `Delete`, `Ctrl-d` | delete the character under the cursor |
+| `Ctrl-w` | delete the word before the cursor (the space before it stays, as in a shell) |
+| `Ctrl-u` / `Ctrl-k` | delete to the start / end |
+
+Typing and pasting insert at the cursor; a paste goes in as one line. A field starts with the
+cursor at its end each time it gets focus. On the list card's colour, bare `←` / `→` cycle the
+presets instead. `Alt` keys and modified arrows depend on the terminal: on macOS, set the
+terminal to use Option as Meta.
 
 ### Commands
 
@@ -248,8 +269,7 @@ On the row:
 - When adding subtasks, each saved row is its own write and undo step.
 - `Tab` opens the [edit card](#the-edit-card) for the new task, keeping the title.
 - `Esc` closes the row and writes nothing. Items already saved by `Enter` stay.
-- `Backspace`, `Ctrl-u` (clear) and `Ctrl-w` (delete a word) edit the title; a paste goes in as
-  one line.
+- The title is edited with the [text keys](#editing-text); a paste goes in as one line.
 
 `a` adds a subtask to the selected task. A subtask cannot itself have subtasks.
 
@@ -294,8 +314,8 @@ A subtask has no List field because it lives in its parent's list. It otherwise 
   (the list too), or a new task has a title, the footer asks
   `Discard changes? y discard · n/Esc keep editing`: `y` closes the card, `n` or `Esc` goes back
   to it with everything you typed.
-- `Ctrl-u` clears a field, `Ctrl-w` deletes a word. Pasted text goes into the focused field as
-  one line.
+- Text fields are edited with the [text keys](#editing-text). Pasted text goes into the focused
+  field as one line.
 - Only the fields you changed are written, as one save: the changes and the move are written
   together or not at all, and `u` undoes them in one step. If any part is refused, nothing is
   written, and the card stays open with what you typed and the reason.

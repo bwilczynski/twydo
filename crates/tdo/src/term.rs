@@ -603,6 +603,7 @@ mod tests {
             revision: app.snapshot_revision,
             cursor: 0,
             query: String::new(),
+            query_caret: Default::default(),
             filtering: false,
         });
         handle(

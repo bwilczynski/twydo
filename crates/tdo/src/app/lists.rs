@@ -89,10 +89,7 @@ impl App {
             }
             KeyCode::Char('k') | KeyCode::Up => panel.cursor = panel.cursor.saturating_sub(1),
             KeyCode::Esc => self.collection_backups = None,
-            KeyCode::Char(':') => {
-                self.mode = Mode::Command;
-                self.input.clear();
-            }
+            KeyCode::Char(':') => self.open_prompt(Mode::Command),
             KeyCode::Char('q') => return Outcome::Quit,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 return Outcome::Quit;
@@ -142,7 +139,7 @@ impl App {
         form.requested_name = record.name.clone();
         form.requested_color = record.color.clone();
         form.operation = Some(record.operation.clone());
-        form.focus = ListField::Reconcile;
+        form.set_focus(ListField::Reconcile);
         form.requested_order = record.order;
         form.server_values = server_values(&record);
         form.notice = Some("Finish the pending list save before starting another".into());
@@ -194,6 +191,7 @@ impl App {
             revision: self.snapshot_revision,
             cursor: 0,
             query: String::new(),
+            query_caret: Default::default(),
             filtering: false,
         });
     }
@@ -218,7 +216,7 @@ impl App {
                     && let Some(form) = self.list_form.as_mut()
                     && form.operation.is_none()
                 {
-                    form.focus = ListField::Delete;
+                    form.set_focus(ListField::Delete);
                     return Some(self.list_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
                 }
             } else if c == 'i' {
@@ -410,7 +408,7 @@ impl App {
                         }
                     }
                     if form.operation.is_some() {
-                        form.focus = ListField::Reconcile;
+                        form.set_focus(ListField::Reconcile);
                     }
                 }
             }
