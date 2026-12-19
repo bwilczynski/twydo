@@ -1416,6 +1416,7 @@ impl App {
         match self.new_row.as_mut() {
             Some(row) if result.is_ok() && row.target.parent.is_some() => {
                 row.title.clear();
+                row.caret = crate::lineedit::Caret::End;
                 row.error = None;
             }
             _ => self.close_row(),

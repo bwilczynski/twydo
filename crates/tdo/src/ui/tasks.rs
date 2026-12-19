@@ -356,7 +356,7 @@ fn new_row_line(app: &App, row: &NewRow, depth: usize, width: usize, cols: &Cols
     let indent = depth * 2;
     let glyph_w = cols.glyph.max(1);
     let title_w = width.saturating_sub(2 + indent + glyph_w + 1 + cols.kind + cols.mark);
-    let title = tail(&format!("{}▏", row.title), title_w);
+    let title = crate::lineedit::window(&row.title, row.caret, title_w);
     let filler = title_w.saturating_sub(title.width());
     let spans = vec![
         Span::styled("›", theme::accent()),
@@ -371,21 +371,6 @@ fn new_row_line(app: &App, row: &NewRow, depth: usize, width: usize, cols: &Cols
         Span::raw(" ".repeat(filler)),
     ];
     Line::from(spans).style(theme::selection())
-}
-
-/// The end of `s` that fits in `width` cells, so the typing cursor stays in view.
-fn tail(s: &str, width: usize) -> String {
-    let mut out: Vec<char> = Vec::new();
-    let mut used = 0;
-    for c in s.chars().rev() {
-        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
-        if used + w > width {
-            break;
-        }
-        used += w;
-        out.push(c);
-    }
-    out.into_iter().rev().collect()
 }
 
 /// Column widths shared by every row, so titles, counts and dates line up.

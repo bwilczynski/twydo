@@ -1786,3 +1786,32 @@ fn a_list_being_moved_carries_a_marker_and_the_status_shows_the_keys() {
         status_line(&buf)
     );
 }
+
+// ---- The cursor in text fields (#203) ----
+
+#[test]
+fn card_draws_cursor_mid_field() {
+    let mut a = app();
+    a.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+    a.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    for c in "abcd".chars() {
+        a.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    a.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    a.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    let t = text(&render(&mut a, 120, 30));
+    assert!(t.contains("ab▏cd"), "{t}");
+}
+
+#[test]
+fn new_row_draws_cursor_mid_title() {
+    let mut a = app();
+    a.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
+    for c in "abcd".chars() {
+        a.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    a.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    a.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    let buf = render(&mut a, 120, 30);
+    find_in_tasks(&buf, "ab▏cd");
+}

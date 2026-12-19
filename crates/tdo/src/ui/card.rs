@@ -9,9 +9,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
-use super::{bar_color, dim, flatten, list_name, overlay_rect, pad, theme, truncate};
+use super::{bar_color, dim, list_name, overlay_rect, pad, theme, truncate};
 use crate::app::App;
 use crate::form::{EditForm, Field};
+use crate::lineedit::{self, Caret};
 
 /// The narrowest Tasks pane (inside its border) that holds the card in place.
 pub(super) const MIN_WIDTH: u16 = 40;
@@ -27,13 +28,11 @@ fn text_width(width: u16) -> usize {
     width.saturating_sub(4) as usize
 }
 
-/// A field's value in at most `w` cells: focused, with a `▏` cursor and its end in sight;
+/// A field's value in at most `w` cells: focused (with its cursor), the part around the `▏`;
 /// empty and unfocused, the dimmed `placeholder`.
-fn value(text: &str, focused: bool, placeholder: &str, w: usize) -> Span<'static> {
-    if focused {
-        let shown: Vec<char> = format!("{}▏", flatten(text)).chars().collect();
-        let tail: String = shown[shown.len().saturating_sub(w)..].iter().collect();
-        Span::styled(truncate(&tail, w), theme::accent())
+fn value(text: &str, caret: Option<Caret>, placeholder: &str, w: usize) -> Span<'static> {
+    if let Some(caret) = caret {
+        Span::styled(lineedit::window(text, caret, w), theme::accent())
     } else if text.is_empty() {
         Span::styled(truncate(placeholder, w), dim())
     } else {
@@ -101,7 +100,8 @@ fn lines(app: &App, e: &EditForm, w: usize) -> Vec<Line<'static>> {
     let work_days = &app.snapshot.config.work_days;
     let fields = e.fields();
     let on = |f: Field| e.focus == f;
-    let mut out = vec![Line::from(value(&e.title, on(Field::Title), "", w))];
+    let caret = |f: Field| on(f).then(|| e.caret());
+    let mut out = vec![Line::from(value(&e.title, caret(Field::Title), "", w))];
 
     let mut chips: Vec<Span> = Vec::new();
     if fields.contains(&Field::List) {
@@ -146,7 +146,7 @@ fn lines(app: &App, e: &EditForm, w: usize) -> Vec<Line<'static>> {
         field_row(
             &mut out,
             name,
-            value(text, on(f), placeholder, vw),
+            value(text, caret(f), placeholder, vw),
             on(f),
             preview,
             w,
@@ -158,7 +158,7 @@ fn lines(app: &App, e: &EditForm, w: usize) -> Vec<Line<'static>> {
     let more = notes.count();
     let mut l = vec![
         label("Notes", on(Field::Notes)),
-        value(first, false, "—", vw),
+        value(first, None, "—", vw),
     ];
     if more > 0 {
         l.push(Span::styled(format!(" (+{more} lines)"), dim()));

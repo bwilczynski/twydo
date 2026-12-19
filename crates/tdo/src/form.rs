@@ -14,6 +14,8 @@ use twydo_core::form::Form;
 pub use twydo_core::form::{ALERT_READ_ONLY, Field, NO_CHANGES, NewTarget, Rebased};
 use twydo_core::model::Task;
 
+use crate::lineedit::{self, Caret};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormAction {
     None,
@@ -35,6 +37,9 @@ pub struct EditForm {
     /// `Esc` was pressed with changes: the card asks whether to discard them. `y` cancels,
     /// `n` or `Esc` goes back to editing, every other key is ignored.
     pub discarding: bool,
+    /// The cursor and the field it was left in; any other focused field starts at its end
+    /// (see [`EditForm::caret`]).
+    caret: (Field, Caret),
 }
 
 impl Deref for EditForm {
@@ -57,6 +62,7 @@ impl EditForm {
             focus: Field::Title,
             error: None,
             discarding: false,
+            caret: (Field::Title, Caret::End),
         }
     }
 
@@ -104,7 +110,25 @@ impl EditForm {
         let fields = self.fields();
         let at = fields.iter().position(|f| *f == self.focus).unwrap_or(0) as isize;
         let n = fields.len() as isize;
-        self.focus = fields[(at + delta).rem_euclid(n) as usize];
+        self.set_focus(fields[(at + delta).rem_euclid(n) as usize]);
+    }
+
+    /// Focus `f`; a different field than the focused one starts with the cursor at its end.
+    pub fn set_focus(&mut self, f: Field) {
+        if f != self.focus {
+            self.focus = f;
+            self.caret = (f, Caret::End);
+        }
+    }
+
+    /// The cursor in the focused field: where it was left, unless focus moved since, then the
+    /// end. Move focus in code with [`EditForm::set_focus`]: a direct assignment is noticed
+    /// only until the next edit.
+    pub fn caret(&self) -> Caret {
+        match self.caret {
+            (f, c) if f == self.focus => c,
+            _ => Caret::End,
+        }
     }
 
     pub fn key(&mut self, k: KeyEvent) -> FormAction {
@@ -125,9 +149,10 @@ impl EditForm {
                 self.error = Some(ALERT_READ_ONLY.into());
             }
             _ => {
-                let focus = self.focus;
+                let (focus, mut caret) = (self.focus, self.caret());
                 if let Some(t) = self.form.text_mut(focus) {
-                    edit_line(t, k);
+                    lineedit::edit(t, &mut caret, k);
+                    self.caret = (focus, caret);
                 }
             }
         }
@@ -140,9 +165,10 @@ impl EditForm {
         if self.discarding {
             return;
         }
-        let focus = self.focus;
+        let (focus, mut caret) = (self.focus, self.caret());
         if let Some(t) = self.form.text_mut(focus) {
-            t.push_str(&one_line(text));
+            lineedit::insert(t, &mut caret, &one_line(text));
+            self.caret = (focus, caret);
         }
     }
 }
