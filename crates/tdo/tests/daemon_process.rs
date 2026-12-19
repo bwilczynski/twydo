@@ -413,6 +413,20 @@ fn log_of(env: &TestEnv) -> std::path::PathBuf {
     ))
 }
 
+/// The daemon's log once it holds `line`. The daemon writes "serving" after it has started
+/// serving, so a client can be answered (and the test read the log) before the line is there.
+fn log_with(env: &TestEnv, line: &str) -> String {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let log = fs::read_to_string(log_of(env)).unwrap_or_default();
+        if log.contains(line) {
+            return log;
+        }
+        assert!(Instant::now() < deadline, "no {line:?} in the log: {log}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Runs `tdo daemon ping` (a client that starts the daemon on demand); returns the exit
 /// code, stdout and stderr.
 fn ping(cmd: &mut Command) -> (Option<i32>, String, String) {
@@ -433,8 +447,7 @@ fn a_client_starts_the_daemon_on_demand() {
     let info = env.info();
     assert_eq!(info.epoch, epoch);
     assert_eq!(info.vdir, fs::canonicalize(env.vdir()).unwrap());
-    let log = fs::read_to_string(log_of(&env)).unwrap();
-    assert!(log.contains("tdo daemon: serving"), "{log}");
+    log_with(&env, "tdo daemon: serving");
     // A second client finds it running and starts nothing.
     let (code, again, _) = ping(&mut env.tdo_cmd());
     assert_eq!((code, again), (Some(0), epoch));
@@ -455,7 +468,7 @@ fn two_clients_starting_at_once_leave_one_daemon() {
     assert_eq!(pids.len(), 1, "{pids:?}");
     // A second daemon, if one was started, lost the lock and said so in the log instead of
     // serving.
-    let log = fs::read_to_string(log_of(&env)).unwrap();
+    let log = log_with(&env, "tdo daemon: serving");
     let starts = log.matches("tdo daemon: serving").count();
     assert_eq!(starts, 1, "{log}");
 }
