@@ -92,6 +92,27 @@ fn entries(dir: &Path) -> io::Result<Vec<(String, PathBuf, io::Result<fs::Metada
     Ok(out)
 }
 
+/// The collection in `dir`: its metadata files only.
+fn collection_at(id: &str, dir: &Path) -> Collection {
+    Collection {
+        display_name: read_trimmed(&dir.join("displayname")),
+        color: read_trimmed(&dir.join("color")).and_then(|c| parse_color(&c)),
+        order: read_trimmed(&dir.join("order")).and_then(|s| crate::lists::order::parse(&s)),
+        id: id.to_string(),
+        path: dir.to_path_buf(),
+    }
+}
+
+/// The collections under `root` with their metadata, reading no task. An unreadable entry
+/// is skipped. Fails only when `root` itself cannot be read.
+pub fn collections(root: &Path) -> io::Result<Vec<Collection>> {
+    Ok(entries(root)?
+        .into_iter()
+        .filter(|(_, _, meta)| meta.as_ref().is_ok_and(fs::Metadata::is_dir))
+        .map(|(id, dir, _)| collection_at(&id, &dir))
+        .collect())
+}
+
 /// Load every collection under `root`. Fails only when `root` itself cannot be read.
 /// Never writes: files are opened for reading only.
 pub fn load(root: &Path) -> io::Result<LoadReport> {
@@ -114,13 +135,7 @@ pub fn load_as(root: &Path, format: StorageFormat, tz: Tz) -> io::Result<LoadRep
                 continue;
             }
         }
-        report.collections.push(Collection {
-            display_name: read_trimmed(&dir.join("displayname")),
-            color: read_trimmed(&dir.join("color")).and_then(|c| parse_color(&c)),
-            order: read_trimmed(&dir.join("order")).and_then(|s| s.parse().ok()),
-            id: id.clone(),
-            path: dir.clone(),
-        });
+        report.collections.push(collection_at(&id, &dir));
         let files = match entries(&dir) {
             Ok(f) => f,
             Err(e) => {
