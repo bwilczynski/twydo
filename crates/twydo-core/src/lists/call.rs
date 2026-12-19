@@ -128,6 +128,9 @@ pub struct RemoteRequest {
     pub name: Option<String>,
     #[serde(default)]
     pub color: Option<String>,
+    /// The `calendar-order` to write, for an `edit`.
+    #[serde(default)]
+    pub order: Option<i64>,
     #[serde(default)]
     pub expected: Option<Value>,
     /// A `delete` request names the preview backup its server state is revalidated against.
@@ -155,6 +158,7 @@ impl RemoteRequest {
             state: None,
             name: None,
             color: None,
+            order: None,
             expected: None,
             backup: None,
             mode: execute_mode(),

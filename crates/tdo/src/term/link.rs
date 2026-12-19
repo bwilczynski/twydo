@@ -930,15 +930,22 @@ fn pending_list(
     caller: &Caller,
 ) -> (
     Option<(String, String)>,
-    Option<(Option<String>, Option<String>)>,
+    Option<(Option<String>, Option<String>, Option<String>)>,
 ) {
     let got: Result<Option<PendingListOp>, _> =
         call(caller, "lists.pending", &serde_json::json!({}));
     let Ok(Some(p)) = got else {
         return (None, None);
     };
-    let server = (p.observed_name.is_some() || p.observed_color.is_some())
-        .then(|| (p.observed_name.clone(), p.observed_color.clone()));
+    let server =
+        (p.observed_name.is_some() || p.observed_color.is_some() || p.observed_order.is_some())
+            .then(|| {
+                (
+                    p.observed_name.clone(),
+                    p.observed_color.clone(),
+                    p.observed_order.clone(),
+                )
+            });
     let pending = p.collection.map(|c| (p.operation, c));
     (pending, server)
 }

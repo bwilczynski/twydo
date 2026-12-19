@@ -16,7 +16,8 @@ use sha2::{Digest, Sha256};
 
 use super::call::{Refused, RemoteRequest, wording};
 use super::dav::{self, Captured, Changes, Properties, canonical_color, connect, validate_target};
-use super::operation::{self, ListOperation, Phase};
+use super::operation::{self, ListOperation, METADATA, Phase};
+use super::order;
 use super::{ListError, plain_id};
 use crate::config::{Config, SyncConfig};
 use crate::store::fsio::{VdirLock, sync_dir, write_atomic};
@@ -69,15 +70,18 @@ fn validate(r: &RemoteRequest) -> Result<(), Refused> {
         let name_bad = r.name.as_deref().is_some_and(|n| {
             n.trim().is_empty() || n.len() > 1024 || n.chars().any(|c| c < ' ' || c == '\x7f')
         });
+        let order_bad = r.order.is_some_and(|n| !(0..=order::MAX).contains(&n));
         let color_bad = r.color.as_deref().is_some_and(|c| {
             !(c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit()))
         });
         if name_bad
             || color_bad
+            || order_bad
+            || (action == "create" && r.order.is_some())
             || (action == "create" && (r.name.is_none() || r.color.is_none()))
             || (action == "edit"
                 && (!r.expected.as_ref().is_some_and(Value::is_object)
-                    || (r.name.is_none() && r.color.is_none())))
+                    || (r.name.is_none() && r.color.is_none() && r.order.is_none())))
         {
             return Err(operation_refused());
         }
@@ -96,7 +100,7 @@ fn is_symlink(path: &Path) -> bool {
 /// The request fields the record's request and the one given must agree on. Absent and null
 /// are alike, and the timeout defaults to 300; `mode` and `keep_server` may differ.
 fn comparable(request: &impl Serialize) -> Result<BTreeMap<&'static str, Value>, Refused> {
-    const FIELDS: [&str; 9] = [
+    const FIELDS: [&str; 10] = [
         "action",
         "vdir",
         "collection",
@@ -104,6 +108,7 @@ fn comparable(request: &impl Serialize) -> Result<BTreeMap<&'static str, Value>,
         "state",
         "name",
         "color",
+        "order",
         "expected",
         "backup",
     ];
@@ -134,7 +139,7 @@ fn local_matches(record: &ListOperation, request: &RemoteRequest, actual: Option
             let mut actual = actual.unwrap_or_default();
             let empty = Files::new();
             let before = before.as_ref().unwrap_or(&empty);
-            for key in ["displayname", "color"] {
+            for (key, _) in METADATA {
                 let temp = format!(".{key}.tdo-tmp");
                 let planned = after.get(key);
                 let justified = match (planned, actual.get(&temp)) {
@@ -284,17 +289,30 @@ fn select(dav: &dav::Dav, id: &str) -> Result<String, Refused> {
     }
 }
 
-fn same(color: bool, left: Option<&str>, right: Option<&str>) -> bool {
-    if color {
+fn same(kind: Kind, left: Option<&str>, right: Option<&str>) -> bool {
+    if kind == Kind::Order {
+        let number = |v: Option<&str>| v.and_then(|s| s.trim().parse::<i64>().ok());
+        number(left) == number(right)
+    } else if kind == Kind::Color {
         left.and_then(canonical_color) == right.and_then(canonical_color)
     } else {
         left == right
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Name,
+    Color,
+    Order,
+}
+
 fn differs(changes: &Changes, now: &Properties) -> bool {
-    (changes.name.is_some() && !same(false, now.name.as_deref(), changes.name.as_deref()))
-        || (changes.color.is_some() && !same(true, now.color.as_deref(), changes.color.as_deref()))
+    (changes.name.is_some() && !same(Kind::Name, now.name.as_deref(), changes.name.as_deref()))
+        || (changes.color.is_some()
+            && !same(Kind::Color, now.color.as_deref(), changes.color.as_deref()))
+        || (changes.order.is_some()
+            && !same(Kind::Order, now.order.as_deref(), changes.order.as_deref()))
 }
 
 fn properties_of(value: &Option<Value>) -> Properties {
@@ -308,6 +326,7 @@ fn properties_of(value: &Option<Value>) -> Properties {
     Properties {
         name: text("name"),
         color: text("color"),
+        order: text("order"),
     }
 }
 
@@ -466,6 +485,7 @@ fn dispatch(cx: &Cx, mut record: Option<&mut ListOperation>) -> Result<Value, Re
     let changes = Changes {
         name: request.name.clone(),
         color: request.color.clone(),
+        order: request.order.map(|n| n.to_string()),
     };
     if action == "delete" {
         let backup = backup.ok_or_else(operation_refused)?;
@@ -504,6 +524,7 @@ fn dispatch(cx: &Cx, mut record: Option<&mut ListOperation>) -> Result<Value, Re
             "resources": captured.resources.len(),
             "name": now.name,
             "color": now.color,
+            "order": now.order,
         }));
     } else {
         list.read_properties()?
@@ -513,6 +534,7 @@ fn dispatch(cx: &Cx, mut record: Option<&mut ListOperation>) -> Result<Value, Re
         "remote_collection": id,
         "name": properties.name,
         "color": properties.color,
+        "order": properties.order,
     }))
 }
 

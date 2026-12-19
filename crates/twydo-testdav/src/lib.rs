@@ -3,7 +3,7 @@
 //! All state lives in files under a root directory, so a daemon in another process and the
 //! shell script see what the server sees:
 //!
-//! - `server.json`: `{"collections": {id: {"name", "color", "resources": {name: {"etag",
+//! - `server.json`: `{"collections": {id: {"name", "color", "order", "resources": {name: {"etag",
 //!   "body"}}}}}`, rewritten atomically.
 //! - `collections.txt`: the collection ids, one per line, for the shell script.
 //! - `flags/<name>`: presence means set, the content is the value. `_once` flags are deleted
@@ -88,6 +88,13 @@ fn log_call(root: &Path, name: &str) {
 pub fn add_collection(root: &Path, id: &str, name: &str, color: &str) {
     let mut state = read_state(root);
     state["collections"][id] = json!({"name": name, "color": color, "resources": {}});
+    write_state(root, &state);
+}
+
+/// Sets a collection's `calendar-order` as the server holds it (any text, even a malformed one).
+pub fn set_order(root: &Path, id: &str, order: &str) {
+    let mut state = read_state(root);
+    state["collections"][id]["order"] = Value::String(order.to_string());
     write_state(root, &state);
 }
 
@@ -711,6 +718,7 @@ impl Server {
                 for (local, field, tag) in [
                     ("displayname", "name", "d:displayname"),
                     ("calendar-color", "color", "a:calendar-color"),
+                    ("calendar-order", "order", "a:calendar-order"),
                 ] {
                     if let Some(value) = xml_text(&request.body, local) {
                         echoed.push_str(&format!("<{tag}/>"));
@@ -770,6 +778,9 @@ impl Server {
                     }
                     if collection["color"].is_null() {
                         absent.push_str("<a:calendar-color/>");
+                    }
+                    if order_text(&collection["order"]).is_none() {
+                        absent.push_str("<a:calendar-order/>");
                     }
                     if !absent.is_empty() {
                         ok.push_str(&propstat("404 Not Found", &absent));
@@ -1075,6 +1086,12 @@ fn collection_props(collection: &Value, vevent_only: bool, lower: bool) -> Strin
         props.push_str(&format!(
             "<a:calendar-color>{}</a:calendar-color>",
             escape(color)
+        ));
+    }
+    if let Some(order) = order_text(&collection["order"]) {
+        props.push_str(&format!(
+            "<a:calendar-order>{}</a:calendar-order>",
+            escape(&order)
         ));
     }
     let comp = match (vevent_only, lower) {

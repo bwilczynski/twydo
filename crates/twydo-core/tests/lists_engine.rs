@@ -10,6 +10,7 @@ use twydo_core::lists::backup::Remote;
 use twydo_core::lists::call::RemoteRequest;
 use twydo_core::lists::engine::run;
 use twydo_core::lists::operation::{self, ListOperation, Phase, snapshot};
+use twydo_core::lists::order;
 use twydo_core::store::bind_vdir_state;
 use twydo_testdav::{
     FakeDav, add_collection, add_resource, calls, collections, fake_vdirsyncer, flag, flag_value,
@@ -608,4 +609,82 @@ fn a_deadline_that_expires_after_the_target_is_recorded_is_cancellable() {
     );
     operation::cancel_unstarted(&e.cfg, ID).unwrap();
     assert_eq!(record(&e).phase, Phase::Complete);
+}
+
+fn order_request(e: &Env) -> RemoteRequest {
+    let mut request = request(e, "edit", "work");
+    request.name = None;
+    request.order = Some(2048);
+    request.expected = Some(json!({"name": "Work", "color": "#112233", "order": null}));
+    request
+}
+
+#[test]
+fn an_order_edit_confirms_the_written_order() {
+    let e = env();
+    add_collection(root(&e), "work", "Work", "#112233");
+    local_list(&e, "work", "Work", "#112233");
+    let request = order_request(&e);
+    prepare(&e, &request, "prepared", json!({}));
+    let result = run(&e.cfg, &request).unwrap();
+    assert_eq!(result["order"], "2048");
+    assert_eq!(result["name"], "Work");
+    assert_eq!(record(&e).phase, Phase::RemoteConfirmed);
+    assert_eq!(record(&e).receipt.unwrap()["order"], "2048");
+    assert_eq!(count(&e, "PROPPATCH"), 1);
+}
+
+#[test]
+fn an_order_outside_the_written_range_is_refused_before_any_request() {
+    for order in [-1, order::MAX + 1] {
+        let e = env();
+        add_collection(root(&e), "work", "Work", "#112233");
+        local_list(&e, "work", "Work", "#112233");
+        let mut request = order_request(&e);
+        request.order = Some(order);
+        prepare(&e, &request, "prepared", json!({}));
+        let refused = run(&e.cfg, &request).unwrap_err();
+        assert_eq!(refused.code, "operation", "{order}");
+        assert_eq!(calls(root(&e)).len(), 0, "{order}");
+    }
+}
+
+#[test]
+fn legacy_request_without_order_compares_equal() {
+    let e = env();
+    add_collection(root(&e), "work", "Work", "#112233");
+    local_list(&e, "work", "Work", "#112233");
+    let request = request(&e, "edit", "work");
+    prepare(&e, &request, "prepared", json!({}));
+    // The stored request predates list order and has no such key.
+    let path = e.state.join("lists/operations").join(format!("{ID}.json"));
+    let mut raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    raw["request"].as_object_mut().unwrap().remove("order");
+    fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+    let result = run(&e.cfg, &request).unwrap();
+    assert_eq!(result["name"], "Renamed");
+    assert_eq!(count(&e, "PROPPATCH"), 1);
+}
+
+#[test]
+fn reconcile_reports_a_differing_order_and_keep_server_accepts_an_absent_one() {
+    let e = env();
+    add_collection(root(&e), "work", "Work", "#112233");
+    local_list(&e, "work", "Work", "#112233");
+    let mut request = order_request(&e);
+    request.mode = "reconcile".into();
+    prepare(
+        &e,
+        &request,
+        "uncertain",
+        json!({"remote_target": format!("{}work/", e.server.url())}),
+    );
+    let refused = run(&e.cfg, &request).unwrap_err();
+    assert_eq!(refused.code, "choice");
+    assert_eq!(operation::observed_order(&record(&e)), Some(None));
+    request.keep_server = true;
+    let result = run(&e.cfg, &request).unwrap();
+    assert_eq!(result["order"], Value::Null);
+    assert_eq!(record(&e).phase, Phase::RemoteConfirmed);
+    assert_eq!(count(&e, "PROPPATCH"), 0);
 }
