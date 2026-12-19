@@ -2078,7 +2078,7 @@
         "type": "object"
       },
       "ListForgetParams": {
-        "description": "Params of `lists.forget`: the list `name` as the preview showed it; the job fails when\n`name` now resolves to another directory than `collection`.",
+        "description": "Params of `lists.forget`: the list `collection`, with `name` (its directory or display\nname) as the preview showed it; the job fails when the list is no longer called `name`.",
         "properties": {
           "collection": {
             "type": "string"
