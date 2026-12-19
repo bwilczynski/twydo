@@ -1081,4 +1081,102 @@ mod order_records {
             "0512"
         );
     }
+
+    /// Reconciling a record a version without list order left at RemoteConfirmed: the server
+    /// is read again, no write is sent, the local order file is not touched and the fence
+    /// is cleared.
+    #[test]
+    fn old_remote_confirmed_record_reconciles_against_the_server() {
+        use twydo_testdav::{add_collection, calls};
+        let (d, server, cfg) = super::common::lists::offline();
+        let dir = cfg.vdir.join("synthetic");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("displayname"), "Synthetic").unwrap();
+        fs::write(dir.join("order"), "0512").unwrap();
+        // The server holds the new name and, as before, no order.
+        add_collection(d.path(), "synthetic", "After", "#3289D2");
+        let mut request = RemoteRequest::new(&cfg, "edit").unwrap();
+        request.collection = Some("synthetic".into());
+        request.name = Some("After".into());
+        request.expected = Some(json!({"name": "Synthetic", "color": null}));
+        let record = old_record(&cfg, request, Phase::RemoteConfirmed);
+        // The record was written on this connection, to this collection.
+        let state = twydo_core::store::bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap();
+        let path = state
+            .join("lists/operations")
+            .join(format!("{}.json", record.id));
+        let mut raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        raw["connection"] = json!(
+            twydo_core::lists::engine::connection_digest(cfg.sync.as_ref().unwrap(), &cfg.vdir)
+                .unwrap()
+        );
+        raw["remote_target"] = json!(format!("{}synthetic/", server.url()));
+        fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        let writes =
+            |root: &std::path::Path| calls(root).iter().filter(|c| *c == "PROPPATCH").count();
+        let before = writes(d.path());
+        let mut service = ListService::open(&cfg, None).unwrap();
+        let result = service.reconcile(&record.id).unwrap();
+        assert!(matches!(result, ListResult::Saved { .. }));
+        assert_eq!(fs::read(dir.join("order")).unwrap(), b"0512".to_vec());
+        assert_eq!(
+            fs::read_to_string(dir.join("displayname")).unwrap(),
+            "After"
+        );
+        assert_eq!(writes(d.path()), before);
+        assert!(operation::active(&cfg).unwrap().is_none());
+    }
+
+    fn baseline(cfg: &Config) -> std::path::PathBuf {
+        twydo_core::store::bind_vdir_state(&cfg.state_dir(), &cfg.vdir)
+            .unwrap()
+            .join("vdirsyncer/status/twydo/synthetic.metadata")
+    }
+
+    #[test]
+    fn finalizing_sets_the_metadata_baseline_and_keeps_other_keys() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_root, cfg, request) = setup();
+        let path = baseline(&cfg);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, r##"{"order":"1","color":"#000000","extra":"kept"}"##).unwrap();
+        let mut record = confirmed_order(&cfg, request);
+        operation::finalize_metadata(&cfg, &mut record).unwrap();
+        let status: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        // The receipt names a name, a null colour and an order: each is now the baseline.
+        assert_eq!(
+            status,
+            json!({"displayname":"Synthetic", "order":"2048", "extra":"kept"})
+        );
+        // vdirsyncer refuses a status file that is not private to its owner.
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        // Finalizing again changes nothing.
+        operation::finalize_metadata(&cfg, &mut record).unwrap();
+        let again: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(again, status);
+    }
+
+    #[test]
+    fn the_baseline_is_created_when_none_exists() {
+        let (_root, cfg, request) = setup();
+        assert!(!baseline(&cfg).exists());
+        let mut record = confirmed_order(&cfg, request);
+        operation::finalize_metadata(&cfg, &mut record).unwrap();
+        let status: Value = serde_json::from_slice(&fs::read(baseline(&cfg)).unwrap()).unwrap();
+        assert_eq!(status["order"], "2048");
+    }
+
+    #[test]
+    fn an_old_receipt_leaves_the_order_baseline_alone() {
+        let (_root, cfg, request) = setup();
+        let path = baseline(&cfg);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, r#"{"order":"0512"}"#).unwrap();
+        let mut record = old_record(&cfg, request, Phase::RemoteConfirmed);
+        operation::finalize_metadata(&cfg, &mut record).unwrap();
+        let status: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(status["order"], "0512");
+        assert_eq!(status["displayname"], "After");
+    }
 }

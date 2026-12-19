@@ -291,8 +291,7 @@ fn select(dav: &dav::Dav, id: &str) -> Result<String, Refused> {
 
 fn same(kind: Kind, left: Option<&str>, right: Option<&str>) -> bool {
     if kind == Kind::Order {
-        let number = |v: Option<&str>| v.and_then(|s| s.trim().parse::<i64>().ok());
-        number(left) == number(right)
+        left.and_then(order::parse) == right.and_then(order::parse)
     } else if kind == Kind::Color {
         left.and_then(canonical_color) == right.and_then(canonical_color)
     } else {
@@ -615,10 +614,22 @@ pub fn run(cfg: &Config, request: &RemoteRequest) -> Result<Value, Refused> {
         record.phase = Phase::RemoteStarted;
         save(&cx, &record)?;
     }
-    let outcome = dispatch(&cx, Some(&mut record)).and_then(|result| {
+    // A receipt written before list order existed names no order, and the finalizer then
+    // leaves the `order` file alone. Reading the server again must not add one.
+    let legacy_receipt = request.mode == "reconcile"
+        && record.phase == Phase::RemoteConfirmed
+        && record
+            .receipt
+            .as_ref()
+            .and_then(Value::as_object)
+            .is_some_and(|receipt| !receipt.contains_key("order"));
+    let outcome = dispatch(&cx, Some(&mut record)).and_then(|mut result| {
         if request.mode == "refresh" {
             record.phase = Phase::LocalConfirmed;
         } else {
+            if legacy_receipt && let Some(fields) = result.as_object_mut() {
+                fields.remove("order");
+            }
             record.phase = Phase::RemoteConfirmed;
             record.receipt = Some(result.clone());
         }

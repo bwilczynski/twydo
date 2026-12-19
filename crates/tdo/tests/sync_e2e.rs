@@ -1296,3 +1296,69 @@ fn forgetting_one_of_several_deleted_lists_keeps_remaining_list_guidance() {
     assert!(!status.collections.contains_key("c2"));
     assert!(status.last_error.is_none());
 }
+
+/// The vdirsyncer metadata status file of the pair's collection.
+fn metadata_status(p: &Pair) -> PathBuf {
+    p.vdir_state()
+        .join("vdirsyncer/status")
+        .join(vdirsyncer::PAIR)
+        .join(format!("{COLL}.metadata"))
+}
+
+/// A confirmed list save: `order` is on the server and here, and the metadata baseline says so.
+fn confirmed_order_save(p: &Pair, order: &str) {
+    fs::write(p.vdir().join(COLL).join("order"), order).unwrap();
+    vdirsyncer::set_metadata_baseline(&p.vdir_state(), COLL, &[("order", Some(order))]).unwrap();
+}
+
+fn order_of(dir: PathBuf) -> Option<String> {
+    fs::read_to_string(dir.join(COLL).join("order")).ok()
+}
+
+#[test]
+fn metasync_adopts_another_devices_order_after_a_confirmed_save() {
+    require_vdirsyncer!();
+    let p = Pair::new();
+    // Both devices hold 1024; this one saves 2048 (the server holds that too), the other then
+    // saves 3072 before this device syncs again.
+    fs::write(p.server().join(COLL).join("order"), "1024").unwrap();
+    fs::write(p.vdir().join(COLL).join("order"), "1024").unwrap();
+    let (code, err) = p.vdirsyncer(&["metasync", "twydo"]);
+    assert_eq!(code, 0, "{err}");
+    confirmed_order_save(&p, "2048");
+    fs::write(p.server().join(COLL).join("order"), "3072").unwrap();
+    let (code, err) = p.vdirsyncer(&["metasync", "twydo"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!err.contains("onflict"), "{err}");
+    assert_eq!(order_of(p.vdir()).as_deref(), Some("3072"));
+    assert_eq!(order_of(p.server()).as_deref(), Some("3072"));
+}
+
+#[test]
+fn without_the_baseline_the_same_history_is_a_metadata_conflict() {
+    require_vdirsyncer!();
+    let p = Pair::new();
+    fs::write(p.server().join(COLL).join("order"), "1024").unwrap();
+    fs::write(p.vdir().join(COLL).join("order"), "1024").unwrap();
+    assert_eq!(p.vdirsyncer(&["metasync", "twydo"]).0, 0);
+    // The local save did not touch the baseline: what this test guards the fix against.
+    fs::write(p.vdir().join(COLL).join("order"), "2048").unwrap();
+    fs::write(p.server().join(COLL).join("order"), "3072").unwrap();
+    let (code, _) = p.vdirsyncer(&["metasync", "twydo"]);
+    assert_ne!(code, 0);
+    assert_eq!(order_of(p.vdir()).as_deref(), Some("2048"));
+}
+
+#[test]
+fn the_first_reorder_without_any_status_file_adopts_a_later_remote_order() {
+    require_vdirsyncer!();
+    let p = Pair::new();
+    let _ = fs::remove_file(metadata_status(&p));
+    confirmed_order_save(&p, "2048");
+    assert!(metadata_status(&p).exists());
+    // The server still holds no order of its own for the list until the other device saves.
+    fs::write(p.server().join(COLL).join("order"), "3072").unwrap();
+    let (code, err) = p.vdirsyncer(&["metasync", "twydo"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(order_of(p.vdir()).as_deref(), Some("3072"));
+}

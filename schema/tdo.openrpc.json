@@ -1609,6 +1609,32 @@
             "type": "object"
           },
           {
+            "description": "A heading's lists were reordered: `written` positions were saved and `states` is every\nreordered list as it now stands, in the new order.",
+            "properties": {
+              "states": {
+                "items": {
+                  "$ref": "#/components/schemas/WireListState"
+                },
+                "type": "array"
+              },
+              "type": {
+                "const": "lists_reordered",
+                "type": "string"
+              },
+              "written": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "type",
+              "written",
+              "states"
+            ],
+            "type": "object"
+          },
+          {
             "allOf": [
               {
                 "$ref": "#/components/schemas/WireDeletePreview"
@@ -4797,6 +4823,14 @@
           },
           "name": {
             "type": "string"
+          },
+          "order": {
+            "description": "The synced list order (`calendar-order`); absent when the list has none.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [

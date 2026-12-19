@@ -91,6 +91,7 @@ impl App {
             name: list.display_name.clone().unwrap_or_else(|| id.into()),
             color: list.color,
             archived: self.snapshot.config.list_prefs(id).archived,
+            order: list.order,
         })
     }
 
@@ -355,6 +356,7 @@ impl App {
                 self.confirmation = Some(Confirmation::DeleteList(preview));
             }
             Ok(ListResult::Deleted { .. }) => {} // handled above
+            Ok(ListResult::Reordered { .. }) => {} // reordering is handled with the sidebar
             Err(error) => {
                 if self.list_form.is_none() {
                     self.message = Some(error.clone());

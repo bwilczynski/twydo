@@ -89,6 +89,12 @@ pub enum JobResult {
         operation: String,
         state: WireListState,
     },
+    /// A heading's lists were reordered: `written` positions were saved and `states` is every
+    /// reordered list as it now stands, in the new order.
+    ListsReordered {
+        written: u32,
+        states: Vec<WireListState>,
+    },
     /// `lists.preview_delete` saved a backup.
     DeletePreview(WireDeletePreview),
     /// `lists.export` copied backup `backup` to `destination`.

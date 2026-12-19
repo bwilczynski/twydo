@@ -140,6 +140,7 @@ fn state(id: &str, name: &str, archived: bool) -> WireListState {
         name: name.into(),
         color: Some(COLOR.into()),
         archived,
+        order: None,
     }
 }
 
@@ -264,6 +265,29 @@ fn update_with_a_stale_expected_state_fails() {
         )
     );
     assert_eq!(e.fx.read("c1/displayname"), "Synthetic one");
+}
+
+#[test]
+fn old_client_update_without_order() {
+    let e = env();
+    twydo_testdav::set_order(&e.root(), "c1", "2048");
+    e.fx.write("c1/order", "2048");
+    // An older client's `expected` has no `order` member at all.
+    let params = json!({
+        "request_id": e.c.next_request_id(),
+        "id": "c1",
+        "name": "Renamed",
+        "color": COLOR,
+        "expected": {
+            "id": "c1",
+            "name": "Synthetic one",
+            "color": COLOR,
+            "archived": false,
+        },
+    });
+    let job = call(&e.c, "lists.update", params);
+    assert_eq!(saved(finished(&e.c, &job)).name, "Renamed");
+    assert_eq!(e.fx.read("c1/displayname"), "Renamed");
 }
 
 #[test]

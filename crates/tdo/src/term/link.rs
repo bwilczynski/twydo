@@ -895,6 +895,13 @@ fn list_result(state: JobState) -> Result<ListResult, String> {
                 operation,
                 state: ListState::try_from(state)?,
             }),
+            JobResult::ListsReordered { written, states } => Ok(ListResult::Reordered {
+                written: written as usize,
+                states: states
+                    .into_iter()
+                    .map(ListState::try_from)
+                    .collect::<Result<_, _>>()?,
+            }),
             JobResult::DeletePreview(p) => Ok(ListResult::DeletePreview(p.into())),
             JobResult::Exported {
                 backup,

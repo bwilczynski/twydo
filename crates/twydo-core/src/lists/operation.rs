@@ -229,16 +229,12 @@ pub fn observed(record: &ListOperation) -> Option<(Option<String>, Option<String
     ))
 }
 
-/// The order the server reported for an unfinished operation: `None` when the receipt has
-/// no observation, `Some(None)` when it observed no order.
+/// The order the server reported for an unfinished operation: `None` when the receipt does
+/// not say (no observation, or one written before list order existed), `Some(None)` when it
+/// observed no order.
 pub fn observed_order(record: &ListOperation) -> Option<Option<String>> {
-    let value = record.receipt.as_ref()?.get("observed")?;
-    Some(
-        value
-            .get("order")
-            .and_then(|v| v.as_str())
-            .map(str::to_string),
-    )
+    let value = record.receipt.as_ref()?.get("observed")?.get("order")?;
+    Some(value.as_str().map(str::to_string))
 }
 
 pub fn snapshot(path: &Path) -> io::Result<Option<BTreeMap<String, Vec<u8>>>> {
@@ -665,6 +661,22 @@ pub fn finalize_metadata(cfg: &Config, operation: &mut ListOperation) -> Result<
     if snapshot(&dir)?.as_ref() != Some(&after) {
         return Err(invalid("collection changed during local finalization").into());
     }
+    // vdirsyncer's metadata sync compares both sides with the status it last saved. The
+    // confirmed values are now on both sides, so they become that status: without it a
+    // later change from another device reads as a conflict. A receipt that names no order
+    // (an older record) leaves that key alone, as it left the file.
+    let receipt = operation.receipt.as_ref().expect("checked above");
+    let baseline: Vec<(&str, Option<&str>)> = METADATA
+        .iter()
+        .filter(|(key, field)| *key != "order" || receipt.get(*field).is_some())
+        .map(|(key, _)| {
+            let value = after
+                .get(*key)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok());
+            (*key, value)
+        })
+        .collect();
+    crate::sync::vdirsyncer::set_metadata_baseline(&state, collection, &baseline)?;
     Ok(())
 }
 

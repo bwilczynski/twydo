@@ -25,6 +25,18 @@ pub struct ListState {
     pub name: String,
     pub color: Option<(u8, u8, u8)>,
     pub archived: bool,
+    /// The synced list order; a non-integer `order` file reads as absent.
+    pub order: Option<i64>,
+}
+
+impl ListState {
+    /// Equal in everything but the synced order, which renaming and archiving do not depend on.
+    pub fn same_except_order(&self, other: &ListState) -> bool {
+        self.id == other.id
+            && self.name == other.name
+            && self.color == other.color
+            && self.archived == other.archived
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -84,11 +96,15 @@ impl ListService {
         } else {
             self.config.list_prefs(id).archived
         };
+        let order = fs::read_to_string(path.join("order"))
+            .ok()
+            .and_then(|s| order::parse(&s));
         Ok(ListState {
             id: id.into(),
             name,
             color,
             archived,
+            order,
         })
     }
 
@@ -98,7 +114,7 @@ impl ListService {
         archived: bool,
         expected: &ListState,
     ) -> Result<ListState, ListError> {
-        if self.state(id)? != *expected {
+        if !self.state(id)?.same_except_order(expected) {
             return Err(ListError::Refused(
                 "list changed; reload and try again".into(),
             ));

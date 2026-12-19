@@ -218,6 +218,64 @@ impl Vdirsyncer<'_> {
     }
 }
 
+/// Sets vdirsyncer's metadata baseline for `collection` (the list id): each `(key, value)`
+/// is stored as the value both sides last agreed on, `None` removing the key. This is
+/// vdirsyncer's own status file, `<state>/vdirsyncer/status/<pair>/<collection>.metadata`, a
+/// JSON object; it asserts mode 0600 (directories 0700) and compares values after
+/// stripping. A missing or unreadable file starts empty, as vdirsyncer reads it. Keys not
+/// named are kept. Callers hold the list-operation fence, which the sync runner shares.
+pub fn set_metadata_baseline(
+    vstate: &Path,
+    collection: &str,
+    values: &[(&str, Option<&str>)],
+) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+
+    let dir = vstate.join("vdirsyncer/status").join(PAIR);
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
+    let path = dir.join(format!("{collection}.metadata"));
+    let mut status = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| {
+            serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes).ok()
+        })
+        .unwrap_or_default();
+    for (key, value) in values {
+        match value {
+            Some(value) => {
+                status.insert((*key).into(), value.trim().into());
+            }
+            None => {
+                status.remove(*key);
+            }
+        }
+    }
+    let tmp = dir.join(format!(".{collection}.metadata.tdo-tmp"));
+    let result = (|| {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        file.write_all(&serde_json::to_vec(&status)?)?;
+        file.sync_all()?;
+        drop(file);
+        // An existing temp file keeps its mode; vdirsyncer rejects anything but 0600.
+        std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+        std::fs::rename(&tmp, &path)?;
+        crate::store::fsio::sync_dir(&dir)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
 /// Where the generated config lives under the per-vdir state directory.
 pub fn config_path(vstate: &Path) -> PathBuf {
     vstate.join("vdirsyncer/config")

@@ -280,7 +280,13 @@ extra server request, so a new phone list appears after the next daemon start or
 
 A list's name, color and order sync as list metadata (`displayname`, `color` and `order` files in
 its folder). The sidebar sorts the lists under each heading by that order, lists without one
-after, by name.
+after, by name. Devices show the same order once they have synced list metadata (`[sync]
+metasync`, on by default; with it off the order stays on the device that saved it), and only
+among lists they group and hide alike. A list save from the sidebar writes the server and the
+local file at once and also records the saved values as the metadata baseline that `metasync`
+compares against, so a later change from another device is adopted rather than flagged as a
+conflict. The text the server holds for the order is kept as it is, even when it is not an
+integer; such a list sorts as having no order.
 
 Discovery only creates local folders. Twydo lists the server's calendar home itself, with the
 same account, trust and no redirects as every list operation, and never creates a list on the

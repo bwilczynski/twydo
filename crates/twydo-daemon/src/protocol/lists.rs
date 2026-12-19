@@ -20,6 +20,9 @@ pub struct WireListState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
     pub archived: bool,
+    /// The synced list order (`calendar-order`); absent when the list has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<i64>,
 }
 
 /// `#rrggbb` for a colour.
@@ -44,6 +47,7 @@ impl From<ListState> for WireListState {
             name: s.name,
             color: s.color.map(color_hex),
             archived: s.archived,
+            order: s.order,
         }
     }
 }
@@ -57,6 +61,7 @@ impl TryFrom<WireListState> for ListState {
             name: w.name,
             color: w.color.as_deref().map(parse_color).transpose()?,
             archived: w.archived,
+            order: w.order,
         })
     }
 }
