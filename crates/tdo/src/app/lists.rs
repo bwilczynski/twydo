@@ -48,7 +48,7 @@ pub struct ListCompletion {
     pub action: ListAction,
     pub result: Result<ListResult, String>,
     pub pending: Option<(String, String)>,
-    pub server_values: Option<(Option<String>, Option<String>)>,
+    pub server_values: Option<(Option<String>, Option<String>, Option<String>)>,
 }
 
 impl App {
@@ -123,8 +123,17 @@ impl App {
         }
         form.operation = Some(record.operation.clone());
         form.focus = ListField::Reconcile;
-        form.server_values = (record.observed_name.is_some() || record.observed_color.is_some())
-            .then(|| (record.observed_name.clone(), record.observed_color.clone()));
+        form.requested_order = record.order;
+        form.server_values = (record.observed_name.is_some()
+            || record.observed_color.is_some()
+            || record.observed_order.is_some())
+        .then(|| {
+            (
+                record.observed_name.clone(),
+                record.observed_color.clone(),
+                record.observed_order.clone(),
+            )
+        });
         form.notice = Some("Finish the pending list save before starting another".into());
         self.list_form = Some(form);
         self.mode = Mode::Insert;

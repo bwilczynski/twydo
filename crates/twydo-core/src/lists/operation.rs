@@ -17,6 +17,13 @@ use crate::store::queue::Queue;
 use super::{ListError, call::RemoteRequest, invalid, plain_id};
 use crate::config::Config;
 
+/// The list metadata files and the receipt field each one is finalized from.
+pub(crate) const METADATA: [(&str, &str); 3] = [
+    ("displayname", "name"),
+    ("color", "color"),
+    ("order", "order"),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Phase {
@@ -222,6 +229,18 @@ pub fn observed(record: &ListOperation) -> Option<(Option<String>, Option<String
     ))
 }
 
+/// The order the server reported for an unfinished operation: `None` when the receipt has
+/// no observation, `Some(None)` when it observed no order.
+pub fn observed_order(record: &ListOperation) -> Option<Option<String>> {
+    let value = record.receipt.as_ref()?.get("observed")?;
+    Some(
+        value
+            .get("order")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+    )
+}
+
 pub fn snapshot(path: &Path) -> io::Result<Option<BTreeMap<String, Vec<u8>>>> {
     if fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
         return Err(invalid("collection is a symlink"));
@@ -268,9 +287,9 @@ fn metadata_temps(operation: &ListOperation, current: &BTreeMap<String, Vec<u8>>
     let Some(after) = &operation.local_after else {
         return vec![];
     };
-    ["displayname", "color"]
+    METADATA
         .into_iter()
-        .filter_map(|key| {
+        .filter_map(|(key, _)| {
             let temp = format!(".{key}.tdo-tmp");
             let planned = after.get(key)?;
             let bytes = current.get(&temp)?;
@@ -598,7 +617,7 @@ pub fn finalize_metadata(cfg: &Config, operation: &mut ListOperation) -> Result<
         .as_ref()
         .ok_or_else(|| invalid("missing collection receipt"))?;
     let mut after = operation.holds.clone().unwrap_or_default();
-    for (key, field) in [("displayname", "name"), ("color", "color")] {
+    for (key, field) in METADATA {
         match receipt.get(field) {
             Some(serde_json::Value::String(value)) => {
                 after.insert(key.into(), value.as_bytes().to_vec());
@@ -606,6 +625,8 @@ pub fn finalize_metadata(cfg: &Config, operation: &mut ListOperation) -> Result<
             Some(serde_json::Value::Null) => {
                 after.remove(key);
             }
+            // A receipt written before list order existed names no order: keep the file.
+            None if key == "order" => {}
             _ => return Err(invalid("invalid collection metadata receipt").into()),
         }
     }
@@ -618,7 +639,7 @@ pub fn finalize_metadata(cfg: &Config, operation: &mut ListOperation) -> Result<
     let dir = operation.vdir.join(id);
     operation.local_base = snapshot(&dir)?;
     // Never let write_atomic overwrite a pre-existing, unowned scratch file.
-    for key in ["displayname", "color"] {
+    for (key, _) in METADATA {
         if operation.local_base.as_ref().is_some_and(|base| {
             base.get(key) != after.get(key) && base.contains_key(&format!(".{key}.tdo-tmp"))
         }) {
@@ -631,7 +652,7 @@ pub fn finalize_metadata(cfg: &Config, operation: &mut ListOperation) -> Result<
         fs::create_dir(&dir)?;
         sync_dir(&operation.vdir)?;
     }
-    for key in ["displayname", "color"] {
+    for (key, _) in METADATA {
         let path = dir.join(key);
         match after.get(key) {
             Some(bytes) if fs::read(&path).ok().as_ref() != Some(bytes) => {

@@ -285,10 +285,16 @@ pub struct PendingListOp {
     pub collection: Option<String>,
     pub name: Option<String>,
     pub color: Option<String>,
+    /// The position (`calendar-order`) the save asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<i64>,
     /// The name the server reported, when the record has it.
     pub observed_name: Option<String>,
     /// The colour the server reported, when the record has it.
     pub observed_color: Option<String>,
+    /// The position the server reported, when the record has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_order: Option<String>,
 }
 
 impl PendingListOp {
@@ -301,8 +307,10 @@ impl PendingListOp {
             collection: record.request.collection.clone(),
             name: record.request.name.clone(),
             color: record.request.color.clone(),
+            order: record.request.order,
             observed_name,
             observed_color,
+            observed_order: twydo_core::lists::operation::observed_order(record).flatten(),
         }
     }
 }

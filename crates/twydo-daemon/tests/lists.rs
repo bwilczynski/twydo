@@ -906,6 +906,10 @@ fn recover_resent_under_a_new_session_runs() {
 /// Writes an unfinished list operation record and marks it active, as an interrupted save
 /// leaves it.
 fn seed_pending(fx: &Fixture, observed: Option<Value>) -> String {
+    seed_pending_order(fx, None, observed)
+}
+
+fn seed_pending_order(fx: &Fixture, order: Option<i64>, observed: Option<Value>) -> String {
     use twydo_core::lists::call::RemoteRequest;
     use twydo_core::lists::operation::{ListOperation, Phase};
     let cfg = fx.config();
@@ -920,6 +924,7 @@ fn seed_pending(fx: &Fixture, observed: Option<Value>) -> String {
         state: None,
         name: Some("Renamed".into()),
         color: Some("#112233".into()),
+        order,
         expected: None,
         mode: "execute".into(),
         keep_server: false,
@@ -968,8 +973,23 @@ fn lists_pending_reports_an_unfinished_list_save() {
             color: Some("#112233".into()),
             observed_name: Some("Server name".into()),
             observed_color: Some("#445566".into()),
+            order: None,
+            observed_order: None,
         })
     );
+}
+
+#[test]
+fn lists_pending_reports_the_requested_and_observed_order() {
+    use twydo_daemon::protocol::lists::PendingListOp;
+    let fx = Fixture::new(&[("inbox", "u1", "One", None)]);
+    seed_pending_order(&fx, Some(2048), Some(json!({"order": "512"})));
+    let td = TestDaemon::start(&fx);
+    let got: Option<PendingListOp> = td.client().call("lists.pending", empty()).unwrap();
+    let got = got.unwrap();
+    assert_eq!(got.order, Some(2048));
+    assert_eq!(got.observed_order.as_deref(), Some("512"));
+    assert_eq!(got.observed_name, None);
 }
 
 #[test]

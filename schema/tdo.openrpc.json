@@ -2764,9 +2764,24 @@
               "null"
             ]
           },
+          "observed_order": {
+            "description": "The position the server reported, when the record has it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "operation": {
             "description": "The operation record's id (`lists.reconcile` takes it).",
             "type": "string"
+          },
+          "order": {
+            "description": "The position (`calendar-order`) the save asked for.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [

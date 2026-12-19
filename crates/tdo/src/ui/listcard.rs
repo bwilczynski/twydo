@@ -41,7 +41,10 @@ pub fn render(f: &mut Frame, area: Rect, form: &ListForm) {
         lines.push(Line::raw(format!("Requested name: {}", form.name)));
         lines.push(Line::raw(format!("Requested color: {}", form.color)));
     }
-    if let Some((name, color)) = &form.server_values {
+    if let Some(order) = form.requested_order {
+        lines.push(Line::raw(format!("Requested position: {order}")));
+    }
+    if let Some((name, color, order)) = &form.server_values {
         lines.push(Line::raw(format!(
             "Server name: {}",
             name.as_deref().unwrap_or("(none)")
@@ -50,6 +53,9 @@ pub fn render(f: &mut Frame, area: Rect, form: &ListForm) {
             "Server color: {}",
             color.as_deref().unwrap_or("(none)")
         )));
+        if let Some(order) = order {
+            lines.push(Line::raw(format!("Server position: {order}")));
+        }
     }
     lines.push(Line::raw(""));
     lines.push(Line::styled(

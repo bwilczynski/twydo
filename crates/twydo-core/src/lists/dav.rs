@@ -337,6 +337,9 @@ fn multistatus<'a, 'i>(
 pub struct Properties {
     pub name: Option<String>,
     pub color: Option<String>,
+    /// The `calendar-order` as decimal text; a value that is not an integer reads as absent.
+    #[serde(default)]
+    pub order: Option<String>,
 }
 
 /// The fields a save changes; at least one must be set.
@@ -344,6 +347,8 @@ pub struct Properties {
 pub struct Changes {
     pub name: Option<String>,
     pub color: Option<String>,
+    /// Decimal text of the order to write.
+    pub order: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -398,6 +403,24 @@ fn same_metadata(color: bool, left: Option<&str>, right: Option<&str>) -> bool {
     } else {
         left == right
     }
+}
+
+/// An order value as a number; text that is not an integer is no order.
+fn parse_order(value: &str) -> Option<i64> {
+    value.trim().parse().ok()
+}
+
+/// Whether two order values are the same number (absent and unparseable are alike).
+fn same_order(left: Option<&str>, right: Option<&str>) -> bool {
+    left.and_then(parse_order) == right.and_then(parse_order)
+}
+
+/// An order property read from the server, canonical decimal or absent.
+fn read_order(value: Option<String>) -> Option<String> {
+    value
+        .as_deref()
+        .and_then(parse_order)
+        .map(|n| n.to_string())
 }
 
 // ---------------------------------------------------------------------------------------
@@ -952,7 +975,7 @@ impl Collection<'_> {
         let body = "<d:propfind xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" \
                     xmlns:a=\"http://apple.com/ns/ical/\">\
                     <d:prop><d:displayname/><d:resourcetype/><c:supported-calendar-component-set/>\
-                    <a:calendar-color/></d:prop></d:propfind>";
+                    <a:calendar-color/><a:calendar-order/></d:prop></d:propfind>";
         let reply = self.request(
             "PROPFIND",
             &[("Depth", "0"), ("Content-Type", XML_UTF8)],
@@ -978,7 +1001,10 @@ impl Collection<'_> {
                 if !seen.insert(tag(value)) {
                     return Err(dav());
                 }
-                let optional = matches!(tag(value), (D, "displayname") | (A, "calendar-color"));
+                let optional = matches!(
+                    tag(value),
+                    (D, "displayname") | (A, "calendar-color") | (A, "calendar-order")
+                );
                 if status != Some("200") && !(status == Some("404") && optional) {
                     return Err(dav());
                 }
@@ -1004,6 +1030,7 @@ impl Collection<'_> {
         Ok(Properties {
             name: text((D, "displayname")),
             color: text((A, "calendar-color")),
+            order: read_order(text((A, "calendar-order"))),
         })
     }
 
@@ -1037,10 +1064,10 @@ impl Collection<'_> {
         Ok(Some(names))
     }
 
-    /// The name and colour, without requiring the list to hold tasks.
+    /// The name, colour and order, without requiring the list to hold tasks.
     pub fn properties_any(&self) -> Result<Properties, Refused> {
         let body = "<d:propfind xmlns:d=\"DAV:\" xmlns:a=\"http://apple.com/ns/ical/\">\
-                    <d:prop><d:displayname/><a:calendar-color/></d:prop></d:propfind>";
+                    <d:prop><d:displayname/><a:calendar-color/><a:calendar-order/></d:prop></d:propfind>";
         let reply = self.request(
             "PROPFIND",
             &[("Depth", "0"), ("Content-Type", XML_UTF8)],
@@ -1055,6 +1082,7 @@ impl Collection<'_> {
         Ok(Properties {
             name: text((D, "displayname")),
             color: text((A, "calendar-color")),
+            order: read_order(text((A, "calendar-order"))),
         })
     }
 
@@ -1142,7 +1170,7 @@ impl Collection<'_> {
         changes: &Changes,
         expected: &Properties,
     ) -> Result<Properties, Refused> {
-        if changes.name.is_none() && changes.color.is_none() {
+        if changes.name.is_none() && changes.color.is_none() && changes.order.is_none() {
             return Err(Refused::unsent("protocol"));
         }
         // Every failure up to the PROPPATCH request, the read included, is not sent.
@@ -1152,6 +1180,8 @@ impl Collection<'_> {
         };
         if (changes.name.is_some() && differs(false, &before.name, &expected.name))
             || (changes.color.is_some() && differs(true, &before.color, &expected.color))
+            || (changes.order.is_some()
+                && !same_order(before.order.as_deref(), expected.order.as_deref()))
         {
             return Err(Refused::unsent("stale"));
         }
@@ -1163,6 +1193,12 @@ impl Collection<'_> {
             set.push_str(&format!(
                 "<a:calendar-color>{}</a:calendar-color>",
                 escape(color)
+            ));
+        }
+        if let Some(order) = &changes.order {
+            set.push_str(&format!(
+                "<a:calendar-order>{}</a:calendar-order>",
+                escape(order)
             ));
         }
         let body = format!(
@@ -1178,6 +1214,7 @@ impl Collection<'_> {
             let confirmed = successful_properties(&doc, &self.url)?;
             if (changes.name.is_some() && !confirmed.contains_key(&(D, "displayname")))
                 || (changes.color.is_some() && !confirmed.contains_key(&(A, "calendar-color")))
+                || (changes.order.is_some() && !confirmed.contains_key(&(A, "calendar-order")))
             {
                 return Err(dav());
             }
@@ -1185,7 +1222,10 @@ impl Collection<'_> {
             let wrong = |color: bool, now: &Option<String>, wanted: &Option<String>| {
                 wanted.is_some() && !same_metadata(color, now.as_deref(), wanted.as_deref())
             };
-            if wrong(false, &after.name, &changes.name) || wrong(true, &after.color, &changes.color)
+            if wrong(false, &after.name, &changes.name)
+                || wrong(true, &after.color, &changes.color)
+                || (changes.order.is_some()
+                    && !same_order(after.order.as_deref(), changes.order.as_deref()))
             {
                 return Err(dav());
             }

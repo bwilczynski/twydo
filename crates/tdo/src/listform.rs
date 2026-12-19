@@ -40,7 +40,9 @@ pub struct ListForm {
     pub notice: Option<String>,
     pub busy: bool,
     pub operation: Option<String>,
-    pub server_values: Option<(Option<String>, Option<String>)>,
+    pub server_values: Option<(Option<String>, Option<String>, Option<String>)>,
+    /// The position a pending save asked for.
+    pub requested_order: Option<i64>,
 }
 
 impl ListForm {
@@ -56,6 +58,7 @@ impl ListForm {
             busy: false,
             operation: None,
             server_values: None,
+            requested_order: None,
         }
     }
     pub fn edit(state: ListState) -> Self {

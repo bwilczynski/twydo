@@ -969,3 +969,116 @@ fn check_deletable_refuses_a_vdir_root_load_error() {
     assert!(error.contains(&root_error.to_string()), "{error}");
     assert_eq!(calls(d.path()), sent);
 }
+
+mod order_records {
+    use chrono::Utc;
+    use serde_json::{Value, json};
+    use std::fs;
+    use twydo_core::config::{Config, SyncConfig};
+    use twydo_core::lists::{
+        ListResult, ListService,
+        call::RemoteRequest,
+        operation::{self, ListOperation, Phase},
+    };
+
+    fn setup() -> (tempfile::TempDir, Config, RemoteRequest) {
+        let root = tempfile::tempdir().unwrap();
+        let mut cfg = Config::with_vdir(root.path().join("vdir"));
+        cfg.state_dir = Some(root.path().join("state"));
+        cfg.sync = Some(SyncConfig::default());
+        fs::create_dir_all(cfg.vdir.join("synthetic")).unwrap();
+        fs::write(cfg.vdir.join("synthetic/displayname"), "Synthetic").unwrap();
+        fs::write(cfg.vdir.join("synthetic/order"), "0512").unwrap();
+        let mut request = RemoteRequest::new(&cfg, "edit").unwrap();
+        request.collection = Some("synthetic".into());
+        request.name = Some("After".into());
+        (root, cfg, request)
+    }
+
+    /// A record as a version without list order wrote it: no `order` in the request, none in
+    /// the receipt.
+    fn old_record(cfg: &Config, request: RemoteRequest, phase: Phase) -> ListOperation {
+        let mut record = operation::prepare(cfg, request, Utc::now()).unwrap();
+        operation::set_phase(cfg, &mut record, Phase::RemoteStarted).unwrap();
+        record.receipt = Some(json!({"name":"After", "color":null}));
+        operation::set_phase(cfg, &mut record, Phase::RemoteConfirmed).unwrap();
+        let state = twydo_core::store::bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap();
+        let path = state
+            .join("lists/operations")
+            .join(format!("{}.json", record.id));
+        let mut raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        raw["request"].as_object_mut().unwrap().remove("order");
+        raw["phase"] = serde_json::to_value(phase).unwrap();
+        fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        operation::read(&state, &record.id).unwrap()
+    }
+
+    #[test]
+    fn old_remote_confirmed_record_keeps_the_order_file() {
+        let (_root, cfg, request) = setup();
+        let mut record = old_record(&cfg, request, Phase::RemoteConfirmed);
+        assert_eq!(record.request.order, None);
+        operation::finalize_metadata(&cfg, &mut record).unwrap();
+        let dir = cfg.vdir.join("synthetic");
+        assert_eq!(fs::read(dir.join("order")).unwrap(), b"0512".to_vec());
+        assert_eq!(
+            fs::read_to_string(dir.join("displayname")).unwrap(),
+            "After"
+        );
+    }
+
+    #[test]
+    fn old_complete_record_reconciles() {
+        let (_root, cfg, request) = setup();
+        let record = old_record(&cfg, request, Phase::Complete);
+        let mut service = ListService::open(&cfg, None).unwrap();
+        let result = service.reconcile(&record.id).unwrap();
+        assert!(matches!(result, ListResult::Saved { .. }));
+        assert_eq!(
+            fs::read(cfg.vdir.join("synthetic/order")).unwrap(),
+            b"0512".to_vec()
+        );
+    }
+
+    fn order_request(mut request: RemoteRequest) -> RemoteRequest {
+        request.name = None;
+        request.order = Some(2048);
+        request
+    }
+
+    fn confirmed_order(cfg: &Config, request: RemoteRequest) -> ListOperation {
+        let mut record = operation::prepare(cfg, order_request(request), Utc::now()).unwrap();
+        operation::set_phase(cfg, &mut record, Phase::RemoteStarted).unwrap();
+        record.receipt = Some(json!({"name":"Synthetic", "color":null, "order":"2048"}));
+        operation::set_phase(cfg, &mut record, Phase::RemoteConfirmed).unwrap();
+        record
+    }
+
+    #[test]
+    fn owned_order_temp_is_recognised() {
+        let (_root, cfg, request) = setup();
+        let mut record = confirmed_order(&cfg, request);
+        operation::finalize_metadata(&cfg, &mut record).unwrap();
+        let dir = cfg.vdir.join("synthetic");
+        // An interruption left the old file and a prefix of the new bytes.
+        fs::write(dir.join("order"), "0512").unwrap();
+        fs::write(dir.join(".order.tdo-tmp"), "20").unwrap();
+        operation::finalize_metadata(&cfg, &mut record).unwrap();
+        assert!(!dir.join(".order.tdo-tmp").exists());
+        assert_eq!(fs::read_to_string(dir.join("order")).unwrap(), "2048");
+    }
+
+    #[test]
+    fn unowned_order_temp_is_refused() {
+        let (_root, cfg, request) = setup();
+        let temp = cfg.vdir.join("synthetic/.order.tdo-tmp");
+        fs::write(&temp, "stray").unwrap();
+        let mut record = confirmed_order(&cfg, request);
+        assert!(operation::finalize_metadata(&cfg, &mut record).is_err());
+        assert_eq!(fs::read_to_string(&temp).unwrap(), "stray");
+        assert_eq!(
+            fs::read_to_string(cfg.vdir.join("synthetic/order")).unwrap(),
+            "0512"
+        );
+    }
+}

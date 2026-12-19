@@ -7,7 +7,9 @@ use tempfile::TempDir;
 use twydo_core::config::SyncConfig;
 use twydo_core::lists::call::{Refused, wording};
 use twydo_core::lists::dav::{Changes, Dav, Properties, canonical_color, connect, validate_target};
-use twydo_testdav::{FakeDav, add_collection, add_resource, calls, collections, flag, flag_value};
+use twydo_testdav::{
+    FakeDav, add_collection, add_resource, calls, collections, flag, flag_value, set_order,
+};
 
 struct Setup {
     root: TempDir,
@@ -68,6 +70,7 @@ fn props(name: &str, color: &str) -> Properties {
     Properties {
         name: Some(name.into()),
         color: Some(color.into()),
+        order: None,
     }
 }
 
@@ -114,6 +117,7 @@ fn write_metadata_refuses_a_stale_expectation() {
     let changes = Changes {
         name: Some("Renamed".into()),
         color: None,
+        ..Default::default()
     };
     let refused = list
         .write_metadata(&changes, &props("Not the name", "#112233"))
@@ -125,6 +129,7 @@ fn write_metadata_refuses_a_stale_expectation() {
     let changes = Changes {
         name: Some("Renamed".into()),
         color: Some("#445566".into()),
+        ..Default::default()
     };
     let after = list
         .write_metadata(&changes, &props("Work", "#112233FF"))
@@ -143,6 +148,7 @@ fn ignored_write_is_a_dav_refusal() {
     let changes = Changes {
         name: Some("Renamed".into()),
         color: None,
+        ..Default::default()
     };
     let refused = list
         .write_metadata(&changes, &props("Work", "#112233"))
@@ -571,6 +577,7 @@ fn a_failed_read_back_after_a_metadata_write_is_sent() {
     let changes = Changes {
         name: Some("Renamed".into()),
         color: None,
+        ..Default::default()
     };
     let refused = list
         .write_metadata(&changes, &props("Work", "#112233"))
@@ -593,4 +600,117 @@ fn a_failed_delete_request_is_sent() {
     let refused = list.delete(&backup).unwrap_err();
     assert!(refused.sent);
     assert!(calls(root(&s)).iter().any(|c| c == "DELETE"));
+}
+
+fn order_changes(order: &str) -> Changes {
+    Changes {
+        order: Some(order.into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn order_is_written_and_read_back() {
+    let s = setup();
+    add_collection(root(&s), "work", "Work", "#112233");
+    let dav = client(&s);
+    let list = dav.collection(&url(&s, "work"), "work").unwrap();
+    let after = list
+        .write_metadata(&order_changes("1536"), &props("Work", "#112233"))
+        .unwrap();
+    assert_eq!(after.order.as_deref(), Some("1536"));
+    assert_eq!(
+        list.read_properties().unwrap().order.as_deref(),
+        Some("1536")
+    );
+    assert_eq!(
+        list.properties_any().unwrap().order.as_deref(),
+        Some("1536")
+    );
+    assert_eq!(collections(root(&s))["work"].2.as_deref(), Some("1536"));
+    assert_eq!(count(&s, "PROPPATCH"), 1);
+}
+
+#[test]
+fn order_compares_as_a_number() {
+    let s = setup();
+    add_collection(root(&s), "work", "Work", "#112233");
+    set_order(root(&s), "work", "0042");
+    let dav = client(&s);
+    let list = dav.collection(&url(&s, "work"), "work").unwrap();
+    let expected = Properties {
+        order: Some("42".into()),
+        ..props("Work", "#112233")
+    };
+    let after = list
+        .write_metadata(&order_changes("43"), &expected)
+        .unwrap();
+    assert_eq!(after.order.as_deref(), Some("43"));
+}
+
+#[test]
+fn order_change_refused_when_server_order_differs() {
+    let s = setup();
+    add_collection(root(&s), "work", "Work", "#112233");
+    set_order(root(&s), "work", "7");
+    let dav = client(&s);
+    let list = dav.collection(&url(&s, "work"), "work").unwrap();
+    let refused = list
+        .write_metadata(&order_changes("8"), &props("Work", "#112233"))
+        .unwrap_err();
+    assert_eq!(refused.code, "stale");
+    assert!(!refused.sent);
+    assert_eq!(count(&s, "PROPPATCH"), 0);
+}
+
+#[test]
+fn absent_and_malformed_order_read_as_none() {
+    let s = setup();
+    add_collection(root(&s), "work", "Work", "#112233");
+    let dav = client(&s);
+    let list = dav.collection(&url(&s, "work"), "work").unwrap();
+    assert_eq!(list.read_properties().unwrap().order, None);
+    for bad in ["first", "1.5", ""] {
+        set_order(root(&s), "work", bad);
+        assert_eq!(list.read_properties().unwrap().order, None, "{bad:?}");
+        assert_eq!(list.properties_any().unwrap().order, None, "{bad:?}");
+    }
+}
+
+#[test]
+fn ignored_or_forbidden_order_write_fails() {
+    for fault in ["ignore_write", "fail_status"] {
+        let s = setup();
+        add_collection(root(&s), "work", "Work", "#112233");
+        flag(root(&s), fault);
+        let dav = client(&s);
+        let list = dav.collection(&url(&s, "work"), "work").unwrap();
+        let refused = list
+            .write_metadata(&order_changes("2048"), &props("Work", "#112233"))
+            .unwrap_err();
+        assert!(refused.sent, "{fault}");
+        if fault == "ignore_write" {
+            assert_eq!(refused.code, "dav");
+        }
+        assert_eq!(list.read_properties().unwrap().order, None, "{fault}");
+    }
+}
+
+#[test]
+fn name_edit_keeps_the_order() {
+    let s = setup();
+    add_collection(root(&s), "work", "Work", "#112233");
+    set_order(root(&s), "work", "9");
+    let dav = client(&s);
+    let list = dav.collection(&url(&s, "work"), "work").unwrap();
+    let changes = Changes {
+        name: Some("Renamed".into()),
+        ..Default::default()
+    };
+    let after = list
+        .write_metadata(&changes, &props("Work", "#112233"))
+        .unwrap();
+    assert_eq!(after.name.as_deref(), Some("Renamed"));
+    assert_eq!(after.order.as_deref(), Some("9"));
+    assert_eq!(collections(root(&s))["work"].2.as_deref(), Some("9"));
 }

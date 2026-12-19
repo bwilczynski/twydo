@@ -361,3 +361,68 @@ fn metadata_finalization_preserves_preexisting_temporary_files() {
         "Synthetic"
     );
 }
+
+fn confirm(
+    cfg: &Config,
+    request: RemoteRequest,
+    receipt: serde_json::Value,
+) -> operation::ListOperation {
+    let mut record = operation::prepare(cfg, request, Utc::now()).unwrap();
+    operation::set_phase(cfg, &mut record, Phase::RemoteStarted).unwrap();
+    record.receipt = Some(receipt);
+    operation::set_phase(cfg, &mut record, Phase::RemoteConfirmed).unwrap();
+    record
+}
+
+#[test]
+fn order_edit_finalizes_the_local_order_file() {
+    let (_root, cfg, mut request) = setup();
+    request.order = Some(2048);
+    fs::write(cfg.vdir.join("synthetic/held.ics"), "held synthetic bytes").unwrap();
+    let mut record = confirm(
+        &cfg,
+        request,
+        serde_json::json!({"name":"Synthetic", "color":null, "order":"2048"}),
+    );
+    operation::finalize_metadata(&cfg, &mut record).unwrap();
+    let dir = cfg.vdir.join("synthetic");
+    assert_eq!(fs::read_to_string(dir.join("order")).unwrap(), "2048");
+    assert_eq!(
+        fs::read_to_string(dir.join("displayname")).unwrap(),
+        "Synthetic"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("held.ics")).unwrap(),
+        "held synthetic bytes"
+    );
+    assert!(!dir.join("color").exists());
+}
+
+#[test]
+fn receipt_null_order_removes_the_file() {
+    let (_root, cfg, request) = setup();
+    fs::write(cfg.vdir.join("synthetic/order"), "512").unwrap();
+    let mut record = confirm(
+        &cfg,
+        request,
+        serde_json::json!({"name":"Synthetic", "color":null, "order":null}),
+    );
+    operation::finalize_metadata(&cfg, &mut record).unwrap();
+    assert!(!cfg.vdir.join("synthetic/order").exists());
+}
+
+#[test]
+fn receipt_without_order_keeps_the_file() {
+    let (_root, cfg, request) = setup();
+    fs::write(cfg.vdir.join("synthetic/order"), "0512").unwrap();
+    let mut record = confirm(
+        &cfg,
+        request,
+        serde_json::json!({"name":"Synthetic", "color":null}),
+    );
+    operation::finalize_metadata(&cfg, &mut record).unwrap();
+    assert_eq!(
+        fs::read(cfg.vdir.join("synthetic/order")).unwrap(),
+        b"0512".to_vec()
+    );
+}
