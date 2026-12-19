@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.2](https://github.com/bwilczynski/twydo/compare/v0.8.1...v0.8.2) - 2026-12-19
+
+### Added
+
+- *(tui)* move the cursor in list, picker, search and command fields
+- *(tui)* move the cursor in card fields and the new row
+- *(tui)* add a one-line editor with a movable cursor
+- *(tui)* reorder lists in the sidebar with a move mode
+- *(core)* reorder a heading's lists as sequential list edits
+- *(core)* write list order with the best-effort list edit
+- *(core)* sort sidebar lists by their synced order
+- *(core)* plan the fewest list order writes
+- *(daemon)* add lists.reorder
+
+### Fixed
+
+- *(tui)* offer only open parents in the task's own list when moving
+- *(core)* refuse an outdent that names another list
+
 ## [0.8.1](https://github.com/bwilczynski/twydo/compare/v0.8.0...v0.8.1) - 2026-12-18
 
 ### Added
