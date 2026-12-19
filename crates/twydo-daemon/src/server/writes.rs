@@ -16,7 +16,8 @@
 //! 3. the lane token ([`Lane::write`](super::lane::Lane::write): waits only for another
 //!    write, never for a long job);
 //! 4. the commit gate's read side ([`Shared::commit_gate`]), taken by [`with_vdir`] (or
-//!    [`with_gate`] when a long job holds the lane) and held around the writer call only;
+//!    [`with_gate`] when a long job holds the lane) and held around the writer call only; it
+//!    reads the stop flag (a leaf) under that side and refuses once a stop is requested;
 //! 5. the vdir file lock, taken inside that call by the [`Writer`] (or by the session's
 //!    `History`, lazily, for an undo or redo) and released before it returns;
 //! 6. the publisher's `reload_lock`, then its `state`, then the bus (after the gate is let go).

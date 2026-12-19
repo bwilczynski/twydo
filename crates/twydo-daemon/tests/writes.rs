@@ -707,6 +707,75 @@ fn shutdown_waits_for_a_commit_in_flight_and_refuses_writes_after_it() {
     assert!(again.is_ok(), "the lock was not released");
 }
 
+/// §7.5: once shutdown begins only the write already committing finishes. A write that passed
+/// the dispatch check but still waits for the lane is refused, however long teardown takes to
+/// close the commit gate (held open here at its test point).
+#[test]
+fn a_write_waiting_for_the_lane_is_refused_once_shutdown_begins() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+
+    let fx = fx();
+    let (entered_tx, entered_rx) = mpsc::channel::<()>();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let (passed_tx, passed_rx) = mpsc::channel::<()>();
+    let (closing_tx, closing_rx) = mpsc::channel::<()>();
+    let (teardown_go_tx, teardown_go_rx) = mpsc::channel::<()>();
+    let (entered_tx, go_rx) = (Mutex::new(entered_tx), Mutex::new(go_rx));
+    let (passed_tx, closing_tx) = (Mutex::new(passed_tx), Mutex::new(closing_tx));
+    let teardown_go_rx = Mutex::new(teardown_go_rx);
+    let armed = Arc::new(AtomicBool::new(true));
+    // Set once the held write is committing: the next request past the check is the late one.
+    let watching = Arc::new(AtomicBool::new(false));
+    let td = TestDaemon::start_with(&fx, {
+        let (armed, watching) = (Arc::clone(&armed), Arc::clone(&watching));
+        move |o| {
+            let w = Arc::clone(&watching);
+            o.in_commit = Some(Arc::new(move || {
+                if armed.swap(false, Ordering::SeqCst) {
+                    w.store(true, Ordering::SeqCst);
+                    entered_tx.lock().unwrap().send(()).unwrap();
+                    let _ = go_rx.lock().unwrap().recv();
+                }
+            }));
+            o.test_point = Some(Arc::new(move |p: &str| match p {
+                "dispatch:after-stopping-check" if watching.swap(false, Ordering::SeqCst) => {
+                    let _ = passed_tx.lock().unwrap().send(());
+                }
+                "teardown:before-close-commits" => {
+                    let _ = closing_tx.lock().unwrap().send(());
+                    // Err: the test failed and dropped the sender; carry on.
+                    let _ = teardown_go_rx.lock().unwrap().recv();
+                }
+                _ => {}
+            }));
+        }
+    });
+    let (c1, c2) = (td.client(), td.client());
+    let (b1, b2) = (based(&c1), based(&c2));
+    std::thread::scope(|scope| {
+        let (go_tx, teardown_go_tx) = (go_tx, teardown_go_tx);
+        let held = scope.spawn(move || submit_at(&c1, b1, "held", create("Held")));
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let late = scope.spawn(move || submit_at(&c2, b2, "late", create("Late")));
+        passed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let handle = td.handle();
+        scope.spawn(move || handle.shutdown());
+        closing_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Teardown waits before closing the gate; the held write finishes and frees the lane.
+        go_tx.send(()).unwrap();
+        let held = held.join().unwrap().unwrap();
+        assert_eq!(held.outcome, WriteOutcome::Applied);
+        let late = late.join().unwrap();
+        teardown_go_tx.send(()).unwrap();
+        let late = late.expect_err("a write committed after shutdown began");
+        assert_eq!(kind(&late), ErrorKind::Unavailable, "{late}");
+    });
+    assert_eq!(count_titled(&td, "Held"), 1);
+    assert_eq!(count_titled(&td, "Late"), 0);
+}
+
 /// Commits a create under request `id`, stops the daemon, then sets the entry's stage with
 /// `set` (which may also touch the vdir) and starts a fresh daemon.
 fn restart_with_entry(
