@@ -358,7 +358,7 @@ fn new_row_line(app: &App, row: &NewRow, depth: usize, width: usize, cols: &Cols
     let title_w = width.saturating_sub(2 + indent + glyph_w + 1 + cols.kind + cols.mark);
     let title = crate::lineedit::window(&row.title, row.caret, title_w);
     let filler = title_w.saturating_sub(title.width());
-    let spans = vec![
+    let mut spans = vec![
         Span::styled("›", theme::accent()),
         Span::styled(
             "▌",
@@ -367,9 +367,9 @@ fn new_row_line(app: &App, row: &NewRow, depth: usize, width: usize, cols: &Cols
         Span::raw(" ".repeat(indent)),
         Span::raw(pad("○", glyph_w)),
         Span::raw(" ".repeat(1 + cols.kind + cols.mark)),
-        Span::raw(title),
-        Span::raw(" ".repeat(filler)),
     ];
+    spans.extend(title.spans(Style::new()));
+    spans.push(Span::raw(" ".repeat(filler)));
     Line::from(spans).style(theme::selection())
 }
 

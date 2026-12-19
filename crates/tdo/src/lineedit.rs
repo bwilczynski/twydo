@@ -1,10 +1,14 @@
 //! The one-line editor shared by every TUI text field: the edit card, the new row, the list
 //! form, `/` search, `:` command and the picker's filter. Each owner keeps its own `String`
 //! and a [`Caret`] beside it; [`edit`] applies a key with the readline keys a shell prompt uses,
-//! [`insert`] puts a paste in at the cursor and [`window`] draws the field with its `▏`.
+//! [`insert`] puts a paste in at the cursor and [`window`] draws the field with a block
+//! cursor.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::Span;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 /// Where the cursor stands: a char index, or the end of the text (which follows the text as it
 /// grows, so typing at the end needs no bookkeeping).
@@ -131,74 +135,117 @@ pub fn insert(text: &mut String, caret: &mut Caret, s: &str) {
     *caret = Caret::at(i + s.chars().count(), text);
 }
 
-fn cells(c: char) -> usize {
-    c.width().unwrap_or(0)
+/// The cells a grapheme takes as the terminal draws it.
+fn cells(g: &str) -> usize {
+    g.width()
 }
 
-/// The part of `text` to draw in `width` cells, with `▏` at the cursor and control chars as
-/// spaces. The end stays in view while the cursor is near it; otherwise the window starts at
-/// most a third of its width before the cursor. Empty at width 0.
-pub fn window(text: &str, caret: Caret, width: usize) -> String {
-    match width {
-        0 => return String::new(),
-        1 => return "▏".into(),
-        _ => {}
+/// A field drawn in its width: the text before the cursor, the cell the cursor stands on (the
+/// grapheme it is in, or a blank cell past the end) and the text after it. The parts split at
+/// grapheme boundaries, so each draws as it would in one piece.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Window {
+    pub before: String,
+    pub cursor: String,
+    pub after: String,
+}
+
+impl Window {
+    /// The cells it takes as drawn.
+    pub fn width(&self) -> usize {
+        [&self.before, &self.cursor, &self.after]
+            .iter()
+            .flat_map(|s| s.graphemes(true))
+            .map(cells)
+            .sum()
+    }
+
+    /// Spans in `style`, the cursor's cell reversed on top of it: a block cursor that covers a
+    /// grapheme instead of pushing the text aside.
+    pub fn spans(self, style: Style) -> Vec<Span<'static>> {
+        let mut out = Vec::with_capacity(3);
+        if !self.before.is_empty() {
+            out.push(Span::styled(self.before, style));
+        }
+        if !self.cursor.is_empty() {
+            out.push(Span::styled(
+                self.cursor,
+                style.add_modifier(Modifier::REVERSED),
+            ));
+        }
+        if !self.after.is_empty() {
+            out.push(Span::styled(self.after, style));
+        }
+        out
+    }
+}
+
+/// The part of `text` to draw in `width` cells, with the cursor on the grapheme holding the
+/// char it stands before (on a blank cell at the end, or when that grapheme draws no cell) and
+/// control chars as spaces. The end stays in view while the cursor is near it; otherwise the
+/// window starts at most a third of its width before the cursor. Empty at width 0.
+pub fn window(text: &str, caret: Caret, width: usize) -> Window {
+    if width == 0 {
+        return Window::default();
     }
     let i = caret.index(text);
-    let mut shown: Vec<char> = text
+    let flat: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    shown.insert(i, '▏');
-    let total: usize = shown.iter().map(|c| cells(*c)).sum();
-    if total <= width {
-        return fit(shown, i, width);
+    let mut shown: Vec<&str> = flat.graphemes(true).collect();
+    // The grapheme the cursor is in: the one holding char `i`, or a blank one past the end.
+    let mut chars = 0;
+    let at = shown
+        .iter()
+        .position(|g| {
+            chars += g.chars().count();
+            chars > i
+        })
+        .unwrap_or(shown.len());
+    if at == shown.len() {
+        shown.push(" ");
     }
-    // The longest suffix that fits.
-    let mut start = shown.len();
-    let mut used = 0;
-    while start > 0 && used + cells(shown[start - 1]) <= width {
-        start -= 1;
-        used += cells(shown[start]);
+    // A grapheme that draws nothing (a lone mark) would hide the cursor: show a blank.
+    if cells(shown[at]) == 0 {
+        shown[at] = " ";
     }
-    if start > i {
-        // The cursor is off the left of that suffix: lead with at most a third before it.
-        start = i;
-        let mut lead = 0;
-        while start > 0 && lead + cells(shown[start - 1]) <= width / 3 {
+    // Too wide a grapheme under a narrow field: the cursor alone, as a blank.
+    if cells(shown[at]) > width {
+        return Window {
+            cursor: " ".into(),
+            ..Window::default()
+        };
+    }
+    let total: usize = shown.iter().map(|g| cells(g)).sum();
+    let mut start = 0;
+    if total > width {
+        // The longest suffix that fits.
+        start = shown.len();
+        let mut used = 0;
+        while start > 0 && used + cells(shown[start - 1]) <= width {
             start -= 1;
-            lead += cells(shown[start]);
+            used += cells(shown[start]);
         }
-    }
-    let mut out: Vec<char> = Vec::new();
-    let mut used = 0;
-    for &c in &shown[start..] {
-        if used + cells(c) > width {
-            break;
-        }
-        used += cells(c);
-        out.push(c);
-    }
-    fit(out, i - start, width)
-}
-
-/// `shown`, whose cursor glyph is at index `at` (the text may hold the same glyph too), cut
-/// until it fits `width` cells as the terminal draws it: a sequence such as an emoji with a
-/// variation selector is wider than the sum of its chars. Chars go from the end farther from
-/// the cursor, and a mark left without its base char goes with them; the cursor stays.
-fn fit(mut shown: Vec<char>, mut at: usize, width: usize) -> String {
-    let text = |s: &[char]| s.iter().collect::<String>();
-    while shown.len() > 1 && text(&shown).width() > width {
-        if shown.len() - 1 - at >= at {
-            shown.pop();
-        } else {
-            shown.remove(0);
-            at -= 1;
-            while at > 0 && cells(shown[0]) == 0 {
-                shown.remove(0);
-                at -= 1;
+        if start > at {
+            // The cursor is off the left of that suffix: lead with at most a third before it.
+            start = at;
+            let mut lead = 0;
+            while start > 0 && lead + cells(shown[start - 1]) <= width / 3 {
+                start -= 1;
+                lead += cells(shown[start]);
             }
         }
     }
-    text(&shown)
+    let mut end = start;
+    let mut used = 0;
+    while end < shown.len() && used + cells(shown[end]) <= width {
+        used += cells(shown[end]);
+        end += 1;
+    }
+    Window {
+        before: shown[start..at].concat(),
+        cursor: shown[at].to_string(),
+        after: shown[at + 1..end].concat(),
+    }
 }

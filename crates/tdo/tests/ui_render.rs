@@ -56,7 +56,48 @@ fn text(buf: &Buffer) -> String {
         .join("\n")
 }
 
-/// Position of text inside the task pane, discovered from the rendered borders.
+/// Cells `xs` of row `y`, each run of reversed cells (a text field's block cursor) in
+/// brackets: `ab[c]d` is the cursor on `c`, `abcd[ ]` the cursor past the end. Beside the
+/// string, the byte offset where each cell's part of it starts.
+fn marked_cells(buf: &Buffer, xs: std::ops::Range<u16>, y: u16) -> (String, Vec<(usize, u16)>) {
+    let mut out = String::new();
+    let mut starts = Vec::new();
+    let mut inside = false;
+    for x in xs {
+        starts.push((out.len(), x));
+        let reversed = buf[(x, y)].modifier.contains(Modifier::REVERSED);
+        if reversed != inside {
+            out.push(if reversed { '[' } else { ']' });
+            inside = reversed;
+        }
+        out.push_str(buf[(x, y)].symbol());
+    }
+    if inside {
+        out.push(']');
+    }
+    (out, starts)
+}
+
+/// Row `y` as [`marked_cells`] draws it.
+fn marked(buf: &Buffer, xs: std::ops::Range<u16>, y: u16) -> String {
+    marked_cells(buf, xs, y).0
+}
+
+/// The whole screen as [`text`] gives it, with the cursor marked as [`marked`] does.
+fn marked_text(buf: &Buffer) -> String {
+    (0..buf.area.height)
+        .map(|y| marked(buf, 0..buf.area.width, y))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The status line, with the cursor marked as [`marked`] does.
+fn marked_status(buf: &Buffer) -> String {
+    marked(buf, 0..buf.area.width, buf.area.height - 1)
+}
+
+/// Position of text inside the task pane, discovered from the rendered borders. The needle
+/// may mark the cursor as [`marked`] does.
 fn find_in_tasks(buf: &Buffer, needle: &str) -> (u16, u16) {
     let start = (1..buf.area.width)
         .find(|&x| buf[(x, 0)].symbol() == "╭")
@@ -65,13 +106,18 @@ fn find_in_tasks(buf: &Buffer, needle: &str) -> (u16, u16) {
         .find(|&x| buf[(x, 0)].symbol() == "╭")
         .unwrap_or(buf.area.width);
     for y in 0..buf.area.height {
-        let l: Vec<&str> = (start..end).map(|x| buf[(x, y)].symbol()).collect();
-        let joined = l.concat();
+        let (joined, starts) = marked_cells(buf, start..end, y);
         if let Some(b) = joined.find(needle) {
-            return (start + joined[..b].chars().count() as u16, y);
+            // The cell whose part holds the match's first byte (its `[`, if it leads).
+            let x = starts
+                .iter()
+                .rev()
+                .find(|(at, _)| *at <= b)
+                .map_or(start, |s| s.1);
+            return (x, y);
         }
     }
-    panic!("{needle:?} not in task pane:\n{}", text(buf));
+    panic!("{needle:?} not in task pane:\n{}", marked_text(buf));
 }
 
 #[test]
@@ -963,7 +1009,7 @@ fn card_renders_in_place_below_row() {
     let t = text(&buf);
     assert!(t.contains("Details"), "Details still drawn:\n{t}");
     assert!(!t.contains(" Edit task "), "no overlay:\n{t}");
-    let (_, title) = find_in_tasks(&buf, &format!("{first}▏"));
+    let (_, title) = find_in_tasks(&buf, &format!("{first}[ ]"));
     let mut ys = vec![title];
     for label in ["Due", "Start", "Repeat", "Alert", "Notes", "Ctrl-s save"] {
         ys.push(find_in_tasks(&buf, label).1);
@@ -1473,7 +1519,7 @@ fn new_row_draws_under_cursor() {
     }
     let buf = render(&mut a, 120, 30);
     let t = text(&buf);
-    let (x, y) = find_in_tasks(&buf, "Plan the garden▏");
+    let (x, y) = find_in_tasks(&buf, "Plan the garden[ ]");
     assert_eq!(y, y_first + 1, "below the cursor row:\n{t}");
     assert_eq!(find_in_tasks(&buf, &first).1, y_first, "{t}");
     assert_eq!(
@@ -1495,7 +1541,7 @@ fn new_row_draws_under_cursor() {
     a.handle_key(k('z'));
     let buf = render(&mut a, 120, 30);
     let t = text(&buf);
-    assert_eq!(find_in_tasks(&buf, "z▏").1, y_first, "{t}");
+    assert_eq!(find_in_tasks(&buf, "z[ ]").1, y_first, "{t}");
     assert_eq!(find_in_tasks(&buf, &first).1, y_first + 1, "{t}");
 
     // An empty view: the row is drawn at the top instead of "No tasks".
@@ -1503,8 +1549,9 @@ fn new_row_draws_under_cursor() {
     a.view = View::Done;
     a.search = Some("nothing matches this".into());
     a.handle_key(k('o'));
-    let t = text(&render(&mut a, 120, 30));
-    assert!(t.contains("▏"), "{t}");
+    let buf = render(&mut a, 120, 30);
+    find_in_tasks(&buf, "[ ]");
+    let t = text(&buf);
     assert!(!t.contains("No tasks"), "{t}");
 }
 
@@ -1731,7 +1778,7 @@ fn new_row_title_lines_up_with_type_column() {
         press(&mut a, c);
     }
     let buf = render(&mut a, 160, 40);
-    let (new_x, _) = find_in_tasks(&buf, "New▏");
+    let (new_x, _) = find_in_tasks(&buf, "New[ ]");
     let (plain_x, _) = find_in_tasks(&buf, "Renew library books");
     assert_eq!(new_x, plain_x, "{}", text(&buf));
 }
@@ -1799,8 +1846,8 @@ fn card_draws_cursor_mid_field() {
     }
     a.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
     a.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
-    let t = text(&render(&mut a, 120, 30));
-    assert!(t.contains("ab▏cd"), "{t}");
+    let t = marked_text(&render(&mut a, 120, 30));
+    assert!(t.contains("ab[c]d"), "{t}");
 }
 
 #[test]
@@ -1813,7 +1860,7 @@ fn new_row_draws_cursor_mid_title() {
     a.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
     a.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
     let buf = render(&mut a, 120, 30);
-    find_in_tasks(&buf, "ab▏cd");
+    find_in_tasks(&buf, "ab[c]d");
 }
 
 #[test]
@@ -1825,8 +1872,8 @@ fn search_prompt_draws_cursor_mid_query() {
     }
     a.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
     a.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
-    let s = status_line(&render(&mut a, 120, 30));
-    assert!(s.contains("/ab▏cd"), "{s}");
+    let s = marked_status(&render(&mut a, 120, 30));
+    assert!(s.contains("/ab[c]d"), "{s}");
 }
 
 #[test]
@@ -1837,8 +1884,36 @@ fn long_prompt_keeps_cursor_visible() {
         a.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
     }
     a.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
-    let s = status_line(&render(&mut a, 40, 20));
-    assert!(s.contains("/▏q"), "{s}");
+    let s = marked_status(&render(&mut a, 40, 20));
+    assert!(s.contains("/[q]q"), "{s}");
+}
+
+#[test]
+fn new_row_cursor_stays_visible_on_a_combining_mark() {
+    let mut a = app();
+    a.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
+    a.paste("ae\u{301}x");
+    a.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+    let buf = render(&mut a, 120, 30);
+    let (x0, _) = find_in_tasks(&buf, "[a]e\u{301}x");
+    // On the base char and on its mark alike, the cursor covers the drawn `é`.
+    for _ in 0..2 {
+        a.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        let buf = render(&mut a, 120, 30);
+        assert_eq!(find_in_tasks(&buf, "a[e\u{301}]x").0, x0);
+    }
+}
+
+#[test]
+fn narrow_list_card_rows_stay_one_line() {
+    let mut a = app();
+    a.list_form = Some(tdo::listform::ListForm::new(0));
+    a.mode = Mode::Insert;
+    a.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    a.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    let t = text(&render(&mut a, 10, 4));
+    // Save is focused: the card scrolls to it, which needs one row per field.
+    assert!(t.contains("› Sa"), "{t}");
 }
 
 #[test]
@@ -1849,8 +1924,8 @@ fn picker_and_list_card_draw_cursor() {
         a.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }
     a.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
-    let t = text(&render(&mut a, 120, 30));
-    assert!(t.contains("Filter: a▏b"), "{t}");
+    let t = marked_text(&render(&mut a, 120, 30));
+    assert!(t.contains("Filter: a[b]"), "{t}");
 
     let mut a = app();
     a.list_form = Some(tdo::listform::ListForm::new(0));
@@ -1860,8 +1935,8 @@ fn picker_and_list_card_draw_cursor() {
     }
     a.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
     a.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
-    let t = text(&render(&mut a, 120, 30));
-    assert!(t.contains("Na▏me"), "{t}");
+    let t = marked_text(&render(&mut a, 120, 30));
+    assert!(t.contains("Na[m]e"), "{t}");
 }
 
 #[test]
@@ -1877,8 +1952,8 @@ fn prompt_stays_visible_beside_long_warnings() {
     for c in "garden".chars() {
         a.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }
-    let s = status_line(&render(&mut a, 30, 20));
-    assert!(s.contains("/garden▏"), "{s}");
+    let s = marked_status(&render(&mut a, 30, 20));
+    assert!(s.contains("/garden[ ]"), "{s}");
     assert!(s.contains('!'), "the unreadable warning keeps a mark: {s}");
 }
 
@@ -1887,8 +1962,8 @@ fn picker_filter_stays_visible_on_a_short_screen() {
     let mut a = app();
     a.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
     a.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
-    let t = text(&render(&mut a, 120, 4));
-    assert!(t.contains("Filter: a▏"), "{t}");
+    let t = marked_text(&render(&mut a, 120, 4));
+    assert!(t.contains("Filter: a[ ]"), "{t}");
 }
 
 #[test]
@@ -1900,11 +1975,11 @@ fn picker_filter_uses_the_full_inner_width() {
     }
     let buf = render(&mut a, 120, 30);
     let l = (0..buf.area.height)
-        .map(|y| line(&buf, y))
+        .map(|y| marked(&buf, 0..buf.area.width, y))
         .find(|l| l.contains("Filter: "))
         .expect("filter row");
     // The cursor sits right against the border: no cells are left unused.
-    assert!(l.contains("▏│"), "{l}");
+    assert!(l.contains("[ ]│"), "{l}");
 }
 
 #[test]
@@ -1915,9 +1990,12 @@ fn list_card_keeps_the_focused_color_in_view() {
     a.list_form = Some(form);
     a.mode = Mode::Insert;
     a.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    let t = text(&render(&mut a, 40, 20));
-    assert!(t.contains("Color: "), "{t}");
-    assert!(t.contains('▏'), "{t}");
+    let t = marked_text(&render(&mut a, 40, 20));
+    assert!(
+        t.lines()
+            .any(|l| l.contains("Color: ") && l.contains("[ ]")),
+        "{t}"
+    );
 }
 
 #[test]
@@ -1933,9 +2011,9 @@ fn short_picker_shows_the_selected_list_and_the_filter() {
     a.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     let p = a.picker.as_ref().unwrap();
     let selected = p.visible_targets(&a.snapshot)[0].label(&a.snapshot);
-    let t = text(&render(&mut a, 120, 4));
+    let t = marked_text(&render(&mut a, 120, 4));
     assert!(t.contains(&selected), "filtering: {t}");
-    assert!(t.contains(&format!("Filter: {c}▏")), "filtering: {t}");
+    assert!(t.contains(&format!("Filter: {c}[ ]")), "filtering: {t}");
 }
 
 #[test]
@@ -1947,9 +2025,9 @@ fn status_keeps_a_warning_that_fits_beside_a_short_prompt() {
     ));
     a.handle_key(KeyEvent::new(KeyCode::Char(':'), KeyModifiers::NONE));
     a.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
-    let s = status_line(&render(&mut a, 40, 20));
+    let s = marked_status(&render(&mut a, 40, 20));
     assert!(s.contains("! 1 file unreadable"), "{s}");
-    assert!(s.contains(":x▏"), "{s}");
+    assert!(s.contains(":x[ ]"), "{s}");
 }
 
 #[test]
@@ -1961,9 +2039,12 @@ fn short_list_card_keeps_the_focused_row_in_view() {
     a.list_form = Some(form);
     a.mode = Mode::Insert;
     a.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    let t = text(&render(&mut a, 60, 4));
-    assert!(t.contains("Color: "), "{t}");
-    assert!(t.contains('▏'), "{t}");
+    let t = marked_text(&render(&mut a, 60, 4));
+    assert!(
+        t.lines()
+            .any(|l| l.contains("Color: ") && l.contains("[ ]")),
+        "{t}"
+    );
 }
 
 #[test]
@@ -1976,8 +2057,8 @@ fn three_row_picker_shows_the_selected_list_until_filtering() {
     assert!(t.contains(&first), "inactive: {t}");
     a.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
     a.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
-    let t = text(&render(&mut a, 120, 3));
-    assert!(t.contains("Filter: q▏"), "filtering: {t}");
+    let t = marked_text(&render(&mut a, 120, 3));
+    assert!(t.contains("Filter: q[ ]"), "filtering: {t}");
 }
 
 #[test]

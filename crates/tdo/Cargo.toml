@@ -21,6 +21,7 @@ twydo-daemon = { path = "../twydo-daemon" }
 twydo-gateway = { path = "../twydo-gateway" }
 signal-hook = "0.4.6"
 libc = "0.2"
+unicode-segmentation = "1.13.3"
 unicode-width = "0.2.3"
 shell-words = "1"
 toml_edit = "0.25"
