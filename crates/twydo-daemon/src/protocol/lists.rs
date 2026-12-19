@@ -216,8 +216,8 @@ impl ForgetPreview {
     }
 }
 
-/// Params of `lists.forget`: the list `name` as the preview showed it; the job fails when
-/// `name` now resolves to another directory than `collection`.
+/// Params of `lists.forget`: the list `collection`, with `name` (its directory or display
+/// name) as the preview showed it; the job fails when the list is no longer called `name`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ListForgetParams {
     pub request_id: String,
