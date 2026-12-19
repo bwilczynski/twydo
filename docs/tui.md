@@ -116,7 +116,9 @@ On a parent, family operations act on its subtasks; see
 Every text field — the [new row](#adding-tasks), the [edit card](#the-edit-card)'s fields, the
 list card's name and colour, the `/` search, the `:` command line and the picker's filter — has
 a movable block cursor, drawn in reverse video over the character it stands before (or on a
-blank cell after the last one), and the keys of a shell prompt:
+blank cell after the last one), and the keys of a shell prompt. A character is what the
+terminal draws as one symbol, so an accented letter or an emoji such as 👩‍💻 moves and deletes
+as one, even when it is made of several code points:
 
 | Key | What it does |
 |---|---|

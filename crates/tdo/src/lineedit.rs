@@ -55,37 +55,85 @@ fn byte(text: &str, i: usize) -> usize {
     text.char_indices().nth(i).map_or(text.len(), |(b, _)| b)
 }
 
-/// The index a word to the left of `i` starts at: whitespace, then non-whitespace.
-fn word_left(chars: &[char], mut i: usize) -> usize {
-    while i > 0 && chars[i - 1].is_whitespace() {
-        i -= 1;
+/// `text` as drawn: control chars as spaces, char for char.
+fn flatten(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// The char indices where graphemes start in `text` as drawn, then its length: every place
+/// the cursor can stand, in order.
+fn bounds(text: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    for g in flatten(text).graphemes(true) {
+        out.push(i);
+        i += g.chars().count();
     }
-    while i > 0 && !chars[i - 1].is_whitespace() {
-        i -= 1;
+    out.push(i);
+    out
+}
+
+/// The start of the grapheme char `i` is in: where the cursor is drawn.
+fn snap(bounds: &[usize], i: usize) -> usize {
+    bounds.iter().rev().find(|b| **b <= i).copied().unwrap_or(0)
+}
+
+/// The boundary before `i` (or 0), and the one after it (or the end).
+fn prev(bounds: &[usize], i: usize) -> usize {
+    bounds.iter().rev().find(|b| **b < i).copied().unwrap_or(0)
+}
+
+fn next(bounds: &[usize], i: usize) -> usize {
+    let end = bounds.last().copied().unwrap_or(0);
+    bounds.iter().find(|b| **b > i).copied().unwrap_or(end)
+}
+
+/// Whether the grapheme starting at char `i` is whitespace (by its first char).
+fn blank(chars: &[char], i: usize) -> bool {
+    chars[i].is_whitespace()
+}
+
+/// The boundary a word to the left of `i` starts at: whitespace, then non-whitespace.
+fn word_left(chars: &[char], bounds: &[usize], mut i: usize) -> usize {
+    while i > 0 && blank(chars, prev(bounds, i)) {
+        i = prev(bounds, i);
+    }
+    while i > 0 && !blank(chars, prev(bounds, i)) {
+        i = prev(bounds, i);
     }
     i
 }
 
-/// The index just after the next word right of `i`: whitespace, then non-whitespace.
-fn word_right(chars: &[char], mut i: usize) -> usize {
-    while i < chars.len() && chars[i].is_whitespace() {
-        i += 1;
+/// The boundary just after the next word right of `i`: whitespace, then non-whitespace.
+fn word_right(chars: &[char], bounds: &[usize], mut i: usize) -> usize {
+    while i < chars.len() && blank(chars, i) {
+        i = next(bounds, i);
     }
-    while i < chars.len() && !chars[i].is_whitespace() {
-        i += 1;
+    while i < chars.len() && !blank(chars, i) {
+        i = next(bounds, i);
     }
     i
 }
 
-/// Remove chars `from..to` and leave the cursor at `from`.
+/// The caret at the first boundary at or after char `i` of `text`: an edit can join the
+/// graphemes on either side of it, and the caret then goes after the joined one.
+fn settle(text: &str, i: usize) -> Caret {
+    let end = bounds(text).into_iter().find(|b| *b >= i);
+    Caret::at(end.unwrap_or(usize::MAX), text)
+}
+
+/// Remove chars `from..to` and leave the cursor at `from`. With nothing to remove, the caret
+/// goes to `from` too: where the cursor is drawn.
 fn delete(text: &mut String, caret: &mut Caret, from: usize, to: usize) -> Edit {
     if from >= to {
-        *caret = Caret::at(caret.index(text), text);
+        *caret = Caret::at(from, text);
         return Edit::Moved;
     }
     let (a, b) = (byte(text, from), byte(text, to));
     text.replace_range(a..b, "");
-    *caret = Caret::at(from, text);
+    *caret = settle(text, from);
     Edit::Changed
 }
 
@@ -94,7 +142,9 @@ fn delete(text: &mut String, caret: &mut Caret, from: usize, to: usize) -> Edit 
 pub fn edit(text: &mut String, caret: &mut Caret, k: KeyEvent) -> Edit {
     let chars: Vec<char> = text.chars().collect();
     let len = chars.len();
-    let i = caret.index(text);
+    let bounds = bounds(text);
+    // A caret inside a grapheme acts from its start, where the cursor is drawn.
+    let i = snap(&bounds, caret.index(text));
     // Shift only matters for the letter it types; any other combination than plain, Ctrl
     // alone or Alt alone is not a binding.
     let mods = k.modifiers - KeyModifiers::SHIFT;
@@ -105,17 +155,21 @@ pub fn edit(text: &mut String, caret: &mut Caret, k: KeyEvent) -> Edit {
         _ => return Edit::Ignored,
     };
     let to = match (k.code, ctrl, alt) {
-        (KeyCode::Left, false, false) | (KeyCode::Char('b'), true, false) => i.saturating_sub(1),
-        (KeyCode::Right, false, false) | (KeyCode::Char('f'), true, false) => (i + 1).min(len),
-        (KeyCode::Left, _, _) | (KeyCode::Char('b'), false, true) => word_left(&chars, i),
-        (KeyCode::Right, _, _) | (KeyCode::Char('f'), false, true) => word_right(&chars, i),
+        (KeyCode::Left, false, false) | (KeyCode::Char('b'), true, false) => prev(&bounds, i),
+        (KeyCode::Right, false, false) | (KeyCode::Char('f'), true, false) => next(&bounds, i),
+        (KeyCode::Left, _, _) | (KeyCode::Char('b'), false, true) => word_left(&chars, &bounds, i),
+        (KeyCode::Right, _, _) | (KeyCode::Char('f'), false, true) => {
+            word_right(&chars, &bounds, i)
+        }
         (KeyCode::Home, _, _) | (KeyCode::Char('a'), true, false) => 0,
         (KeyCode::End, _, _) | (KeyCode::Char('e'), true, false) => len,
-        (KeyCode::Backspace, _, _) => return delete(text, caret, i.saturating_sub(1), i),
+        (KeyCode::Backspace, _, _) => return delete(text, caret, prev(&bounds, i), i),
         (KeyCode::Delete, _, _) | (KeyCode::Char('d'), true, false) => {
-            return delete(text, caret, i, (i + 1).min(len));
+            return delete(text, caret, i, next(&bounds, i));
         }
-        (KeyCode::Char('w'), true, false) => return delete(text, caret, word_left(&chars, i), i),
+        (KeyCode::Char('w'), true, false) => {
+            return delete(text, caret, word_left(&chars, &bounds, i), i);
+        }
         (KeyCode::Char('u'), true, false) => return delete(text, caret, 0, i),
         (KeyCode::Char('k'), true, false) => return delete(text, caret, i, len),
         (KeyCode::Char(c), false, false) => {
@@ -128,11 +182,11 @@ pub fn edit(text: &mut String, caret: &mut Caret, k: KeyEvent) -> Edit {
     Edit::Moved
 }
 
-/// Insert `s` at the cursor and leave the cursor after it.
+/// Insert `s` at the cursor (inside a grapheme, at its start) and leave the cursor after it.
 pub fn insert(text: &mut String, caret: &mut Caret, s: &str) {
-    let i = caret.index(text);
+    let i = snap(&bounds(text), caret.index(text));
     text.insert_str(byte(text, i), s);
-    *caret = Caret::at(i + s.chars().count(), text);
+    *caret = settle(text, i + s.chars().count());
 }
 
 /// The cells a grapheme takes as the terminal draws it.
@@ -189,10 +243,7 @@ pub fn window(text: &str, caret: Caret, width: usize) -> Window {
         return Window::default();
     }
     let i = caret.index(text);
-    let flat: String = text
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
+    let flat = flatten(text);
     let mut shown: Vec<&str> = flat.graphemes(true).collect();
     // The grapheme the cursor is in: the one holding char `i`, or a blank one past the end.
     let mut chars = 0;
