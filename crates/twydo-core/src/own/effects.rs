@@ -23,6 +23,7 @@ const PARENT_BECOMES_SUBTASK: &str = "a task with subtasks cannot become a subta
 const SAME_LIST_AS_PARENT: &str = "a subtask must be in its parent's list";
 const SIBLINGS_ONLY: &str = "can only reorder among siblings";
 const TOP_LEVEL_ALREADY: &str = "a top-level task cannot be outdented";
+const OUTDENT_STAYS: &str = "outdenting keeps a task in its list; move it to change lists";
 const COPY_TAKES_NONE: &str = "a completed copy takes no subtasks";
 const RANK_OVERFLOW: &str = "no room to number another subtask";
 
@@ -750,6 +751,9 @@ impl Cx<'_> {
         let i = self.ready(uid)?;
         if parent.is_none() && !self.is_subtask(i)? {
             return refuse(TOP_LEVEL_ALREADY);
+        }
+        if parent.is_none() && self.task(i).collection != collection {
+            return refuse(OUTDENT_STAYS);
         }
         let mut e = self.only(i);
         let mut heads = vec![self.head(i)?];

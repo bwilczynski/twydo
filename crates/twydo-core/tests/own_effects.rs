@@ -781,6 +781,21 @@ fn outdenting_a_top_level_task() {
     assert!(effects(&s, &sub, now()).is_ok());
 }
 
+#[test]
+fn outdenting_into_another_list() {
+    // Outdenting rewrites the link in place: naming another list is refused, not ignored.
+    let s = family();
+    let op = Op::Reparent {
+        uid: "open".into(),
+        collection: "elsewhere".into(),
+        parent: None,
+    };
+    assert_eq!(
+        blocked(&s, &op),
+        "outdenting keeps a task in its list; move it to change lists"
+    );
+}
+
 fn copy_family() -> Snapshot {
     snap_of(&[
         ("work", "src", ""),
