@@ -36,7 +36,7 @@ keys a shell prompt uses.
 | `Home` / `End`, `Ctrl-a` / `Ctrl-e` | start / end |
 | `Backspace` | delete the character before the cursor |
 | `Delete`, `Ctrl-d` | delete the character under the cursor |
-| `Ctrl-w` | delete the word before the cursor and the spaces around it on its left (as today) |
+| `Ctrl-w` | delete the word before the cursor, as bash, zsh and vim do (the space before it stays) |
 | `Ctrl-u` | delete to the start (whole field when the cursor is at the end, as today) |
 | `Ctrl-k` | delete to the end |
 | typing, paste | insert at the cursor (paste still flattened to one line) |
@@ -61,8 +61,10 @@ otherwise a window around the cursor.
 
 ## Builder's calls (proposed, correctable)
 
-- **Words** are runs of non-whitespace. `Ctrl-w` keeps today's result: it also removes the
-  whitespace before the deleted word, so `Call the plumber` becomes `Call the`.
+- **Words** are runs of non-whitespace. `Ctrl-w` works as in bash, zsh and vim: it deletes the
+  whitespace before the cursor and the word, and keeps the space before the word, so
+  `Call the plumber` becomes `Call the `. Today it also removes that space; the user chose
+  the common behaviour.
 - **The list form's colour field** keeps bare `←`/`→` for cycling the palette. The other cursor
   keys, `Ctrl`/`Alt` arrows included, still work there.
 - **The picker** keeps `j`/`k` for moving through the list while no filter is being typed.
