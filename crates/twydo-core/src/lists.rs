@@ -8,6 +8,7 @@ pub mod dav;
 #[doc(hidden)]
 pub mod engine;
 pub mod operation;
+pub mod order;
 pub mod prefs;
 mod remote;
 pub use remote::{ListRequest, ListResult};
