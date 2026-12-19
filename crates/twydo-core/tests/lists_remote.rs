@@ -359,7 +359,20 @@ mod reorder {
 
     /// Lists a, b, c at 1024/2048/3072 plus three that must never be touched.
     fn numbered() -> (tempfile::TempDir, twydo_testdav::FakeDav, Config) {
-        let (d, server, cfg) = offline();
+        let (d, server, mut cfg) = offline();
+        // The three extra lists sit outside the heading of a, b and c: two are hidden or
+        // archived, one is in a group of its own.
+        let pref = |hidden, archived| twydo_core::config::ListPrefs {
+            hidden,
+            archived,
+            ..Default::default()
+        };
+        cfg.lists.insert("hidden".into(), pref(true, false));
+        cfg.lists.insert("archived".into(), pref(false, true));
+        cfg.groups = vec![twydo_core::config::Group {
+            name: "Other".into(),
+            lists: vec!["other".into()],
+        }];
         for (id, order) in [("a", 1024), ("b", 2048), ("c", 3072)] {
             seed(d.path(), &cfg, id, Some(order));
         }
@@ -583,12 +596,24 @@ mod reorder {
         assert_eq!(count(d.path(), "PROPPATCH"), 0);
     }
 
+    /// A configuration file for `cfg`'s binding, with `extra` after it. Tests that want a
+    /// different `[sync]` pass their own table in `extra` and `sync = false`.
     fn write_config(d: &std::path::Path, cfg: &Config, extra: &str) -> std::path::PathBuf {
         let path = d.join("config.toml");
+        let sync = cfg.sync.as_ref().unwrap();
+        let table = if extra.contains("[sync]") {
+            String::new()
+        } else {
+            format!(
+                "[sync]\nurl = {:?}\nusername = {:?}\npassword_command = {:?}\ncommand = {:?}\n\
+                 timeout_secs = {}\n",
+                sync.url, sync.username, sync.password_command, sync.command, sync.timeout_secs
+            )
+        };
         fs::write(
             &path,
             format!(
-                "vdir = {:?}\nstate_dir = {:?}\n{extra}",
+                "vdir = {:?}\nstate_dir = {:?}\n[storage]\nformat = \"new\"\n{table}{extra}",
                 cfg.vdir,
                 cfg.state_dir()
             ),
@@ -645,6 +670,131 @@ mod reorder {
             "{message}"
         );
         assert_eq!(count(d.path(), "PROPPATCH"), 0);
+    }
+
+    fn status_of(cfg: &Config, id: &str) -> serde_json::Value {
+        let state = twydo_core::store::bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap();
+        let path = state
+            .join("vdirsyncer/status/twydo")
+            .join(format!("{id}.metadata"));
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
+
+    fn rename(service: &mut ListService, id: &str, name: &str) {
+        let expected = service.state(id).unwrap();
+        service
+            .execute(ListRequest::Edit {
+                id: id.into(),
+                name: name.into(),
+                color: expected.color,
+                expected,
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_reorder_sets_the_metadata_baseline() {
+        let (_d, _server, cfg) = numbered();
+        let mut service = ListService::open(&cfg, None).unwrap();
+        let expected = states(&service, &["a", "b", "c"]);
+        service
+            .reorder(
+                ids(&["a", "b", "c"]),
+                ids(&["a", "c", "b"]),
+                "c".into(),
+                expected,
+            )
+            .unwrap();
+        let status = status_of(&cfg, "c");
+        assert_eq!(status["order"], "1536");
+        assert_eq!(status["displayname"], "List c");
+        assert_eq!(status["color"], COLOR);
+        // The lists the plan did not write got no baseline from this save.
+        let state = twydo_core::store::bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap();
+        assert!(!state.join("vdirsyncer/status/twydo/a.metadata").exists());
+    }
+
+    #[test]
+    fn the_server_text_of_an_order_survives_a_rename() {
+        for (text, kept) in [("0042", Some(42)), ("invalid", None)] {
+            let (d, _server, cfg) = offline();
+            seed(d.path(), &cfg, "a", None);
+            set_order(d.path(), "a", text);
+            fs::write(cfg.vdir.join("a/order"), text).unwrap();
+            let mut service = ListService::open(&cfg, None).unwrap();
+            rename(&mut service, "a", "Renamed");
+            assert_eq!(
+                fs::read_to_string(cfg.vdir.join("a/order")).unwrap(),
+                text,
+                "local file"
+            );
+            assert_eq!(status_of(&cfg, "a")["order"], text, "baseline");
+            assert_eq!(collections(d.path())["a"].2.as_deref(), Some(text));
+            assert_eq!(service.state("a").unwrap().order, kept);
+        }
+    }
+
+    #[test]
+    fn a_missing_order_on_the_server_leaves_no_baseline_key() {
+        let (d, _server, cfg) = offline();
+        seed(d.path(), &cfg, "a", None);
+        fs::write(cfg.vdir.join("a/order"), "55").unwrap();
+        let mut service = ListService::open(&cfg, None).unwrap();
+        rename(&mut service, "a", "Renamed");
+        // The server holds no order, so the confirmed state has none.
+        assert!(!cfg.vdir.join("a/order").exists());
+        assert!(status_of(&cfg, "a").get("order").is_none());
+    }
+
+    #[test]
+    fn an_omitted_order_property_refuses_without_writing() {
+        let (d, _server, cfg) = offline();
+        for id in ["a", "b", "c"] {
+            seed(d.path(), &cfg, id, None);
+        }
+        // A server that leaves the requested property out of its reply, rather than
+        // answering 404 for it, has not said the list has no order.
+        flag(d.path(), "omit_order");
+        let mut service = ListService::open(&cfg, None).unwrap();
+        let expected = states(&service, &["a", "b", "c"]);
+        let message = refused(&mut service, expected);
+        assert!(message.starts_with("saved 0 of"), "{message}");
+        assert_eq!(count(d.path(), "PROPPATCH"), 0);
+    }
+
+    #[test]
+    fn hiding_a_member_between_writes_stops_the_save() {
+        let (d, _server, cfg) = offline();
+        for id in ["a", "b", "c"] {
+            seed(d.path(), &cfg, id, None);
+        }
+        let path = write_config(d.path(), &cfg, "");
+        let mut service = ListService::open(&cfg, Some(&path)).unwrap();
+        let expected = states(&service, &["a", "b", "c"]);
+        // The first write is held by the server for a second; the member is hidden meanwhile.
+        flag_value(d.path(), "slow_write", "1");
+        let (root, hidden_cfg) = (d.path().to_path_buf(), cfg.clone());
+        let hider = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            write_config(&root, &hidden_cfg, "[lists.b]\nhidden = true\n");
+        });
+        let message = service
+            .reorder(
+                ids(&["a", "b", "c"]),
+                ids(&["c", "a", "b"]),
+                "c".into(),
+                expected,
+            )
+            .unwrap_err()
+            .to_string();
+        hider.join().unwrap();
+        assert_eq!(
+            message,
+            "saved 1 of 3 list positions: list changed; reload and try again"
+        );
+        assert_eq!(count(d.path(), "PROPPATCH"), 1);
+        assert_eq!(collections(d.path())["a"].2, None);
+        assert_eq!(collections(d.path())["b"].2, None);
     }
 
     #[test]

@@ -34,7 +34,11 @@ fn item_line(app: &App, i: usize, view: &View, width: usize) -> Line<'static> {
     let prefix = match view {
         View::List(id) => vec![
             Span::styled("▌", Style::new().fg(bar_color(snap, id))),
-            Span::raw(" "),
+            Span::raw(if app.list_move.as_ref().is_some_and(|m| m.id == *id) {
+                "↕"
+            } else {
+                " "
+            }),
         ],
         _ if current => vec![Span::raw("◷ ")],
         _ => vec![Span::raw("  ")],

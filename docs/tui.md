@@ -81,6 +81,7 @@ gets no answer within 8 seconds, it says
 | moving in the sidebar | opens the view or list under the cursor; focus stays in the sidebar |
 | `Enter` / `l` in the sidebar | focus the opened view's tasks |
 | `o` / `i` in the sidebar | create / edit a list |
+| `m` in the sidebar | move the selected list within its heading ([Reordering lists](#reordering-lists)) |
 | `Enter` on a parent | expand or collapse its items, in every view |
 | `/`, then `n` / `N` | search the current view by title; `Enter` keeps the filter, `Esc` clears it |
 | `?` | help; `Esc` closes it |
@@ -186,6 +187,25 @@ remain in the backup; they are not selected or merged automatically. Recovery va
 The backup remains after recovery. `u` undoes a recovery and Ctrl-r redoes it; repeating
 `:recover` cannot overwrite later edits or import the same backup into another list.
 See [deleted lists and recovery](sync.md#deleted-lists-and-recovery) for storage and sync details.
+
+### Reordering lists
+
+Sidebar `m` starts moving the selected list within its heading ("Lists" or a configured
+group); the Inbox and the fixed views cannot be moved. `j` / `k` (or `J` / `K`, the arrow
+keys) move it one place, `gg` / `G` to the top or bottom, `Enter` saves and `Esc` cancels. The
+order is saved to CalDAV and syncs to other devices through list metadata sync (`[sync]
+metasync`, on by default): once devices have synced, they show the same order under a heading,
+provided they group and hide the same lists, because a group's `lists` and `hidden` are local
+configuration. A device with `metasync = false` does not adopt orders from others, but its own saves still write
+the server, so devices with metasync on receive them. `Enter` saves at once, even
+with automatic sync off; the next sync spreads it.
+Like renaming and recoloring, the write is best-effort: the server offers no atomic
+precondition, so a concurrent change on another device may be overwritten. Twydo reads the
+result back and confirms it. If a list in the heading changes meanwhile (on another device or
+by a sync), an unsaved move is cancelled; if the save is refused or only partly written, the
+message says how many positions were saved and the sidebar shows the order the lists actually
+have. A list whose own save was left uncertain is recovered through the usual pending-save
+choices on its list card (keep my change, keep the server's, and so on).
 
 ## Views and completed work
 

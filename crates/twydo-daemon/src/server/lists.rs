@@ -48,6 +48,34 @@ fn invalid(m: String) -> RpcError {
     RpcError::refused(ErrorKind::Invalid, m)
 }
 
+/// The job's result once the vdir was published again. When the publication failed, the
+/// snapshot clients fetch is the one from before the job. A failure keeps its message and
+/// gains a note saying so. A success is turned into an `internal` failure only for the
+/// reorder job (`strict`), whose client shows the order from that snapshot; every other job
+/// keeps its typed result, which carries what the client needs (a backup id, a deletion).
+fn published<T: std::fmt::Debug>(
+    result: Result<T, RpcError>,
+    reload: std::io::Result<u64>,
+    strict: bool,
+) -> Result<T, RpcError> {
+    let Err(why) = reload else {
+        return result;
+    };
+    eprintln!("tdo daemon: reload after a list job failed: {why}");
+    let note = format!("the sidebar could not be refreshed: {why}");
+    match result {
+        Err(mut e) => {
+            e.message = format!("{}; {note}", e.message);
+            Err(e)
+        }
+        Ok(_) if strict => Err(RpcError::refused(
+            ErrorKind::Internal,
+            format!("the list job finished, but {note}"),
+        )),
+        Ok(done) => Ok(done),
+    }
+}
+
 /// A refusal fails the job as `blocked` with its message; an I/O error as `internal`.
 fn list_error(e: ListError) -> RpcError {
     match e {
@@ -111,6 +139,7 @@ fn start(
     prepare: impl FnOnce() -> Result<Action, RpcError>,
 ) -> Result<Value, RpcError> {
     let session = conn.session.lock().unwrap().clone();
+    let reorder = kind == JobKind::ListReorder;
     let prepare = || -> Result<JobBody, NotStarted> {
         let action = prepare()?;
         Ok(Box::new(move |shared: &Arc<Shared>| {
@@ -118,9 +147,11 @@ fn start(
                 .and_then(|mut s| action(shared, &mut s).map_err(list_error))
                 .map(job_result);
             // A failed action may have changed the vdir too (a partial operation).
-            if let Err(e) = shared.publisher.reload(Cause::List, Vec::new()) {
-                eprintln!("tdo daemon: reload after a list job failed: {e}");
-            }
+            let result = published(
+                result,
+                shared.publisher.reload(Cause::List, Vec::new()),
+                reorder,
+            );
             super::admin::retry_deferred_recovery(shared);
             result
         }))
@@ -341,10 +372,11 @@ fn start_body(
     shared.start_job_with(request_id, session.as_deref(), kind, LongKind::List, || {
         let body = prepare()?;
         Ok(Box::new(move |shared: &Arc<Shared>| {
-            let result = body(shared);
-            if let Err(e) = shared.publisher.reload(Cause::List, Vec::new()) {
-                eprintln!("tdo daemon: reload after a list job failed: {e}");
-            }
+            let result = published(
+                body(shared),
+                shared.publisher.reload(Cause::List, Vec::new()),
+                false,
+            );
             super::admin::retry_deferred_recovery(shared);
             shared.poke_scheduler();
             result
@@ -495,4 +527,48 @@ pub fn backup_preview(shared: &Arc<Shared>, p: BackupPreviewParams) -> Result<Va
 pub fn pending(shared: &Arc<Shared>) -> Result<Value, RpcError> {
     let record = twydo_core::lists::operation::active(&shared.cfg).map_err(io_refusal)?;
     serde_json::to_value(record.as_ref().map(PendingListOp::of)).map_err(internal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stale() -> std::io::Result<u64> {
+        Err(std::io::Error::other("vdir unreadable"))
+    }
+
+    #[test]
+    fn publication_failure_keeps_a_typed_success_unless_strict() {
+        assert_eq!(published(Ok("backup-1"), Ok(3), true).unwrap(), "backup-1");
+        assert_eq!(
+            published(Ok("backup-1"), stale(), false).unwrap(),
+            "backup-1"
+        );
+        let e = published(Ok("done"), stale(), true).unwrap_err();
+        assert_eq!(
+            e.message,
+            "the list job finished, but the sidebar could not be refreshed: vdir unreadable"
+        );
+        assert_eq!(e.data.unwrap().kind, ErrorKind::Internal);
+    }
+
+    #[test]
+    fn publication_failure_is_noted_on_any_failed_job() {
+        for strict in [false, true] {
+            let e = published::<()>(
+                Err(RpcError::refused(
+                    ErrorKind::Blocked,
+                    "saved 1 of 3 list positions: x",
+                )),
+                stale(),
+                strict,
+            )
+            .unwrap_err();
+            assert_eq!(
+                e.message,
+                "saved 1 of 3 list positions: x; the sidebar could not be refreshed: vdir unreadable"
+            );
+            assert_eq!(e.data.unwrap().kind, ErrorKind::Blocked);
+        }
+    }
 }

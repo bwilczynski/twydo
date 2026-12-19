@@ -259,6 +259,7 @@ const HELP: &[(&str, &str, bool)] = &[
     ("t  T", "due today / tomorrow", false),
     ("]  [  }  {", "due +1/-1 day, +1/-1 week", false),
     ("m", "choose a list or parent (type to filter)", false),
+    ("m", "move the list within its heading (sidebar)", false),
     (
         ">>  <<",
         "indent / outdent in list views (evidence gated)",

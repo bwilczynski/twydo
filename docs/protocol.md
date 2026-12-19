@@ -187,6 +187,12 @@ recovers it. In `lists.pending`, `observed_order` is the position the server rep
 daemon stops during a save, the job ends as interrupted; no count of finished writes is
 kept, so a client reloads and shows the order on disk.
 
+Every list job publishes the vdir again when it ends. If that fails, the snapshot a client
+fetches is stale. A failed job's message then gains "; the sidebar could not be refreshed:
+<why>". Only `lists.reorder` turns a success into a failure for this: it fails as `internal`
+with "the list job finished, but the sidebar could not be refreshed: <why>", since its client
+shows the order from that snapshot. Every other list job keeps its typed result.
+
 ## Schema files and open enums
 
 - `schema/tdo.openrpc.json` in the repository describes every method, result, error and event,

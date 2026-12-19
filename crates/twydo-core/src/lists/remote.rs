@@ -266,6 +266,16 @@ impl ListService {
             // The configuration may change between two writes of a long save.
             self.validate_binding()
                 .map_err(|e| progress(done, total, e))?;
+            // So may the heading's membership (a list hidden, regrouped, added or removed):
+            // the same ids, in whatever order the writes so far have made.
+            let members = self
+                .current_heading(&current[0])
+                .map_err(|e| progress(done, total, e))?;
+            if members.is_none_or(|m| {
+                m.len() != current.len() || m.iter().any(|id| !current.contains(id))
+            }) {
+                return Err(progress(done, total, changed()));
+            }
             self.execute_order(id, *value, by_id[id.as_str()])
                 .map_err(|e| progress(done, total, e))?;
         }

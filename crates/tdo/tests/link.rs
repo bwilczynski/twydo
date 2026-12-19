@@ -481,6 +481,48 @@ fn a_failed_list_job_reports_its_message() {
 }
 
 #[test]
+fn a_reorder_through_the_link_delivers_a_fresh_snapshot_before_its_completion() {
+    let e = list_env();
+    let link = link_to(e.socket.clone(), e.instance.clone());
+    until(&link, |u| matches!(u, Update::Status(_)).then_some(()));
+    let state = |id: &str, name: &str| twydo_core::lists::ListState {
+        id: id.into(),
+        name: name.into(),
+        color: Some((0x32, 0x89, 0xd2)),
+        archived: false,
+        order: None,
+    };
+    link.send(Command::List(ListAction::Reorder {
+        ids: vec!["c2".into(), "c1".into()],
+        moved: "c2".into(),
+        expected: vec![state("c1", "Synthetic one"), state("c2", "Synthetic two")],
+    }));
+    // The completion must find the snapshot that already shows the saved order.
+    let mut newest = None;
+    let done = until(&link, |u| match u {
+        Update::Snapshot { snapshot, .. } => {
+            let order = |id: &str| {
+                snapshot
+                    .collections
+                    .iter()
+                    .find(|c| c.id == id)
+                    .and_then(|c| c.order)
+            };
+            newest = Some((order("c2"), order("c1")));
+            None
+        }
+        Update::ListDone(c) => Some(c),
+        _ => None,
+    });
+    assert!(
+        matches!(done.result, Ok(ListResult::Reordered { .. })),
+        "{done:?}"
+    );
+    let (c2, c1) = newest.expect("a snapshot arrived before the completion");
+    assert!(c2.is_some() && c2 < c1, "{c2:?} {c1:?}");
+}
+
+#[test]
 fn forget_through_the_link_reports_the_backup() {
     let e = list_env();
     let link = link_to(e.socket.clone(), e.instance.clone());

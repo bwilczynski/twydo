@@ -1,6 +1,6 @@
 //! List-card actions and results, independent of the terminal and worker threads.
 use super::*;
-use crate::listform::{ListField, ListForm, ListFormAction};
+use crate::listform::{ListField, ListForm, ListFormAction, ServerValues};
 use std::path::PathBuf;
 use twydo_core::lists::{ListRequest, ListResult, ListState};
 
@@ -28,6 +28,12 @@ pub enum ListAction {
         operation: String,
         keep_server: bool,
     },
+    /// Save the order of one heading's lists; `moved` is the one the user moved.
+    Reorder {
+        ids: Vec<String>,
+        moved: String,
+        expected: Vec<ListState>,
+    },
 }
 
 impl ListAction {
@@ -38,7 +44,7 @@ impl ListAction {
             Self::Archive { expected, .. } => expected.id == form.id,
             Self::Delete(preview) => preview.collection == form.id,
             Self::Reconcile { operation, .. } => form.operation.as_ref() == Some(operation),
-            Self::ExportBackup { .. } => false,
+            Self::ExportBackup { .. } | Self::Reorder { .. } => false,
         }
     }
 }
@@ -48,7 +54,18 @@ pub struct ListCompletion {
     pub action: ListAction,
     pub result: Result<ListResult, String>,
     pub pending: Option<(String, String)>,
-    pub server_values: Option<(Option<String>, Option<String>, Option<String>)>,
+    pub server_values: Option<crate::listform::ServerValues>,
+}
+
+/// What the server held, as far as the record says.
+pub fn server_values(p: &twydo_daemon::protocol::lists::PendingListOp) -> Option<ServerValues> {
+    let order = match (&p.observed_order, p.observed_order_known) {
+        (Some(o), _) => Some(Some(o.clone())),
+        (None, true) => Some(None),
+        (None, false) => None,
+    };
+    (p.observed_name.is_some() || p.observed_color.is_some() || order.is_some())
+        .then(|| (p.observed_name.clone(), p.observed_color.clone(), order))
 }
 
 impl App {
@@ -84,7 +101,7 @@ impl App {
         }
         Outcome::Continue
     }
-    fn list_state(&self, id: &str) -> Option<ListState> {
+    pub(super) fn list_state(&self, id: &str) -> Option<ListState> {
         let list = self.snapshot.collections.iter().find(|c| c.id == id)?;
         Some(ListState {
             id: id.into(),
@@ -122,19 +139,12 @@ impl App {
         if let Some(color) = &record.color {
             form.color = color.clone();
         }
+        form.requested_name = record.name.clone();
+        form.requested_color = record.color.clone();
         form.operation = Some(record.operation.clone());
         form.focus = ListField::Reconcile;
         form.requested_order = record.order;
-        form.server_values = (record.observed_name.is_some()
-            || record.observed_color.is_some()
-            || record.observed_order.is_some())
-        .then(|| {
-            (
-                record.observed_name.clone(),
-                record.observed_color.clone(),
-                record.observed_order.clone(),
-            )
-        });
+        form.server_values = server_values(&record);
         form.notice = Some("Finish the pending list save before starting another".into());
         self.list_form = Some(form);
         self.mode = Mode::Insert;
@@ -191,6 +201,10 @@ impl App {
     pub(super) fn sidebar_list_key(&mut self, c: char, pending: Option<char>) -> Option<Outcome> {
         if c == 'o' {
             self.open_list_card(None);
+            return Some(Outcome::Continue);
+        }
+        if c == 'm' {
+            self.start_list_move();
             return Some(Outcome::Continue);
         }
         if c == 'i' || (c == 'd' && pending == Some('d')) {
@@ -293,6 +307,10 @@ impl App {
     }
 
     pub fn list_finished(&mut self, completion: ListCompletion) {
+        if let ListAction::Reorder { moved, .. } = &completion.action {
+            self.list_move_finished(moved, completion.result);
+            return;
+        }
         // A deletion ends the list wherever it came from: a fresh delete or a reconcile of a
         // pending one, with or without its card open.
         if let Ok(ListResult::Deleted {
@@ -356,11 +374,12 @@ impl App {
                 self.confirmation = Some(Confirmation::DeleteList(preview));
             }
             Ok(ListResult::Deleted { .. }) => {} // handled above
-            Ok(ListResult::Reordered { .. }) => {} // reordering is handled with the sidebar
+            Ok(ListResult::Reordered { .. }) => {} // handled above
             Err(error) => {
                 if self.list_form.is_none() {
                     self.message = Some(error.clone());
                 }
+                let lookup = &self.lookup;
                 if let Some(form) = self.list_form.as_mut() {
                     form.busy = false;
                     form.error = Some(error);
@@ -369,6 +388,27 @@ impl App {
                         .filter(|(_, id)| *id == form.id)
                         .map(|(operation, _)| operation);
                     form.server_values = completion.server_values;
+                    // A failed reconcile leaves what the pending save asked for as it was.
+                    if !matches!(completion.action, ListAction::Reconcile { .. }) {
+                        let record = form.operation.as_ref().and_then(|op| {
+                            lookup
+                                .pending_list_op()
+                                .ok()
+                                .flatten()
+                                .filter(|r| &r.operation == op)
+                        });
+                        match record {
+                            Some(r) => {
+                                form.requested_name = r.name;
+                                form.requested_color = r.color;
+                            }
+                            None => {
+                                let (name, color) = form.changed_fields();
+                                form.requested_name = name;
+                                form.requested_color = color;
+                            }
+                        }
+                    }
                     if form.operation.is_some() {
                         form.focus = ListField::Reconcile;
                     }
@@ -389,6 +429,7 @@ impl App {
                 {
                     list.display_name = Some(state.name.clone());
                     list.color = state.color;
+                    list.order = state.order;
                 } else {
                     self.snapshot
                         .collections
@@ -397,7 +438,7 @@ impl App {
                             path: self.snapshot.config.vdir.join(&state.id),
                             display_name: Some(state.name.clone()),
                             color: state.color,
-                            order: None,
+                            order: state.order,
                         });
                 }
                 if state.archived && self.view == View::List(state.id.clone()) {
@@ -416,9 +457,9 @@ impl App {
                     } => "Kept server values",
                     ListAction::Reconcile { .. } => "List save reconciled",
                     ListAction::Save(_) => "List saved",
-                    ListAction::PreviewDelete { .. } | ListAction::Delete(_) => {
-                        "List request finished"
-                    }
+                    ListAction::PreviewDelete { .. }
+                    | ListAction::Delete(_)
+                    | ListAction::Reorder { .. } => "List request finished",
                     ListAction::ExportBackup { .. } => "Backup exported",
                 };
                 if matches!(completion.action, ListAction::Archive { .. }) {

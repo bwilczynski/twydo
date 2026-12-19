@@ -218,31 +218,72 @@ impl Vdirsyncer<'_> {
     }
 }
 
+/// One private (0700) level of the status path, created durably when missing; a link or a
+/// file in its place is refused.
+fn private_level(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a plain directory", dir.display()),
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            std::fs::DirBuilder::new().mode(0o700).create(dir)?;
+            crate::store::fsio::sync_dir(dir)?;
+            match dir.parent() {
+                Some(parent) => crate::store::fsio::sync_dir(parent),
+                None => Ok(()),
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Sets vdirsyncer's metadata baseline for `collection` (the list id): each `(key, value)`
 /// is stored as the value both sides last agreed on, `None` removing the key. This is
 /// vdirsyncer's own status file, `<state>/vdirsyncer/status/<pair>/<collection>.metadata`, a
-/// JSON object; it asserts mode 0600 (directories 0700) and compares values after
-/// stripping. A missing or unreadable file starts empty, as vdirsyncer reads it. Keys not
-/// named are kept. Callers hold the list-operation fence, which the sync runner shares.
+/// JSON object; it asserts mode 0600 and compares values after stripping. A missing file or
+/// one that is not a JSON object starts empty, as vdirsyncer reads it; any other read error
+/// is returned and nothing is written. Keys not named are kept. The new file is a unique
+/// sibling created exclusively, made private through its own handle, synced and renamed over
+/// the status; a link or special file at the status path, or in the directories above it, is
+/// refused. Callers hold the list-operation fence, which the sync runner shares.
 pub fn set_metadata_baseline(
     vstate: &Path,
     collection: &str,
     values: &[(&str, Option<&str>)],
 ) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-    let dir = vstate.join("vdirsyncer/status").join(PAIR);
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)?;
+    if collection.is_empty() || collection.starts_with('.') || collection.contains(['/', '\0']) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid list identity",
+        ));
+    }
+    let mut dir = vstate.to_path_buf();
+    for level in ["vdirsyncer", "status", PAIR] {
+        dir.push(level);
+        private_level(&dir)?;
+    }
     let path = dir.join(format!("{collection}.metadata"));
-    let mut status = std::fs::read(&path)
-        .ok()
-        .and_then(|bytes| {
-            serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes).ok()
-        })
-        .unwrap_or_default();
+    let mut status = match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => serde_json::from_slice::<
+            serde_json::Map<String, serde_json::Value>,
+        >(&std::fs::read(&path)?)
+        .unwrap_or_default(),
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the metadata status is not a plain file",
+            ));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Default::default(),
+        Err(e) => return Err(e),
+    };
     for (key, value) in values {
         match value {
             Some(value) => {
@@ -253,20 +294,24 @@ pub fn set_metadata_baseline(
             }
         }
     }
-    let tmp = dir.join(format!(".{collection}.metadata.tdo-tmp"));
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let tmp = dir.join(format!(
+        ".{collection}.metadata.{}-{unique}.tdo-tmp",
+        std::process::id()
+    ));
+    // `create_new` fails on anything already there, a link included, so the temp file is ours
+    // and removing it on failure is safe.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
     let result = (|| {
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         file.write_all(&serde_json::to_vec(&status)?)?;
         file.sync_all()?;
-        drop(file);
-        // An existing temp file keeps its mode; vdirsyncer rejects anything but 0600.
-        std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
         std::fs::rename(&tmp, &path)?;
         crate::store::fsio::sync_dir(&dir)
     })();
