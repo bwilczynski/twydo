@@ -753,3 +753,92 @@ fn a_failed_name_edit_does_not_label_the_colour_as_requested() {
     );
     assert!(!screen.contains("Requested color"), "{screen}");
 }
+
+// ---- The cursor in the list form (#203) ----
+
+mod caret {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use tdo::listform::{ListField, ListForm, PALETTE};
+
+    fn press(f: &mut ListForm, code: KeyCode, m: KeyModifiers) {
+        f.key(KeyEvent::new(code, m));
+    }
+
+    fn typed(f: &mut ListForm, s: &str) {
+        for c in s.chars() {
+            press(f, KeyCode::Char(c), KeyModifiers::NONE);
+        }
+    }
+
+    #[test]
+    fn list_form_edits_mid_name() {
+        let mut f = ListForm::new(0);
+        typed(&mut f, "Hme");
+        press(&mut f, KeyCode::Left, KeyModifiers::NONE);
+        press(&mut f, KeyCode::Left, KeyModifiers::NONE);
+        typed(&mut f, "o");
+        assert_eq!(f.name, "Home");
+    }
+
+    #[test]
+    fn list_form_caret_resets_on_focus() {
+        let mut f = ListForm::new(0);
+        typed(&mut f, "ab");
+        press(&mut f, KeyCode::Home, KeyModifiers::NONE);
+        press(&mut f, KeyCode::Tab, KeyModifiers::NONE);
+        assert_eq!(f.focus, ListField::Color);
+        press(&mut f, KeyCode::BackTab, KeyModifiers::NONE);
+        typed(&mut f, "x");
+        assert_eq!(f.name, "abx");
+    }
+
+    #[test]
+    fn set_focus_resets_the_caret_on_a_round_trip() {
+        let mut f = ListForm::new(0);
+        typed(&mut f, "ab");
+        press(&mut f, KeyCode::Home, KeyModifiers::NONE);
+        f.set_focus(ListField::Color);
+        f.set_focus(ListField::Name);
+        typed(&mut f, "x");
+        assert_eq!(f.name, "abx");
+    }
+
+    #[test]
+    fn paste_goes_in_at_the_cursor() {
+        let mut f = ListForm::new(0);
+        typed(&mut f, "Hme");
+        press(&mut f, KeyCode::Left, KeyModifiers::NONE);
+        press(&mut f, KeyCode::Left, KeyModifiers::NONE);
+        f.paste("o");
+        assert_eq!(f.name, "Home");
+        f.set_focus(ListField::Color);
+        f.color = "#ff00".into();
+        press(&mut f, KeyCode::Home, KeyModifiers::NONE);
+        press(&mut f, KeyCode::Right, KeyModifiers::CONTROL);
+        f.paste("00");
+        assert_eq!(f.color, "#ff0000");
+    }
+
+    #[test]
+    fn color_bare_arrows_cycle_palette() {
+        let mut f = ListForm::new(0);
+        f.focus = ListField::Color;
+        press(&mut f, KeyCode::Right, KeyModifiers::NONE);
+        assert_eq!(f.color, PALETTE[1]);
+        press(&mut f, KeyCode::Left, KeyModifiers::NONE);
+        assert_eq!(f.color, PALETTE[0]);
+    }
+
+    #[test]
+    fn color_modified_arrows_edit_text() {
+        let mut f = ListForm::new(0);
+        f.focus = ListField::Color;
+        f.color = "#ff0000".into();
+        press(&mut f, KeyCode::Left, KeyModifiers::ALT);
+        typed(&mut f, "x");
+        assert_eq!(f.color, "x#ff0000");
+        press(&mut f, KeyCode::Char('a'), KeyModifiers::CONTROL);
+        typed(&mut f, "y");
+        assert_eq!(f.color, "yx#ff0000");
+    }
+}

@@ -1,4 +1,5 @@
 //! Pure list-card input state. Saves, local archive and recovery are separate actions.
+use crate::lineedit::{self, Caret};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use twydo_core::lists::{ListRequest, ListState};
 
@@ -50,6 +51,9 @@ pub struct ListForm {
     pub requested_color: Option<String>,
     /// The position a pending save asked for.
     pub requested_order: Option<i64>,
+    /// The cursor and the field it was left in; any other focused field starts at its end
+    /// (see [`ListForm::caret`]).
+    caret: (ListField, Caret),
 }
 
 impl ListForm {
@@ -79,8 +83,37 @@ impl ListForm {
             requested_name: None,
             requested_color: None,
             requested_order: None,
+            caret: (ListField::Name, Caret::End),
         }
     }
+
+    /// Focus `f`; a different field than the focused one starts with the cursor at its end.
+    pub fn set_focus(&mut self, f: ListField) {
+        if f != self.focus {
+            self.focus = f;
+            self.caret = (f, Caret::End);
+        }
+    }
+
+    /// The cursor in the focused field: where it was left, unless focus moved since, then the
+    /// end. Move focus in code with [`ListForm::set_focus`].
+    pub fn caret(&self) -> Caret {
+        match self.caret {
+            (f, c) if f == self.focus => c,
+            _ => Caret::End,
+        }
+    }
+
+    /// The focused text field with its cursor, when Name or Color has focus.
+    fn text_mut(&mut self) -> Option<(&mut String, Caret)> {
+        let caret = self.caret();
+        match self.focus {
+            ListField::Name => Some((&mut self.name, caret)),
+            ListField::Color => Some((&mut self.color, caret)),
+            _ => None,
+        }
+    }
+
     pub fn edit(state: ListState) -> Self {
         Self {
             id: state.id.clone(),
@@ -154,7 +187,9 @@ impl ListForm {
                 } else {
                     1
                 };
-                self.focus = fields[(current + delta).rem_euclid(fields.len() as isize) as usize];
+                self.set_focus(
+                    fields[(current + delta).rem_euclid(fields.len() as isize) as usize],
+                );
             }
             (KeyCode::Enter, _) => {
                 return match self.focus {
@@ -165,7 +200,9 @@ impl ListForm {
                     _ => ListFormAction::Save,
                 };
             }
-            (KeyCode::Left | KeyCode::Right, false) if self.focus == ListField::Color => {
+            (KeyCode::Left | KeyCode::Right, _)
+                if self.focus == ListField::Color && key.modifiers.is_empty() =>
+            {
                 let delta = if key.code == KeyCode::Left { -1 } else { 1 };
                 let current = PALETTE
                     .iter()
@@ -178,15 +215,13 @@ impl ListForm {
                     });
                 self.color =
                     PALETTE[(current + delta).rem_euclid(PALETTE.len() as isize) as usize].into();
+                self.caret = (self.focus, Caret::End);
             }
             _ if self.operation.is_none() => {
-                let text = match self.focus {
-                    ListField::Name => Some(&mut self.name),
-                    ListField::Color => Some(&mut self.color),
-                    _ => None,
-                };
-                if let Some(text) = text {
-                    crate::form::edit_line(text, key);
+                let focus = self.focus;
+                if let Some((text, mut caret)) = self.text_mut() {
+                    lineedit::edit(text, &mut caret, key);
+                    self.caret = (focus, caret);
                 }
             }
             _ => {}
@@ -197,13 +232,10 @@ impl ListForm {
         if self.busy || self.operation.is_some() {
             return;
         }
-        let field = match self.focus {
-            ListField::Name => Some(&mut self.name),
-            ListField::Color => Some(&mut self.color),
-            _ => None,
-        };
-        if let Some(field) = field {
-            field.push_str(&crate::form::one_line(text));
+        let focus = self.focus;
+        if let Some((field, mut caret)) = self.text_mut() {
+            lineedit::insert(field, &mut caret, &crate::form::one_line(text));
+            self.caret = (focus, caret);
         }
     }
 }

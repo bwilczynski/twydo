@@ -2965,6 +2965,224 @@ fn chain_row_starts_at_end() {
         Some(PACKING),
     )));
     a.write_finished(Ok("added".into()));
+    assert_eq!(a.new_row.as_ref().unwrap().caret, tdo::lineedit::Caret::End);
     type_str(&mut a, "xy");
     assert_eq!(a.new_row.as_ref().unwrap().title, "xy");
+}
+
+// ---- The cursor in search, command and the picker (#203) ----
+
+fn alt(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT)
+}
+
+#[test]
+fn search_edits_mid_query() {
+    let mut a = app();
+    a.handle_key(key('/'));
+    type_str(&mut a, "gaden");
+    for _ in 0..3 {
+        a.handle_key(code(KeyCode::Left));
+    }
+    type_str(&mut a, "r");
+    assert_eq!(a.search.as_deref(), Some("garden"));
+}
+
+#[test]
+fn search_arrow_keeps_selection() {
+    let mut a = app();
+    a.handle_key(key('3'));
+    a.handle_key(key('/'));
+    type_str(&mut a, "PAY");
+    assert!(a.visible_rows().len() >= 2);
+    a.cursor = 1;
+    a.handle_key(code(KeyCode::Left));
+    a.handle_key(alt('b'));
+    a.handle_key(code(KeyCode::Right));
+    assert_eq!(a.cursor, 1);
+    assert_eq!(a.search.as_deref(), Some("PAY"));
+    assert_eq!(a.input_caret, tdo::lineedit::Caret::At(1));
+    type_str(&mut a, "x");
+    assert_eq!(a.search.as_deref(), Some("PxAY"));
+    assert_eq!(a.cursor, 0);
+}
+
+#[test]
+fn command_edits_mid_line() {
+    let mut a = app();
+    type_str(&mut a, ":lst bills");
+    for _ in 0..8 {
+        a.handle_key(code(KeyCode::Left));
+    }
+    type_str(&mut a, "i");
+    a.handle_key(code(KeyCode::Enter));
+    assert_eq!(a.view, View::List("bills".into()));
+}
+
+#[test]
+fn command_backspace_rules() {
+    let mut a = app();
+    a.handle_key(key(':'));
+    a.handle_key(code(KeyCode::Backspace));
+    assert_eq!(a.mode, Mode::Normal);
+    type_str(&mut a, ":ab");
+    a.handle_key(code(KeyCode::Home));
+    a.handle_key(code(KeyCode::Backspace));
+    assert_eq!(a.mode, Mode::Command);
+    assert_eq!(a.input, "ab");
+}
+
+#[test]
+fn prompt_reopens_at_end() {
+    let mut a = app();
+    type_str(&mut a, ":ab");
+    a.handle_key(code(KeyCode::Home));
+    a.handle_key(code(KeyCode::Esc));
+    type_str(&mut a, ":c");
+    assert_eq!(a.input, "c");
+    assert_eq!(a.input_caret, tdo::lineedit::Caret::End);
+}
+
+#[test]
+fn picker_edits_mid_filter() {
+    let mut a = app();
+    a.handle_key(key('m'));
+    type_str(&mut a, "bls");
+    a.handle_key(code(KeyCode::Left));
+    type_str(&mut a, "l");
+    assert_eq!(a.picker.as_ref().unwrap().query, "blls");
+}
+
+/// A letter at least two of the open picker's targets contain.
+fn common_letter(a: &App) -> char {
+    let p = a.picker.as_ref().unwrap();
+    let labels: Vec<String> = p
+        .targets
+        .iter()
+        .map(|t| t.label(&a.snapshot).to_lowercase())
+        .collect();
+    ('a'..='z')
+        .find(|c| labels.iter().filter(|l| l.contains(*c)).count() >= 2)
+        .expect("two targets share a letter")
+}
+
+#[test]
+fn picker_arrow_keeps_selection() {
+    let mut a = app();
+    a.handle_key(key('m'));
+    let c = common_letter(&a);
+    type_str(&mut a, &format!("{c}{c}"));
+    a.handle_key(code(KeyCode::Backspace));
+    let p = a.picker.as_ref().unwrap();
+    assert!(p.visible_targets(&a.snapshot).len() >= 2, "{:?}", p.query);
+    a.handle_key(code(KeyCode::Down));
+    assert_eq!(a.picker.as_ref().unwrap().cursor, 1);
+    a.handle_key(code(KeyCode::Left));
+    let p = a.picker.as_ref().unwrap();
+    assert_eq!(p.cursor, 1);
+    assert_eq!(p.query_caret, tdo::lineedit::Caret::At(0));
+    assert_eq!(p.query, c.to_string());
+}
+
+#[test]
+fn picker_bare_keys_only() {
+    let mut a = app();
+    a.handle_key(key('m'));
+    a.handle_key(key('j'));
+    assert_eq!(a.picker.as_ref().unwrap().cursor, 1);
+    a.handle_key(ctrl('k'));
+    assert_eq!(a.picker.as_ref().unwrap().cursor, 1);
+    a.handle_key(alt('k'));
+    assert_eq!(a.picker.as_ref().unwrap().cursor, 1);
+}
+
+#[test]
+fn paste_goes_to_picker_over_card() {
+    let mut a = app();
+    a.handle_key(key('i'));
+    let title = a.form.as_ref().unwrap().title.clone();
+    a.handle_key(code(KeyCode::Tab));
+    a.handle_key(code(KeyCode::Enter));
+    assert!(a.picker.is_some(), "the list picker opens from the card");
+    a.paste("ab");
+    let p = a.picker.as_ref().unwrap();
+    assert_eq!(p.query, "ab");
+    assert!(p.filtering);
+    assert_eq!(a.form.as_ref().unwrap().title, title);
+}
+
+#[test]
+fn paste_into_search_and_command() {
+    let mut a = app();
+    a.handle_key(key('/'));
+    a.paste("gar");
+    assert_eq!(a.search.as_deref(), Some("gar"));
+    a.handle_key(code(KeyCode::Esc));
+    a.handle_key(key(':'));
+    a.paste("li\nst");
+    assert_eq!(a.input, "li st");
+    assert_eq!(a.mode, Mode::Command);
+}
+
+#[test]
+fn paste_goes_in_at_the_cursor_everywhere() {
+    let mut a = app();
+    a.handle_key(key('/'));
+    type_str(&mut a, "gr");
+    a.handle_key(code(KeyCode::Left));
+    a.paste("a");
+    assert_eq!(a.search.as_deref(), Some("gar"));
+    a.handle_key(code(KeyCode::Esc));
+
+    type_str(&mut a, ":lt");
+    a.handle_key(code(KeyCode::Left));
+    a.paste("is");
+    assert_eq!(a.input, "list");
+    a.handle_key(code(KeyCode::Esc));
+
+    a.handle_key(key('m'));
+    type_str(&mut a, "ac");
+    a.handle_key(code(KeyCode::Left));
+    a.paste("b");
+    assert_eq!(a.picker.as_ref().unwrap().query, "abc");
+    a.handle_key(code(KeyCode::Esc));
+
+    a.handle_key(key('o'));
+    type_str(&mut a, "ac");
+    a.handle_key(code(KeyCode::Left));
+    assert_eq!(a.paste("b\n"), Outcome::Continue);
+    assert_eq!(a.new_row.as_ref().unwrap().title, "abc");
+}
+
+#[test]
+fn closing_a_prompt_resets_its_cursor() {
+    let mut a = app();
+    type_str(&mut a, ":ab");
+    a.handle_key(code(KeyCode::Home));
+    a.handle_key(code(KeyCode::Esc));
+    assert_eq!(a.input_caret, tdo::lineedit::Caret::End);
+    a.handle_key(key('/'));
+    type_str(&mut a, "ab");
+    a.handle_key(code(KeyCode::Home));
+    a.handle_key(code(KeyCode::Enter));
+    assert_eq!(a.input_caret, tdo::lineedit::Caret::End);
+}
+
+#[test]
+fn refused_row_save_keeps_the_cursor() {
+    let mut a = app();
+    in_all(&mut a, "Packing list");
+    a.handle_key(key('a'));
+    type_str(&mut a, "Socks");
+    a.handle_key(code(KeyCode::Home));
+    a.handle_key(code(KeyCode::Enter));
+    a.write_refused();
+    a.reload(snapshot_of(report()));
+    a.write_finished(Err("checklist items are not verified yet".into()));
+    assert_eq!(
+        a.new_row.as_ref().unwrap().caret,
+        tdo::lineedit::Caret::At(0)
+    );
+    type_str(&mut a, "!");
+    assert_eq!(a.new_row.as_ref().unwrap().title, "!Socks");
 }
