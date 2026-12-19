@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.3](https://github.com/bwilczynski/twydo/compare/v0.8.2...v0.8.3) - 2026-12-19
+
+### Fixed
+
+- *(tui)* draw the field cursor as a block over the text
+- *(daemon)* forget a picked list by id when another shares its name
+- *(daemon)* refuse a write waiting for the lane once shutdown begins
+
 ## [0.8.2](https://github.com/bwilczynski/twydo/compare/v0.8.1...v0.8.2) - 2026-12-19
 
 ### Added
