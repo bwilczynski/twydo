@@ -208,7 +208,7 @@ fn backspace_and_ctrl_w_are_char_aware() {
     f.key(code(KeyCode::Backspace));
     assert_eq!(f.title, "Zażółć gęśl");
     f.key(ctrl('w'));
-    assert_eq!(f.title, "Zażółć");
+    assert_eq!(f.title, "Zażółć ");
     f.key(ctrl('w'));
     assert_eq!(f.title, "");
     f.key(code(KeyCode::Backspace));
@@ -936,4 +936,121 @@ fn rebase_reports_a_typed_alert_the_saved_version_makes_read_only() {
     let (r, rebased) = f.rebase(EditForm::open(&saved, item_of(&t), NY));
     assert_eq!(rebased.dropped, vec![Field::Alert]);
     assert!(!r.is_dirty());
+}
+
+// ---- The cursor in text fields (#203) ----
+
+fn alt(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT)
+}
+
+#[test]
+fn fixes_a_typo_mid_title() {
+    let mut f = form("Buy stamps");
+    f.key(ctrl('u'));
+    type_str(&mut f, "fix teh typo");
+    for _ in 0..5 {
+        f.key(code(KeyCode::Left));
+    }
+    f.key(code(KeyCode::Backspace));
+    f.key(code(KeyCode::Backspace));
+    type_str(&mut f, "he");
+    assert_eq!(f.title, "fix the typo");
+}
+
+#[test]
+fn edits_mid_text_in_every_text_field() {
+    for field in [Field::Due, Field::Start, Field::Repeat, Field::Alert] {
+        let mut f = form("Buy stamps");
+        focus(&mut f, field);
+        f.key(ctrl('u'));
+        type_str(&mut f, "ac");
+        f.key(code(KeyCode::Left));
+        type_str(&mut f, "b");
+        let text = match field {
+            Field::Due => &f.due,
+            Field::Start => &f.start,
+            Field::Repeat => &f.repeat,
+            _ => &f.alert,
+        };
+        assert_eq!(text, "abc", "{field:?}");
+    }
+}
+
+#[test]
+fn caret_resets_on_round_trip() {
+    let mut f = form("Buy stamps");
+    f.key(ctrl('u'));
+    type_str(&mut f, "abc");
+    f.key(code(KeyCode::Home));
+    f.key(code(KeyCode::Tab));
+    f.key(code(KeyCode::BackTab));
+    type_str(&mut f, "z");
+    assert_eq!(f.title, "abcz");
+}
+
+#[test]
+fn caret_resets_when_focus_is_set_directly() {
+    let mut f = form("Buy stamps");
+    f.key(ctrl('u'));
+    type_str(&mut f, "abc");
+    f.key(code(KeyCode::Home));
+    f.focus = Field::Due;
+    type_str(&mut f, "x");
+    assert!(f.due.ends_with('x'), "{}", f.due);
+    f.focus = Field::Title;
+    type_str(&mut f, "z");
+    assert_eq!(f.title, "abcz");
+}
+
+#[test]
+fn paste_goes_in_at_caret() {
+    let mut f = form("Buy stamps");
+    f.key(ctrl('u'));
+    type_str(&mut f, "ab");
+    f.key(code(KeyCode::Left));
+    f.paste("X\n");
+    assert_eq!(f.title, "aXb");
+}
+
+#[test]
+fn motion_keeps_card_clean() {
+    let mut f = form("Buy stamps");
+    for k in [
+        code(KeyCode::Left),
+        code(KeyCode::Home),
+        alt('f'),
+        code(KeyCode::End),
+    ] {
+        f.key(k);
+    }
+    assert!(!f.is_dirty());
+    assert_eq!(f.key(code(KeyCode::Esc)), FormAction::Cancel);
+}
+
+#[test]
+fn rebase_puts_caret_at_end() {
+    let t = task("Buy stamps");
+    let mut f = form("Buy stamps");
+    f.key(code(KeyCode::Home));
+    let (mut r, _) = f.rebase(EditForm::open(&t, item_of(&t), NY));
+    r.key(key('z'));
+    assert!(r.title.ends_with('z'), "{}", r.title);
+}
+
+#[test]
+fn set_focus_resets_the_caret_on_a_round_trip() {
+    let mut f = form("Buy stamps");
+    f.key(ctrl('u'));
+    type_str(&mut f, "abc");
+    f.key(code(KeyCode::Home));
+    f.set_focus(Field::Due);
+    f.set_focus(Field::Title);
+    type_str(&mut f, "z");
+    assert_eq!(f.title, "abcz");
+    // Setting the field that already has focus keeps the cursor.
+    f.key(code(KeyCode::Home));
+    f.set_focus(Field::Title);
+    type_str(&mut f, "y");
+    assert_eq!(f.title, "yabcz");
 }

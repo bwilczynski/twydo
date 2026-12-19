@@ -2249,9 +2249,9 @@ fn row_editing_keys_and_paste() {
     a.handle_key(key('o'));
     type_str(&mut a, "Call the plumber");
     a.handle_key(ctrl('w'));
-    assert_eq!(a.new_row.as_ref().unwrap().title, "Call the");
+    assert_eq!(a.new_row.as_ref().unwrap().title, "Call the ");
     a.handle_key(code(KeyCode::Backspace));
-    assert_eq!(a.new_row.as_ref().unwrap().title, "Call th");
+    assert_eq!(a.new_row.as_ref().unwrap().title, "Call the");
     a.handle_key(ctrl('u'));
     assert_eq!(a.new_row.as_ref().unwrap().title, "");
     assert_eq!(a.paste("Buy\nmilk\n"), Outcome::Continue);
@@ -2923,4 +2923,48 @@ fn delete_targets_the_selected_item_and_reload_keeps_its_empty_parent() {
             "{parent}"
         );
     }
+}
+
+// ---- The cursor in the new row (#203) ----
+
+#[test]
+fn row_edits_mid_title() {
+    let mut a = app();
+    a.handle_key(key('o'));
+    type_str(&mut a, "ac");
+    a.handle_key(code(KeyCode::Left));
+    type_str(&mut a, "b");
+    assert_eq!(a.new_row.as_ref().unwrap().title, "abc");
+}
+
+#[test]
+fn row_arrow_keeps_error() {
+    let mut a = app();
+    a.handle_key(key('o'));
+    type_str(&mut a, "ab");
+    a.new_row.as_mut().unwrap().error = Some("refused".into());
+    a.handle_key(code(KeyCode::Left));
+    assert!(a.new_row.as_ref().unwrap().error.is_some());
+    type_str(&mut a, "x");
+    assert!(a.new_row.as_ref().unwrap().error.is_none());
+}
+
+#[test]
+fn chain_row_starts_at_end() {
+    let mut a = app();
+    in_all(&mut a, "Packing list");
+    a.handle_key(key('a'));
+    type_str(&mut a, "Socks");
+    a.handle_key(code(KeyCode::Home));
+    a.handle_key(code(KeyCode::Enter));
+    a.reload(snapshot_of(with_task(
+        report(),
+        "new-1",
+        "Socks",
+        "personal",
+        Some(PACKING),
+    )));
+    a.write_finished(Ok("added".into()));
+    type_str(&mut a, "xy");
+    assert_eq!(a.new_row.as_ref().unwrap().title, "xy");
 }

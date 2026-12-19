@@ -9,7 +9,8 @@ use twydo_core::edit::{NewTask, Op, Placement};
 use twydo_core::views::{View, default_list};
 
 use super::{App, Mode, Outcome};
-use crate::form::{EditForm, NewTarget, edit_line, one_line};
+use crate::form::{EditForm, NewTarget, one_line};
+use crate::lineedit::{self, Caret, Edit};
 use crate::write::Request;
 
 /// The row being typed: where the task goes and where the row is drawn.
@@ -19,6 +20,8 @@ pub struct NewRow {
     pub insertion: Option<(String, Placement)>,
     pub target: NewTarget,
     pub title: String,
+    /// The cursor in `title`.
+    pub caret: Caret,
     /// Drawn below `anchor` (`o`, `a`, the chain), else above it (`O`).
     pub below: bool,
     /// UID of the row it is drawn next to; `None` (or not in the view): at the top.
@@ -145,6 +148,7 @@ impl App {
             insertion: None,
             target,
             title: String::new(),
+            caret: Caret::End,
             below,
             anchor,
             error: None,
@@ -167,7 +171,7 @@ impl App {
             KeyCode::Enter => return self.save_row(),
             KeyCode::Tab => self.row_to_card(),
             _ => {
-                if edit_line(&mut row.title, k) {
+                if lineedit::edit(&mut row.title, &mut row.caret, k) == Edit::Changed {
                     row.error = None;
                 }
             }
@@ -177,7 +181,7 @@ impl App {
 
     pub(super) fn row_paste(&mut self, text: &str) {
         if let Some(row) = self.new_row.as_mut() {
-            row.title.push_str(&one_line(text));
+            lineedit::insert(&mut row.title, &mut row.caret, &one_line(text));
             row.error = None;
         }
     }
@@ -218,7 +222,7 @@ impl App {
         let mut form = EditForm::new_task(row.target, row.title, self.snapshot.tz());
         form.insertion = row.insertion;
         if let Some(next) = form.fields().get(1) {
-            form.focus = *next;
+            form.set_focus(*next);
         }
         self.form = Some(form);
         self.hold_form_base();
