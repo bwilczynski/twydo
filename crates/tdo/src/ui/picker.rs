@@ -8,7 +8,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use twydo_daemon::protocol::methods::WireCollState;
 
 use super::{bar_color, dim, overlay_rect, theme, truncate};
-use crate::app::{App, ListPicker, ListPickerAction};
+use crate::app::{App, ListPicker, ListPickerAction, PickerTarget};
 
 pub fn render(f: &mut Frame, area: Rect, app: &App, p: &ListPicker) {
     let (title, hint) = match p.action {
@@ -29,11 +29,15 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, p: &ListPicker) {
             .zip(&names)
             .map(|(target, name)| {
                 let id = target.collection();
-                let mut suffix = if names.iter().filter(|other| *other == name).count() > 1 {
-                    format!(" ({id})")
-                } else {
-                    String::new()
-                };
+                // Only lists need their ID to tell same-named rows apart: every parent row
+                // shares the moving task's list, so the ID would distinguish nothing.
+                let is_list = matches!(target, PickerTarget::List(_));
+                let mut suffix =
+                    if is_list && names.iter().filter(|other| *other == name).count() > 1 {
+                        format!(" ({id})")
+                    } else {
+                        String::new()
+                    };
                 if p.action == ListPickerAction::Forget
                 && app.sync.as_ref().and_then(|cs| cs.sync.as_ref()).is_some_and(|sync| {
                     matches!(sync.collections.get(id), Some(WireCollState::Error { message })

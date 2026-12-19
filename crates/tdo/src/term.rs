@@ -323,7 +323,7 @@ pub fn handle(app: &mut App, session: &mut Session, update: Update) {
                 app.message = None;
             }
             if restarted {
-                app.notice("daemon restarted");
+                app.daemon_restarted();
             }
         }
         Update::Written { seq, result } => {
@@ -590,6 +590,34 @@ mod tests {
         app.expire_message(Utc::now().with_timezone(&chrono_tz::UTC));
         app.expire_message(later());
         assert_eq!(app.message, None);
+    }
+
+    /// Revisions start again after a restart, so the move picker's revision check cannot see
+    /// a change: the restart itself closes the picker.
+    #[test]
+    fn a_restart_closes_an_open_move_picker() {
+        let (mut app, mut session) = inbox();
+        app.picker = Some(crate::app::ListPicker {
+            action: crate::app::ListPickerAction::Move("synthetic".into()),
+            targets: vec![crate::app::PickerTarget::List("elsewhere".into())],
+            revision: app.snapshot_revision,
+            cursor: 0,
+            query: String::new(),
+            filtering: false,
+        });
+        handle(
+            &mut app,
+            &mut session,
+            Update::Connected {
+                epoch: "e2".into(),
+                restarted: true,
+            },
+        );
+        assert!(app.picker.is_none());
+        assert_eq!(
+            app.message.as_deref(),
+            Some("daemon restarted; press m again")
+        );
     }
 
     #[test]

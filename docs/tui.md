@@ -97,7 +97,7 @@ These act when the Tasks or Details pane has focus.
 | `}` / `{` | due one week later / earlier |
 | `dd` | delete |
 | `u` / `Ctrl-r` | undo / redo the last write of this session |
-| `m` | choose a list destination; `j`/`k` or arrows navigate, typing filters (`/` starts a filter with j/k), `Enter` chooses, `Esc` cancels. Moving a parent moves its subtasks with it |
+| `m` | choose a destination: another list, or (`↳`) an eligible parent in the same list (an open, writable top-level task, not the current parent). Parents are offered only to an open, writable task without subtasks; to put a task under a parent in another list, move it there first. On a subtask, its own list moves it back to the top level and another list moves it there alone. A read-only task opens no picker. `j`/`k` or arrows navigate, typing filters (`/` starts a filter with j/k), `Enter` chooses, `Esc` cancels. Moving a parent moves its subtasks with it |
 | `>>` / `<<` | indent the selected task under the preceding eligible task / outdent it, subject to the one-level nesting rule |
 | `o` / `O` | new task below / above the selected one ([Adding tasks](#adding-tasks)) |
 | `J` / `K` | move a subtask after/before its next/previous visible sibling in the Tasks pane |
