@@ -70,8 +70,7 @@ Each list's position is the CalDAV property `calendar-order` (namespace
 `http://apple.com/ns/ical/`), the one Apple clients use. Twydo adds `"order"` to the
 `metadata` line of its generated vdirsyncer config (`sync/vdirsyncer.rs`), so vdirsyncer keeps
 an `order` file in each collection directory, beside `displayname` and `color`. The vdir loader
-reads it into a new `Collection::order`. A value that is not an integer is treated as absent,
-with a load warning.
+reads it into a new `Collection::order`. A value that is not an integer is treated as absent.
 
 ### Sidebar order
 
@@ -126,8 +125,8 @@ The first save in a heading that has unnumbered lists writes every visible list 
 
 A new daemon method (working name `lists.reorder`) takes the request id, the heading's list ids
 in their new order and, for each, the state the client saw (the existing `WireListState`, gaining
-`order`), so a list changed on the server since the client loaded it is refused as `stale`
-before anything is written. The daemon computes the writes (above) and runs one list operation
+`order`), so a list changed since the client loaded it is refused ("list changed; reload and try
+again", as for a list edit) before anything is written. The daemon computes the writes (above) and runs one list operation
 per changed list through the existing engine, sending a `PROPPATCH` of `calendar-order` and
 confirming it by read-back, then updating the local `order` file. It is not offered to the phone
 role. The protocol schema and `docs/protocol.md` are updated.
