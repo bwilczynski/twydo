@@ -265,10 +265,12 @@ impl Shared {
     }
 
     /// Enters the commit gate: hold the guard around a writer call that can commit. `None`
-    /// once teardown has closed it (the caller answers `unavailable` or skips its drain).
+    /// once a stop is requested (the caller answers `unavailable` or skips its drain): only a
+    /// write already inside the gate finishes (§7.5), not one that was waiting for the lane,
+    /// however long teardown takes to close the gate.
     pub fn commit_gate(&self) -> Option<RwLockReadGuard<'_, bool>> {
         let g = self.commits.read().unwrap_or_else(|e| e.into_inner());
-        (!*g).then_some(g)
+        (!*g && !self.is_stopping()).then_some(g)
     }
 
     /// Closes the commit gate, waiting for the writer calls inside it to return.
@@ -954,6 +956,7 @@ fn teardown(shared: &Shared) {
     // A write in flight finishes its commit; none starts after this (its writer call answers
     // `unavailable`, a drain skips). Before the lock is released, so a second daemon never
     // writes the vdir while a thread of this one still could.
+    shared.test_point("teardown:before-close-commits");
     shared.close_commits();
     if !shared.wait_drainer(REFRESHER_WAIT) {
         eprintln!("tdo daemon: queue drainer still waiting; not joined");
