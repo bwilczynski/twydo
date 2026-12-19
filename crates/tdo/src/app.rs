@@ -157,6 +157,9 @@ impl PickerTarget {
 pub struct ListPicker {
     pub action: ListPickerAction,
     pub targets: Vec<PickerTarget>,
+    /// The daemon revision the targets were read from: a move is refused once the snapshot
+    /// has moved on, since a reload can change what a row means.
+    pub revision: u64,
     pub cursor: usize,
     pub query: String,
     pub filtering: bool,
@@ -495,6 +498,21 @@ impl App {
     }
 
     /// Show `text` as a note that clears itself like a success message.
+    /// The daemon restarted: its revisions start again, so an open move picker's revision no
+    /// longer tells whether its rows still mean what they meant. Close it; then announce.
+    pub fn daemon_restarted(&mut self) {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| matches!(p.action, ListPickerAction::Move(_)))
+        {
+            self.picker = None;
+            self.notice("daemon restarted; press m again");
+        } else {
+            self.notice("daemon restarted");
+        }
+    }
+
     pub fn notice(&mut self, text: impl Into<String>) {
         let text = text.into();
         self.transient = Some((text.clone(), None));
@@ -1187,47 +1205,51 @@ impl App {
         }
         let Some(i) = self.selected() else { return };
         let task = &self.snapshot.tasks[i];
+        // A read-only task cannot move anywhere: say why rather than offer refused targets.
+        if let Some(reason) = &task.blocked {
+            self.message = Some(format!("\"{}\" is read-only: {reason}", task.summary));
+            return;
+        }
         let (uid, current) = (task.uid.clone(), task.collection.clone());
         self.open_list_picker(Some(uid), &current);
     }
 
-    /// The picker over every sidebar list but `current`.
+    /// The picker over every sidebar list but `current` (`current` too for a subtask, to move
+    /// it to the top level). For a task that can become a subtask, the eligible parents in its
+    /// own list come first: a subtask always lives in its parent's list.
     fn open_list_picker(&mut self, uid: Option<String>, current: &str) {
         let mut targets = Vec::new();
         let selected = uid.as_deref().and_then(|u| self.snapshot.find(u));
-        let leaf = selected.is_some_and(|i| {
-            self.snapshot.tasks[i].blocked.is_none() && self.snapshot.children(i).is_empty()
-        });
+        if let Some(i) = selected.filter(|&i| self.can_take_parent(i)) {
+            let parent = self.snapshot.parent(i);
+            let mut parents: Vec<_> = self
+                .snapshot
+                .tasks
+                .iter()
+                .enumerate()
+                .filter(|&(j, t)| {
+                    j != i
+                        && Some(j) != parent
+                        && t.collection == current
+                        && self.eligible_structure_parent(j)
+                })
+                .map(|(_, t)| t)
+                .collect();
+            parents.sort_by(|a, b| {
+                a.summary
+                    .to_lowercase()
+                    .cmp(&b.summary.to_lowercase())
+                    .then_with(|| a.uid.cmp(&b.uid))
+            });
+            targets.extend(parents.into_iter().map(|t| PickerTarget::Parent {
+                collection: current.to_string(),
+                uid: t.uid.clone(),
+            }));
+        }
         for view in self.sidebar_items() {
             let View::List(id) = view else { continue };
             if id != current || selected.is_some_and(|i| self.snapshot.parent(i).is_some()) {
                 targets.push(PickerTarget::List(id.clone()));
-            }
-            if leaf {
-                let mut parents: Vec<_> = self
-                    .snapshot
-                    .tasks
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, t)| {
-                        selected != Some(*i)
-                            && t.collection == id
-                            && self.eligible_structure_parent(*i)
-                            && selected.and_then(|i| self.snapshot.parent(i)) != Some(*i)
-                    })
-                    .collect();
-                parents.sort_by(|(_, a), (_, b)| {
-                    a.summary
-                        .to_lowercase()
-                        .cmp(&b.summary.to_lowercase())
-                        .then_with(|| a.uid.cmp(&b.uid))
-                });
-                for (_, t) in parents {
-                    targets.push(PickerTarget::Parent {
-                        collection: id.clone(),
-                        uid: t.uid.clone(),
-                    });
-                }
             }
         }
         if targets.is_empty() {
@@ -1237,6 +1259,7 @@ impl App {
         self.picker = Some(ListPicker {
             action: uid.map_or(ListPickerAction::SetList, ListPickerAction::Move),
             targets,
+            revision: self.snapshot_revision,
             cursor: 0,
             query: String::new(),
             filtering: false,
@@ -1266,6 +1289,15 @@ impl App {
                 p.cursor = 0;
             }
             KeyCode::Enter => {
+                // A reload since the picker opened can complete an offered parent (which the
+                // core accepts) or give the task subtasks, widening the move: choose again.
+                if matches!(p.action, ListPickerAction::Move(_))
+                    && p.revision != self.snapshot_revision
+                {
+                    self.picker = None;
+                    self.message = Some("the tasks changed while choosing; press m again".into());
+                    return Outcome::Continue;
+                }
                 let Some(target) = visible.get(p.cursor).cloned().cloned() else {
                     return Outcome::Continue;
                 };
@@ -1280,11 +1312,12 @@ impl App {
                             uid: parent,
                         } => return self.request_reparent(uid, collection, Some(parent)),
                         PickerTarget::List(to) => {
-                            if self
-                                .snapshot
-                                .find(&uid)
-                                .is_some_and(|i| self.snapshot.tasks[i].parent.is_some())
-                            {
+                            // A subtask's own list moves it to the top level there; any
+                            // other list is a move, which takes the subtask out alone.
+                            if self.snapshot.find(&uid).is_some_and(|i| {
+                                let t = &self.snapshot.tasks[i];
+                                t.parent.is_some() && t.collection == to
+                            }) {
                                 return self.request_reparent(uid, to, None);
                             }
                             return Outcome::Write(Request::Apply(Op::Move { uid, to }));

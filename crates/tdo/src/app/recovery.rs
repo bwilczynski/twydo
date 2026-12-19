@@ -79,6 +79,7 @@ impl App {
             self.picker = Some(ListPicker {
                 action: ListPickerAction::Forget,
                 targets: lists.into_iter().map(PickerTarget::List).collect(),
+                revision: self.snapshot_revision,
                 query: String::new(),
                 filtering: false,
                 cursor: 0,

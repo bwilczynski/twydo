@@ -171,6 +171,7 @@ impl App {
                 .into_iter()
                 .map(|c| PickerTarget::List(c.id.clone()))
                 .collect(),
+            revision: self.snapshot_revision,
             cursor: 0,
             query: String::new(),
             filtering: false,

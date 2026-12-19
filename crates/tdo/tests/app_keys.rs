@@ -954,8 +954,9 @@ fn picker_esc_closes() {
 fn m_with_single_list_shows_message() {
     let mut r = report();
     let keep = r.tasks[0].collection.clone();
+    // A writable task: a read-only one would say why instead.
     r.tasks
-        .retain(|t| t.collection == keep && t.parent.is_none());
+        .retain(|t| t.collection == keep && t.parent.is_none() && t.rrule.is_none());
     r.tasks.truncate(1);
     r.collections.retain(|c| c.id == keep);
     let mut a = App::new(snapshot_of(r), now());
@@ -2593,6 +2594,246 @@ fn structure_picker_distinguishes_list_and_parent() {
     assert_eq!(a.handle_key(code(KeyCode::Enter)), Outcome::Continue);
     a.handle_key(code(KeyCode::Esc));
     assert!(a.picker.is_none());
+}
+
+/// Tasks as `(list, uid, title, extra properties)` in two synthetic lists, opened on list1.
+fn parent_rules_app(tasks: &[(&str, &str, &str, &str)]) -> App {
+    let mut report = twydo_core::vdir::LoadReport::default();
+    for (list, uid, title, extra) in tasks {
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:{uid}\r\nSUMMARY:{title}\r\n{extra}END:VTODO\r\nEND:VCALENDAR\r\n"
+        );
+        let cal = twydo_core::ical::parse(raw.as_bytes()).unwrap();
+        let path = PathBuf::from(format!("{list}/{uid}.ics"));
+        report
+            .tasks
+            .extend(twydo_core::model::tasks_from_calendar(&cal, list, &path));
+        report.sources.insert(path, raw.into_bytes());
+    }
+    for id in ["list1", "list2"] {
+        report.collections.push(twydo_core::vdir::Collection {
+            id: id.into(),
+            display_name: Some(format!("Synthetic {id}")),
+            path: PathBuf::from("unused"),
+            color: None,
+        });
+    }
+    let mut a = App::new(snapshot_of(report), now());
+    a.view = View::List("list1".into());
+    a.focus = Pane::Tasks;
+    a
+}
+
+/// A list holding one open parent among tasks that must never be offered as parents.
+const PARENT_RULES: &[(&str, &str, &str, &str)] = &[
+    ("list1", "open-parent", "Open parent", ""),
+    ("list1", "done-one", "Done parent", "STATUS:COMPLETED\r\n"),
+    ("list1", "done-two", "Done parent", "STATUS:COMPLETED\r\n"),
+    (
+        "list1",
+        "cancelled",
+        "Cancelled parent",
+        "STATUS:CANCELLED\r\n",
+    ),
+    (
+        "list1",
+        "sub",
+        "Existing subtask",
+        "RELATED-TO:open-parent\r\n",
+    ),
+    ("list1", "leaf", "Leaf to move", ""),
+    ("list2", "other-list", "Open in another list", ""),
+];
+
+/// Selects `uid` (with the open parent expanded) and presses `m`, leaving any picker open.
+fn press_m_on(a: &mut App, uid: &str) {
+    a.expansion.open("open-parent");
+    a.cursor = a
+        .visible_rows()
+        .iter()
+        .position(|r| a.snapshot.tasks[r.task].uid == uid)
+        .unwrap_or_else(|| panic!("{uid} is not visible"));
+    a.handle_key(key('m'));
+}
+
+fn picker_targets_for(a: &mut App, uid: &str) -> Vec<tdo::app::PickerTarget> {
+    press_m_on(a, uid);
+    a.picker.take().expect("picker opens").targets
+}
+
+fn parent(uid: &str) -> tdo::app::PickerTarget {
+    tdo::app::PickerTarget::Parent {
+        collection: "list1".into(),
+        uid: uid.into(),
+    }
+}
+
+fn list(id: &str) -> tdo::app::PickerTarget {
+    tdo::app::PickerTarget::List(id.into())
+}
+
+#[test]
+fn move_picker_offers_only_open_top_level_parents_in_the_tasks_own_list() {
+    let mut a = parent_rules_app(PARENT_RULES);
+    assert_eq!(
+        picker_targets_for(&mut a, "leaf"),
+        vec![parent("open-parent"), list("list2")]
+    );
+}
+
+#[test]
+fn move_picker_offers_lists_only_to_a_task_that_cannot_become_a_subtask() {
+    // A task with subtasks would make a third level.
+    let mut a = parent_rules_app(PARENT_RULES);
+    assert_eq!(
+        picker_targets_for(&mut a, "open-parent"),
+        vec![list("list2")]
+    );
+    // A completed task, shown in its list while recently completed, takes no parent.
+    let mut tasks = PARENT_RULES.to_vec();
+    tasks.push((
+        "list1",
+        "recent",
+        "Recently completed",
+        "STATUS:COMPLETED\r\nCOMPLETED:20261103T120000Z\r\n",
+    ));
+    let mut a = parent_rules_app(&tasks);
+    assert_eq!(picker_targets_for(&mut a, "recent"), vec![list("list2")]);
+}
+
+#[test]
+fn move_picker_offers_a_subtask_its_own_list_but_not_its_parent() {
+    let mut tasks = PARENT_RULES.to_vec();
+    tasks.push(("list1", "second-parent", "Second parent", ""));
+    let mut a = parent_rules_app(&tasks);
+    assert_eq!(
+        picker_targets_for(&mut a, "sub"),
+        vec![
+            parent("leaf"),
+            parent("second-parent"),
+            list("list1"),
+            list("list2")
+        ]
+    );
+}
+
+/// Enter on a list row for a subtask: its own list outdents it, another list moves it alone.
+#[test]
+fn move_picker_routes_a_subtask_by_destination_list() {
+    for (to, expected) in [
+        (
+            "list1",
+            Op::Reparent {
+                uid: "sub".into(),
+                collection: "list1".into(),
+                parent: None,
+            },
+        ),
+        (
+            "list2",
+            Op::Move {
+                uid: "sub".into(),
+                to: "list2".into(),
+            },
+        ),
+    ] {
+        let mut a = parent_rules_app(PARENT_RULES);
+        press_m_on(&mut a, "sub");
+        type_str(&mut a, &format!("Synthetic {to}"));
+        assert_eq!(write_op(a.handle_key(code(KeyCode::Enter))), expected);
+    }
+}
+
+#[test]
+fn move_picker_explains_a_read_only_task_instead_of_opening() {
+    let mut a = parent_rules_app(PARENT_RULES);
+    let i = a.snapshot.find("leaf").unwrap();
+    a.snapshot.tasks[i].blocked = Some("synthetic reason".into());
+    press_m_on(&mut a, "leaf");
+    assert!(a.picker.is_none());
+    assert_eq!(
+        a.message.as_deref(),
+        Some("\"Leaf to move\" is read-only: synthetic reason")
+    );
+}
+
+#[test]
+fn an_open_copy_marked_task_takes_no_parent() {
+    let mut tasks = PARENT_RULES.to_vec();
+    tasks.push((
+        "list1",
+        "open-copy",
+        "Open copy",
+        "X-TWYDO-COPY-OF:open-parent\r\n",
+    ));
+    let mut a = parent_rules_app(&tasks);
+    assert_eq!(picker_targets_for(&mut a, "open-copy"), vec![list("list2")]);
+    a.handle_key(key('>'));
+    assert_eq!(a.handle_key(key('>')), Outcome::Continue);
+    assert_eq!(
+        a.message.as_deref(),
+        Some("indent/outdent needs one open plain leaf")
+    );
+}
+
+/// Opens `m` on `uid`, then delivers a reload of `tasks` at a newer revision, as the loop does.
+fn reload_under_picker(uid: &str, tasks: &[(&str, &str, &str, &str)]) -> App {
+    let mut a = parent_rules_app(PARENT_RULES);
+    a.snapshot_revision = 7;
+    press_m_on(&mut a, uid);
+    assert!(a.picker.is_some());
+    a.snapshot_revision = 8;
+    a.reload(parent_rules_app(tasks).snapshot);
+    assert!(
+        a.picker.is_some(),
+        "the picker stays until a key acts on it"
+    );
+    a
+}
+
+fn assert_stale_enter(a: &mut App) {
+    assert_eq!(a.handle_key(code(KeyCode::Enter)), Outcome::Continue);
+    assert!(a.picker.is_none());
+    assert_eq!(
+        a.message.as_deref(),
+        Some("the tasks changed while choosing; press m again")
+    );
+}
+
+/// A reload while the picker is open can change what a row means; Enter then writes nothing.
+#[test]
+fn move_picker_refuses_enter_after_a_reload() {
+    // An offered parent completed elsewhere: the core would still accept it as a parent.
+    let mut tasks = PARENT_RULES.to_vec();
+    tasks[0].3 = "STATUS:COMPLETED\r\n";
+    let mut a = reload_under_picker("leaf", &tasks);
+    assert_stale_enter(&mut a);
+    // The task gained a subtask elsewhere: the same list row would now move a family.
+    let mut tasks = PARENT_RULES.to_vec();
+    tasks.push(("list1", "new-kid", "New kid", "RELATED-TO:leaf\r\n"));
+    let mut a = reload_under_picker("leaf", &tasks);
+    type_str(&mut a, "Synthetic list2");
+    assert_stale_enter(&mut a);
+    // A filter that matches nothing any more still closes the stale picker.
+    let mut a = reload_under_picker("leaf", PARENT_RULES);
+    type_str(&mut a, "no such row");
+    assert_stale_enter(&mut a);
+}
+
+/// The picker's own write is untouched: Enter before any reload moves as chosen.
+#[test]
+fn move_picker_moves_when_nothing_changed() {
+    let mut a = parent_rules_app(PARENT_RULES);
+    a.snapshot_revision = 7;
+    press_m_on(&mut a, "leaf");
+    type_str(&mut a, "Synthetic list2");
+    assert_eq!(
+        write_op(a.handle_key(code(KeyCode::Enter))),
+        Op::Move {
+            uid: "leaf".into(),
+            to: "list2".into(),
+        }
+    );
 }
 
 /// Captures used only to check client selection and emitted requests; the core suites own

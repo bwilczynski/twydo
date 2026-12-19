@@ -1018,6 +1018,53 @@ fn status_shows_insert_mode() {
     assert!(last.contains("Esc cancel"), "{last}");
 }
 
+/// Parent rows all share the moving task's list, so a list ID would tell same-titled parents
+/// apart from nothing: only same-named lists carry their ID.
+#[test]
+fn picker_suffixes_only_same_named_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    for (list, name, tasks) in [
+        (
+            "list1",
+            "Home",
+            &[
+                ("p1", "Same parent"),
+                ("p2", "Same parent"),
+                ("leaf", "Leaf"),
+            ][..],
+        ),
+        ("list2", "Twin", &[][..]),
+        ("list3", "Twin", &[][..]),
+    ] {
+        let d = dir.path().join(list);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("displayname"), name).unwrap();
+        for (uid, title) in tasks {
+            fs::write(
+                d.join(format!("{uid}.ics")),
+                format!(
+                    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//twydo test//EN\r\nBEGIN:VTODO\r\nUID:{uid}\r\nSUMMARY:{title}\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+                ),
+            )
+            .unwrap();
+        }
+    }
+    let mut a = App::new(snapshot_at(dir.path()), now());
+    a.view = View::List("list1".into());
+    a.focus = Pane::Tasks;
+    a.cursor = a
+        .visible_rows()
+        .iter()
+        .position(|r| a.snapshot.tasks[r.task].uid == "leaf")
+        .unwrap();
+    a.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+    let t = text(&render(&mut a, 80, 24));
+    assert_eq!(t.matches("↳ Same parent").count(), 2, "{t}");
+    assert!(!t.contains("(list1)"), "{t}");
+    assert!(t.contains("Twin (list2)"), "{t}");
+    assert!(t.contains("Twin (list3)"), "{t}");
+}
+
 /// With more lists than fit, the picker scrolls so the selected destination stays visible.
 #[test]
 fn picker_scrolls_to_keep_selection_visible() {

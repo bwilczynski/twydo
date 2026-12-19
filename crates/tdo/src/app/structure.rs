@@ -1,8 +1,22 @@
 //! Thin structure routing; the writer's gate remains the admission authority.
 use super::*;
 impl App {
+    /// Whether task `i` may take a subtask from `>>` or the `m` picker: open, top-level,
+    /// writable and not a completed copy (`addable`). Completed tasks still shown in a list
+    /// view are never parents.
     pub(super) fn eligible_structure_parent(&self, i: usize) -> bool {
-        self.snapshot.family(i).is_some_and(|f| f.addable)
+        self.snapshot.tasks[i].status == Status::Open
+            && self.snapshot.parent(i).is_none()
+            && self.snapshot.family(i).is_some_and(|f| f.addable)
+    }
+    /// Whether task `i` may become a subtask, by `>>` or the `m` picker: open, writable, not a
+    /// completed copy, and without subtasks of its own (a parent cannot become a subtask).
+    pub(super) fn can_take_parent(&self, i: usize) -> bool {
+        let t = &self.snapshot.tasks[i];
+        t.status == Status::Open
+            && t.blocked.is_none()
+            && t.copy_of.is_none()
+            && self.snapshot.children(i).is_empty()
     }
     pub(super) fn structure_key(&mut self, indent: bool) -> Outcome {
         if self.focus != Pane::Tasks || !matches!(self.view, View::List(_)) {
@@ -13,8 +27,7 @@ impl App {
             return Outcome::Continue;
         };
         let t = &self.snapshot.tasks[i];
-        let plain = t.blocked.is_none();
-        if t.status != Status::Open || !plain || !self.snapshot.children(i).is_empty() {
+        if !self.can_take_parent(i) {
             self.message = Some("indent/outdent needs one open plain leaf".into());
             return Outcome::Continue;
         }
