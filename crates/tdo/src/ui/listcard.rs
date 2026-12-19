@@ -38,23 +38,35 @@ pub fn render(f: &mut Frame, area: Rect, form: &ListForm) {
         ]));
     }
     if form.operation.is_some() {
-        lines.push(Line::raw(format!("Requested name: {}", form.name)));
-        lines.push(Line::raw(format!("Requested color: {}", form.color)));
+        if let Some(name) = &form.requested_name {
+            lines.push(Line::raw(format!("Requested name: {name}")));
+        }
+        if let Some(color) = &form.requested_color {
+            lines.push(Line::raw(format!("Requested color: {color}")));
+        }
     }
     if let Some(order) = form.requested_order {
         lines.push(Line::raw(format!("Requested position: {order}")));
     }
     if let Some((name, color, order)) = &form.server_values {
-        lines.push(Line::raw(format!(
-            "Server name: {}",
-            name.as_deref().unwrap_or("(none)")
-        )));
-        lines.push(Line::raw(format!(
-            "Server color: {}",
-            color.as_deref().unwrap_or("(none)")
-        )));
+        if form.requested_name.is_some() || name.is_some() {
+            lines.push(Line::raw(format!(
+                "Server name: {}",
+                name.as_deref().unwrap_or("(none)")
+            )));
+        }
+        if form.requested_color.is_some() || color.is_some() {
+            lines.push(Line::raw(format!(
+                "Server color: {}",
+                color.as_deref().unwrap_or("(none)")
+            )));
+        }
+        // Unknown (an older record) shows nothing; absent says Keep Server removes the position.
         if let Some(order) = order {
-            lines.push(Line::raw(format!("Server position: {order}")));
+            lines.push(Line::raw(format!(
+                "Server position: {}",
+                order.as_deref().unwrap_or("(none)")
+            )));
         }
     }
     lines.push(Line::raw(""));

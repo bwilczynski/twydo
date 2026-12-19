@@ -1082,19 +1082,22 @@ mod order_records {
         );
     }
 
-    /// Reconciling a record a version without list order left at RemoteConfirmed: the server
-    /// is read again, no write is sent, the local order file is not touched and the fence
-    /// is cleared.
-    #[test]
-    fn old_remote_confirmed_record_reconciles_against_the_server() {
-        use twydo_testdav::{add_collection, calls};
+    /// A legacy record at RemoteConfirmed on a server holding `server_name` and no order, with
+    /// a local order file "0512".
+    fn legacy_fixture(
+        server_name: &str,
+    ) -> (
+        tempfile::TempDir,
+        twydo_testdav::FakeDav,
+        Config,
+        ListOperation,
+    ) {
         let (d, server, cfg) = super::common::lists::offline();
         let dir = cfg.vdir.join("synthetic");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("displayname"), "Synthetic").unwrap();
         fs::write(dir.join("order"), "0512").unwrap();
-        // The server holds the new name and, as before, no order.
-        add_collection(d.path(), "synthetic", "After", "#3289D2");
+        twydo_testdav::add_collection(d.path(), "synthetic", server_name, "#3289D2");
         let mut request = RemoteRequest::new(&cfg, "edit").unwrap();
         request.collection = Some("synthetic".into());
         request.name = Some("After".into());
@@ -1112,9 +1115,24 @@ mod order_records {
         );
         raw["remote_target"] = json!(format!("{}synthetic/", server.url()));
         fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
-        let writes =
-            |root: &std::path::Path| calls(root).iter().filter(|c| *c == "PROPPATCH").count();
-        let before = writes(d.path());
+        (d, server, cfg, record)
+    }
+
+    fn proppatches(root: &std::path::Path) -> usize {
+        twydo_testdav::calls(root)
+            .iter()
+            .filter(|c| *c == "PROPPATCH")
+            .count()
+    }
+
+    /// Reconciling a record a version without list order left at RemoteConfirmed: the server
+    /// is read again, no write is sent, the local order file is not touched and the fence
+    /// is cleared.
+    #[test]
+    fn old_remote_confirmed_record_reconciles_against_the_server() {
+        let (d, _server, cfg, record) = legacy_fixture("After");
+        let dir = cfg.vdir.join("synthetic");
+        let before = proppatches(d.path());
         let mut service = ListService::open(&cfg, None).unwrap();
         let result = service.reconcile(&record.id).unwrap();
         assert!(matches!(result, ListResult::Saved { .. }));
@@ -1123,7 +1141,44 @@ mod order_records {
             fs::read_to_string(dir.join("displayname")).unwrap(),
             "After"
         );
-        assert_eq!(writes(d.path()), before);
+        assert_eq!(proppatches(d.path()), before);
+        assert!(operation::active(&cfg).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_transient_failure_then_a_retry_keeps_the_order_file() {
+        let (d, _server, cfg, record) = legacy_fixture("After");
+        let dir = cfg.vdir.join("synthetic");
+        let mut service = ListService::open(&cfg, None).unwrap();
+        twydo_testdav::flag_value(d.path(), "inventory_fault", "properties");
+        assert!(service.reconcile(&record.id).is_err());
+        assert_eq!(
+            operation::active(&cfg)
+                .unwrap()
+                .expect("still pending")
+                .phase,
+            Phase::Uncertain
+        );
+        fs::remove_file(d.path().join("flags/inventory_fault")).unwrap();
+        service.reconcile(&record.id).unwrap();
+        assert_eq!(fs::read(dir.join("order")).unwrap(), b"0512".to_vec());
+        assert!(operation::active(&cfg).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_choice_then_keep_server_keeps_the_order_file() {
+        let (d, _server, cfg, record) = legacy_fixture("Changed elsewhere");
+        let dir = cfg.vdir.join("synthetic");
+        let mut service = ListService::open(&cfg, None).unwrap();
+        let error = service.reconcile(&record.id).unwrap_err().to_string();
+        assert!(error.contains("unresolved"), "{error}");
+        service.keep_server(&record.id).unwrap();
+        assert_eq!(fs::read(dir.join("order")).unwrap(), b"0512".to_vec());
+        assert_eq!(
+            fs::read_to_string(dir.join("displayname")).unwrap(),
+            "Changed elsewhere"
+        );
+        assert_eq!(proppatches(d.path()), 0);
         assert!(operation::active(&cfg).unwrap().is_none());
     }
 
@@ -1178,5 +1233,83 @@ mod order_records {
         let status: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(status["order"], "0512");
         assert_eq!(status["displayname"], "After");
+    }
+
+    #[test]
+    fn an_unowned_scratch_file_beside_the_status_is_left_intact() {
+        let (_root, cfg, request) = setup();
+        let path = baseline(&cfg);
+        let dir = path.parent().unwrap();
+        fs::create_dir_all(dir).unwrap();
+        let victim = _root.path().join("victim");
+        fs::write(&victim, "precious").unwrap();
+        let link = dir.join(".synthetic.metadata.tdo-tmp");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        let plain = dir.join(".synthetic.metadata.unowned.tdo-tmp");
+        fs::write(&plain, "stray").unwrap();
+        let mut record = confirmed_order(&cfg, request);
+        operation::finalize_metadata(&cfg, &mut record).unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "precious");
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&plain).unwrap(), "stray");
+        let status: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(status["order"], "2048");
+    }
+
+    #[test]
+    fn a_linked_status_path_is_refused() {
+        let (root, cfg, request) = setup();
+        let path = baseline(&cfg);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let target = root.path().join("elsewhere");
+        fs::write(&target, "{}").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let mut record = confirmed_order(&cfg, request);
+        assert!(operation::finalize_metadata(&cfg, &mut record).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "{}");
+    }
+
+    #[test]
+    fn an_unreadable_status_is_an_error_and_the_save_stays_recoverable() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_root, cfg, request) = setup();
+        let path = baseline(&cfg);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, r#"{"extra":"kept"}"#).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        let mut record = confirmed_order(&cfg, request);
+        let failed = operation::finalize_metadata(&cfg, &mut record);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(failed.is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"extra":"kept"}"#);
+        // Finalizing again, with the file readable, completes and keeps the other key.
+        operation::finalize_metadata(&cfg, &mut record).unwrap();
+        let status: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(status["extra"], "kept");
+        assert_eq!(status["order"], "2048");
+    }
+
+    #[test]
+    fn a_status_that_is_not_json_starts_empty() {
+        let (_root, cfg, request) = setup();
+        let path = baseline(&cfg);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "not json").unwrap();
+        let mut record = confirmed_order(&cfg, request);
+        operation::finalize_metadata(&cfg, &mut record).unwrap();
+        let status: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(status["order"], "2048");
+    }
+
+    #[test]
+    fn the_status_directories_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_root, cfg, request) = setup();
+        let mut record = confirmed_order(&cfg, request);
+        operation::finalize_metadata(&cfg, &mut record).unwrap();
+        let mut dir = baseline(&cfg);
+        dir.pop();
+        let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
     }
 }

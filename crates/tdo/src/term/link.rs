@@ -26,8 +26,8 @@ use twydo_daemon::protocol::events::{Cause, Event};
 use twydo_daemon::protocol::jobs::{JobGetParams, JobResult, JobStarted, JobState, JobView};
 use twydo_daemon::protocol::lists::{
     ListArchiveParams, ListCreateParams, ListDeleteParams, ListExportParams, ListForgetParams,
-    ListPreviewDeleteParams, ListReconcileParams, ListUpdateParams, PendingListOp, WireListState,
-    color_hex,
+    ListPreviewDeleteParams, ListReconcileParams, ListReorderParams, ListUpdateParams,
+    PendingListOp, WireListState, color_hex,
 };
 use twydo_daemon::protocol::methods::{
     AckParams, BasedOn, HelloResult, StatusView, SubscribeResult,
@@ -442,7 +442,7 @@ impl Thread {
             }
             if !self.jobs.is_empty() && last_poll.elapsed() >= JOB_POLL {
                 last_poll = Instant::now();
-                if let Err(e) = self.poll_jobs(&caller) {
+                if let Err(e) = self.poll_jobs(&caller, &mut held) {
                     return Lost::Failed(e);
                 }
             }
@@ -456,7 +456,7 @@ impl Thread {
         self.fetch_snapshot(caller, held, Cause::Unknown, Vec::new())
             .map_err(|e| e.to_string())?;
         self.fetch_status(caller, held).map_err(|e| e.to_string())?;
-        self.poll_jobs(caller)
+        self.poll_jobs(caller, held)
     }
 
     fn fetch_snapshot(
@@ -512,7 +512,7 @@ impl Thread {
                 self.fetch_snapshot(caller, held, Cause::Unknown, Vec::new())
                     .map_err(broken)?;
                 self.fetch_status(caller, held).map_err(broken)?;
-                self.poll_jobs(caller)?;
+                self.poll_jobs(caller, held)?;
             }
             Notification::Event(env) => match env.event {
                 Event::DataChanged {
@@ -527,7 +527,7 @@ impl Thread {
                     self.fetch_status(caller, held).map_err(broken)?;
                 }
                 Event::JobFinished { job_id, state, .. } => {
-                    self.job_ended(caller, &job_id, state);
+                    self.job_ended(caller, held, &job_id, state);
                 }
                 _ => {}
             },
@@ -566,7 +566,7 @@ impl Thread {
                         discover,
                     },
                 );
-                self.started(caller, started, Job::Sync, Update::SyncDone)
+                self.started(caller, held, started, Job::Sync, Update::SyncDone)
             }
             Command::SetAuto(on) => {
                 let params = SyncSetAutoParams {
@@ -600,7 +600,7 @@ impl Thread {
                     collection,
                 };
                 let started = call::<_, JobStarted>(caller, "lists.forget", &params);
-                self.started(caller, started, Job::Forget, |m| {
+                self.started(caller, held, started, Job::Forget, |m| {
                     Update::Forgot(format!("list was not removed: {m}"))
                 })
             }
@@ -609,7 +609,7 @@ impl Thread {
                 let (method, params) = list_call(&action, rid);
                 let started = call::<_, JobStarted>(caller, method, &params);
                 let failed = action.clone();
-                self.started(caller, started, Job::List(action), move |m| {
+                self.started(caller, held, started, Job::List(action), move |m| {
                     Update::ListDone(ListCompletion {
                         action: failed.clone(),
                         result: Err(m),
@@ -667,6 +667,7 @@ impl Thread {
     fn started(
         &mut self,
         caller: &Caller,
+        held: &mut Held,
         started: Result<JobStarted, ClientError>,
         job: Job,
         failed: impl FnOnce(String) -> Update,
@@ -674,7 +675,8 @@ impl Thread {
         match started {
             Ok(s) => {
                 self.jobs.insert(s.job_id.clone(), job);
-                self.check_job(caller, &s.job_id).map_err(Lost::Failed)
+                self.check_job(caller, held, &s.job_id)
+                    .map_err(Lost::Failed)
             }
             Err(e) => self.answer_failed(e, failed),
         }
@@ -693,7 +695,8 @@ impl Thread {
             return match call::<_, JobStarted>(caller, "lists.recover", &params) {
                 Ok(s) => {
                     self.jobs.insert(s.job_id.clone(), Job::Recover(seq));
-                    self.check_job(caller, &s.job_id).map_err(Lost::Failed)
+                    self.check_job(caller, held, &s.job_id)
+                        .map_err(Lost::Failed)
                 }
                 Err(e) => self.write_failed(i, e, held),
             };
@@ -808,17 +811,17 @@ impl Thread {
         }
     }
 
-    fn poll_jobs(&mut self, caller: &Caller) -> Result<(), String> {
+    fn poll_jobs(&mut self, caller: &Caller, held: &mut Held) -> Result<(), String> {
         let ids: Vec<String> = self.jobs.keys().cloned().collect();
         for id in ids {
-            self.check_job(caller, &id)?;
+            self.check_job(caller, held, &id)?;
         }
         Ok(())
     }
 
     /// Asks `job.get`; an answer from the daemon that is not a job (it forgot it) ends the
     /// job as lost.
-    fn check_job(&mut self, caller: &Caller, id: &str) -> Result<(), String> {
+    fn check_job(&mut self, caller: &Caller, held: &mut Held, id: &str) -> Result<(), String> {
         let got: Result<JobView, ClientError> = call(
             caller,
             "job.get",
@@ -828,13 +831,14 @@ impl Thread {
             },
         );
         match got {
-            Ok(v) if v.state.is_final() => self.job_ended(caller, id, v.state),
+            Ok(v) if v.state.is_final() => self.job_ended(caller, held, id, v.state),
             Ok(_) => {}
             Err(ClientError::Rpc(e))
                 if e.data.as_ref().map(|d| d.kind) == Some(RpcKind::Unavailable) => {}
             Err(ClientError::Rpc(e)) => {
                 self.job_ended(
                     caller,
+                    held,
                     id,
                     JobState::Failed {
                         kind: e.data.map_or(RpcKind::Internal, |d| d.kind),
@@ -848,7 +852,7 @@ impl Thread {
     }
 
     /// Reports the end of job `id`, once.
-    fn job_ended(&mut self, caller: &Caller, id: &str, state: JobState) {
+    fn job_ended(&mut self, caller: &Caller, held: &mut Held, id: &str, state: JobState) {
         let Some(job) = self.jobs.remove(id) else {
             return;
         };
@@ -874,7 +878,25 @@ impl Thread {
                 result: write::recover_outcome(state),
             }),
             Job::List(action) => {
-                let result = list_result(state);
+                let reorder = matches!(action, ListAction::Reorder { .. });
+                let mut result = match &state {
+                    JobState::Finished { .. } | JobState::Failed { .. } => list_result(state),
+                    _ if reorder => {
+                        Err("list order save interrupted; the sidebar shows what was saved".into())
+                    }
+                    _ => list_result(state),
+                };
+                if reorder
+                    && let Err(e) = self.fetch_snapshot(caller, held, Cause::Unknown, Vec::new())
+                {
+                    // The sidebar may still show the old order: say so rather than report
+                    // the save alone.
+                    let said = match result {
+                        Ok(_) => "List order saved".to_string(),
+                        Err(m) => m,
+                    };
+                    result = Err(format!("{said}; the sidebar could not be refreshed: {e}"));
+                }
                 let (pending, server_values) = pending_list(caller);
                 self.send(Update::ListDone(ListCompletion {
                     action,
@@ -937,22 +959,14 @@ fn pending_list(
     caller: &Caller,
 ) -> (
     Option<(String, String)>,
-    Option<(Option<String>, Option<String>, Option<String>)>,
+    Option<crate::listform::ServerValues>,
 ) {
     let got: Result<Option<PendingListOp>, _> =
         call(caller, "lists.pending", &serde_json::json!({}));
     let Ok(Some(p)) = got else {
         return (None, None);
     };
-    let server =
-        (p.observed_name.is_some() || p.observed_color.is_some() || p.observed_order.is_some())
-            .then(|| {
-                (
-                    p.observed_name.clone(),
-                    p.observed_color.clone(),
-                    p.observed_order.clone(),
-                )
-            });
+    let server = crate::app::server_values(&p);
     let pending = p.collection.map(|c| (p.operation, c));
     (pending, server)
 }
@@ -996,6 +1010,19 @@ fn list_call(action: &ListAction, request_id: String) -> (&'static str, serde_js
             v(ListArchiveParams {
                 request_id,
                 expected: WireListState::from(expected.clone()),
+            }),
+        ),
+        ListAction::Reorder {
+            ids,
+            moved,
+            expected,
+        } => (
+            "lists.reorder",
+            v(ListReorderParams {
+                request_id,
+                ids: ids.clone(),
+                moved: moved.clone(),
+                expected: expected.iter().cloned().map(WireListState::from).collect(),
             }),
         ),
         ListAction::PreviewDelete { id } => (

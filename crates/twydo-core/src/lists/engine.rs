@@ -616,13 +616,22 @@ pub fn run(cfg: &Config, request: &RemoteRequest) -> Result<Value, Refused> {
     }
     // A receipt written before list order existed names no order, and the finalizer then
     // leaves the `order` file alone. Reading the server again must not add one.
-    let legacy_receipt = request.mode == "reconcile"
-        && record.phase == Phase::RemoteConfirmed
+    // The marker is saved before anything that can fail or replace the receipt, so a retry
+    // and a choice followed by Keep Server see it too.
+    if request.mode == "reconcile"
+        && !record.legacy_receipt
         && record
             .receipt
             .as_ref()
             .and_then(Value::as_object)
-            .is_some_and(|receipt| !receipt.contains_key("order"));
+            .is_some_and(|r| {
+                r.contains_key("name") && !r.contains_key("order") && !r.contains_key("observed")
+            })
+    {
+        record.legacy_receipt = true;
+        save(&cx, &record)?;
+    }
+    let legacy_receipt = record.legacy_receipt;
     let outcome = dispatch(&cx, Some(&mut record)).and_then(|mut result| {
         if request.mode == "refresh" {
             record.phase = Phase::LocalConfirmed;

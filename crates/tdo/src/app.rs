@@ -1,6 +1,7 @@
 //! TUI application state and vim-style keys. No terminal here: the renderer reads the public
 //! fields and the terminal loop feeds `handle_key` / `tick`.
 
+mod list_move;
 mod lists;
 mod lookup;
 mod newrow;
@@ -13,7 +14,8 @@ pub use recovery::{Confirmation, RecoveryPanel};
 pub use sync_activity::SyncActivity;
 pub use sync_state::ClientSync;
 
-pub use lists::{CollectionBackups, ListAction, ListCompletion};
+pub use list_move::ListMove;
+pub use lists::{CollectionBackups, ListAction, ListCompletion, server_values};
 pub use newrow::NewRow;
 pub use twydo_core::views::{SidebarEntry, default_list, inbox_list, sidebar};
 
@@ -179,6 +181,8 @@ pub struct App {
     pub lookup: Box<dyn Lookup>,
     pub list_form: Option<crate::listform::ListForm>,
     pub collection_backups: Option<CollectionBackups>,
+    /// A list being moved within its sidebar heading (`m` in the sidebar).
+    pub list_move: Option<ListMove>,
     pub recovery: Option<RecoveryPanel>,
     pub confirmation: Option<Confirmation>,
     pub snapshot: Snapshot,
@@ -261,6 +265,7 @@ impl App {
             lookup: Box::new(FileLookup(snapshot.config.clone())),
             list_form: None,
             collection_backups: None,
+            list_move: None,
             recovery: None,
             confirmation: None,
             snapshot,
@@ -321,9 +326,10 @@ impl App {
     /// main views), then the other visible lists (each configured group under its heading in
     /// config order; the rest under "Lists"). Lists within a heading follow their synced
     /// order, those without one after, by display name. The renderer draws exactly this, so
-    /// navigation follows what is shown.
+    /// navigation follows what is shown. While a list is being moved, its heading shows the
+    /// order being moved, as long as the heading still holds exactly those lists.
     pub fn sidebar_entries(&self) -> Vec<SidebarEntry> {
-        sidebar(&self.snapshot)
+        self.with_move_overlay(sidebar(&self.snapshot))
     }
 
     /// The selectable sidebar entries, in display order; `sidebar_cursor` indexes this.
@@ -470,6 +476,8 @@ impl App {
             .find_map(|v| items.iter().position(|x| *x == v))
             .unwrap_or(0)
             .min(items.len().saturating_sub(1));
+        self.recheck_list_move();
+        self.follow_moved_list();
         // Reopening a detached Done child can nest it beneath a collapsed parent.
         // Reveal its ancestors before restoring the cursor to the reopened task.
         if was_completed
@@ -718,6 +726,9 @@ impl App {
     }
 
     fn normal_key(&mut self, k: KeyEvent) -> Outcome {
+        if self.list_move.is_some() {
+            return self.list_move_key(k);
+        }
         if self.show_errors {
             match k.code {
                 KeyCode::Char('j') | KeyCode::Down => {

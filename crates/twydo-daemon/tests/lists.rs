@@ -976,6 +976,7 @@ fn seed_pending_order(fx: &Fixture, order: Option<i64>, observed: Option<Value>)
         local_base: None,
         local_after: None,
         retired: None,
+        legacy_receipt: false,
         storage: Default::default(),
     };
     twydo_core::lists::operation::save(&state, &record).unwrap();
@@ -1435,4 +1436,66 @@ fn reorder_says_the_inbox_stays_at_the_top() {
         "{err}"
     );
     assert_eq!(proppatches(&e), before);
+}
+
+/// Makes the vdir unreadable so the daemon's reload after a list job fails; restores it on drop.
+struct Unreadable(PathBuf);
+
+impl Unreadable {
+    fn new(path: PathBuf) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        Unreadable(path)
+    }
+}
+
+impl Drop for Unreadable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+    }
+}
+
+#[test]
+fn a_failed_publication_keeps_the_typed_result_of_an_export() {
+    let e = env();
+    let p = preview(&e, "c1");
+    let destination = e.root().join("export");
+    let _locked = Unreadable::new(e.fx.vdir());
+    let job = call(
+        &e.c,
+        "lists.export",
+        ListExportParams {
+            request_id: e.c.next_request_id(),
+            backup: p.backup.clone(),
+            destination: destination.clone(),
+        },
+    );
+    match finished(&e.c, &job) {
+        JobState::Finished {
+            result: JobResult::Exported { backup, .. },
+        } => assert_eq!(backup, p.backup),
+        other => panic!("expected exported: {other:?}"),
+    }
+}
+
+#[test]
+fn a_failed_publication_is_added_to_a_failed_job_message() {
+    let e = env();
+    let _locked = Unreadable::new(e.fx.vdir());
+    let job = call(
+        &e.c,
+        "lists.export",
+        ListExportParams {
+            request_id: e.c.next_request_id(),
+            backup: "no-such-backup".into(),
+            destination: e.root().join("export"),
+        },
+    );
+    let (_, message) = failed(finished(&e.c, &job));
+    assert!(
+        message.contains("; the sidebar could not be refreshed:"),
+        "{message}"
+    );
+    assert!(!message.starts_with("the list job finished"), "{message}");
 }

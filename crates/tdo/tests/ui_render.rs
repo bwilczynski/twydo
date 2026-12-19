@@ -1753,3 +1753,36 @@ fn narrow_pane_drops_hint_before_count() {
         }
     }
 }
+
+#[test]
+fn a_list_being_moved_carries_a_marker_and_the_status_shows_the_keys() {
+    let mut a = app();
+    a.focus = Pane::Sidebar;
+    a.sidebar_cursor = a
+        .sidebar_items()
+        .iter()
+        .position(|v| *v == View::List("personal".into()))
+        .unwrap();
+    a.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+    assert!(a.list_move.is_some());
+    let buf = render(&mut a, 120, 30);
+    let marked: Vec<String> = sidebar_lines(&buf)
+        .into_iter()
+        .filter(|l| l.contains('↕'))
+        .collect();
+    assert_eq!(marked.len(), 1, "{}", text(&buf));
+    assert!(marked[0].contains("Personal"), "{marked:?}");
+    assert!(
+        status_line(&buf).contains("move list: j/k move · Enter save · Esc cancel"),
+        "{}",
+        status_line(&buf)
+    );
+    a.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+    a.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let buf = render(&mut a, 120, 30);
+    assert!(
+        status_line(&buf).contains("saving list order…"),
+        "{}",
+        status_line(&buf)
+    );
+}

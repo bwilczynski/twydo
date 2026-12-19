@@ -18,6 +18,14 @@ const HINTS: &str = "j/k move  x done  t today  ] +1d  o new  / search  : cmd  ?
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let (label, prompt) = match app.mode {
+        Mode::Normal if let Some(m) = &app.list_move => (
+            "NORMAL",
+            Some(if m.busy {
+                "saving list order…".to_string()
+            } else {
+                "move list: j/k move · Enter save · Esc cancel".to_string()
+            }),
+        ),
         Mode::Normal => ("NORMAL", None),
         Mode::Search => ("SEARCH", Some(format!("/{}▏", app.input))),
         Mode::Command => ("COMMAND", Some(format!(":{}▏", app.input))),

@@ -62,6 +62,10 @@ pub struct ListOperation {
     /// The retired local copy of a deleted list, recorded once its retirement completes.
     #[serde(default)]
     pub retired: Option<String>,
+    /// Set when a reconciliation found a receipt written before list order existed (it names
+    /// no order): the `order` file stays alone however often the server is read again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy_receipt: bool,
     /// The storage format the operation was prepared under; absent means legacy.
     #[serde(
         default,
@@ -461,6 +465,7 @@ pub fn prepare(
         local_base: None,
         local_after: None,
         retired: None,
+        legacy_receipt: false,
         storage: cfg.storage.format,
     };
     save(&state, &operation)?;

@@ -29,6 +29,10 @@ pub enum ListFormAction {
     KeepServer,
 }
 
+/// What the server held for an unfinished save: name, colour, and position, where the
+/// position is `None` when the record does not say, `Some(None)` when the server held none.
+pub type ServerValues = (Option<String>, Option<String>, Option<Option<String>>);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListForm {
     pub id: String,
@@ -40,12 +44,26 @@ pub struct ListForm {
     pub notice: Option<String>,
     pub busy: bool,
     pub operation: Option<String>,
-    pub server_values: Option<(Option<String>, Option<String>, Option<String>)>,
+    pub server_values: Option<ServerValues>,
+    /// The name and colour a pending save asked for, when it asked for them.
+    pub requested_name: Option<String>,
+    pub requested_color: Option<String>,
     /// The position a pending save asked for.
     pub requested_order: Option<i64>,
 }
 
 impl ListForm {
+    /// The name and colour that differ from the list as it was (both, for a new list).
+    pub fn changed_fields(&self) -> (Option<String>, Option<String>) {
+        let Some(old) = &self.original else {
+            return (Some(self.name.clone()), Some(self.color.clone()));
+        };
+        let was = Self::edit(old.clone());
+        (
+            (was.name != self.name).then(|| self.name.clone()),
+            (was.color != self.color).then(|| self.color.clone()),
+        )
+    }
     pub fn new(palette_index: usize) -> Self {
         Self {
             id: twydo_core::edit::new_uid(),
@@ -58,6 +76,8 @@ impl ListForm {
             busy: false,
             operation: None,
             server_values: None,
+            requested_name: None,
+            requested_color: None,
             requested_order: None,
         }
     }

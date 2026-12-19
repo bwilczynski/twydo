@@ -615,3 +615,141 @@ fn a_list_save_through_the_daemon_reports_its_pending_operation() {
         matches!(&done.action, ListAction::Reconcile { operation: o, .. } if *o == operation.id)
     );
 }
+
+/// Answers `lists.pending` with a fixed record; everything else reads the files.
+struct Pending(
+    tdo::app::FileLookup,
+    twydo_daemon::protocol::lists::PendingListOp,
+);
+
+impl tdo::app::Lookup for Pending {
+    fn forget_preview(
+        &self,
+        name: &str,
+    ) -> Result<twydo_daemon::protocol::lists::ForgetPreview, String> {
+        self.0.forget_preview(name)
+    }
+    fn retired(&self) -> Result<Vec<twydo_daemon::protocol::lists::RetiredBackupView>, String> {
+        self.0.retired()
+    }
+    fn retired_preview(&self, id: &str) -> Result<Snapshot, String> {
+        self.0.retired_preview(id)
+    }
+    fn deleted_backups(
+        &self,
+    ) -> Result<Vec<twydo_daemon::protocol::lists::WireDeletePreview>, String> {
+        self.0.deleted_backups()
+    }
+    fn pending_list_op(
+        &self,
+    ) -> Result<Option<twydo_daemon::protocol::lists::PendingListOp>, String> {
+        Ok(Some(self.1.clone()))
+    }
+}
+
+fn pending_card(record: twydo_daemon::protocol::lists::PendingListOp) -> String {
+    let (_d, cfg, _path, mut app) = setup();
+    app.lookup = Box::new(Pending(tdo::app::FileLookup(cfg), record));
+    command(&mut app, "lists");
+    assert!(app.list_form.is_some());
+    render(&app)
+}
+
+fn record(
+    order: Option<i64>,
+    observed_order: Option<&str>,
+    known: bool,
+) -> twydo_daemon::protocol::lists::PendingListOp {
+    twydo_daemon::protocol::lists::PendingListOp {
+        operation: "op-1".into(),
+        action: "update".into(),
+        collection: Some("a".into()),
+        name: None,
+        color: None,
+        order,
+        observed_name: None,
+        observed_color: None,
+        observed_order: observed_order.map(str::to_string),
+        observed_order_known: known,
+    }
+}
+
+#[test]
+fn an_order_only_card_shows_only_the_position_and_says_when_the_server_has_none() {
+    let screen = pending_card(record(Some(2048), None, true));
+    assert!(screen.contains("Requested position: 2048"), "{screen}");
+    assert!(screen.contains("Server position: (none)"), "{screen}");
+    assert!(!screen.contains("Requested name"), "{screen}");
+    assert!(!screen.contains("Requested color"), "{screen}");
+    assert!(!screen.contains("Server name"), "{screen}");
+    assert!(!screen.contains("Server color"), "{screen}");
+}
+
+#[test]
+fn an_older_record_shows_no_server_position() {
+    let mut old = record(Some(2048), None, false);
+    old.observed_name = Some("Server name".into());
+    let screen = pending_card(old);
+    assert!(screen.contains("Server name: Server name"), "{screen}");
+    assert!(!screen.contains("Server position"), "{screen}");
+}
+
+#[test]
+fn a_known_server_position_is_shown() {
+    let screen = pending_card(record(Some(2048), Some("0042"), true));
+    assert!(screen.contains("Server position: 0042"), "{screen}");
+}
+
+#[test]
+fn a_failed_reconcile_keeps_an_order_only_card_to_the_position() {
+    let (_d, cfg, _path, mut app) = setup();
+    let pending = record(Some(2048), None, true);
+    app.lookup = Box::new(Pending(tdo::app::FileLookup(cfg), pending));
+    command(&mut app, "lists");
+    let action = ListAction::Reconcile {
+        operation: "op-1".into(),
+        keep_server: false,
+    };
+    app.list_finished(ListCompletion {
+        action,
+        result: Err("the server refused".into()),
+        pending: Some(("op-1".into(), "a".into())),
+        server_values: Some((None, None, Some(None))),
+    });
+    let screen = render(&app);
+    assert!(screen.contains("Requested position: 2048"), "{screen}");
+    assert!(screen.contains("Server position: (none)"), "{screen}");
+    assert!(!screen.contains("Requested name"), "{screen}");
+    assert!(!screen.contains("Requested color"), "{screen}");
+}
+
+#[test]
+fn a_failed_name_edit_does_not_label_the_colour_as_requested() {
+    let (_d, cfg, _path, mut app) = setup();
+    select(&mut app, "a");
+    app.handle_key(key(KeyCode::Char('i')));
+    let form = app.list_form.as_mut().unwrap();
+    let expected = form.original.clone().unwrap();
+    form.name = "Renamed synthetic".into();
+    let mut pending = record(None, None, false);
+    pending.action = "update".into();
+    pending.name = Some("Renamed synthetic".into());
+    app.lookup = Box::new(Pending(tdo::app::FileLookup(cfg), pending));
+    app.list_finished(ListCompletion {
+        action: ListAction::Save(twydo_core::lists::ListRequest::Edit {
+            id: "a".into(),
+            name: "Renamed synthetic".into(),
+            color: expected.color,
+            expected,
+        }),
+        result: Err("unknown outcome".into()),
+        pending: Some(("op-1".into(), "a".into())),
+        server_values: None,
+    });
+    let screen = render(&app);
+    assert!(
+        screen.contains("Requested name: Renamed synthetic"),
+        "{screen}"
+    );
+    assert!(!screen.contains("Requested color"), "{screen}");
+}
