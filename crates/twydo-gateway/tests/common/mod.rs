@@ -74,9 +74,23 @@ impl Env {
     }
 
     pub fn with_hook(tasks: &[(&str, &str)], hook: Option<Hook>) -> Env {
+        Env::build(tasks, &[], hook)
+    }
+
+    /// An environment whose vdir also holds empty lists `(id, display name, order)`.
+    pub fn with_lists(lists: &[(&str, &str, &str)]) -> Env {
+        Env::build(&[], lists, None)
+    }
+
+    fn build(tasks: &[(&str, &str)], lists: &[(&str, &str, &str)], hook: Option<Hook>) -> Env {
         let root = tempfile::tempdir().unwrap();
         let vdir = root.path().join("vdir");
         fs::create_dir_all(vdir.join("inbox")).unwrap();
+        for (id, name, order) in lists {
+            fs::create_dir_all(vdir.join(id)).unwrap();
+            fs::write(vdir.join(id).join("displayname"), name).unwrap();
+            fs::write(vdir.join(id).join("order"), order).unwrap();
+        }
         for (uid, summary) in tasks {
             fs::write(vdir.join(format!("inbox/{uid}.ics")), ics(uid, summary)).unwrap();
         }

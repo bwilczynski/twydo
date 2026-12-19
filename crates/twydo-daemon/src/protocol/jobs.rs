@@ -35,6 +35,7 @@ pub enum JobKind {
     ListUpdate,
     ListArchive,
     ListUnarchive,
+    ListReorder,
     ListPreviewDelete,
     ListDelete,
     ListReconcile,

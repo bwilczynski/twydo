@@ -19,7 +19,8 @@ use twydo_daemon::protocol::jobs::{JobResult, JobStarted, JobState};
 use twydo_daemon::protocol::lists::{
     BackupPreviewParams, Backups, ForgetPreview, ListArchiveParams, ListCreateParams,
     ListDeleteParams, ListExportParams, ListForgetParams, ListPreviewDeleteParams,
-    ListPreviewForgetParams, ListRecoverParams, ListUpdateParams, WireDeletePreview, WireListState,
+    ListPreviewForgetParams, ListRecoverParams, ListReorderParams, ListUpdateParams,
+    WireDeletePreview, WireListState,
 };
 use twydo_daemon::protocol::methods::{OpState, WriteOutcome};
 use twydo_daemon::protocol::rpc::ErrorKind;
@@ -84,6 +85,11 @@ fn env_with(f: impl FnOnce(&mut Config)) -> Env {
 
 /// [`env_with`], and daemon options set by `o`.
 fn env_opts(f: impl FnOnce(&mut Config), o: impl FnOnce(&mut DaemonOptions)) -> Env {
+    env_toml("", f, o)
+}
+
+/// [`env_opts`], with `extra` appended to the daemon's `config.toml`.
+fn env_toml(extra: &str, f: impl FnOnce(&mut Config), o: impl FnOnce(&mut DaemonOptions)) -> Env {
     let fx = Fixture::new(&[("c1", "u1", "One", None), ("c2", "u2", "Two", None)]);
     let root = fx.vdir().parent().unwrap().to_path_buf();
     let server = twydo_testdav::FakeDav::start(&root);
@@ -108,11 +114,12 @@ fn env_opts(f: impl FnOnce(&mut Config), o: impl FnOnce(&mut DaemonOptions)) -> 
             "vdir = {:?}\nstate_dir = {:?}\n[storage]\nformat = \"new\"\n[sync]\n\
              url = {:?}\nusername = \"alice\"\n\
              password_command = [\"printf\", \"secret\"]\ncommand = {:?}\n\
-             metasync = false\n",
+             metasync = false\n{}",
             fx.vdir(),
             fx.config().state_dir(),
             server.url(),
             vdirsyncer,
+            extra,
         ),
     )
     .unwrap();
@@ -999,6 +1006,7 @@ fn lists_pending_reports_an_unfinished_list_save() {
             observed_color: Some("#445566".into()),
             order: None,
             observed_order: None,
+            observed_order_known: false,
         })
     );
 }
@@ -1013,7 +1021,28 @@ fn lists_pending_reports_the_requested_and_observed_order() {
     let got = got.unwrap();
     assert_eq!(got.order, Some(2048));
     assert_eq!(got.observed_order.as_deref(), Some("512"));
+    assert!(got.observed_order_known);
     assert_eq!(got.observed_name, None);
+}
+
+#[test]
+fn lists_pending_tells_an_absent_order_from_an_unknown_one() {
+    use twydo_daemon::protocol::lists::PendingListOp;
+    for (observed, absent_known) in [
+        (
+            json!({"name": "Server name", "color": null, "order": null}),
+            true,
+        ),
+        (json!({"name": "Server name", "color": null}), false),
+    ] {
+        let fx = Fixture::new(&[("inbox", "u1", "One", None)]);
+        seed_pending_order(&fx, Some(2048), Some(observed));
+        let td = TestDaemon::start(&fx);
+        let got: Option<PendingListOp> = td.client().call("lists.pending", empty()).unwrap();
+        let got = got.unwrap();
+        assert_eq!(got.observed_order, None);
+        assert_eq!(got.observed_order_known, absent_known);
+    }
 }
 
 #[test]
@@ -1169,4 +1198,241 @@ fn reconciling_the_operation_lets_recovery_and_writes_go_on() {
     assert_eq!(undone.outcome, WriteOutcome::Applied);
     assert_eq!(undone.message, "undone: One");
     assert_eq!(fx.read("inbox/u1.ics"), original);
+}
+
+fn reorder_params(
+    e: &Env,
+    ids: &[&str],
+    moved: &str,
+    expected: Vec<WireListState>,
+) -> ListReorderParams {
+    ListReorderParams {
+        request_id: e.c.next_request_id(),
+        ids: ids.iter().map(|s| s.to_string()).collect(),
+        moved: moved.into(),
+        expected,
+    }
+}
+
+fn both() -> Vec<WireListState> {
+    vec![
+        state("c1", "Synthetic one", false),
+        state("c2", "Synthetic two", false),
+    ]
+}
+
+/// The list names the sidebar shows, in order.
+fn sidebar_names(c: &Client) -> Vec<String> {
+    use twydo_daemon::protocol::views::{ViewsEntry, ViewsListResult};
+    let r: ViewsListResult = c.call("views.list", json!({})).unwrap();
+    r.entries
+        .into_iter()
+        .filter_map(|e| match e {
+            ViewsEntry::View(i) => Some(i.name),
+            ViewsEntry::Heading { .. } => None,
+        })
+        .filter(|n| n.starts_with("Synthetic"))
+        .collect()
+}
+
+fn proppatches(e: &Env) -> usize {
+    twydo_testdav::calls(&e.root())
+        .iter()
+        .filter(|c| *c == "PROPPATCH")
+        .count()
+}
+
+#[test]
+fn reorder_job_saves_and_reports() {
+    let e = env();
+    assert_eq!(sidebar_names(&e.c), ["Synthetic one", "Synthetic two"]);
+    let params = reorder_params(&e, &["c2", "c1"], "c2", both());
+    let job = call(&e.c, "lists.reorder", params);
+    match finished(&e.c, &job) {
+        JobState::Finished {
+            result: JobResult::ListsReordered { written, states },
+        } => {
+            assert!(written >= 1, "{written}");
+            let ids: Vec<_> = states.iter().map(|s| s.id.as_str()).collect();
+            assert_eq!(ids, ["c2", "c1"]);
+            assert!(states[0].order < states[1].order, "{states:?}");
+        }
+        other => panic!("expected lists_reordered: {other:?}"),
+    }
+    assert_eq!(sidebar_names(&e.c), ["Synthetic two", "Synthetic one"]);
+}
+
+#[test]
+fn reorder_refuses_ids_that_are_not_one_heading() {
+    let e = env_toml(
+        "[[groups]]\nname = \"G\"\nlists = [\"c1\"]\n",
+        |_| {},
+        |_| {},
+    );
+    let before = proppatches(&e);
+    let bad: [(&[&str], &str); 3] = [(&[], "c1"), (&["c1", "c2"], "c1"), (&["c3"], "c3")];
+    for (ids, moved) in bad {
+        let params = reorder_params(&e, ids, moved, both());
+        let err =
+            e.c.call::<_, JobStarted>("lists.reorder", params)
+                .expect_err(&format!("{ids:?}"));
+        assert!(
+            format!("{err}").contains("invalid list order"),
+            "{ids:?}: {err}"
+        );
+    }
+    assert_eq!(proppatches(&e), before);
+}
+
+#[test]
+fn reorder_refuses_a_missing_member_and_a_multi_list_permutation() {
+    let e = env();
+    let job = call(
+        &e.c,
+        "lists.create",
+        ListCreateParams {
+            request_id: e.c.next_request_id(),
+            id: "c3".into(),
+            name: "Synthetic three".into(),
+            color: "#379417".into(),
+        },
+    );
+    saved(finished(&e.c, &job));
+    let all = vec![
+        state("c1", "Synthetic one", false),
+        state("c2", "Synthetic two", false),
+        state("c3", "Synthetic three", false),
+    ];
+    let before = proppatches(&e);
+    for (ids, moved) in [
+        (&["c2", "c1"][..], "c2"),
+        (&["c3", "c2", "c1"][..], "c3"),
+        (&["c2", "c3", "c1"][..], "c1"),
+    ] {
+        let params = reorder_params(&e, ids, moved, all.clone());
+        assert!(
+            e.c.call::<_, JobStarted>("lists.reorder", params).is_err(),
+            "{ids:?}"
+        );
+    }
+    assert_eq!(proppatches(&e), before);
+}
+
+#[test]
+fn reorder_revalidates_when_the_job_runs() {
+    let e = env();
+    // Two list jobs run before the reorder; the second adds a visible list to the heading,
+    // after the reorder was accepted. `expected` already matches what the
+    // held job saves, so only the heading check can refuse.
+    e.slow();
+    let update = call(
+        &e.c,
+        "lists.update",
+        ListUpdateParams {
+            request_id: e.c.next_request_id(),
+            id: "c1".into(),
+            name: "Renamed one".into(),
+            color: Some(COLOR.into()),
+            expected: state("c1", "Synthetic one", false),
+        },
+    );
+    e.wait_write_started();
+    let create = call(
+        &e.c,
+        "lists.create",
+        ListCreateParams {
+            request_id: e.c.next_request_id(),
+            id: "c3".into(),
+            name: "Synthetic three".into(),
+            color: "#379417".into(),
+        },
+    );
+    let before = proppatches(&e);
+    let expected = vec![
+        state("c1", "Renamed one", false),
+        state("c2", "Synthetic two", false),
+    ];
+    let params = reorder_params(&e, &["c2", "c1"], "c2", expected);
+    let reorder = call(&e.c, "lists.reorder", params);
+    saved(finished(&e.c, &update));
+    saved(finished(&e.c, &create));
+    let (kind, message) = failed(finished(&e.c, &reorder));
+    assert_eq!(kind, ErrorKind::Blocked);
+    assert_eq!(message, "list changed; reload and try again");
+    assert_eq!(proppatches(&e), before);
+}
+
+/// Writes the daemon's `config.toml` again with `extra` appended; the first lines are the
+/// ones [`env_toml`] wrote.
+fn rewrite_config(e: &Env, extra: &str) {
+    let path = e.fx.instance().config;
+    let text = fs::read_to_string(&path).unwrap();
+    let text = text.split("\n[[groups]]").next().unwrap().to_string();
+    fs::write(&path, format!("{text}\n{extra}")).unwrap();
+}
+
+#[test]
+fn reorder_checks_the_heading_on_the_disk_when_the_job_runs() {
+    for extra in [
+        "[lists.c1]\nhidden = true\n",
+        "[[groups]]\nname = \"G\"\nlists = [\"c1\"]\n",
+    ] {
+        let e = env();
+        // A list job holds the lane while the config file changes under the queued reorder.
+        e.slow();
+        let update = call(
+            &e.c,
+            "lists.update",
+            ListUpdateParams {
+                request_id: e.c.next_request_id(),
+                id: "c1".into(),
+                name: "Synthetic one".into(),
+                color: Some("#112233".into()),
+                expected: state("c1", "Synthetic one", false),
+            },
+        );
+        e.wait_write_started();
+        let mut expected = both();
+        expected[0].color = Some("#112233".into());
+        let params = reorder_params(&e, &["c2", "c1"], "c2", expected);
+        let reorder = call(&e.c, "lists.reorder", params);
+        rewrite_config(&e, extra);
+        saved(finished(&e.c, &update));
+        let before = proppatches(&e);
+        let (kind, message) = failed(finished(&e.c, &reorder));
+        assert_eq!(kind, ErrorKind::Blocked, "{extra:?}");
+        assert_eq!(message, "list changed; reload and try again", "{extra:?}");
+        assert_eq!(proppatches(&e), before, "{extra:?}");
+    }
+}
+
+#[test]
+fn reorder_says_the_inbox_stays_at_the_top() {
+    let e = env();
+    let job = call(
+        &e.c,
+        "lists.create",
+        ListCreateParams {
+            request_id: e.c.next_request_id(),
+            id: "inbox".into(),
+            name: "Inbox".into(),
+            color: "#379417".into(),
+        },
+    );
+    saved(finished(&e.c, &job));
+    let before = proppatches(&e);
+    let params = reorder_params(
+        &e,
+        &["inbox"],
+        "inbox",
+        vec![state("inbox", "Inbox", false)],
+    );
+    let err =
+        e.c.call::<_, JobStarted>("lists.reorder", params)
+            .expect_err("the Inbox is not reordered");
+    assert!(
+        format!("{err}").contains("the Inbox stays at the top"),
+        "{err}"
+    );
+    assert_eq!(proppatches(&e), before);
 }

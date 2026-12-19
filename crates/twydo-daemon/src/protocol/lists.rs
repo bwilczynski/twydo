@@ -144,6 +144,19 @@ pub struct ListArchiveParams {
     pub expected: WireListState,
 }
 
+/// Params of `lists.reorder`: the visible lists of one sidebar heading in their new order
+/// (`ids`), the one list that moved, and every list of the heading as the client saw it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListReorderParams {
+    pub request_id: String,
+    /// The heading's list ids, in the order to save.
+    pub ids: Vec<String>,
+    /// The list the user moved; `ids` is the heading's current order with only it relocated.
+    pub moved: String,
+    /// The heading's lists as the client saw them; the job refuses when any has changed.
+    pub expected: Vec<WireListState>,
+}
+
 /// Params of `lists.preview_delete`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ListPreviewDeleteParams {
@@ -297,15 +310,20 @@ pub struct PendingListOp {
     pub observed_name: Option<String>,
     /// The colour the server reported, when the record has it.
     pub observed_color: Option<String>,
-    /// The position the server reported, when the record has it.
+    /// The position the server reported, when the record has it and it had one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_order: Option<String>,
+    /// Whether the record says what position the server held: true with no
+    /// `observed_order` means it held none; false means unknown (an older record).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub observed_order_known: bool,
 }
 
 impl PendingListOp {
     pub fn of(record: &twydo_core::lists::operation::ListOperation) -> PendingListOp {
         let (observed_name, observed_color) =
             twydo_core::lists::operation::observed(record).unwrap_or_default();
+        let observed_order = twydo_core::lists::operation::observed_order(record);
         PendingListOp {
             operation: record.id.clone(),
             action: record.request.action.clone(),
@@ -315,7 +333,8 @@ impl PendingListOp {
             order: record.request.order,
             observed_name,
             observed_color,
-            observed_order: twydo_core::lists::operation::observed_order(record).flatten(),
+            observed_order: observed_order.clone().flatten(),
+            observed_order_known: observed_order.is_some(),
         }
     }
 }

@@ -158,6 +158,35 @@ counts). `lists.delete` finishes with `list_deleted` (`operation`, `collection`,
 `backup`), as does `lists.reconcile` of an interrupted deletion. The deletion is
 best-effort and the backup is kept (exportable with `lists.export`, not yet restorable).
 
+## List order
+
+`views.list` returns the lists of each heading in the synced order (`calendar-order`; lists
+without one last, then by name). `lists.reorder {request_id, ids, moved, expected}` saves a new
+order and is a list job. `ids` are the visible lists of one sidebar heading (a group or
+"Lists") in the new order, `moved` is the one list that was relocated, and `expected` is every
+list of that heading as the client saw it (`id`, `name`, `color`, `archived`, `order`). It
+finishes with `lists_reordered {written, states}`: the number of lists whose order was written
+(only as many as needed; a heading may be renumbered when no gap is left) and the heading's
+lists in the new order. It is refused with `invalid` ("invalid list order") when `ids` are not
+exactly one heading's visible lists with only `moved` relocated (empty, the Inbox, a hidden or
+archived list, lists of two headings, a missing member, or a move of more than one list). The
+heading is checked again when the job runs; if it changed, or any `expected` list changed, the
+job fails as `blocked` with "list changed; reload and try again" before anything is written.
+That second check reads the vdir directory and `config.toml` afresh, not the last published
+snapshot, and the binding is checked again before each write. The Inbox is refused with
+"the Inbox stays at the top". The phone and display gateway roles cannot call it.
+
+The lists are written one at a time. A failure part-way ends the job as `blocked` with
+"saved N of M list positions: <reason>"; the first N writes stay, the rest were never
+started. If all writes were confirmed but reading the lists back failed, the message is
+"saved all N list positions, but reading them back failed: <reason>". A list whose own write
+was left uncertain keeps its operation record: `lists.pending` returns it and `lists.reconcile`
+recovers it. In `lists.pending`, `observed_order` is the position the server reported and
+`observed_order_known` says whether the record observed one at all: true with no
+`observed_order` means the server held none, false means unknown (an older record). If the
+daemon stops during a save, the job ends as interrupted; no count of finished writes is
+kept, so a client reloads and shows the order on disk.
+
 ## Schema files and open enums
 
 - `schema/tdo.openrpc.json` in the repository describes every method, result, error and event,

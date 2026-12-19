@@ -166,6 +166,7 @@ fn views_get_unknown_view_refused() {
 fn methods_outside_role_refused() {
     for m in [
         "lists.delete",
+        "lists.reorder",
         "daemon.shutdown",
         "journal.recover",
         "sync.run",
@@ -173,6 +174,14 @@ fn methods_outside_role_refused() {
         "hello",
     ] {
         assert_refused(run(Role::Phone, m, None));
+    }
+}
+
+#[test]
+fn lists_reorder_refused_for_both_roles() {
+    let p = Some(json!({"request_id": "r", "ids": ["a"], "moved": "a", "expected": []}));
+    for role in [Role::Phone, Role::Display] {
+        assert_refused(run(role, "lists.reorder", p.clone()));
     }
 }
 

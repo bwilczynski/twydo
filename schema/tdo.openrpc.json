@@ -1557,6 +1557,7 @@
           "list_update",
           "list_archive",
           "list_unarchive",
+          "list_reorder",
           "list_preview_delete",
           "list_delete",
           "list_reconcile",
@@ -2205,6 +2206,39 @@
         ],
         "type": "object"
       },
+      "ListReorderParams": {
+        "description": "Params of `lists.reorder`: the visible lists of one sidebar heading in their new order\n(`ids`), the one list that moved, and every list of the heading as the client saw it.",
+        "properties": {
+          "expected": {
+            "description": "The heading's lists as the client saw them; the job refuses when any has changed.",
+            "items": {
+              "$ref": "#/components/schemas/WireListState"
+            },
+            "type": "array"
+          },
+          "ids": {
+            "description": "The heading's list ids, in the order to save.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "moved": {
+            "description": "The list the user moved; `ids` is the heading's current order with only it relocated.",
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "ids",
+          "moved",
+          "expected"
+        ],
+        "type": "object"
+      },
       "ListUpdateParams": {
         "description": "Params of `lists.update`: the new name and colour of the list `expected` describes as the\nclient saw it.",
         "properties": {
@@ -2791,11 +2825,15 @@
             ]
           },
           "observed_order": {
-            "description": "The position the server reported, when the record has it.",
+            "description": "The position the server reported, when the record has it and it had one.",
             "type": [
               "string",
               "null"
             ]
+          },
+          "observed_order_known": {
+            "description": "Whether the record says what position the server held: true with no\n`observed_order` means it held none; false means unknown (an older record).",
+            "type": "boolean"
           },
           "operation": {
             "description": "The operation record's id (`lists.reconcile` takes it).",
@@ -5687,6 +5725,25 @@
           "required": true,
           "schema": {
             "$ref": "#/components/schemas/ListUpdateParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/JobStarted"
+        }
+      },
+      "x-lifecycle": false
+    },
+    {
+      "name": "lists.reorder",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/ListReorderParams"
           }
         }
       ],

@@ -19,8 +19,8 @@ use crate::protocol::jobs::{JobGetParams, JobStarted, JobView};
 use crate::protocol::lists::{
     BackupPreviewParams, Backups, ForgetPreview, ListArchiveParams, ListCreateParams,
     ListDeleteParams, ListExportParams, ListForgetParams, ListPreviewDeleteParams,
-    ListPreviewForgetParams, ListReconcileParams, ListRecoverParams, ListUpdateParams,
-    PendingListOp,
+    ListPreviewForgetParams, ListReconcileParams, ListRecoverParams, ListReorderParams,
+    ListUpdateParams, PendingListOp,
 };
 use crate::protocol::methods::*;
 use crate::protocol::reports::ExportResult;
@@ -127,6 +127,12 @@ pub const METHODS: &[MethodSpec] = &[
         "lists.update",
         false,
         of::<ListUpdateParams>,
+        of::<JobStarted>,
+    ),
+    m(
+        "lists.reorder",
+        false,
+        of::<ListReorderParams>,
         of::<JobStarted>,
     ),
     m(

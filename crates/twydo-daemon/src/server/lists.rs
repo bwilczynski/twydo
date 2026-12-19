@@ -10,11 +10,13 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use serde_json::Value;
+use twydo_core::lists::order::is_single_move;
 use twydo_core::lists::{ListError, ListRequest, ListResult, ListService, ListState, backup};
 use twydo_core::retired;
 use twydo_core::store::journal::RequestRef;
 use twydo_core::store::{self, Ctx, Submitted};
 use twydo_core::sync::run::RunOptions;
+use twydo_core::views::Snapshot;
 
 use super::Shared;
 use super::dispatch::ConnState;
@@ -28,7 +30,8 @@ use crate::protocol::lists::{
     BackupPreviewParams, Backups, DeletedBackupView, ForgetPreview, ListArchiveParams,
     ListCreateParams, ListDeleteParams, ListExportParams, ListForgetParams,
     ListPreviewDeleteParams, ListPreviewForgetParams, ListReconcileParams, ListRecoverParams,
-    ListUpdateParams, PendingListOp, RetiredBackupView, WireListState, parse_color,
+    ListReorderParams, ListUpdateParams, PendingListOp, RetiredBackupView, WireListState,
+    parse_color,
 };
 use crate::protocol::rpc::{ErrorKind, RpcError};
 use crate::protocol::sync::SyncReason;
@@ -168,6 +171,64 @@ pub fn update(
             expected: expected(p.expected)?,
         };
         Ok(Box::new(move |_, s| s.execute(request)))
+    })
+}
+
+/// The heading `ids` belong to, in display order, when `ids` is that heading's visible lists
+/// with only `moved` relocated, judged on the snapshot published now.
+fn heading_matches(snap: &Snapshot, ids: &[String], moved: &str) -> Result<Vec<String>, RpcError> {
+    let inbox = twydo_core::views::inbox_list(snap);
+    let current = ids
+        .first()
+        .and_then(|first| twydo_core::views::heading_lists(snap, first));
+    single_move_of(ids, moved, inbox, current)
+}
+
+/// Shared by the early and the execution-time check: the Inbox stays at the top, and `ids`
+/// must be `current` with only `moved` relocated.
+fn single_move_of(
+    ids: &[String],
+    moved: &str,
+    inbox: Option<String>,
+    current: Option<Vec<String>>,
+) -> Result<Vec<String>, RpcError> {
+    if inbox.is_some_and(|inbox| ids.contains(&inbox)) {
+        return Err(invalid("the Inbox stays at the top".into()));
+    }
+    let current = current.ok_or_else(|| invalid("invalid list order".into()))?;
+    if !is_single_move(&current, ids, moved) {
+        return Err(invalid("invalid list order".into()));
+    }
+    Ok(current)
+}
+
+/// `lists.reorder`: saves the new order of one heading's lists. The heading is checked now
+/// for an early refusal, on the published snapshot, and again when the job runs, against a
+/// fresh read of the vdir directory and the configuration file: a change the publisher has
+/// not caught up with yet (a hidden or regrouped list, a new directory) still refuses.
+pub fn reorder(
+    shared: &Arc<Shared>,
+    conn: &ConnState,
+    p: ListReorderParams,
+) -> Result<Value, RpcError> {
+    let rid = p.request_id.clone();
+    start(shared, conn, &rid, JobKind::ListReorder, || {
+        let (_, published) = shared.publisher.current();
+        heading_matches(&published.snap, &p.ids, &p.moved)?;
+        let expected = p
+            .expected
+            .into_iter()
+            .map(expected)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Box::new(move |_, s| {
+            let changed = || ListError::Refused("list changed; reload and try again".into());
+            let first = p.ids.first().ok_or_else(changed)?;
+            let current = s
+                .current_heading(first)?
+                .filter(|current| is_single_move(current, &p.ids, &p.moved))
+                .ok_or_else(changed)?;
+            s.reorder(current, p.ids, p.moved, expected)
+        }))
     })
 }
 
