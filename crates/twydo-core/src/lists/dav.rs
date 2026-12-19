@@ -337,7 +337,7 @@ fn multistatus<'a, 'i>(
 pub struct Properties {
     pub name: Option<String>,
     pub color: Option<String>,
-    /// The `calendar-order` as decimal text; a value that is not an integer reads as absent.
+    /// The `calendar-order` as the server sent it (trimmed); any text, parsed only to compare.
     #[serde(default)]
     pub order: Option<String>,
 }
@@ -405,22 +405,18 @@ fn same_metadata(color: bool, left: Option<&str>, right: Option<&str>) -> bool {
     }
 }
 
-/// An order value as a number; text that is not an integer is no order.
-fn parse_order(value: &str) -> Option<i64> {
-    value.trim().parse().ok()
-}
-
 /// Whether two order values are the same number (absent and unparseable are alike).
 fn same_order(left: Option<&str>, right: Option<&str>) -> bool {
-    left.and_then(parse_order) == right.and_then(parse_order)
+    left.and_then(super::order::parse) == right.and_then(super::order::parse)
 }
 
-/// An order property read from the server, canonical decimal or absent.
+/// An order property as the server sent it, trimmed; empty reads as absent. It is not parsed
+/// here: local files and the sync baseline keep the server's text, and only comparisons and
+/// sorting read it as a number.
 fn read_order(value: Option<String>) -> Option<String> {
     value
-        .as_deref()
-        .and_then(parse_order)
-        .map(|n| n.to_string())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 // ---------------------------------------------------------------------------------------
@@ -991,6 +987,7 @@ impl Collection<'_> {
             (D, "resourcetype"),
             (C, "supported-calendar-component-set"),
             (A, "calendar-color"),
+            (A, "calendar-order"),
         ];
         let mut seen: HashSet<Tag> = HashSet::new();
         for propstat in kids(doc.root_element(), D, "response").flat_map(|r| kids(r, D, "propstat"))

@@ -682,6 +682,10 @@ fn reconcile_reports_a_differing_order_and_keep_server_accepts_an_absent_one() {
     let refused = run(&e.cfg, &request).unwrap_err();
     assert_eq!(refused.code, "choice");
     assert_eq!(operation::observed_order(&record(&e)), Some(None));
+    // A receipt that names no order says nothing about it: unknown, not absent.
+    let mut unknown = record(&e);
+    unknown.receipt = Some(json!({"observed": {"name": "Work", "color": null}}));
+    assert_eq!(operation::observed_order(&unknown), None);
     request.keep_server = true;
     let result = run(&e.cfg, &request).unwrap();
     assert_eq!(result["order"], Value::Null);

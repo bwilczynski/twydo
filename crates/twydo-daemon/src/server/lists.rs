@@ -59,6 +59,10 @@ fn job_result(r: ListResult) -> JobResult {
             operation,
             state: state.into(),
         },
+        ListResult::Reordered { written, states } => JobResult::ListsReordered {
+            written: u32::try_from(written).unwrap_or(u32::MAX),
+            states: states.into_iter().map(Into::into).collect(),
+        },
         ListResult::DeletePreview(p) => JobResult::DeletePreview(p.into()),
         ListResult::Exported {
             backup,

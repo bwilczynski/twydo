@@ -712,7 +712,15 @@ impl Server {
                 if let Some(seconds) = flag_get(&root, "slow_write") {
                     self.sleep(seconds.parse().unwrap_or(1.0));
                 }
-                let fail = flag_get(&root, "fail_status").is_some();
+                // `fail_after_writes`: the number of PROPPATCHes accepted before answering 403.
+                let accepted = state["accepted_writes"].as_u64().unwrap_or(0);
+                let limit =
+                    flag_get(&root, "fail_after_writes").and_then(|v| v.parse::<u64>().ok());
+                let fail = flag_get(&root, "fail_status").is_some()
+                    || limit.is_some_and(|limit| accepted >= limit);
+                if limit.is_some() && !fail {
+                    state["accepted_writes"] = Value::from(accepted + 1);
+                }
                 let ignore = flag_get(&root, "ignore_write").is_some();
                 let mut echoed = String::new();
                 for (local, field, tag) in [
@@ -779,7 +787,11 @@ impl Server {
                     if collection["color"].is_null() {
                         absent.push_str("<a:calendar-color/>");
                     }
-                    if order_text(&collection["order"]).is_none() {
+                    // `omit_order`: an absent order is left out of the reply altogether, not
+                    // reported as a 404.
+                    if order_text(&collection["order"]).is_none()
+                        && flag_get(&root, "omit_order").is_none()
+                    {
                         absent.push_str("<a:calendar-order/>");
                     }
                     if !absent.is_empty() {

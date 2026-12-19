@@ -327,3 +327,364 @@ fn missing_pair_never_prepares_a_remote_change() {
     assert!(message.contains("pair"));
     assert!(!cfg.state_dir().exists());
 }
+
+#[cfg(unix)]
+mod reorder {
+    use super::*;
+    use twydo_core::lists::{ListResult, ListState};
+    use twydo_testdav::{add_collection, collections, flag_value, set_order};
+
+    const COLOR: &str = "#3289D2";
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// A list present on the server and locally, with an optional order on both.
+    fn seed(root: &std::path::Path, cfg: &Config, id: &str, order: Option<i64>) {
+        add_collection(root, id, &format!("List {id}"), COLOR);
+        let dir = cfg.vdir.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("displayname"), format!("List {id}")).unwrap();
+        fs::write(dir.join("color"), COLOR).unwrap();
+        if let Some(order) = order {
+            set_order(root, id, &order.to_string());
+            fs::write(dir.join("order"), order.to_string()).unwrap();
+        }
+    }
+
+    fn states(service: &ListService, ids: &[&str]) -> Vec<ListState> {
+        ids.iter().map(|id| service.state(id).unwrap()).collect()
+    }
+
+    /// Lists a, b, c at 1024/2048/3072 plus three that must never be touched.
+    fn numbered() -> (tempfile::TempDir, twydo_testdav::FakeDav, Config) {
+        let (d, server, cfg) = offline();
+        for (id, order) in [("a", 1024), ("b", 2048), ("c", 3072)] {
+            seed(d.path(), &cfg, id, Some(order));
+        }
+        for (id, order) in [("hidden", 10), ("archived", 20), ("other", 30)] {
+            seed(d.path(), &cfg, id, Some(order));
+        }
+        (d, server, cfg)
+    }
+
+    fn untouched(root: &std::path::Path, cfg: &Config) {
+        let server = collections(root);
+        for (id, order) in [("hidden", 10), ("archived", 20), ("other", 30)] {
+            assert_eq!(server[id].2.as_deref(), Some(order.to_string().as_str()));
+            assert_eq!(
+                fs::read_to_string(cfg.vdir.join(id).join("order")).unwrap(),
+                order.to_string()
+            );
+        }
+    }
+
+    #[test]
+    fn reorder_writes_only_planned_lists() {
+        let (d, _server, cfg) = numbered();
+        let mut service = ListService::open(&cfg, None).unwrap();
+        let expected = states(&service, &["a", "b", "c"]);
+        let result = service
+            .reorder(
+                ids(&["a", "b", "c"]),
+                ids(&["a", "c", "b"]),
+                "c".into(),
+                expected,
+            )
+            .unwrap();
+        let ListResult::Reordered { written, states } = result else {
+            panic!("not reordered");
+        };
+        assert_eq!(written, 1);
+        assert_eq!(
+            states.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["a", "c", "b"]
+        );
+        assert_eq!(count(d.path(), "PROPPATCH"), 1);
+        let server = collections(d.path());
+        assert_eq!(server["c"].2.as_deref(), Some("1536"));
+        assert_eq!(server["a"].2.as_deref(), Some("1024"));
+        assert_eq!(server["b"].2.as_deref(), Some("2048"));
+        assert_eq!(server["c"].0.as_deref(), Some("List c"));
+        assert_eq!(server["c"].1.as_deref(), Some(COLOR));
+        assert_eq!(service.state("c").unwrap().order, Some(1536));
+        untouched(d.path(), &cfg);
+    }
+
+    #[test]
+    fn first_reorder_numbers_every_list() {
+        let (d, _server, cfg) = offline();
+        for id in ["a", "b", "c"] {
+            seed(d.path(), &cfg, id, None);
+        }
+        let mut service = ListService::open(&cfg, None).unwrap();
+        let expected = states(&service, &["a", "b", "c"]);
+        let ListResult::Reordered { written, states } = service
+            .reorder(
+                ids(&["a", "b", "c"]),
+                ids(&["c", "a", "b"]),
+                "c".into(),
+                expected,
+            )
+            .unwrap()
+        else {
+            panic!("not reordered");
+        };
+        assert_eq!(written, 3);
+        assert_eq!(
+            states.iter().map(|s| s.order).collect::<Vec<_>>(),
+            [Some(1024), Some(2048), Some(3072)]
+        );
+        assert_eq!(count(d.path(), "PROPPATCH"), 3);
+    }
+
+    fn refused(service: &mut ListService, expected: Vec<ListState>) -> String {
+        service
+            .reorder(
+                ids(&["a", "b", "c"]),
+                ids(&["a", "c", "b"]),
+                "c".into(),
+                expected,
+            )
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[test]
+    fn reorder_refuses_a_changed_list_before_writing() {
+        let (d, _server, cfg) = numbered();
+        let mut service = ListService::open(&cfg, None).unwrap();
+        let mut expected = states(&service, &["a", "b", "c"]);
+        expected[1].name = "Stale".into();
+        assert_eq!(
+            refused(&mut service, expected),
+            "list changed; reload and try again"
+        );
+        assert_eq!(count(d.path(), "PROPPATCH"), 0);
+    }
+
+    #[test]
+    fn reorder_refuses_an_order_change_it_did_not_see() {
+        let (d, _server, cfg) = numbered();
+        let mut service = ListService::open(&cfg, None).unwrap();
+        let mut expected = states(&service, &["a", "b", "c"]);
+        expected[0].order = Some(5);
+        assert_eq!(
+            refused(&mut service, expected),
+            "list changed; reload and try again"
+        );
+        assert_eq!(count(d.path(), "PROPPATCH"), 0);
+    }
+
+    #[test]
+    fn reorder_refuses_mismatched_ids_or_multi_moves() {
+        let (d, _server, cfg) = numbered();
+        let mut service = ListService::open(&cfg, None).unwrap();
+        let all = states(&service, &["a", "b", "c"]);
+        let current = ids(&["a", "b", "c"]);
+        let mut missing = all.clone();
+        missing.pop();
+        let mut duplicate = all.clone();
+        duplicate[2] = duplicate[1].clone();
+        let cases = [
+            (current.clone(), ids(&["a", "c", "b"]), "c", missing),
+            (current.clone(), ids(&["a", "c", "b"]), "c", duplicate),
+            (current.clone(), ids(&["a", "c", "b"]), "zzz", all.clone()),
+            (current.clone(), ids(&["c", "b", "a"]), "c", all.clone()),
+            (current.clone(), ids(&["a", "c"]), "c", all.clone()),
+        ];
+        for (current, new, moved, expected) in cases {
+            assert!(
+                service
+                    .reorder(current, new.clone(), moved.into(), expected)
+                    .is_err(),
+                "{new:?} {moved}"
+            );
+        }
+        assert_eq!(count(d.path(), "PROPPATCH"), 0);
+    }
+
+    #[test]
+    fn partial_reorder_reports_progress() {
+        let (d, _server, cfg) = offline();
+        for id in ["a", "b", "c"] {
+            seed(d.path(), &cfg, id, None);
+        }
+        flag_value(d.path(), "fail_after_writes", "1");
+        let mut service = ListService::open(&cfg, None).unwrap();
+        let expected = states(&service, &["a", "b", "c"]);
+        let message = service
+            .reorder(
+                ids(&["a", "b", "c"]),
+                ids(&["c", "a", "b"]),
+                "c".into(),
+                expected,
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.starts_with("saved 1 of 3 list positions:"),
+            "{message}"
+        );
+        let server = collections(d.path());
+        assert_eq!(server["c"].2.as_deref(), Some("1024"));
+        assert_eq!(server["a"].2, None);
+        assert_eq!(
+            fs::read_to_string(cfg.vdir.join("c/order")).unwrap(),
+            "1024"
+        );
+        assert!(!cfg.vdir.join("a/order").exists());
+        assert!(!cfg.vdir.join("b/order").exists());
+        // Only two operations were started: the third list was never attempted.
+        assert_eq!(count(d.path(), "PROPPATCH"), 2);
+    }
+
+    #[test]
+    fn unchanged_reorder_writes_nothing() {
+        let (d, _server, cfg) = numbered();
+        let records = || {
+            let state = twydo_core::store::bind_vdir_state(&cfg.state_dir(), &cfg.vdir);
+            state
+                .ok()
+                .and_then(|s| fs::read_dir(s.join("lists/operations")).ok())
+                .map(|dir| dir.count())
+                .unwrap_or(0)
+        };
+        let before = (records(), twydo_testdav::calls(d.path()));
+        let mut service = ListService::open(&cfg, None).unwrap();
+        let expected = states(&service, &["a", "b", "c"]);
+        let result = service
+            .reorder(
+                ids(&["a", "b", "c"]),
+                ids(&["a", "b", "c"]),
+                "b".into(),
+                expected,
+            )
+            .unwrap();
+        assert!(matches!(result, ListResult::Reordered { written: 0, .. }));
+        assert_eq!(count(d.path(), "PROPPATCH"), 0);
+        let state = twydo_core::store::bind_vdir_state(&cfg.state_dir(), &cfg.vdir);
+        assert!(state.is_err() || !state.unwrap().join("lists/active").exists());
+        // No operation record was made, and the server saw nothing.
+        assert_eq!((records(), twydo_testdav::calls(d.path())), before);
+    }
+
+    #[test]
+    fn a_list_deleted_since_the_client_looked_is_a_stale_refusal() {
+        let (d, _server, cfg) = numbered();
+        let mut service = ListService::open(&cfg, None).unwrap();
+        let expected = states(&service, &["a", "b", "c"]);
+        fs::remove_dir_all(cfg.vdir.join("b")).unwrap();
+        assert_eq!(
+            refused(&mut service, expected),
+            "list changed; reload and try again"
+        );
+        assert_eq!(count(d.path(), "PROPPATCH"), 0);
+    }
+
+    fn write_config(d: &std::path::Path, cfg: &Config, extra: &str) -> std::path::PathBuf {
+        let path = d.join("config.toml");
+        fs::write(
+            &path,
+            format!(
+                "vdir = {:?}\nstate_dir = {:?}\n{extra}",
+                cfg.vdir,
+                cfg.state_dir()
+            ),
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn the_heading_is_read_fresh_from_disk() {
+        let (d, _server, cfg) = numbered();
+        let path = write_config(d.path(), &cfg, "");
+        let service = ListService::open(&cfg, Some(&path)).unwrap();
+        let heading = |id: &str| service.current_heading(id).unwrap();
+        let all = heading("a").unwrap();
+        assert!(
+            ["a", "b", "c"]
+                .iter()
+                .all(|id| all.contains(&id.to_string()))
+        );
+        // The configuration changes after the service was opened: a member is hidden.
+        write_config(d.path(), &cfg, "[lists.b]\nhidden = true\n");
+        let hidden = heading("a").unwrap();
+        assert!(!hidden.contains(&"b".to_string()), "{hidden:?}");
+        assert_eq!(heading("b"), None);
+        // A group moves one list out of the "Lists" heading.
+        write_config(
+            d.path(),
+            &cfg,
+            "[[groups]]\nname = \"G\"\nlists = [\"c\"]\n",
+        );
+        assert_eq!(heading("c").unwrap(), ["c"]);
+        assert!(!heading("a").unwrap().contains(&"c".to_string()));
+        // A list directory that appeared on disk is a member at once.
+        write_config(d.path(), &cfg, "");
+        fs::create_dir_all(cfg.vdir.join("fresh")).unwrap();
+        assert!(heading("a").unwrap().contains(&"fresh".to_string()));
+    }
+
+    #[test]
+    fn a_changed_binding_refuses_the_save_before_any_write() {
+        let (d, _server, cfg) = offline();
+        for id in ["a", "b", "c"] {
+            seed(d.path(), &cfg, id, None);
+        }
+        let sync = "[sync]\nurl = \"https://other.example.test/\"\nusername = \"bob\"\n\
+                    password_command = [\"true\"]\n";
+        let path = write_config(d.path(), &cfg, sync);
+        let mut service = ListService::open(&cfg, Some(&path)).unwrap();
+        let expected = states(&service, &["a", "b", "c"]);
+        let message = refused(&mut service, expected);
+        assert!(
+            message.starts_with("list configuration changed"),
+            "{message}"
+        );
+        assert_eq!(count(d.path(), "PROPPATCH"), 0);
+    }
+
+    #[test]
+    fn rename_and_archive_ignore_order() {
+        let (d, _server, cfg) = numbered();
+        let config_path = d.path().join("config.toml");
+        fs::write(
+            &config_path,
+            format!("vdir = {:?}\nstate_dir = {:?}\n", cfg.vdir, cfg.state_dir()),
+        )
+        .unwrap();
+        let mut service = ListService::open(&cfg, None).unwrap();
+        let expected = states(&service, &["a", "b", "c"]);
+        service
+            .reorder(
+                ids(&["a", "b", "c"]),
+                ids(&["a", "c", "b"]),
+                "c".into(),
+                expected.clone(),
+            )
+            .unwrap();
+        // The client's expected state predates the reorder or comes from an old client.
+        for order in [None, Some(7)] {
+            let mut old = service.state("c").unwrap();
+            old.order = order;
+            let name = format!("Renamed {order:?}");
+            service
+                .execute(ListRequest::Edit {
+                    id: "c".into(),
+                    name: name.clone(),
+                    color: old.color,
+                    expected: old,
+                })
+                .unwrap();
+            assert_eq!(service.state("c").unwrap().name, name);
+        }
+        let mut archiving = ListService::open(&cfg, Some(&config_path)).unwrap();
+        let mut old = archiving.state("c").unwrap();
+        old.order = None;
+        let state = archiving.set_archived("c", true, &old).unwrap();
+        assert!(state.archived);
+    }
+}

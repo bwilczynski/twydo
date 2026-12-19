@@ -74,7 +74,9 @@ const BODY: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?><d:multistatus xml
     <d:resourcetype><d:collection/><c:calendar/></d:resourcetype>\
     <c:supported-calendar-component-set><c:comp name=\"VTODO\"/>\
     </c:supported-calendar-component-set></d:prop>\
-    <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>";
+    <d:status>HTTP/1.1 200 OK</d:status></d:propstat>\
+    <d:propstat><d:prop><a:calendar-order/></d:prop>\
+    <d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response></d:multistatus>";
 
 struct Listener {
     port: u16,

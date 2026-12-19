@@ -233,7 +233,7 @@ pub type JobBody = Box<dyn FnOnce(&Arc<Shared>) -> Result<JobResult, RpcError> +
 pub enum Work {
     /// A recorded job; `run` runs holding the lane long as `lane`.
     Job {
-        view: JobView,
+        view: Box<JobView>,
         run: JobBody,
         lane: LongKind,
     },
@@ -335,7 +335,7 @@ impl JobRunner {
             Err(e) => return Some(Err(e)),
         };
         g.queue.push_back(Work::Job {
-            view: view.clone(),
+            view: Box::new(view.clone()),
             run,
             lane,
         });
@@ -412,7 +412,7 @@ impl JobRunner {
         g.queue
             .drain(..)
             .filter_map(|w| match w {
-                Work::Job { view, .. } => Some(view),
+                Work::Job { view, .. } => Some(*view),
                 Work::Sync { .. } => None,
             })
             .collect()
@@ -496,11 +496,11 @@ impl JobRunner {
 fn run_loop(shared: &Arc<Shared>) {
     while let Some(w) = shared.runner.next() {
         let job = match &w {
-            Work::Job { view, .. } => Some(view.clone()),
+            Work::Job { view, .. } => Some((**view).clone()),
             Work::Sync { .. } => None,
         };
         let ran = catch_unwind(AssertUnwindSafe(|| match w {
-            Work::Job { view, run, lane } => run_job(shared, view, run, lane),
+            Work::Job { view, run, lane } => run_job(shared, *view, run, lane),
             Work::Sync { reason, background } => run_background(shared, reason, background),
         }));
         if ran.is_err() {

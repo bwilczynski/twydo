@@ -664,16 +664,24 @@ fn order_change_refused_when_server_order_differs() {
 }
 
 #[test]
-fn absent_and_malformed_order_read_as_none() {
+fn order_text_is_kept_as_the_server_sent_it() {
     let s = setup();
     add_collection(root(&s), "work", "Work", "#112233");
     let dav = client(&s);
     let list = dav.collection(&url(&s, "work"), "work").unwrap();
     assert_eq!(list.read_properties().unwrap().order, None);
-    for bad in ["first", "1.5", ""] {
-        set_order(root(&s), "work", bad);
-        assert_eq!(list.read_properties().unwrap().order, None, "{bad:?}");
-        assert_eq!(list.properties_any().unwrap().order, None, "{bad:?}");
+    // Text is kept (trimmed), not read as a number; only blank text is no order.
+    for (raw, kept) in [
+        ("first", Some("first")),
+        ("1.5", Some("1.5")),
+        ("0042", Some("0042")),
+        (" 7 ", Some("7")),
+        ("", None),
+    ] {
+        set_order(root(&s), "work", raw);
+        let kept = kept.map(str::to_string);
+        assert_eq!(list.read_properties().unwrap().order, kept, "{raw:?}");
+        assert_eq!(list.properties_any().unwrap().order, kept, "{raw:?}");
     }
 }
 
