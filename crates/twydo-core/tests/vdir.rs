@@ -81,6 +81,21 @@ fn bad_color_falls_back() {
 }
 
 #[test]
+fn order_reads_an_integer_and_ignores_anything_else() {
+    let d = tempfile::tempdir().unwrap();
+    for (id, text) in [("a", "  42\n"), ("b", "1.5"), ("c", "soon"), ("d", "")] {
+        write(&d.path().join(id).join("order"), text);
+    }
+    write(&d.path().join("e").join("displayname"), "No order");
+    let r = load(d.path()).unwrap();
+    let order = |id: &str| r.collections.iter().find(|c| c.id == id).unwrap().order;
+    assert_eq!(
+        ["a", "b", "c", "d", "e"].map(order),
+        [Some(42), None, None, None, None]
+    );
+}
+
+#[test]
 fn parse_color_forms() {
     assert_eq!(parse_color("#0a0B0c"), Some((10, 11, 12)));
     assert_eq!(parse_color(" #0A0B0CFF "), Some((10, 11, 12)));

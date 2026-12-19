@@ -186,7 +186,7 @@ they are not is described in [tasks.md](tasks.md#desktop-reminders).
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `name` | string | required | Group heading. |
-| `lists` | list of ids | `[]` | Lists shown under the group. |
+| `lists` | list of ids | `[]` | Lists shown under the group. Sets membership, not order: lists under a heading follow their synced order. |
 
 ## Example
 

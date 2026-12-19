@@ -50,6 +50,9 @@ pub struct WireCollection {
     pub display_name: Option<String>,
     /// `#rrggbb`.
     pub color: Option<String>,
+    /// The synced list order; absent when the list has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -94,6 +97,7 @@ pub fn to_wire(snap: &Snapshot, revision: u64) -> WireSnapshot {
                 id: c.id.clone(),
                 display_name: c.display_name.clone(),
                 color: c.color.map(|(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}")),
+                order: c.order,
             })
             .collect(),
         tasks,
@@ -142,6 +146,7 @@ pub fn from_wire(w: WireSnapshot) -> Snapshot {
             path: vdir.join(&c.id),
             color: c.color.as_deref().and_then(twydo_core::vdir::parse_color),
             display_name: c.display_name,
+            order: c.order,
             id: c.id,
         })
         .collect();

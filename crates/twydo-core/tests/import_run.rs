@@ -146,7 +146,7 @@ fn an_import_creates_every_list_and_uploads_every_payload_once() {
     let on_server = collections(w.new.root.path());
     assert_eq!(on_server.len(), 2);
     for l in &rec.lists {
-        let (name, color) = &on_server[&l.new_id];
+        let (name, color, _) = &on_server[&l.new_id];
         assert_eq!(name.as_deref(), Some(l.name.as_str()));
         assert_eq!(color.as_deref(), Some(l.color.as_str()));
         let mut want: Vec<(String, String)> = rec

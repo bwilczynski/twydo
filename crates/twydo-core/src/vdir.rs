@@ -19,6 +19,8 @@ pub struct Collection {
     pub path: PathBuf,
     pub display_name: Option<String>,
     pub color: Option<(u8, u8, u8)>,
+    /// The synced list order (`order` file); a non-integer value reads as absent.
+    pub order: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +117,7 @@ pub fn load_as(root: &Path, format: StorageFormat, tz: Tz) -> io::Result<LoadRep
         report.collections.push(Collection {
             display_name: read_trimmed(&dir.join("displayname")),
             color: read_trimmed(&dir.join("color")).and_then(|c| parse_color(&c)),
+            order: read_trimmed(&dir.join("order")).and_then(|s| s.parse().ok()),
             id: id.clone(),
             path: dir.clone(),
         });

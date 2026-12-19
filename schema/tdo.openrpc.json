@@ -4661,6 +4661,14 @@
           },
           "id": {
             "type": "string"
+          },
+          "order": {
+            "description": "The synced list order; absent when the list has none.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [

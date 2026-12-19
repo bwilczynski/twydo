@@ -211,3 +211,23 @@ fn the_storage_format_survives_the_wire() {
     let back = from_wire(serde_json::from_value(json).unwrap());
     assert_eq!(back.storage_format(), StorageFormat::New);
 }
+
+#[test]
+fn a_list_order_survives_the_wire_and_may_be_absent() {
+    let fx = common::Fixture::new(&[("inbox", "u1", "Synthetic", None)]);
+    fx.write("inbox/order", "1536\n");
+    fx.write("other/order", "x");
+    let snap = fx.snapshot();
+    let json = serde_json::to_string(&to_wire(&snap, 1)).unwrap();
+    let back = from_wire(serde_json::from_str(&json).unwrap());
+    let order = |id: &str| back.collections.iter().find(|c| c.id == id).unwrap().order;
+    assert_eq!((order("inbox"), order("other")), (Some(1536), None));
+
+    let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    for c in value["collections"].as_array_mut().unwrap() {
+        assert_eq!(c.get("order").is_some(), c["id"] == "inbox");
+        c.as_object_mut().unwrap().remove("order");
+    }
+    let back = from_wire(serde_json::from_value(value).unwrap());
+    assert!(back.collections.iter().all(|c| c.order.is_none()));
+}

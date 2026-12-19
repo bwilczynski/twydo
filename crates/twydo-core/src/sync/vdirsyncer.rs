@@ -301,7 +301,7 @@ pub fn render(vdir: &Path, sync: &SyncConfig, vstate: &Path, test_remote: Option
     out.push_str(&format!("a = {}\n", q(REMOTE_STORAGE)));
     out.push_str(&format!("b = {}\n", q(LOCAL_STORAGE)));
     out.push_str("collections = [\"from a\", \"from b\"]\n");
-    out.push_str("metadata = [\"displayname\", \"color\"]\n");
+    out.push_str("metadata = [\"displayname\", \"color\", \"order\"]\n");
     out.push_str("conflict_resolution = [\"command\", \"tdo\", \"conflicts\", \"hook\"]\n\n");
     out.push_str(&format!("[storage {LOCAL_STORAGE}]\n"));
     out.push_str("type = \"filesystem\"\n");

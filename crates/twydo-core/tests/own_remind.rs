@@ -247,6 +247,7 @@ fn snap_of(files: &[(&str, &str, &str)], lists: &[(&str, ListPrefs)]) -> Snapsho
             display_name: None,
             id,
             color: None,
+            order: None,
         })
         .collect();
     Snapshot::new(

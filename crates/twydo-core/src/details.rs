@@ -126,6 +126,7 @@ mod tests {
                     path: PathBuf::from("list1"),
                     display_name: Some("One".into()),
                     color: None,
+                    order: None,
                 }],
                 ..LoadReport::default()
             },
