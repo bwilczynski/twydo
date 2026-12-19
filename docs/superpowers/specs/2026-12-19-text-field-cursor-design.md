@@ -36,12 +36,12 @@ keys a shell prompt uses.
 | `Home` / `End`, `Ctrl-a` / `Ctrl-e` | start / end |
 | `Backspace` | delete the character before the cursor |
 | `Delete`, `Ctrl-d` | delete the character under the cursor |
-| `Ctrl-w` | delete the word before the cursor |
+| `Ctrl-w` | delete the word before the cursor and the spaces around it on its left (as today) |
 | `Ctrl-u` | delete to the start (whole field when the cursor is at the end, as today) |
 | `Ctrl-k` | delete to the end |
 | typing, paste | insert at the cursor (paste still flattened to one line) |
 
-**Shape:** one line editor in `crates/tdo/src/form.rs` replaces `edit_line` and the three copies of
+**Shape:** one line editor in a new `crates/tdo/src/lineedit.rs` replaces `edit_line` and the three copies of
 the code in `app.rs` (search, command, picker). It takes the text, a cursor (a char index) and a
 key. The cursor belongs to the TUI, not to `twydo_core::form::Form`, which keeps plain strings.
 
@@ -51,6 +51,9 @@ key. The cursor belongs to the TUI, not to `twydo_core::form::Form`, which keeps
   after a rebase. It is clamped whenever the text changes underneath it.
 - `Backspace` on an empty `:` line still leaves command mode. Search still filters on every edit.
 - `Delete`/`Ctrl-d` at the end of the field does nothing.
+- A paste goes to whichever field has the keys: the picker's filter when the picker is open,
+  otherwise the list form, the card, the new row, then the `/` or `:` prompt. Today a paste with
+  the picker open lands in the card underneath.
 
 **Drawing:** the `▏` is drawn at the cursor rather than at the end. A field too long for its width
 scrolls so the cursor stays in view: the end is shown while the cursor is near it (as today),
@@ -58,10 +61,10 @@ otherwise a window around the cursor.
 
 ## Builder's calls (proposed, correctable)
 
-- **Words** are runs of non-whitespace, the same rule `Ctrl-w` uses today, so `Alt-b`, `Alt-f` and
-  `Ctrl-w` agree with each other.
-- **The list form's colour field** keeps `←`/`→` for cycling the palette. The other cursor keys
-  still work there.
+- **Words** are runs of non-whitespace. `Ctrl-w` keeps today's result: it also removes the
+  whitespace before the deleted word, so `Call the plumber` becomes `Call the`.
+- **The list form's colour field** keeps bare `←`/`→` for cycling the palette. The other cursor
+  keys, `Ctrl`/`Alt` arrows included, still work there.
 - **The picker** keeps `j`/`k` for moving through the list while no filter is being typed.
 - **The cursor glyph** stays `▏`, inserted at the cursor position, rather than the terminal's
   hardware cursor.
