@@ -27,8 +27,8 @@ search, command and picker handlers. Each owner keeps its text where it is today
 - `Esc`, `Enter`, `Tab`/`BackTab`/`↑`/`↓` and `Ctrl-s` keep their current meaning everywhere.
   Every existing guard runs before the editor: the discard question, a read-only Alert, Notes and
   List fields, and a busy or pending list form.
-- Words are runs of non-whitespace. `Ctrl-w` keeps today's result: it removes the whitespace
-  directly before the cursor, the word, and the whitespace before the word.
+- Words are runs of non-whitespace. `Ctrl-w` works as in bash, zsh and vim: it deletes the
+  whitespace directly before the cursor and the word, and keeps the space before the word.
 - The list form's Color field keeps **bare** `←`/`→` (no modifiers) for cycling the palette.
 - The picker keeps **bare** `j`/`k`/`/` while not filtering.
 - The cursor glyph is `▏`, drawn at the cursor.
@@ -92,8 +92,7 @@ search, command and picker handlers. Each owner keeps its text where it is today
   if it removed text, else `Moved`, so the caller still treats the key as consumed.
 - **Words:** word left skips whitespace, then non-whitespace. Word right skips whitespace, then
   non-whitespace, landing after the word (readline's `forward-word`).
-- **`Ctrl-w`:** from the caret, skip whitespace left, then non-whitespace, then whitespace, and
-  delete everything skipped.
+- **`Ctrl-w`:** delete what word left skips (whitespace, then non-whitespace).
 - **Window:**
   - At width 0 it returns `""`; at width 1, `"▏"`.
   - If the text with `▏` fits, show all of it.
@@ -116,11 +115,11 @@ search, command and picker handlers. Each owner keeps its text where it is today
   - `backspace_and_delete`:
     - `"abc"`, `At(1)`: `Backspace` gives `("bc", At(0))`; `Delete` from `At(1)` gives `("ac", At(1))`.
     - `Ctrl-d` at `End` returns `Edit::Moved` and leaves the text unchanged.
-  - `ctrl_w_matches_todays_result`:
-    - `"Call the plumber"`, `End` gives `("Call the", End)`.
-    - `"Zażółć gęśl"`, `End` gives `("Zażółć", End)`, then again gives `("", End)`.
+  - `ctrl_w_works_like_a_shell`:
+    - `"Call the plumber"`, `End` gives `("Call the ", End)`.
+    - `"Zażółć gęśl"`, `End` gives `("Zażółć ", End)`, then again gives `("", End)`.
     - `"abc  "`, `End` gives `("", End)`.
-    - `"fix teh typo"`, `At(7)` gives `("fix typo", At(3))`.
+    - `"fix teh typo"`, `At(7)` gives `("fix  typo", At(4))`.
     - `"   "`, `End` gives `("", End)`.
   - `ctrl_u_and_ctrl_k`: `"fix teh typo"`, `At(4)`. `Ctrl-u` gives `("teh typo", At(0))`;
     from the original, `Ctrl-k` gives `("fix ", End)`. `Ctrl-u` at `End` empties the field.
@@ -197,10 +196,12 @@ search, command and picker handlers. Each owner keeps its text where it is today
     `End`. `f.is_dirty()` is false, and `Esc` returns `FormAction::Cancel`.
   - `tests/form.rs` `rebase_puts_caret_at_end`: in Title, `Home`. Rebase onto a freshly opened
     form of the same task, type `"z"`: the title ends with `z`.
-  - The existing `backspace_and_ctrl_w_are_char_aware` and `Ctrl-u` tests in `tests/form.rs`
-    pass unchanged.
+  - Update the existing `backspace_and_ctrl_w_are_char_aware` in `tests/form.rs`: the first
+    `Ctrl-w` now gives `"Zażółć "` (space kept), the second `""`. The `Ctrl-u` tests pass
+    unchanged.
   - `tests/app_keys.rs` `row_edits_mid_title`: `o`, type `"ac"`, `←`, type `"b"`. The row's title
-    is `"abc"`. The existing `row_editing_keys_and_paste` passes unchanged.
+    is `"abc"`. Update the existing `row_editing_keys_and_paste`: `Ctrl-w` now gives
+    `"Call the "`, and the `Backspace` after it gives `"Call the"`.
   - `tests/app_keys.rs` `row_arrow_keeps_error`: give the row an error, the way the existing
     refused-save tests do, then `←`. `row.error` is still `Some`; typing a char clears it.
   - `tests/app_keys.rs` `chain_row_starts_at_end`: inside a parent, type a title, `Home`, `Enter`,
