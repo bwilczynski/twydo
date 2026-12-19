@@ -15,6 +15,7 @@ fn snap(lists: &[(&str, Option<&str>)], default: Option<&str>) -> Snapshot {
             path: PathBuf::from(id),
             display_name: name.map(str::to_string),
             color: None,
+            order: None,
         })
         .collect();
     let mut cfg = Config::with_vdir(PathBuf::from("unused"));

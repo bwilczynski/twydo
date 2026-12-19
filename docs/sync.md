@@ -278,6 +278,10 @@ Discovery runs at these points only:
 Ordinary syncs (timer, after edits, plain `tdo sync` and `:sync`) do not discover and make no
 extra server request, so a new phone list appears after the next daemon start or `:discover`.
 
+A list's name, color and order sync as list metadata (`displayname`, `color` and `order` files in
+its folder). The sidebar sorts the lists under each heading by that order, lists without one
+after, by name.
+
 Discovery only creates local folders. Twydo lists the server's calendar home itself, with the
 same account, trust and no redirects as every list operation, and never creates a list on the
 server. A collection that exists on the server and not locally is adopted: Twydo creates an empty

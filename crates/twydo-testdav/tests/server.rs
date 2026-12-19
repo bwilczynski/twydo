@@ -102,7 +102,11 @@ fn mkcalendar_then_propfind_reads_name_and_color() {
     let found = collections(root.path());
     assert_eq!(
         found["errands"],
-        (Some("Renamed".to_string()), Some("#112233".to_string()))
+        (
+            Some("Renamed".to_string()),
+            Some("#112233".to_string()),
+            None
+        )
     );
 }
 

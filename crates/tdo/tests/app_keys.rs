@@ -2510,6 +2510,7 @@ fn structure_app() -> App {
         display_name: Some("Synthetic list".into()),
         path: PathBuf::from("unused"),
         color: None,
+        order: None,
     });
     let mut a = App::new(snapshot_of(report), now());
     a.view = View::List("list1".into());
@@ -2616,6 +2617,7 @@ fn parent_rules_app(tasks: &[(&str, &str, &str, &str)]) -> App {
             display_name: Some(format!("Synthetic {id}")),
             path: PathBuf::from("unused"),
             color: None,
+            order: None,
         });
     }
     let mut a = App::new(snapshot_of(report), now());
@@ -2849,6 +2851,7 @@ fn captured_report(scenario: &str, step: &str) -> twydo_core::vdir::LoadReport {
             path: dir.clone(),
             display_name: None,
             color: None,
+            order: None,
         }],
         ..Default::default()
     };

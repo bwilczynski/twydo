@@ -145,6 +145,7 @@ fn snapshot(tasks: Vec<Task>, lists: &[(&str, ListPrefs)]) -> Snapshot {
             id,
             display_name: None,
             color: None,
+            order: None,
         })
         .collect();
     Snapshot::new(

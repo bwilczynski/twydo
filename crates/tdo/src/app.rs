@@ -318,9 +318,10 @@ impl App {
     }
 
     /// The sidebar in display order: the focus lists (the visible [`inbox_list`], then the four
-    /// main views), then the other visible lists (each configured group under its heading, in
-    /// order; the rest by display name under "Lists"), then the smart lists. The renderer
-    /// draws exactly this, so navigation follows what is shown.
+    /// main views), then the other visible lists (each configured group under its heading in
+    /// config order; the rest under "Lists"). Lists within a heading follow their synced
+    /// order, those without one after, by display name. The renderer draws exactly this, so
+    /// navigation follows what is shown.
     pub fn sidebar_entries(&self) -> Vec<SidebarEntry> {
         sidebar(&self.snapshot)
     }

@@ -130,21 +130,41 @@ pub fn export_dir(root: &Path, into: &Path) {
         if let Some(name) = c["name"].as_str() {
             fs::write(dir.join("displayname"), name).expect("write displayname");
         }
+        if let Some(order) = order_text(&c["order"]) {
+            fs::write(dir.join("order"), order).expect("write order");
+        }
         for (name, body) in resources(root, id) {
             fs::write(dir.join(name), body).expect("write resource");
         }
     }
 }
 
-/// Every collection as `id -> (name, color)`.
-pub fn collections(root: &Path) -> BTreeMap<String, (Option<String>, Option<String>)> {
+/// A collection's name, colour and order as the server holds them.
+pub type Listing = (Option<String>, Option<String>, Option<String>);
+
+/// A stored `order` value (string or number) as text.
+fn order_text(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// Every collection as `id -> (name, color, order)`.
+pub fn collections(root: &Path) -> BTreeMap<String, Listing> {
     let state = read_state(root);
     let text = |v: &Value| v.as_str().map(str::to_string);
     state["collections"]
         .as_object()
         .map(|all| {
             all.iter()
-                .map(|(id, c)| (id.clone(), (text(&c["name"]), text(&c["color"]))))
+                .map(|(id, c)| {
+                    (
+                        id.clone(),
+                        (text(&c["name"]), text(&c["color"]), order_text(&c["order"])),
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default()

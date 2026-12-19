@@ -386,6 +386,7 @@ impl App {
                             path: self.snapshot.config.vdir.join(&state.id),
                             display_name: Some(state.name.clone()),
                             color: state.color,
+                            order: None,
                         });
                 }
                 if state.archived && self.view == View::List(state.id.clone()) {

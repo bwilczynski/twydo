@@ -46,6 +46,7 @@ fn snapshot(tasks: Vec<Task>) -> Snapshot {
                 path: PathBuf::from("list2"),
                 display_name: Some("Two".into()),
                 color: None,
+                order: None,
             }],
             ..LoadReport::default()
         },

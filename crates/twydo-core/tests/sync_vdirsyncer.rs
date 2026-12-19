@@ -23,7 +23,7 @@ status_path = "/s/vdirsyncer/status/"
 a = "twydo_remote"
 b = "twydo_local"
 collections = ["from a", "from b"]
-metadata = ["displayname", "color"]
+metadata = ["displayname", "color", "order"]
 conflict_resolution = ["command", "tdo", "conflicts", "hook"]
 
 [storage twydo_local]

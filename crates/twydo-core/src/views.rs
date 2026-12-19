@@ -401,9 +401,12 @@ pub fn group_label(g: DateGroup, today: NaiveDate) -> Option<String> {
 /// The Inbox: the config's `default_list` when that list exists, else the list named Inbox.
 /// `None` when neither exists; it never falls back to an arbitrary list.
 pub fn inbox_list(snap: &Snapshot) -> Option<String> {
-    let lists = &snap.collections;
-    let configured = snap
-        .config
+    inbox_in(&snap.collections, &snap.config)
+}
+
+/// [`inbox_list`] over bare collections and a configuration.
+pub fn inbox_in(lists: &[Collection], config: &Config) -> Option<String> {
+    let configured = config
         .default_list
         .as_ref()
         .filter(|id| lists.iter().any(|c| &c.id == *id));
@@ -429,16 +432,34 @@ pub enum SidebarEntry {
 
 /// The sidebar in display order: the focus lists (the visible [`inbox_list`], then Today,
 /// Next 7 Days, All and Done), then the other visible lists (each configured group under its
-/// heading, in order; the rest by display name under "Lists"). The renderer
-/// draws exactly this, so navigation follows what is shown.
+/// heading, in order; the rest under "Lists"). Within a heading, lists with a synced order
+/// come first, by it, then the rest and ties by display name, then id. The renderer draws
+/// exactly this, so navigation follows what is shown; a sidebar move mode in a client may
+/// overlay a pending order on it.
 pub fn sidebar(snap: &Snapshot) -> Vec<SidebarEntry> {
-    let s = snap;
+    sidebar_in(&snap.collections, &snap.config)
+}
+
+/// [`sidebar`] over bare collections and a configuration: it reads no task.
+pub fn sidebar_in(collections: &[Collection], config: &Config) -> Vec<SidebarEntry> {
+    let find = |id: &str| collections.iter().find(|c| c.id == id);
     let shown = |id: &str| {
-        let p = s.config.list_prefs(id);
-        !p.archived && !p.hidden && s.collections.iter().any(|c| c.id == id)
+        let p = config.list_prefs(id);
+        !p.archived && !p.hidden && find(id).is_some()
     };
     let name = |c: &Collection| c.display_name.clone().unwrap_or_else(|| c.id.clone());
-    let inbox = inbox_list(s).filter(|id| shown(id));
+    let by_order = |mut lists: Vec<&Collection>| -> Vec<String> {
+        lists.sort_by_cached_key(|c| {
+            (
+                c.order.is_none(),
+                c.order,
+                name(c).to_lowercase(),
+                c.id.clone(),
+            )
+        });
+        lists.into_iter().map(|c| c.id.clone()).collect()
+    };
+    let inbox = inbox_in(collections, config).filter(|id| shown(id));
     let mut out: Vec<SidebarEntry> = inbox
         .iter()
         .map(|id| View::List(id.clone()))
@@ -446,37 +467,66 @@ pub fn sidebar(snap: &Snapshot) -> Vec<SidebarEntry> {
         .map(SidebarEntry::Item)
         .collect();
 
-    let mut placed: Vec<&str> = inbox.iter().map(String::as_str).collect();
-    for g in &s.config.groups {
-        let mut lists: Vec<&str> = Vec::new();
+    let mut placed: Vec<String> = inbox.iter().cloned().collect();
+    for g in &config.groups {
+        let mut lists: Vec<&Collection> = Vec::new();
         for l in &g.lists {
-            if shown(l) && !placed.contains(&l.as_str()) && !lists.contains(&l.as_str()) {
-                lists.push(l);
+            if shown(l) && !placed.contains(l) && !lists.iter().any(|c| &c.id == l) {
+                lists.extend(find(l));
             }
         }
         if lists.is_empty() {
             continue;
         }
         out.push(SidebarEntry::Heading(g.name.clone()));
-        for l in lists {
-            placed.push(l);
-            out.push(SidebarEntry::Item(View::List(l.to_string())));
+        for id in by_order(lists) {
+            placed.push(id.clone());
+            out.push(SidebarEntry::Item(View::List(id)));
         }
     }
-    let mut rest: Vec<_> = s
-        .collections
+    let rest: Vec<&Collection> = collections
         .iter()
-        .filter(|c| shown(&c.id) && !placed.contains(&c.id.as_str()))
+        .filter(|c| shown(&c.id) && !placed.contains(&c.id))
         .collect();
-    rest.sort_by_key(|c| (name(c).to_lowercase(), c.id.clone()));
     if !rest.is_empty() {
         out.push(SidebarEntry::Heading("Lists".into()));
         out.extend(
-            rest.iter()
-                .map(|c| SidebarEntry::Item(View::List(c.id.clone()))),
+            by_order(rest)
+                .into_iter()
+                .map(|id| SidebarEntry::Item(View::List(id))),
         );
     }
     out
+}
+
+/// The visible list ids of the heading (a group or "Lists") that shows `id`, in display
+/// order. `None` for the Inbox at the top, a hidden or archived list, or an unknown id.
+pub fn heading_lists(snap: &Snapshot, id: &str) -> Option<Vec<String>> {
+    heading_lists_in(&snap.collections, &snap.config, id)
+}
+
+/// [`heading_lists`] over bare collections and a configuration.
+pub fn heading_lists_in(
+    collections: &[Collection],
+    config: &Config,
+    id: &str,
+) -> Option<Vec<String>> {
+    let mut run: Vec<String> = Vec::new();
+    let mut under_heading = false;
+    for entry in sidebar_in(collections, config) {
+        match entry {
+            SidebarEntry::Heading(_) => {
+                if run.iter().any(|l| l == id) {
+                    break;
+                }
+                run.clear();
+                under_heading = true;
+            }
+            SidebarEntry::Item(View::List(l)) if under_heading => run.push(l),
+            SidebarEntry::Item(_) => {}
+        }
+    }
+    run.iter().any(|l| l == id).then_some(run)
 }
 
 /// The sidebar / status name of a view.

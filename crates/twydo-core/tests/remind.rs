@@ -215,6 +215,7 @@ fn eligibility() {
             id,
             display_name: None,
             color: None,
+            order: None,
         })
         .collect();
     let snap = Snapshot::new(
@@ -289,6 +290,7 @@ fn snap_with(tasks: Vec<Task>, lists: &[(&str, ListPrefs)]) -> Snapshot {
             display_name: (id == "c1").then(|| "Home".to_string()),
             id,
             color: None,
+            order: None,
         })
         .collect();
     Snapshot::new(
