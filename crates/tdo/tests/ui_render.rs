@@ -1889,18 +1889,18 @@ fn long_prompt_keeps_cursor_visible() {
 }
 
 #[test]
-fn new_row_cursor_stays_visible_on_a_combining_mark() {
+fn new_row_cursor_steps_over_a_combining_mark_as_one() {
     let mut a = app();
     a.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
     a.paste("ae\u{301}x");
     a.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
     let buf = render(&mut a, 120, 30);
     let (x0, _) = find_in_tasks(&buf, "[a]e\u{301}x");
-    // On the base char and on its mark alike, the cursor covers the drawn `é`.
-    for _ in 0..2 {
+    // `é` is `e` and a combining mark: the cursor covers it whole, then steps past it.
+    for expected in ["a[e\u{301}]x", "ae\u{301}[x]"] {
         a.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
         let buf = render(&mut a, 120, 30);
-        assert_eq!(find_in_tasks(&buf, "a[e\u{301}]x").0, x0);
+        assert_eq!(find_in_tasks(&buf, expected).0, x0);
     }
 }
 

@@ -335,3 +335,139 @@ fn unbound_modifier_combinations_are_ignored() {
         assert_eq!((t.as_str(), c), ("ab", Caret::End), "{k:?}");
     }
 }
+
+// A grapheme is what the terminal draws as one symbol: `e` + a combining acute, a ZWJ emoji.
+const E_ACUTE: &str = "e\u{301}";
+const DEV: &str = "👩\u{200d}💻";
+
+#[test]
+fn left_and_right_move_over_a_whole_grapheme() {
+    let text = format!("a{E_ACUTE}{DEV}b");
+    // a | é (2 chars) | 👩‍💻 (3 chars) | b
+    let right = |c| run(&text, c, &[code(KeyCode::Right)]).1;
+    assert_eq!(right(Caret::At(0)), Caret::At(1));
+    assert_eq!(right(Caret::At(1)), Caret::At(3));
+    assert_eq!(right(Caret::At(3)), Caret::At(6));
+    assert_eq!(right(Caret::At(6)), Caret::End);
+    let left = |c| run(&text, c, &[code(KeyCode::Left)]).1;
+    assert_eq!(left(Caret::End), Caret::At(6));
+    assert_eq!(left(Caret::At(6)), Caret::At(3));
+    assert_eq!(left(Caret::At(3)), Caret::At(1));
+    assert_eq!(run(&text, Caret::At(3), &[ctrl('b')]).1, Caret::At(1));
+    assert_eq!(run(&text, Caret::At(3), &[ctrl('f')]).1, Caret::At(6));
+}
+
+#[test]
+fn a_caret_inside_a_grapheme_acts_from_its_start() {
+    // The cursor is drawn on the grapheme's start, so keys act from there.
+    let text = format!("a{DEV}b");
+    assert_eq!(
+        run(&text, Caret::At(2), &[code(KeyCode::Left)]).1,
+        Caret::At(0)
+    );
+    assert_eq!(
+        run(&text, Caret::At(2), &[code(KeyCode::Right)]).1,
+        Caret::At(4)
+    );
+    assert_eq!(
+        run(&text, Caret::At(2), &[ctrl('u')]),
+        (format!("{DEV}b"), Caret::At(0))
+    );
+    assert_eq!(
+        run(&text, Caret::At(2), &[ctrl('k')]),
+        ("a".into(), Caret::End)
+    );
+}
+
+#[test]
+fn typing_or_pasting_into_a_grapheme_leaves_the_caret_after_it() {
+    // A base char before a lone mark joins it: the caret goes after the joined `é`.
+    let (t, c) = run("\u{301}x", Caret::At(0), &[key('e')]);
+    assert_eq!((t.as_str(), c), ("e\u{301}x", Caret::At(2)));
+    let (t, c) = run("\u{301}x", Caret::At(0), &[key('e'), key('z')]);
+    assert_eq!((t.as_str(), c), ("e\u{301}zx", Caret::At(3)));
+    // A pasted ZWJ joins the emoji around it into one: the caret goes after it, and
+    // Backspace then deletes it whole.
+    let mut t = "👩💻".to_string();
+    let mut c = Caret::At(1);
+    insert(&mut t, &mut c, "\u{200d}");
+    assert_eq!((t.as_str(), c), (DEV, Caret::End));
+    edit(&mut t, &mut c, code(KeyCode::Backspace));
+    assert_eq!((t.as_str(), c), ("", Caret::End));
+}
+
+#[test]
+fn deleting_between_graphemes_that_join_leaves_the_caret_after_them() {
+    // Two regional indicators with a char between them become one flag once it goes.
+    let text = "🇦x🇧";
+    assert_eq!(
+        run(text, Caret::At(1), &[code(KeyCode::Delete)]),
+        ("🇦🇧".into(), Caret::End)
+    );
+    assert_eq!(
+        run(text, Caret::At(2), &[code(KeyCode::Backspace)]),
+        ("🇦🇧".into(), Caret::End)
+    );
+}
+
+#[test]
+fn a_no_op_delete_moves_an_inner_caret_to_its_grapheme_start() {
+    for k in [code(KeyCode::Backspace), ctrl('u')] {
+        let mut t = format!("{E_ACUTE}x");
+        let mut c = Caret::At(1);
+        assert_eq!(edit(&mut t, &mut c, k), Edit::Moved, "{k:?}");
+        assert_eq!(c, Caret::At(0), "{k:?}");
+    }
+}
+
+#[test]
+fn control_chars_segment_as_the_spaces_they_are_drawn_as() {
+    // Drawn as `a`, a space with an acute, `b`: one step and one Delete cover the middle.
+    let text = "a\n\u{301}b";
+    assert_eq!(
+        run(text, Caret::At(1), &[code(KeyCode::Right)]).1,
+        Caret::At(3)
+    );
+    assert_eq!(
+        run(text, Caret::At(1), &[code(KeyCode::Delete)]),
+        ("ab".into(), Caret::At(1))
+    );
+    // A CRLF pair is two cells, so two steps.
+    assert_eq!(
+        run("\r\nx", Caret::At(0), &[code(KeyCode::Right)]).1,
+        Caret::At(1)
+    );
+}
+
+#[test]
+fn backspace_and_delete_remove_a_whole_grapheme() {
+    let text = format!("a{E_ACUTE}{DEV}b");
+    assert_eq!(
+        run(&text, Caret::At(6), &[code(KeyCode::Backspace)]),
+        (format!("a{E_ACUTE}b"), Caret::At(3))
+    );
+    assert_eq!(
+        run(&text, Caret::At(3), &[code(KeyCode::Backspace)]),
+        (format!("a{DEV}b"), Caret::At(1))
+    );
+    assert_eq!(
+        run(&text, Caret::At(1), &[code(KeyCode::Delete)]),
+        (format!("a{DEV}b"), Caret::At(1))
+    );
+    assert_eq!(
+        run(&text, Caret::At(3), &[ctrl('d')]),
+        (format!("a{E_ACUTE}b"), Caret::At(3))
+    );
+}
+
+#[test]
+fn word_keys_count_whole_graphemes() {
+    // A combining mark on the space before a word belongs to the space's grapheme.
+    let text = "ab \u{301}cd";
+    assert_eq!(run(text, Caret::End, &[alt('b')]).1, Caret::At(4));
+    assert_eq!(run(text, Caret::At(2), &[alt('f')]).1, Caret::End);
+    assert_eq!(
+        run(text, Caret::End, &[ctrl('w')]),
+        ("ab \u{301}".into(), Caret::End)
+    );
+}
