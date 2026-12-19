@@ -5,6 +5,7 @@ pub mod cli;
 pub mod client;
 pub mod editor;
 pub mod form;
+pub mod lineedit;
 pub mod listform;
 pub mod service;
 pub mod term;
