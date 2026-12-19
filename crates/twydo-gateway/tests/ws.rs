@@ -33,6 +33,31 @@ fn views_get_through_socket() {
 }
 
 #[test]
+fn views_list_keeps_the_daemon_list_order() {
+    // By name "Alpha" sorts first; the synced order puts "Zeta" first.
+    let env = Env::with_lists(&[("a", "Alpha", "20"), ("z", "Zeta", "10")]);
+    let key = env.pair("Pixel", Role::Phone);
+    let mut s = env.connect(&key);
+    let v = s.ok("views.list", json!({}));
+    let names: Vec<&str> = v["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["name"].as_str().or_else(|| e["heading"].as_str()))
+        .collect();
+    let at = |n: &str| {
+        names
+            .iter()
+            .position(|x| *x == n)
+            .unwrap_or_else(|| panic!("{names:?}"))
+    };
+    assert!(
+        at("Lists") < at("Zeta") && at("Zeta") < at("Alpha"),
+        "{names:?}"
+    );
+}
+
+#[test]
 fn complete_and_undo_through_socket() {
     let env = Env::new(&[("t1", "Buy milk")]);
     let key = env.pair("Pixel", Role::Phone);

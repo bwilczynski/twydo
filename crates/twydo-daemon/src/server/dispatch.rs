@@ -144,6 +144,7 @@ pub fn dispatch(
         "job.get" => super::jobs::get(shared, parse(params)?),
         "lists.create" => super::lists::create(shared, conn, parse(params)?),
         "lists.update" => super::lists::update(shared, conn, parse(params)?),
+        "lists.reorder" => super::lists::reorder(shared, conn, parse(params)?),
         "lists.archive" => super::lists::archive(shared, conn, parse(params)?, true),
         "lists.unarchive" => super::lists::archive(shared, conn, parse(params)?, false),
         "lists.preview_delete" => super::lists::preview_delete(shared, conn, parse(params)?),
