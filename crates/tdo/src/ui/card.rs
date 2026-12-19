@@ -28,15 +28,15 @@ fn text_width(width: u16) -> usize {
     width.saturating_sub(4) as usize
 }
 
-/// A field's value in at most `w` cells: focused (with its cursor), the part around the `▏`;
-/// empty and unfocused, the dimmed `placeholder`.
-fn value(text: &str, caret: Option<Caret>, placeholder: &str, w: usize) -> Span<'static> {
+/// A field's value in at most `w` cells: focused, the part around its cursor; empty and
+/// unfocused, the dimmed `placeholder`.
+fn value(text: &str, caret: Option<Caret>, placeholder: &str, w: usize) -> Vec<Span<'static>> {
     if let Some(caret) = caret {
-        Span::styled(lineedit::window(text, caret, w), theme::accent())
+        lineedit::window(text, caret, w).spans(theme::accent())
     } else if text.is_empty() {
-        Span::styled(truncate(placeholder, w), dim())
+        vec![Span::styled(truncate(placeholder, w), dim())]
     } else {
-        Span::raw(truncate(text, w))
+        vec![Span::raw(truncate(text, w))]
     }
 }
 
@@ -51,13 +51,14 @@ fn label(name: &str, focused: bool) -> Span<'static> {
 fn field_row(
     out: &mut Vec<Line<'static>>,
     name: &str,
-    v: Span<'static>,
+    v: Vec<Span<'static>>,
     focused: bool,
     preview: Option<String>,
     w: usize,
 ) {
-    let used = LABEL + v.content.width();
-    let mut line = vec![label(name, focused), v];
+    let used = LABEL + v.iter().map(|s| s.content.width()).sum::<usize>();
+    let mut line = vec![label(name, focused)];
+    line.extend(v);
     match preview {
         Some(p) if used + 2 + p.width() <= w => {
             line.push(Span::styled(format!("  {p}"), dim()));
@@ -156,10 +157,8 @@ fn lines(app: &App, e: &EditForm, w: usize) -> Vec<Line<'static>> {
     let mut notes = e.notes.lines();
     let first = notes.next().unwrap_or("");
     let more = notes.count();
-    let mut l = vec![
-        label("Notes", on(Field::Notes)),
-        value(first, None, "—", vw),
-    ];
+    let mut l = vec![label("Notes", on(Field::Notes))];
+    l.extend(value(first, None, "—", vw));
     if more > 0 {
         l.push(Span::styled(format!(" (+{more} lines)"), dim()));
     }

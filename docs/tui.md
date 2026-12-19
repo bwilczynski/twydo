@@ -115,7 +115,8 @@ On a parent, family operations act on its subtasks; see
 
 Every text field — the [new row](#adding-tasks), the [edit card](#the-edit-card)'s fields, the
 list card's name and colour, the `/` search, the `:` command line and the picker's filter — has
-a movable cursor (`▏`) and the keys of a shell prompt:
+a movable block cursor, drawn in reverse video over the character it stands before (or on a
+blank cell after the last one), and the keys of a shell prompt:
 
 | Key | What it does |
 |---|---|
@@ -285,7 +286,7 @@ Details pane stay in view. The view scrolls so the whole card shows.
 ```
 │ LATER TODAY                                     1 │
 │ ╭───────────────────────────────────────────────╮ │
-│ │ Call the dentist▏                             │ │
+│ │ Call the dentist█                             │ │
 │ │ ▌Inbox ▸                                      │ │
 │ │ Due     2026-11-04 15:00  → Wed 4 Nov 15:00   │ │
 │ │ Start   —                                     │ │

@@ -88,6 +88,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         Mode::Command => Some(':'),
         _ => None,
     };
+    let mut input: Option<Vec<Span<'static>>> = None;
     let prompt = match prefix {
         Some(c) => {
             // Warnings give way to the prompt when both do not fit: the prompt keeps what it
@@ -100,22 +101,29 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
                 rest = cut(rest, avail - reserve);
             }
             let left = avail.saturating_sub(width(&rest));
-            Some(format!(
-                "{c}{}",
+            let mut spans = vec![Span::raw(c.to_string())];
+            spans.extend(
                 lineedit::window(&app.input, app.input_caret, left.saturating_sub(1))
-            ))
+                    .spans(Style::new()),
+            );
+            input = Some(spans);
+            None
         }
         None => prompt,
     };
-    rest.push(match (prompt, &app.message) {
-        // A refused new row's reason.
-        (Some(p), _) if app.new_row.as_ref().is_some_and(|r| r.error.is_some()) => {
-            Span::styled(p, theme::warning())
-        }
-        (Some(p), _) => Span::raw(p),
-        (None, Some(m)) => Span::styled(m.clone(), theme::warning()),
-        (None, None) => Span::styled(HINTS, dim()),
-    });
+    if let Some(spans) = input {
+        rest.extend(spans);
+    } else {
+        rest.push(match (prompt, &app.message) {
+            // A refused new row's reason.
+            (Some(p), _) if app.new_row.as_ref().is_some_and(|r| r.error.is_some()) => {
+                Span::styled(p, theme::warning())
+            }
+            (Some(p), _) => Span::raw(p),
+            (None, Some(m)) => Span::styled(m.clone(), theme::warning()),
+            (None, None) => Span::styled(HINTS, dim()),
+        });
+    }
     // The focus label is optional: it only goes in when everything else still fits.
     let focus = Span::styled(format!("{} · ", app.focus.name()), theme::accent());
     let mut spans = badge;

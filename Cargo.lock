@@ -2641,6 +2641,7 @@ dependencies = [
  "twydo-daemon",
  "twydo-gateway",
  "twydo-testdav",
+ "unicode-segmentation",
  "unicode-width",
 ]
 

@@ -2,7 +2,6 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tdo::lineedit::{Caret, Edit, edit, insert, window};
-use unicode_width::UnicodeWidthStr;
 
 fn key(c: char) -> KeyEvent {
     KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
@@ -216,57 +215,96 @@ fn insert_pastes_at_caret() {
     assert_eq!((t.as_str(), c), ("aXYb", Caret::At(3)));
 }
 
+/// The window as text, the cursor's cell in brackets.
+fn shown(text: &str, caret: Caret, width: usize) -> String {
+    let w = window(text, caret, width);
+    format!("{}[{}]{}", w.before, w.cursor, w.after)
+}
+
 #[test]
-fn window_shows_cursor_mid_text() {
-    assert_eq!(window("abcdef", Caret::At(2), 20), "ab▏cdef");
+fn window_puts_the_cursor_on_a_char_without_adding_a_cell() {
+    assert_eq!(shown("abcdef", Caret::At(2), 20), "ab[c]def");
+    assert_eq!(window("abcdef", Caret::At(2), 20).width(), 6);
+}
+
+#[test]
+fn window_cursor_at_the_end_is_a_blank_cell() {
+    assert_eq!(shown("abc", Caret::End, 20), "abc[ ]");
+    assert_eq!(shown("", Caret::End, 20), "[ ]");
 }
 
 #[test]
 fn window_keeps_tail_near_end() {
-    assert_eq!(window("abcdefghij", Caret::End, 5), "ghij▏");
+    assert_eq!(shown("abcdefghij", Caret::End, 5), "ghij[ ]");
+    assert_eq!(shown("abcdefghij", Caret::At(9), 5), "fghi[j]");
 }
 
 #[test]
 fn window_follows_cursor_far_from_end() {
-    assert_eq!(window("abcdefghij", Caret::At(1), 6), "a▏bcde");
-    assert_eq!(window("abcdefghij", Caret::At(3), 6), "bc▏def");
+    assert_eq!(shown("abcdefghij", Caret::At(1), 6), "a[b]cdef");
+    assert_eq!(shown("abcdefghij", Caret::At(3), 6), "bc[d]efg");
 }
 
 #[test]
 fn window_tiny_widths() {
-    assert_eq!(window("abc", Caret::At(1), 0), "");
-    assert_eq!(window("abc", Caret::At(1), 1), "▏");
+    assert_eq!(window("abc", Caret::At(1), 0), Default::default());
+    assert_eq!(shown("abc", Caret::At(1), 1), "[b]");
+    assert_eq!(shown("abc", Caret::End, 1), "[ ]");
 }
 
 #[test]
 fn window_counts_wide_chars() {
-    assert_eq!(window("日本語テキスト", Caret::End, 6), "スト▏");
-    assert_eq!(window("日本語テキスト", Caret::At(0), 6), "▏日本");
+    assert_eq!(shown("日本語テキスト", Caret::End, 6), "スト[ ]");
+    assert_eq!(shown("日本語テキスト", Caret::At(0), 6), "[日]本語");
     assert!(window("日本語テキスト", Caret::At(3), 6).width() <= 6);
 }
 
 #[test]
 fn window_flattens_control_chars() {
-    assert_eq!(window("a\tb", Caret::End, 10), "a b▏");
+    assert_eq!(shown("a\tb", Caret::End, 10), "a b[ ]");
+    assert_eq!(shown("a\tb", Caret::At(1), 10), "a[ ]b");
 }
 
 #[test]
 fn window_fits_emoji_sequences() {
-    // Each is one char wider on screen than the sum of its chars' widths.
-    for s in ["❤\u{fe0f}", "1\u{fe0f}\u{20e3}"] {
-        let shown = window(s, Caret::End, 2);
-        assert!(shown.width() <= 2, "{s:?} -> {shown:?}");
-        assert!(shown.ends_with('▏'), "{s:?} -> {shown:?}");
-        let shown = window(&format!("ab{s}cd"), Caret::At(1), 4);
-        assert!(shown.width() <= 4, "{s:?} -> {shown:?}");
-        assert!(shown.contains('▏'), "{s:?} -> {shown:?}");
+    // Each draws as one symbol wider than the sum of its chars' widths.
+    for s in ["❤\u{fe0f}", "1\u{fe0f}\u{20e3}", "👩\u{200d}💻"] {
+        let w = window(s, Caret::End, 3);
+        assert_eq!(shown(s, Caret::End, 3), format!("{s}[ ]"));
+        assert_eq!(w.width(), 3, "{s:?} -> {w:?}");
+        let w = window(&format!("ab{s}cd"), Caret::At(1), 4);
+        assert!(w.width() <= 4, "{s:?} -> {w:?}");
+        assert_eq!(w.cursor, "b", "{s:?} -> {w:?}");
     }
 }
 
 #[test]
+fn window_cursor_covers_the_whole_grapheme() {
+    // On the base char, on its mark, and on any char inside an emoji sequence alike.
+    assert_eq!(shown("e\u{301}x", Caret::At(0), 5), "[e\u{301}]x");
+    assert_eq!(shown("e\u{301}x", Caret::At(1), 5), "[e\u{301}]x");
+    let dev = "👩\u{200d}💻";
+    for i in 0..3 {
+        assert_eq!(
+            shown(&format!("{dev}❤\u{fe0f}"), Caret::At(i), 5),
+            format!("[{dev}]❤\u{fe0f}")
+        );
+    }
+    // A split never leaves the parts wider than the field.
+    assert!(window(&format!("{dev}❤\u{fe0f}"), Caret::At(0), 5).width() <= 5);
+}
+
+#[test]
+fn window_cursor_on_a_mark_alone_is_a_blank_cell() {
+    assert_eq!(shown("\u{301}x", Caret::At(0), 5), "[ ]x");
+}
+
+#[test]
 fn window_width_one_is_only_the_cursor() {
-    assert_eq!(window("e\u{301}x", Caret::At(2), 1), "▏");
-    assert_eq!(window("e\u{301}", Caret::End, 1), "▏");
+    assert_eq!(shown("e\u{301}x", Caret::At(2), 1), "[x]");
+    assert_eq!(shown("e\u{301}x", Caret::At(0), 1), "[e\u{301}]");
+    assert_eq!(shown("e\u{301}", Caret::End, 1), "[ ]");
+    assert_eq!(shown("日本", Caret::At(0), 1), "[ ]");
 }
 
 #[test]
@@ -296,10 +334,4 @@ fn unbound_modifier_combinations_are_ignored() {
         assert_eq!(edit(&mut t, &mut c, k), Edit::Ignored, "{k:?}");
         assert_eq!((t.as_str(), c), ("ab", Caret::End), "{k:?}");
     }
-}
-
-#[test]
-fn window_keeps_the_real_cursor_beside_a_typed_cursor_glyph() {
-    assert_eq!(window("▏❤\u{fe0f}", Caret::End, 3), "❤\u{fe0f}▏");
-    assert_eq!(window("❤\u{fe0f}▏", Caret::At(0), 3), "▏❤\u{fe0f}");
 }

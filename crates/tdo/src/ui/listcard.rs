@@ -16,54 +16,63 @@ const PRESETS: &str = "  (Left/Right: presets)";
 pub fn render(f: &mut Frame, area: Rect, form: &ListForm) {
     // Text width inside the border, after the `› ` marker.
     let inner = (WIDTH.min(area.width.saturating_sub(2)) as usize).saturating_sub(4);
+    let accent = theme::accent();
     // A text field on one line: focused, with its cursor in view; otherwise cut to fit.
-    let value = |label: &str, text: &str, field: ListField| {
+    let value = |label: &str, text: &str, field: ListField| -> Vec<Span<'static>> {
         let w = inner.saturating_sub(label.width());
-        if form.focus == field {
-            format!("{label}{}", lineedit::window(text, form.caret(), w))
+        if form.focus == field && w == 0 {
+            // No cell left for the value: the label cut to fit, so the row stays one line.
+            vec![Span::styled(truncate(label, inner), accent)]
+        } else if form.focus == field {
+            let mut out = vec![Span::styled(label.to_string(), accent)];
+            out.extend(lineedit::window(text, form.caret(), w).spans(accent));
+            out
         } else {
-            format!("{label}{}", truncate(text, w))
+            let text = format!("{label}{}", truncate(text, w));
+            vec![Span::raw(truncate(&text, inner))]
         }
     };
+    let width = |spans: &[Span]| spans.iter().map(|s| s.content.width()).sum::<usize>();
     let mut lines = vec![Line::styled(
         truncate(&format!("ID: {}", form.id), inner + 2),
         dim(),
     )];
     for field in form.fields() {
+        let selected = field == form.focus;
+        let action = |text: &str| {
+            // One line each, so the scroll below can count rows.
+            let text = truncate(text, inner);
+            vec![if selected {
+                Span::styled(text, accent)
+            } else {
+                Span::raw(text)
+            }]
+        };
         let text = match field {
             ListField::Name => value("Name: ", &form.name, field),
             ListField::Color => {
                 let mut t = value("Color: ", &form.color, field);
-                if t.width() + PRESETS.width() <= inner {
-                    t.push_str(PRESETS);
+                if width(&t) + PRESETS.width() <= inner {
+                    t.push(Span::styled(
+                        PRESETS,
+                        if selected { accent } else { Default::default() },
+                    ));
                 }
                 t
             }
-            ListField::Save => "Save to CalDAV".into(),
-            ListField::Archive => if form.original.as_ref().is_some_and(|s| s.archived) {
+            ListField::Save => action("Save to CalDAV"),
+            ListField::Archive => action(if form.original.as_ref().is_some_and(|s| s.archived) {
                 "Unarchive on this desktop"
             } else {
                 "Archive on this desktop"
-            }
-            .into(),
-            ListField::Delete => "Preview deletion from CalDAV and all devices…".into(),
-            ListField::Reconcile => "Check pending save".into(),
-            ListField::KeepServer => "Keep server values".into(),
+            }),
+            ListField::Delete => action("Preview deletion from CalDAV and all devices…"),
+            ListField::Reconcile => action("Check pending save"),
+            ListField::KeepServer => action("Keep server values"),
         };
-        // One line each, so the scroll below can count rows.
-        let text = truncate(&text, inner);
-        let selected = field == form.focus;
-        lines.push(Line::from(vec![
-            Span::raw(if selected { "› " } else { "  " }),
-            Span::styled(
-                text,
-                if selected {
-                    theme::accent()
-                } else {
-                    Default::default()
-                },
-            ),
-        ]));
+        let mut line = vec![Span::raw(if selected { "› " } else { "  " })];
+        line.extend(text);
+        lines.push(Line::from(line));
     }
     if form.operation.is_some() {
         if let Some(name) = &form.requested_name {

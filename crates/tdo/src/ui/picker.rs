@@ -112,18 +112,22 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, p: &ListPicker) {
         })
         .collect();
     // While typing a filter it shows its cursor, in the width left after the label.
-    let filter = if p.filtering {
-        let inner = rect.width.saturating_sub(2) as usize;
-        lineedit::window(
-            &p.query,
-            p.query_caret,
-            inner.saturating_sub("Filter: ".len()),
-        )
-    } else {
-        p.query.clone()
-    };
     if show_filter {
-        lines.push(Line::raw(format!("Filter: {filter}")));
+        let mut filter = vec![Span::raw("Filter: ")];
+        if p.filtering {
+            let inner = rect.width.saturating_sub(2) as usize;
+            filter.extend(
+                lineedit::window(
+                    &p.query,
+                    p.query_caret,
+                    inner.saturating_sub("Filter: ".len()),
+                )
+                .spans(Style::new()),
+            );
+        } else {
+            filter.push(Span::raw(p.query.clone()));
+        }
+        lines.push(Line::from(filter));
     }
     if show_hint {
         lines.push(Line::styled(hint, dim()));
