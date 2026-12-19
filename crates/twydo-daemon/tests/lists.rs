@@ -730,6 +730,29 @@ fn forget_sends_sync_finished_before_job_finished() {
     assert!(sync < end, "{events:?}");
 }
 
+/// The picker chooses a list by id; the TUI sends its display name with it. Another list with
+/// the same name must not make the job ambiguous.
+#[test]
+fn forget_picks_the_list_by_id_when_another_shares_its_name() {
+    let e = env();
+    e.fx.write("c2/displayname", "Synthetic one");
+    twydo_testdav::remove_collection(&e.root(), "c1");
+    let job = call(
+        &e.c,
+        "lists.forget",
+        ListForgetParams {
+            request_id: e.c.next_request_id(),
+            name: "Synthetic one".into(),
+            collection: "c1".into(),
+        },
+    );
+    let (backup, message, _) = forgot(finished(&e.c, &job));
+    assert!(message.starts_with(&format!("preserved \"Synthetic one\" as {backup};")));
+    let snap: WireSnapshot = e.c.call("snapshot.get", empty()).unwrap();
+    assert!(snap.collections.iter().all(|c| c.id != "c1"));
+    assert!(snap.collections.iter().any(|c| c.id == "c2"));
+}
+
 #[test]
 fn forget_with_a_changed_list_fails() {
     let e = env();

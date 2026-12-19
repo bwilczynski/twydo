@@ -400,8 +400,12 @@ pub fn forget(
     let rid = p.request_id.clone();
     start_body(shared, conn, &rid, JobKind::ListForget, || {
         Ok(Box::new(move |shared: &Arc<Shared>| {
-            let preview = retired::preview(&shared.cfg, &p.name).map_err(io_refusal)?;
-            if preview.collection != p.collection {
+            // The list is found by its id: its name may be shared by another list. The name
+            // only confirms that the list is still the one the preview showed.
+            let preview = retired::preview(&shared.cfg, &p.collection).map_err(io_refusal)?;
+            if preview.collection != p.collection
+                || (p.name != p.collection && p.name != preview.name)
+            {
                 return Err(RpcError::refused(
                     ErrorKind::Blocked,
                     "list changed; reload and try again",
