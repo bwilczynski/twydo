@@ -24,7 +24,7 @@ use twydo_core::views::Snapshot;
 use twydo_daemon::protocol::admin::WireKeep;
 use twydo_daemon::protocol::methods::{BasedOn, ConfigStatus};
 
-use crate::app::{App, ClientSync, Outcome, SYNC_DONE};
+use crate::app::{App, ClientSync, Outcome, Pane, SYNC_DONE};
 use crate::ui;
 use crate::write::Request;
 use link::{Command, Link, NO_ANSWER, Update, WriteRequest};
@@ -132,6 +132,8 @@ pub fn first_app(link: &Link, vdir: Option<&Path>, wait: Duration) -> App {
     let tz = snapshot.tz();
     let warnings = snapshot.config.warnings();
     let mut app = App::new(snapshot, Utc::now().with_timezone(&tz));
+    // The usual first move is to pick a view or list.
+    app.focus = Pane::Sidebar;
     app.snapshot_revision = revision;
     if revision == 0 {
         app.message = Some(down.unwrap_or_else(|| CONNECTING.into()));
@@ -619,6 +621,12 @@ mod tests {
             app.message.as_deref(),
             Some("daemon restarted; press m again")
         );
+    }
+
+    #[test]
+    fn the_tui_starts_with_the_sidebar_focused() {
+        let app = first_app(&offline(), None, Duration::from_millis(50));
+        assert_eq!(app.focus, Pane::Sidebar);
     }
 
     #[test]

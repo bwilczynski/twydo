@@ -19,9 +19,11 @@ Sleep 300ms
 Enter
 Sleep 2.5s
 
-# 2. The Inbox: add a task.
+# 2. The Inbox: focus its tasks and add one.
 Type "0"
 Sleep 1.2s
+Type "l"
+Sleep 600ms
 Type "o"
 Sleep 600ms
 Type@100ms "Plan the reunion"

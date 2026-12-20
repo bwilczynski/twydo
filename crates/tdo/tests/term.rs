@@ -107,6 +107,18 @@ fn tui_end_to_end_against_a_real_daemon() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+    // The TUI starts in the sidebar (the status line names the focused pane); `l` focuses
+    // the tasks.
+    let wait_for = |what: &str| {
+        let end = Instant::now() + BOUND;
+        while !screen().contains(what) {
+            assert!(Instant::now() < end, "never {what:?}: {:?}", screen());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    wait_for("Sidebar ·");
+    send(b"l");
+    wait_for("Tasks ·");
     send(b"x");
     let end = Instant::now() + BOUND;
     while !fs::read_to_string(task_file(&env))
