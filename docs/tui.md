@@ -44,8 +44,9 @@
   `synced just now`, then `synced 1m ago`, and so on after a successful sync. Errors, conflicts,
   and pending counts remain visible. Editing or entering a command does not clear sync activity.
 
-The focused pane has a bold blue border. The sidebar takes a fifth of the width (24 to 40
-columns), or a third below 60 columns.
+The focused pane has a bold blue border; `tdo` starts with the sidebar focused. The sidebar
+takes a fifth of the width (24 to 40 columns), or a third below 60 columns. Details takes two
+fifths of the rest (36 to 80 columns), so a wide terminal shows more of a task's notes.
 
 Colours come from your terminal's 16-colour palette, so the TUI follows your terminal theme and
 re-colours live when it changes. Only the list bars use the lists' own (true) colours.

@@ -24,7 +24,9 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{App, Pane};
 
-const DETAILS_WIDTH: u16 = 36;
+/// The narrowest and widest the Details pane gets.
+const DETAILS_MIN: u16 = 36;
+const DETAILS_MAX: u16 = 80;
 
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
@@ -38,8 +40,10 @@ pub fn draw(f: &mut Frame, app: &App) {
         area.width / 3
     };
     // The App decides visibility (in `resize`) so focus never lands on a hidden pane.
+    // Details takes 2/5 of what the sidebar leaves, so wide terminals show more of the notes.
     let details_w = if app.details_visible() {
-        DETAILS_WIDTH
+        (u32::from(area.width - sidebar_w) * 2 / 5)
+            .clamp(u32::from(DETAILS_MIN), u32::from(DETAILS_MAX)) as u16
     } else {
         0
     };

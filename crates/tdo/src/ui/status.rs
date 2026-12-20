@@ -11,11 +11,14 @@ use unicode_width::UnicodeWidthStr;
 use twydo_daemon::protocol::methods::WireCollState;
 
 use super::{dim, list_name, theme, truncate, view_name};
-use crate::app::{App, Mode};
+use crate::app::{App, Mode, Pane};
 use crate::form::Field;
 use crate::lineedit;
 
 const HINTS: &str = "j/k move  x done  t today  ] +1d  o new  / search  : cmd  ? help";
+/// The sidebar's keys: task keys do nothing there, and `o` makes a list.
+const SIDEBAR_HINTS: &str =
+    "j/k move  l tasks  o new list  i edit list  m move list  : cmd  ? help";
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let (label, prompt) = match app.mode {
@@ -121,6 +124,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
             }
             (Some(p), _) => Span::raw(p),
             (None, Some(m)) => Span::styled(m.clone(), theme::warning()),
+            (None, None) if app.focus == Pane::Sidebar => Span::styled(SIDEBAR_HINTS, dim()),
             (None, None) => Span::styled(HINTS, dim()),
         });
     }

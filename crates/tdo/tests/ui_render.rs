@@ -131,6 +131,35 @@ fn renders_three_panes_wide() {
 }
 
 #[test]
+fn details_widens_with_the_terminal() {
+    // (terminal width, Details width): 2/5 of what the sidebar leaves, 36 to 80 columns.
+    for (w, details) in [(110, 36), (150, 48), (200, 64), (300, 80)] {
+        let top = line(&render(&mut app(), w, 30), 0);
+        // The last pane's top-left corner is where Details starts.
+        let start = top.chars().enumerate().filter(|&(_, c)| c == '╭').last();
+        assert_eq!(
+            start.map(|(i, _)| i),
+            Some(usize::from(w - details)),
+            "width {w}: {top}"
+        );
+    }
+}
+
+#[test]
+fn the_status_hints_follow_the_focused_pane() {
+    let mut a = app();
+    a.focus = Pane::Sidebar;
+    let status = line(&render(&mut a, 140, 30), 29);
+    assert!(status.contains("l tasks"), "{status}");
+    assert!(status.contains("o new list"), "{status}");
+    assert!(!status.contains("x done"), "{status}");
+    a.focus = Pane::Tasks;
+    let status = line(&render(&mut a, 140, 30), 29);
+    assert!(status.contains("x done"), "{status}");
+    assert!(!status.contains("l tasks"), "{status}");
+}
+
+#[test]
 fn details_hidden_when_narrow() {
     let t = text(&render(&mut app(), 100, 30));
     assert!(!t.contains("Details"), "{t}");
@@ -198,7 +227,7 @@ fn overdue_row_is_red() {
 fn only_overdue_is_red() {
     let mut a = app();
     a.view = View::All;
-    let buf = render(&mut a, 120, 30);
+    let buf = render(&mut a, 130, 30);
     let (x, y) = find_in_tasks(&buf, "Call the dentist");
     assert_ne!(buf[(x, y)].fg, Color::Red);
 }
@@ -224,7 +253,7 @@ fn completed_titles_stay_crossed_out_across_views_and_focus() {
                     };
                     other
                 };
-                let buf = render(&mut a, 120, 60);
+                let buf = render(&mut a, 130, 60);
                 let (x, y) = find_in_tasks(&buf, "Buy stamps");
                 for col in x..x + "Buy stamps".len() as u16 {
                     assert!(buf[(col, y)].modifier.contains(Modifier::CROSSED_OUT));
@@ -536,7 +565,7 @@ fn overdue_red_is_decided_per_row() {
     let mut a = App::new(snapshot_at(&root), later);
     a.view = View::All;
     a.expansion.expanded.insert("sv-bills-4".into());
-    let buf = render(&mut a, 120, 40);
+    let buf = render(&mut a, 130, 40);
     let (x, y) = find_in_tasks(&buf, "Collect receipts");
     assert_eq!(buf[(x, y)].fg, Color::Red, "{}", text(&buf));
     let (x, y) = find_in_tasks(&buf, "Prepare tax return");

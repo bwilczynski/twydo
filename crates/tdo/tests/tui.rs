@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use common::TestEnv;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use tdo::app::{App, SYNC_DONE};
+use tdo::app::{App, Pane, SYNC_DONE};
 use tdo::term::link::{Connector, Link};
 use tdo::term::{Flow, Session, first_app, step, unit_notice};
 use twydo_daemon::client::Client;
@@ -48,7 +48,9 @@ fn link_to(socket: PathBuf, instance: Instance) -> Link {
 /// An app on the first snapshot of the daemon for `env`, and its session.
 fn open(env: &TestEnv) -> (App, Session) {
     let link = link_to(env.socket(), env.instance());
-    let app = first_app(&link, None, BOUND);
+    let mut app = first_app(&link, None, BOUND);
+    // The TUI starts in the sidebar; these tests press task keys.
+    app.focus = Pane::Tasks;
     let session = Session::new(link, &app);
     (app, session)
 }
