@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.4](https://github.com/bwilczynski/twydo/compare/v0.8.3...v0.8.4) - 2026-12-20
+
+### Added
+
+- *(tui)* start in the sidebar and widen details
+
+### Fixed
+
+- *(tui)* move and delete by grapheme in text fields
+
 ## [0.8.3](https://github.com/bwilczynski/twydo/compare/v0.8.2...v0.8.3) - 2026-12-19
 
 ### Fixed
