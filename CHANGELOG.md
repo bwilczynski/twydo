@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.5](https://github.com/bwilczynski/twydo/compare/v0.8.4...v0.8.5) - 2026-12-21
+
+### Added
+
+- *(tui)* show field format help with ? on the edit card
+
+### Fixed
+
+- *(tui)* keep rows in place after emoji with a variation selector
+
 ## [0.8.4](https://github.com/bwilczynski/twydo/compare/v0.8.3...v0.8.4) - 2026-12-20
 
 ### Added
