@@ -5,6 +5,7 @@
 //! takes that needs the daemon leaves as a [`Command`]. Nothing here reads the vdir, the
 //! configuration or a lock file.
 
+pub mod backend;
 pub mod link;
 
 use std::collections::HashSet;
@@ -14,7 +15,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use ratatui::DefaultTerminal;
+use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind,
 };
@@ -153,12 +155,7 @@ pub fn run(mut app: App, link: Link, tz: Tz) -> io::Result<()> {
     result
 }
 
-fn event_loop(
-    terminal: &mut DefaultTerminal,
-    app: &mut App,
-    session: &mut Session,
-    tz: Tz,
-) -> io::Result<()> {
+fn event_loop(terminal: &mut Tui, app: &mut App, session: &mut Session, tz: Tz) -> io::Result<()> {
     let size = terminal.size()?;
     app.resize(size.width, size.height);
     loop {
@@ -398,12 +395,18 @@ fn notes_of(status: &ClientSync) -> Vec<String> {
     notes
 }
 
+/// The TUI's terminal: crossterm on stdout, behind [`backend::WideSafe`].
+type Tui = Terminal<backend::WideSafe<CrosstermBackend<io::Stdout>>>;
+
 /// Raw mode and the alternate screen, with bracketed paste so a paste arrives as one
 /// event rather than as keys.
-fn init_terminal() -> DefaultTerminal {
-    let terminal = ratatui::init();
+fn init_terminal() -> Tui {
+    // `ratatui::init` sets up raw mode, the alternate screen and the panic hook that restores
+    // them; its terminal is replaced by one whose backend positions cells after wide emoji.
+    drop(ratatui::init());
     let _ = ratatui::crossterm::execute!(io::stdout(), EnableBracketedPaste);
-    terminal
+    Terminal::new(backend::WideSafe(CrosstermBackend::new(io::stdout())))
+        .expect("failed to initialize terminal")
 }
 
 fn restore_terminal() {
