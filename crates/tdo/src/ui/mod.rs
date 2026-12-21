@@ -254,7 +254,7 @@ const HELP: &[(&str, &str, bool)] = &[
     ("Enter", "expand/collapse a parent", false),
     (
         "Enter on a leaf, i",
-        "edit task in a card (Tab fields, Enter save)",
+        "edit task in a card (Tab fields, Enter save, ? formats)",
         false,
     ),
     ("x  Space", "toggle done", false),

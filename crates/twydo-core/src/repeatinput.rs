@@ -25,6 +25,23 @@ pub struct RepeatSpec {
 pub const EXAMPLES: &str =
     "daily · weekly · 2w · monthly · mon thu · workdays · last day · 2nd tue · yearly";
 
+/// The format help for the Repeat field (`?` on the card): an example, then what it means.
+pub const HELP: &[(&str, &str)] = &[
+    ("daily, monthly", "also weekly, yearly"),
+    ("3d, 2w, 6m", "every 3 days, 2 weeks…"),
+    ("mon thu", "these weekdays, weekly"),
+    ("workdays", "your work days, weekly"),
+    ("last day", "the month's last day"),
+    ("last day every 2m", "…every 2 months"),
+    ("2nd tue, last fri", "that weekday monthly"),
+    ("1st weekday", "1st Mon–Fri of a month"),
+    ("… 10 times", "this one + 9 more"),
+    ("… until 2027-06-01", "none after that date"),
+    ("… after done", "count from completion"),
+    ("2w 10 times", "modifiers go last"),
+    ("none", "no repeat"),
+];
+
 const WEEKDAY_ONLY: [Weekday; 5] = [
     Weekday::Mon,
     Weekday::Tue,

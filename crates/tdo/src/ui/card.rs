@@ -20,6 +20,10 @@ pub(super) const MIN_WIDTH: u16 = 40;
 const OVERLAY_WIDTH: u16 = 72;
 const LABEL: usize = 8;
 const HINTS: &str = " Ctrl-s save · Tab next · Esc cancel ";
+/// The footer on a field with format help; `?` comes first so a narrow card keeps it.
+const HELP_HINTS: &str = " ? help · Ctrl-s save · Tab next · Esc cancel ";
+/// The footer while the help is shown: `Esc` hides it rather than cancelling.
+const HIDE_HINTS: &str = " ?/Esc hide help · Ctrl-s save · Tab next ";
 /// The footer while `Esc` asks whether to discard the card's changes.
 const DISCARD: &str = " Discard changes? y discard · n/Esc keep editing ";
 
@@ -76,6 +80,81 @@ fn field_row(
     }
 }
 
+/// How much of the focused field's format help the card has room for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HelpRoom {
+    /// One row per example, its meaning beside it.
+    Table,
+    /// The examples alone, wrapped: for a card too narrow or too short for the table.
+    Compact,
+    /// One line saying there is no room, so `?` does not look dead.
+    Note,
+    None,
+}
+
+/// Why the help is missing when even its compact form does not fit.
+const NO_ROOM: &str = "no room for help · ?/Esc hide";
+/// The compact help's indent: less than the label's, to leave the examples more room.
+const COMPACT_INDENT: usize = 2;
+
+/// The focused field's format help below it: as a table of each example (accent) and its
+/// meaning (dimmed) when every row fits on one line, else as the examples alone, wrapped
+/// between examples. `false` when `room` cannot hold it without cutting an example.
+fn help_rows(
+    out: &mut Vec<Line<'static>>,
+    help: &[(&str, &str)],
+    w: usize,
+    room: HelpRoom,
+) -> bool {
+    let indent = |n: usize| Span::raw(" ".repeat(n));
+    let vw = w.saturating_sub(LABEL);
+    let col = help.iter().map(|(e, _)| e.width()).max().unwrap_or(0) + 2;
+    match room {
+        HelpRoom::Table => {
+            if !help.iter().all(|(_, m)| col + m.width() <= vw) {
+                return false;
+            }
+            for (example, meaning) in help {
+                out.push(Line::from(vec![
+                    indent(LABEL),
+                    Span::styled(pad(example, col), theme::accent()),
+                    Span::styled(meaning.to_string(), dim()),
+                ]));
+            }
+        }
+        HelpRoom::Compact => {
+            let cw = w.saturating_sub(COMPACT_INDENT);
+            if help.iter().any(|(e, _)| e.width() > cw) {
+                return false;
+            }
+            let mut cur = String::new();
+            let mut rows: Vec<String> = Vec::new();
+            for (example, _) in help {
+                if !cur.is_empty() && cur.width() + 3 + example.width() > cw {
+                    rows.push(std::mem::take(&mut cur));
+                }
+                if !cur.is_empty() {
+                    cur.push_str(" · ");
+                }
+                cur.push_str(example);
+            }
+            rows.push(cur);
+            for l in rows {
+                out.push(Line::from(vec![
+                    indent(COMPACT_INDENT),
+                    Span::styled(l, theme::accent()),
+                ]));
+            }
+        }
+        HelpRoom::Note => out.push(Line::from(vec![
+            indent(COMPACT_INDENT),
+            Span::styled(truncate(NO_ROOM, w.saturating_sub(COMPACT_INDENT)), dim()),
+        ])),
+        HelpRoom::None => {}
+    }
+    true
+}
+
 /// Greedy word wrap to `w` cells (a word longer than a line is cut).
 fn wrap(text: &str, w: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -95,8 +174,21 @@ fn wrap(text: &str, w: usize) -> Vec<String> {
     out.into_iter().map(|l| truncate(&l, w)).collect()
 }
 
-/// The card's lines for text width `w`, one per shown field (plus previews and the error).
-fn lines(app: &App, e: &EditForm, w: usize) -> Vec<Line<'static>> {
+/// The card's lines for text width `w` in at most `rows` rows (borders included): the
+/// format help gets the room that is left: as a table, compactly, as a note that it does
+/// not fit, or not at all.
+fn lines(app: &App, e: &EditForm, w: usize, rows: usize) -> Vec<Line<'static>> {
+    let rooms = [HelpRoom::Table, HelpRoom::Compact, HelpRoom::Note];
+    rooms
+        .into_iter()
+        .filter_map(|room| lines_with(app, e, w, room))
+        .find(|l| l.len() + 2 <= rows)
+        .unwrap_or_else(|| lines_with(app, e, w, HelpRoom::None).unwrap_or_default())
+}
+
+/// The card's lines for text width `w`, one per shown field (plus previews, the format help
+/// and the error); `None` when `room` cannot hold the help without cutting it.
+fn lines_with(app: &App, e: &EditForm, w: usize, room: HelpRoom) -> Option<Vec<Line<'static>>> {
     let today = app.now.date_naive();
     let work_days = &app.snapshot.config.work_days;
     let fields = e.fields();
@@ -152,6 +244,12 @@ fn lines(app: &App, e: &EditForm, w: usize) -> Vec<Line<'static>> {
             preview,
             w,
         );
+        if on(f)
+            && let Some(help) = e.shown_help()
+            && !help_rows(&mut out, help, w, room)
+        {
+            return None;
+        }
     }
 
     let mut notes = e.notes.lines();
@@ -174,17 +272,21 @@ fn lines(app: &App, e: &EditForm, w: usize) -> Vec<Line<'static>> {
                 .map(|l| Line::styled(l, theme::overdue())),
         );
     }
-    out
+    Some(out)
 }
 
 /// Rows the card takes when drawn `width` cells wide, borders included.
 pub(super) fn height(app: &App, e: &EditForm, width: u16) -> u16 {
-    lines(app, e, text_width(width)).len() as u16 + 2
+    lines(app, e, text_width(width), usize::MAX).len() as u16 + 2
 }
 
 fn block(e: &EditForm) -> Block<'static> {
     let footer = if e.discarding {
         Span::styled(DISCARD, theme::accent())
+    } else if e.shown_help().is_some() {
+        Span::styled(HIDE_HINTS, dim())
+    } else if e.focus.help().is_some() {
+        Span::styled(HELP_HINTS, dim())
     } else {
         Span::styled(HINTS, dim())
     };
@@ -199,7 +301,7 @@ fn block(e: &EditForm) -> Block<'static> {
 pub(super) fn render(f: &mut Frame, rect: Rect, app: &App, e: &EditForm) {
     f.render_widget(Clear, rect);
     f.render_widget(
-        Paragraph::new(lines(app, e, text_width(rect.width))).block(block(e)),
+        Paragraph::new(lines(app, e, text_width(rect.width), rect.height as usize)).block(block(e)),
         rect,
     );
 }
@@ -207,7 +309,7 @@ pub(super) fn render(f: &mut Frame, rect: Rect, app: &App, e: &EditForm) {
 /// The fallback: the same card centred over the screen, titled.
 pub(super) fn render_overlay(f: &mut Frame, area: Rect, app: &App, e: &EditForm) {
     let width = OVERLAY_WIDTH.min(area.width.saturating_sub(2)).max(1);
-    let lines = lines(app, e, text_width(width));
+    let lines = lines(app, e, text_width(width), area.height as usize);
     let rect = overlay_rect(area, width, lines.len() as u16 + 2);
     let title = if e.uid.is_some() {
         " Edit task "

@@ -320,6 +320,14 @@ A subtask has no List field because it lives in its parent's list. It otherwise 
   to it with everything you typed.
 - Text fields are edited with the [text keys](#editing-text). Pasted text goes into the focused
   field as one line.
+- `?` on Due, Start, Repeat or Alert shows that field's formats below it, an example with
+  its meaning on each line (the tables below in short). While one of those fields is focused, the
+  footer shows `? help` and the status line `? format help`. A card too narrow or too short for
+  that table lists the examples alone; when even they do not fit, it says `no room for help`. The help
+  follows `Tab` to the other three fields and comes back when you return to them from Title, List
+  or Notes. `?` or `Esc` hides it and leaves the card open; with the help hidden, `Esc` cancels as
+  usual. These formats never contain a `?`, so the key is free there; in Title, `?` is typed
+  as text. Only a bare or shifted `?` opens the help.
 - Only the fields you changed are written, as one save: the changes and the move are written
   together or not at all, and `u` undoes them in one step. If any part is refused, nothing is
   written, and the card stays open with what you typed and the reason.

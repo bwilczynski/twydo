@@ -13,6 +13,7 @@ use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Color, Modifier};
 use tdo::app::{App, Mode, Pane};
+use tdo::form::Field;
 use tdo::ui::draw;
 use twydo_core::config::{Config, ListPrefs, Sort, SortField};
 use twydo_core::views::{NEXT_7_DAYS, Snapshot, View, counts};
@@ -1080,6 +1081,150 @@ fn card_footer_asks_to_discard() {
             "{w}:\n{t}"
         );
         assert!(!t.contains("Ctrl-s save"), "{w}:\n{t}");
+    }
+}
+
+fn press_key(a: &mut App, c: KeyCode, m: KeyModifiers) {
+    a.handle_key(KeyEvent::new(c, m));
+}
+
+/// Tab (at most once round the card) until `f` is focused.
+fn tab_to(a: &mut App, f: Field) {
+    for _ in 0..8 {
+        if a.form.as_ref().unwrap().focus == f {
+            return;
+        }
+        press_key(a, KeyCode::Tab, KeyModifiers::NONE);
+    }
+    panic!("{f:?} not reached by Tab");
+}
+
+/// `?` on a field with a grammar shows its format help in the card; the footer and the
+/// status line say so. It follows Tab among those fields, and `?` or `Esc` hide it.
+#[test]
+fn card_question_mark_shows_field_help() {
+    let mut a = app();
+    let none = KeyModifiers::NONE;
+    press_key(&mut a, KeyCode::Char('i'), none);
+    // The title has no grammar: no help is offered and `?` is typed.
+    let title = a.form.as_ref().unwrap().title.clone();
+    let t = text(&render(&mut a, 120, 40));
+    assert!(!t.contains("? help"), "{t}");
+    press_key(&mut a, KeyCode::Char('?'), KeyModifiers::SHIFT);
+    assert_eq!(a.form.as_ref().unwrap().title, format!("{title}?"));
+    assert!(!a.form.as_ref().unwrap().help);
+    press_key(&mut a, KeyCode::Backspace, none);
+
+    tab_to(&mut a, Field::Due);
+    let buf = render(&mut a, 120, 40);
+    let t = text(&buf);
+    assert!(t.contains("? help · Ctrl-s save"), "footer:\n{t}");
+    assert!(line(&buf, 39).contains("? format help"), "status:\n{t}");
+    // A modified `?` other than Shift is not the help key.
+    press_key(&mut a, KeyCode::Char('?'), KeyModifiers::ALT);
+    assert!(!a.form.as_ref().unwrap().help);
+    press_key(&mut a, KeyCode::Char('?'), KeyModifiers::SHIFT);
+    let form = a.form.as_ref().unwrap();
+    assert!(form.help && form.due.is_empty() == form.initial().due.is_empty());
+    assert!(!form.is_dirty(), "? changes nothing");
+    let buf = render(&mut a, 120, 40);
+    let t = text(&buf);
+    assert!(t.contains("fri 5pm, tom 9:30"), "{t}");
+    assert!(t.contains("?/Esc hide help"), "footer:\n{t}");
+    assert!(line(&buf, 39).contains("?/Esc hide help"), "status:\n{t}");
+
+    tab_to(&mut a, Field::Start);
+    assert!(text(&render(&mut a, 120, 40)).contains("fri 5pm, tom 9:30"));
+    tab_to(&mut a, Field::Repeat);
+    let buf = render(&mut a, 120, 40);
+    let t = text(&buf);
+    assert!(
+        !t.contains("daily · weekly"),
+        "the one-line examples give way:\n{t}"
+    );
+    assert!(!t.contains("fri 5pm"), "{t}");
+    for s in ["… 10 times", "… after done", "last day every 2m"] {
+        assert!(t.contains(s), "{s} missing:\n{t}");
+    }
+    let (_, repeat) = find_in_tasks(&buf, "Repeat");
+    let (_, times) = find_in_tasks(&buf, "… 10 times");
+    let (_, alert) = find_in_tasks(&buf, "Alert");
+    assert!(
+        repeat < times && times < alert,
+        "help sits under Repeat:\n{t}"
+    );
+
+    // Off a grammar field the help hides; back on one it shows again.
+    tab_to(&mut a, Field::Notes);
+    let t = text(&render(&mut a, 120, 40));
+    assert!(!t.contains("hide help") && !t.contains("… 10 times"), "{t}");
+    press_key(&mut a, KeyCode::BackTab, none);
+    let t = text(&render(&mut a, 120, 40));
+    assert!(t.contains("that long before due"), "{t}");
+
+    // `?` again hides it; then `?`, Esc hides it and a second Esc closes a clean card.
+    press_key(&mut a, KeyCode::Char('?'), none);
+    assert!(!a.form.as_ref().unwrap().help);
+    press_key(&mut a, KeyCode::Char('?'), none);
+    press_key(&mut a, KeyCode::Esc, none);
+    let form = a.form.as_ref().expect("Esc hides the help, not the card");
+    assert!(!form.help && !form.discarding);
+    press_key(&mut a, KeyCode::Esc, none);
+    assert!(a.form.is_none(), "the next Esc cancels");
+}
+
+/// With changes, Esc first hides the help, then asks; `?` does not answer the question, and
+/// the status line asks the same question as the footer.
+#[test]
+fn card_help_esc_on_a_changed_card() {
+    let mut a = app();
+    let none = KeyModifiers::NONE;
+    press_key(&mut a, KeyCode::Char('i'), none);
+    tab_to(&mut a, Field::Repeat);
+    press_key(&mut a, KeyCode::Char('w'), none);
+    press_key(&mut a, KeyCode::Char('?'), none);
+    press_key(&mut a, KeyCode::Esc, none);
+    let form = a.form.as_ref().unwrap();
+    assert!(!form.help && !form.discarding);
+    press_key(&mut a, KeyCode::Esc, none);
+    press_key(&mut a, KeyCode::Char('?'), none);
+    let form = a.form.as_ref().unwrap();
+    assert!(form.discarding && !form.help, "? is ignored while asking");
+    let buf = render(&mut a, 120, 40);
+    assert!(
+        line(&buf, 39).contains("Discard changes?"),
+        "{}",
+        text(&buf)
+    );
+    assert!(!line(&buf, 39).contains("format help"));
+}
+
+/// A card too short or narrow for the help table shows the examples compactly, or drops
+/// the help, so the focused field and those below it stay in view.
+#[test]
+fn card_help_fits_short_and_narrow_screens() {
+    let mut a = app();
+    press_key(&mut a, KeyCode::Char('i'), KeyModifiers::NONE);
+    tab_to(&mut a, Field::Repeat);
+    press_key(&mut a, KeyCode::Char('?'), KeyModifiers::NONE);
+    for (w, h) in [(44, 24), (59, 24), (120, 16), (44, 14), (30, 12), (120, 9)] {
+        let t = text(&render(&mut a, w, h));
+        for label in ["Repeat", "Alert", "Notes"] {
+            assert!(t.contains(label), "{w}x{h}: {label} missing:\n{t}");
+        }
+    }
+    // However narrow, an example shows whole or not at all.
+    for (w, h) in [(44, 24), (30, 40), (59, 24)] {
+        let t = text(&render(&mut a, w, h));
+        for s in ["… until 2027-06-01", "last day every 2m"] {
+            assert!(t.contains(s), "{w}x{h}: {s} cut:\n{t}");
+        }
+    }
+    // No room for the examples: the card says so rather than showing nothing.
+    let t = text(&render(&mut a, 120, 10));
+    assert!(t.contains("no room for help"), "{t}");
+    for (w, h) in [(20, 5), (1, 1), (0, 0), (3, 40), (200, 2)] {
+        render(&mut a, w, h);
     }
 }
 

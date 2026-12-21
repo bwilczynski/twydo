@@ -7,6 +7,14 @@ use crate::model::AlertOffset;
 
 pub const EXAMPLES: &str = "15m, 4h, 1d, 2w, 1h30m, none";
 
+/// The format help for the Alert field (`?` on the card): an example, then what it means.
+pub const HELP: &[(&str, &str)] = &[
+    ("15m, 4h, 1d, 2w", "that long before due"),
+    ("1h30m", "biggest unit first"),
+    ("15 min, 2 hours", "words work too"),
+    ("none", "no alert"),
+];
+
 fn error(input: &str) -> String {
     format!("not an alert: {input:?}; try {EXAMPLES}")
 }

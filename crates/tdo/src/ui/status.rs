@@ -46,12 +46,24 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
             "INSERT",
             Some("Tab next action  Ctrl-s save to CalDAV  Esc close".into()),
         ),
+        // The same precedence as the card's footer: the discard question, then the help.
+        Mode::Insert if app.form.as_ref().is_some_and(|f| f.discarding) => (
+            "INSERT",
+            Some("Discard changes?  y discard  n/Esc keep editing".into()),
+        ),
+        Mode::Insert if app.form.as_ref().is_some_and(|f| f.shown_help().is_some()) => (
+            "INSERT",
+            Some("?/Esc hide help  Tab next field  Enter save".into()),
+        ),
         Mode::Insert => {
             let hint = match app.form.as_ref().map(|f| f.focus) {
                 Some(Field::Notes) => {
                     "Enter edit in $EDITOR  Tab next field  Ctrl-s save  Esc cancel"
                 }
                 Some(Field::List) => "Enter pick a list  Tab next field  Ctrl-s save  Esc cancel",
+                Some(f) if f.help().is_some() => {
+                    "? format help  Tab next field  Enter save  Esc cancel"
+                }
                 _ => "Tab next field  Enter save  Esc cancel",
             };
             ("INSERT", Some(hint.to_string()))
