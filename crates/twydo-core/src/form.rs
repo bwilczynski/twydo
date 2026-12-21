@@ -28,6 +28,17 @@ pub enum Field {
 }
 
 impl Field {
+    /// The field's format help (an example, then what it means), for fields typed in a
+    /// grammar of their own.
+    pub fn help(self) -> Option<&'static [(&'static str, &'static str)]> {
+        match self {
+            Field::Due | Field::Start => Some(dateinput::HELP),
+            Field::Repeat => Some(repeatinput::HELP),
+            Field::Alert => Some(alertinput::HELP),
+            _ => None,
+        }
+    }
+
     /// The field's name in messages, lower case.
     pub fn name(self) -> &'static str {
         match self {
@@ -681,6 +692,89 @@ mod tests {
             .into_iter()
             .find(|t| t.summary == summary)
             .unwrap()
+    }
+
+    /// Every example in a field's help is accepted by that field; `…` stands for a rule.
+    #[test]
+    fn help_examples_parse() {
+        let work = [Weekday::Mon, Weekday::Fri];
+        for f in [Field::Due, Field::Start, Field::Repeat, Field::Alert] {
+            for (example, _) in f.help().unwrap() {
+                let example = example.replace("(empty)", "").replace('…', "weekly");
+                for piece in example.split(", ") {
+                    let ok = match f {
+                        Field::Repeat => repeatinput::parse(piece, today(), &work).is_ok(),
+                        Field::Alert => alertinput::parse(piece).is_ok(),
+                        _ => dateinput::parse(piece, today()).is_ok(),
+                    };
+                    assert!(ok, "{f:?} help example {piece:?} is refused");
+                }
+            }
+        }
+        for f in [Field::Title, Field::List, Field::Notes] {
+            assert!(f.help().is_none(), "{f:?}");
+        }
+    }
+
+    /// The help rows mean what they say, for the rows whose meaning is not just the example.
+    #[test]
+    fn help_rows_mean_what_they_say() {
+        use crate::model::repeat::End;
+        let work = [Weekday::Mon, Weekday::Fri];
+        let rep = |s: &str| repeatinput::parse(s, today(), &work).unwrap().unwrap();
+        assert_eq!(rep("weekly 10 times").rule.end, End::Count(10));
+        let until = NaiveDate::from_ymd_opt(2027, 6, 1).unwrap();
+        assert_eq!(
+            rep("weekly until 2027-06-01").rule.end,
+            End::Until(crate::ical::value::IcalDateTime::Date(until))
+        );
+        assert!(rep("weekly after done").from_completion);
+        let r = rep("last day every 2m").rule;
+        assert_eq!((r.interval, r.by_month_day), (2, vec![-1]));
+        let days: Vec<_> = rep("workdays")
+            .rule
+            .by_day
+            .iter()
+            .map(|(_, w)| *w)
+            .collect();
+        assert_eq!(days, work);
+        let r = rep("1st weekday").rule;
+        let days: Vec<_> = r.by_day.iter().map(|(_, w)| *w).collect();
+        let mon_fri = [
+            Weekday::Mon,
+            Weekday::Tue,
+            Weekday::Wed,
+            Weekday::Thu,
+            Weekday::Fri,
+        ];
+        assert_eq!((days, r.by_set_pos), (mon_fri.to_vec(), vec![1]));
+        let r = rep("2w 10 times").rule;
+        assert_eq!((r.interval, r.end), (2, End::Count(10)));
+        for s in ["weekly", "yearly", "biweekly", "last weekend day"] {
+            rep(s);
+        }
+
+        let alert = |s: &str| alertinput::parse(s).unwrap().unwrap().minutes();
+        assert_eq!(alert("1h30m"), 90);
+        assert_eq!(alert("15 min"), 15);
+        assert_eq!(alert("2 hours"), 120);
+        assert!(alertinput::parse("30m1h").is_err() && alertinput::parse("15m15m").is_err());
+
+        let date = |s: &str| dateinput::parse(s, today()).unwrap().unwrap();
+        assert_eq!(
+            date("15th").date,
+            NaiveDate::from_ymd_opt(2026, 11, 15).unwrap()
+        );
+        assert_eq!(date("tom").date, today().succ_opt().unwrap());
+        let d = date("5pm");
+        assert_eq!(
+            (d.date, d.time.unwrap().to_string()),
+            (today(), "17:00:00".into())
+        );
+        assert_eq!(
+            chrono::Datelike::weekday(&date("fri 5pm").date),
+            Weekday::Fri
+        );
     }
 
     #[test]

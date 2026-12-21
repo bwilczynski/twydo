@@ -9,6 +9,18 @@ use chrono_tz::Tz;
 use crate::edit::Due;
 use crate::ical::value::{IcalDateTime, Resolved};
 
+/// The format help for a date field (`?` on the card): an example, then what it means.
+pub const HELP: &[(&str, &str)] = &[
+    ("today, tom", "today, tomorrow"),
+    ("fri, monday", "the next such day"),
+    ("3d, 2w, 1m, 1y", "that far from today"),
+    ("15th", "the next 15th"),
+    ("2026-11-20", "that date"),
+    ("fri 5pm, tom 9:30", "a date with a time"),
+    ("5pm, 14:30, noon", "a time today"),
+    ("(empty)", "no date"),
+];
+
 /// A parsed date with an optional time of day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DateInput {

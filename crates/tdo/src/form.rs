@@ -37,6 +37,9 @@ pub struct EditForm {
     /// `Esc` was pressed with changes: the card asks whether to discard them. `y` cancels,
     /// `n` or `Esc` goes back to editing, every other key is ignored.
     pub discarding: bool,
+    /// `?` was pressed: the card shows the focused field's format help (see [`Field::help`])
+    /// until `?` or `Esc`. It follows the focus to the other fields that have help.
+    pub help: bool,
     /// The cursor and the field it was left in; any other focused field starts at its end
     /// (see [`EditForm::caret`]).
     caret: (Field, Caret),
@@ -62,6 +65,7 @@ impl EditForm {
             focus: Field::Title,
             error: None,
             discarding: false,
+            help: false,
             caret: (Field::Title, Caret::End),
         }
     }
@@ -83,14 +87,21 @@ impl EditForm {
         (EditForm::wrap(form), rebased)
     }
 
-    /// The line beside a field (see [`Form::preview`]); the examples show on the focused one.
+    /// The line beside a field (see [`Form::preview`]); the examples show on the focused one,
+    /// unless its fuller help is shown below it.
     pub fn preview(&self, f: Field, today: NaiveDate, work_days: &[Weekday]) -> Option<String> {
-        self.form.preview(f, today, work_days, self.focus == f)
+        let examples = self.focus == f && self.shown_help().is_none();
+        self.form.preview(f, today, work_days, examples)
     }
 
     /// Whether `Esc` would lose anything (see [`Form::is_dirty`]).
     pub fn is_dirty(&self) -> bool {
         self.form.is_dirty()
+    }
+
+    /// The help the card shows now: `?` was pressed and the focused field has some.
+    pub fn shown_help(&self) -> Option<&'static [(&'static str, &'static str)]> {
+        self.help.then(|| self.focus.help()).flatten()
     }
 
     /// A key while the discard question is shown.
@@ -136,7 +147,14 @@ impl EditForm {
             return self.discard_key(k);
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        // Only a bare or shifted `?` (Alt-? and the like stay unbound, as in the text keys).
+        let plain = (k.modifiers - KeyModifiers::SHIFT).is_empty();
         match (k.code, ctrl) {
+            // No date, repeat or alert is written with a `?`, so it is free in those fields.
+            (KeyCode::Char('?'), _) if plain && self.focus.help().is_some() => {
+                self.help = !self.help;
+            }
+            (KeyCode::Esc, _) if self.shown_help().is_some() => self.help = false,
             (KeyCode::Esc, _) if self.is_dirty() => self.discarding = true,
             (KeyCode::Esc, _) => return FormAction::Cancel,
             (KeyCode::Char('s'), true) => return FormAction::Save,

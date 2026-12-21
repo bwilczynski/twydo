@@ -809,6 +809,30 @@ fn unsupported_alert_is_read_only() {
     assert_eq!(changes(&f), Ok(vec![]));
 }
 
+/// `?` opens the help on a read-only Alert without touching it: typing is still refused and
+/// the read-only preview stays.
+#[test]
+fn unsupported_alert_shows_help_and_stays_read_only() {
+    let mut t = alert_task("phone-a-batch1", A1);
+    t.custom_alert = twydo_core::model::CustomAlert::Unsupported;
+    let mut f = EditForm::open(&t, false, NY);
+    f.set_focus(Field::Alert);
+    f.key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
+    assert!(f.help && f.shown_help().is_some());
+    assert_eq!((f.alert.as_str(), f.error.as_deref()), ("", None));
+    assert!(!f.is_dirty());
+    f.key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+    type_into(&mut f, "4h");
+    assert_eq!(f.alert, "");
+    assert_eq!(
+        f.error.as_deref(),
+        Some("this task has alerts Twydo can't edit")
+    );
+    assert_eq!(changes(&f), Ok(vec![]));
+    let preview = f.preview(Field::Alert, today(), &WD).unwrap();
+    assert!(preview.contains("can't edit"), "{preview}");
+}
+
 #[test]
 fn alert_preview() {
     let mut f = EditForm::open(&alert_task("phone-a-batch1", A1), false, NY);
