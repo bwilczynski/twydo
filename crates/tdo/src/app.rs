@@ -1126,15 +1126,16 @@ impl App {
             self.form.as_mut().expect("form is open").error = Some(error);
             return;
         };
-        let old = base.find(&uid).map(|i| &base.tasks[i]);
+        let old = base.find(&uid);
         let Some(now_idx) = self.snapshot.find(&uid) else {
             self.close_form();
             self.message = Some(error);
             return;
         };
         let task = &self.snapshot.tasks[now_idx];
-        let changed = old.is_none_or(|o| {
-            o.path != task.path || base.source(&o.path) != self.snapshot.source(&task.path)
+        // By revision: a client's snapshot holds no file bytes to compare.
+        let changed = old.is_none_or(|i| {
+            base.tasks[i].path != task.path || base.rev(i) != self.snapshot.rev(now_idx)
         });
         let focus = form.focus;
         let mut form = if changed {
@@ -1167,6 +1168,9 @@ impl App {
         } else {
             let mut f = form.clone();
             f.error = Some(error);
+            // The daemon keeps only so many revisions, and none across a restart: an old one
+            // would have every later save refused.
+            self.hold_form_base();
             f
         };
         std::mem::swap(self.form.as_mut().expect("form is open"), &mut form);
