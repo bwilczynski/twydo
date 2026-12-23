@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0](https://github.com/bwilczynski/twydo/compare/v0.8.5...v0.9.0) - 2026-12-23
+
+### Added
+
+- *(tui)* ask whether a changed due is for this occurrence only
+- *(cli)* move the due of one occurrence with --only-this
+- *(core)* [**breaking**] change the due of one occurrence of a repeating task
+- *(web)* ask whether a changed due is for this occurrence only
+
+### Fixed
+
+- *(core)* read typed times in the configured time zone
+- *(tui)* empty details and hide the task position in the sidebar
+- *(tui)* refuse an edit card saved after a daemon restart
+- *(tui)* let a refused edit card be saved again
+- *(core)* preview the repeat rule that a save writes
+- *(core)* accept a new due and repeat saved together
+
 ## [0.8.5](https://github.com/bwilczynski/twydo/compare/v0.8.4...v0.8.5) - 2026-12-21
 
 ### Added
