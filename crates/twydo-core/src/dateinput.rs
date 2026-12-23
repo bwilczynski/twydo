@@ -180,7 +180,7 @@ pub fn describe(d: &DateInput, today: NaiveDate) -> String {
 /// The local date and optional wall time of `v` in `tz`. Date-only, floating, and values
 /// zoned in `tz` itself are taken as written: resolving them first would move a time that
 /// falls in a DST gap.
-fn local_parts(v: &IcalDateTime, tz: Tz) -> (NaiveDate, Option<NaiveTime>) {
+pub(crate) fn local_parts(v: &IcalDateTime, tz: Tz) -> (NaiveDate, Option<NaiveTime>) {
     match v {
         IcalDateTime::Date(d) => return (*d, None),
         IcalDateTime::Floating(n) => return (n.date(), Some(n.time())),

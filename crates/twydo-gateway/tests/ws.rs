@@ -537,12 +537,14 @@ fn a_page_without_a_generation_is_closed_by_a_new_format_daemon() {
             .expect("upgrade"),
         &based_on,
     );
-    // An older generation too.
-    expect_reload(
-        env.try_connect_page(Some(&key), Some(ORIGIN), Some(5))
-            .expect("upgrade"),
-        &based_on,
-    );
+    // Older generations too.
+    for old in [5, 6] {
+        expect_reload(
+            env.try_connect_page(Some(&key), Some(ORIGIN), Some(old))
+                .expect("upgrade"),
+            &based_on,
+        );
+    }
     assert_eq!(std::fs::read(&file).unwrap(), before);
 }
 
@@ -551,7 +553,7 @@ fn a_current_page_is_served_by_a_new_format_daemon() {
     let env = Env::new(&[("t1", "Buy milk")]);
     let key = env.pair("Pixel", Role::Phone);
     let mut s = env
-        .try_connect_page(Some(&key), Some(ORIGIN), Some(6))
+        .try_connect_page(Some(&key), Some(ORIGIN), Some(7))
         .expect("upgrade");
     let v = s.ok("views.get", json!({"view": "inbox"}));
     assert_eq!(v["sections"][0]["rows"][0]["uid"], "t1");

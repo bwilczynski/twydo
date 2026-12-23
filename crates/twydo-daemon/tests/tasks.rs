@@ -608,3 +608,98 @@ fn form_unknown_uid_and_bad_params() {
         assert_eq!(kind(&err), ErrorKind::Invalid);
     }
 }
+
+const MOVED: &str = "DUE;VALUE=DATE:20261228\r\nRRULE:FREQ=MONTHLY;BYMONTHDAY=-1\r\n\
+    X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20261228:20261231\r\n";
+
+/// The fixture with one task `t`, its current form and a daemon.
+fn with_task(extra: &str) -> (Fixture, TestDaemon, TasksGetResult) {
+    let fx = Fixture::new(&[]);
+    fx.write("inbox/t.ics", &ics("t", "Invoice", extra));
+    let td = start(&fx);
+    let g = get(&td, "t");
+    (fx, td, g)
+}
+
+fn check_due(td: &TestDaemon, g: &TasksGetResult, due: &str) -> TasksFormResult {
+    form_call(
+        td,
+        json!({ "uid": "t", "initial": values_of(g), "values": typed(g, json!({"due": due})) }),
+    )
+}
+
+#[test]
+fn a_moved_due_is_offered_both_ways_with_their_own_notices() {
+    let (_fx, td, g) =
+        with_task("DUE;VALUE=DATE:20261231\r\nRRULE:FREQ=MONTHLY;BYMONTHDAY=-1;UNTIL=20271231\r\n");
+    let r = check_due(&td, &g, "2026-12-28 09:00");
+    let op = serde_json::to_value(r.op.as_ref().unwrap()).unwrap();
+    assert!(op["Save"]["changes"][0].get("Due").is_some(), "{op}");
+    let once = r.once.expect("once");
+    let op = serde_json::to_value(&once.op).unwrap();
+    assert!(op["Save"]["changes"][0].get("DueOnce").is_some(), "{op}");
+    let until = "The repeat now ends at the end of its last day.";
+    assert_eq!(r.notices, [until]);
+    assert!(once.notices.is_empty(), "{:?}", once.notices);
+}
+
+#[test]
+fn a_day_the_rule_cannot_take_is_saved_once_only() {
+    let (fx, td, g) = with_task("DUE;VALUE=DATE:20261208\r\nRRULE:FREQ=MONTHLY;BYDAY=2TU\r\n");
+    let r = check_due(&td, &g, "2026-12-11");
+    assert!(r.once.is_none());
+    assert!(r.error.is_none(), "{:?}", r.error);
+    let op = serde_json::to_value(r.op.as_ref().unwrap()).unwrap();
+    assert!(op["Save"]["changes"][0].get("DueOnce").is_some(), "{op}");
+    assert!(
+        r.notices[0].starts_with("only this one; the series can't move: "),
+        "{:?}",
+        r.notices
+    );
+    let c = td.client();
+    let based = BasedOn {
+        epoch: r.epoch.clone(),
+        revision: r.revision,
+    };
+    let w = submit_at(&c, based, &c.next_request_id(), r.op.unwrap()).unwrap();
+    assert_eq!(w.outcome, WriteOutcome::Applied);
+    assert!(fx.read("inbox/t.ics").contains("X-TWYDO-SERIES-DUE"));
+}
+
+#[test]
+fn a_retyped_moved_due_is_no_change() {
+    let (_fx, td, g) = with_task(MOVED);
+    let r = check_due(&td, &g, "2026-12-28 ");
+    assert!(r.op.is_none());
+    assert!(r.once.is_none());
+    assert_eq!(r.error.as_deref(), Some("no changes"));
+}
+
+#[test]
+fn the_task_screen_names_the_series_date() {
+    let (_fx, _td, g) = with_task(MOVED);
+    assert_eq!(g.task.series_due.as_deref(), Some("31 Dec"));
+    let repeat = g.task.repeat.unwrap();
+    assert!(repeat.contains("last day"), "{repeat}");
+}
+
+#[test]
+fn a_series_date_changed_elsewhere_is_reviewed() {
+    let (_fx, td, g) = with_task(MOVED);
+    let rev = td.touch_outside(
+        "inbox/t.ics",
+        &ics("t", "Invoice", &MOVED.replace(":20261231", ":20261130")),
+    );
+    assert!(rev > g.revision);
+    let r = form_call(
+        &td,
+        json!({
+            "uid": "t",
+            "initial": values_of(&g),
+            "opened": g.form.basis,
+            "values": typed(&g, json!({"title": "Invoice all"})),
+        }),
+    );
+    assert!(r.changed_since);
+    assert_eq!(r.form.values.due, g.form.values.due);
+}

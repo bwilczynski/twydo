@@ -219,6 +219,7 @@ fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
             copy_of: None,
             order: None,
             start_day: None,
+            series_due: None,
         },
         meta,
         projected_json: None,

@@ -55,6 +55,8 @@ pub struct TaskDetail {
     pub list: RowList,
     /// The due value relative to daemon time (`Yesterday`, `Today 17:00`).
     pub due: Option<String>,
+    /// The date the series gives this occurrence (`31 Dec`), when its due was moved on its own.
+    pub series_due: Option<String>,
     pub overdue: bool,
     pub due_today: bool,
     /// The start value, shown whenever it is set.
@@ -157,6 +159,19 @@ pub struct TasksFormResult {
     /// client sent.
     pub changed_since: bool,
     pub rebased: Option<RebasedForm>,
+    /// what the editor would write differently from what was typed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<String>,
+    /// Set when the client should ask: `op` and `notices` are then "This and future", and this
+    /// is "Only this one".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub once: Option<OnceSave>,
+}
+
+/// The write that moves the due of one occurrence only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OnceSave {
+    pub op: Op,
     /// what the editor would write differently from what was typed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notices: Vec<String>,

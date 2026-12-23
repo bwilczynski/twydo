@@ -79,6 +79,7 @@ fn task_json(t: &Task, snap: &Snapshot) -> Value {
         "order": t.order,
         "copy_of": t.copy_of,
         "start_day": t.start_day,
+        "series_due": opt_date(&t.series_due, snap),
         "warnings": t.warnings,
         "blocked": t.blocked,
     })

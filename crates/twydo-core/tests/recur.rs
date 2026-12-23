@@ -7,8 +7,8 @@ use twydo_core::ical::value::IcalDateTime::Date as D;
 use twydo_core::model::repeat::{Freq, RRule};
 use twydo_core::recur::{
     Basis, Dates, DayEdit, RecurError, Step, advance, correct_start, count_exhausted, instant,
-    next_after, parse_strict, selects, shape, shift, shift_member, step_between, until_passed,
-    with_day,
+    next_after, occurrence, parse_strict, selects, shape, shift, shift_member, step_between,
+    until_passed, with_day,
 };
 
 fn d(y: i32, m: u32, day: u32) -> NaiveDate {
@@ -283,6 +283,7 @@ fn dd(due: NaiveDate, start: NaiveDate) -> Dates {
         due: Some(D(due)),
         start: Some(D(start)),
         start_day: None,
+        after: None,
     }
 }
 
@@ -291,6 +292,7 @@ fn due_only(due: IcalDateTime) -> Dates {
         due: Some(due),
         start: None,
         start_day: None,
+        after: None,
     }
 }
 
@@ -339,6 +341,7 @@ fn start_and_due_are_compared_with_their_times() {
         due: Some(fl(2027, 1, 8, 17, 0)),
         start: Some(fl(2027, 1, 8, 9, 0)),
         start_day: None,
+        after: None,
     };
     assert_eq!(
         pair(&advance(&same_day, &fri, Basis::Due).unwrap()),
@@ -349,6 +352,7 @@ fn start_and_due_are_compared_with_their_times() {
         due: Some(fl(2027, 1, 31, 9, 0)),
         start: Some(fl(2027, 1, 30, 8, 0)),
         start_day: None,
+        after: None,
     };
     let feb = advance(&early, &last_day, Basis::Due).unwrap();
     assert_eq!(
@@ -359,6 +363,7 @@ fn start_and_due_are_compared_with_their_times() {
         due: Some(fl(2027, 1, 31, 9, 0)),
         start: Some(fl(2027, 1, 30, 17, 0)),
         start_day: None,
+        after: None,
     };
     assert_eq!(
         pair(&advance(&late, &last_day, Basis::Due).unwrap()),
@@ -478,6 +483,7 @@ fn start_only_tasks_repeat_their_start() {
             due: None,
             start: Some(D(d(2027, 1, 10))),
             start_day: None,
+            after: None,
         },
         &tenth,
         Basis::Due,
@@ -643,6 +649,7 @@ fn mixed_frame_start_stays_before_the_due() {
         due: Some(warsaw(2027, 1, 31, 0, 30, 0)),
         start: Some(utc(2027, 1, 29, 23, 45)),
         start_day: None,
+        after: None,
     };
     let y = advance(&x, &r("FREQ=MONTHLY;BYMONTHDAY=-1"), Basis::Due).unwrap();
     assert_eq!(
@@ -665,6 +672,7 @@ fn two_zones_start_stays_before_the_due() {
         due: Some(warsaw(2027, 1, 31, 0, 30, 0)),
         start: Some(new_york(2027, 1, 29, 23, 0)),
         start_day: None,
+        after: None,
     };
     let y = advance(&x, &r("FREQ=MONTHLY;BYMONTHDAY=-1"), Basis::Due).unwrap();
     let (start, due) = pair(&y);
@@ -784,6 +792,7 @@ fn member_shifts_its_start_on_its_remembered_day_and_corrects_against_its_own_du
             due: Some(date(2027, 2, 28)),
             start: Some(date(2027, 2, 27)),
             start_day: Some(30),
+            after: None,
         },
         Step::Months(1),
     )
@@ -796,6 +805,7 @@ fn member_shifts_its_start_on_its_remembered_day_and_corrects_against_its_own_du
             due: Some(date(2027, 1, 12)),
             start: Some(date(2027, 1, 9)),
             start_day: None,
+            after: None,
         },
         Step::Months(1),
     )
@@ -814,4 +824,157 @@ fn correct_start_moves_a_start_at_or_after_the_due_to_the_day_before() {
     assert_eq!((start, day), (fl(2027, 3, 1, 9, 0), None));
     let (start, _) = correct_start(&fl(2027, 3, 1, 17, 0), &fl(2027, 3, 1, 9, 0), None).unwrap();
     assert_eq!(start, fl(2027, 2, 28, 17, 0));
+}
+
+/// A repeating date whose due was changed for this occurrence only: `due` holds the series
+/// value and `after` the civil date of the changed due.
+fn moved(series: IcalDateTime, changed: NaiveDate) -> Dates {
+    Dates {
+        after: Some(changed),
+        ..due_only(series)
+    }
+}
+
+const LAST_DAY: &str = "FREQ=MONTHLY;BYMONTHDAY=-1";
+
+fn next_due(dates: &Dates, rule: &str, basis: Basis) -> Option<IcalDateTime> {
+    occurrence(dates, &r(rule), basis)
+        .unwrap()
+        .map(|next| next.due.unwrap())
+}
+
+#[test]
+fn moved_due_advances_from_the_series() {
+    let cases = [
+        (LAST_DAY, d(2026, 12, 31), d(2026, 12, 28), d(2027, 1, 31)),
+        (LAST_DAY, d(2026, 12, 31), d(2027, 1, 2), d(2027, 1, 31)),
+        (LAST_DAY, d(2026, 12, 31), d(2027, 2, 5), d(2027, 2, 28)),
+        (
+            "FREQ=WEEKLY;BYDAY=FR",
+            d(2027, 1, 1),
+            d(2026, 12, 31),
+            d(2027, 1, 8),
+        ),
+        (
+            "FREQ=WEEKLY;INTERVAL=2",
+            d(2027, 1, 1),
+            d(2027, 1, 4),
+            d(2027, 1, 15),
+        ),
+        (
+            "FREQ=DAILY",
+            d(2026, 12, 23),
+            d(2026, 12, 24),
+            d(2026, 12, 25),
+        ),
+        (
+            "FREQ=YEARLY;BYMONTH=12;BYMONTHDAY=31",
+            d(2026, 12, 31),
+            d(2027, 1, 2),
+            d(2027, 12, 31),
+        ),
+    ];
+    for (rule, series, changed, next) in cases {
+        let x = advance(&moved(D(series), changed), &r(rule), Basis::Due).unwrap();
+        assert_eq!(
+            (x.due, x.after),
+            (Some(D(next)), None),
+            "{rule} {series} moved to {changed}"
+        );
+    }
+}
+
+#[test]
+fn start_steps_from_the_series_due() {
+    let x = Dates {
+        after: Some(d(2027, 1, 2)),
+        ..dd(d(2026, 12, 31), d(2026, 12, 1))
+    };
+    let y = advance(&x, &r(LAST_DAY), Basis::Due).unwrap();
+    assert_eq!(pair(&y), (date(2027, 1, 1), date(2027, 1, 31)));
+}
+
+#[test]
+fn next_due_has_the_series_time_and_form() {
+    // The changed due is at 15:00; only its civil date reaches the engine.
+    let cases = [
+        (fl(2026, 12, 31, 9, 0), fl(2027, 1, 31, 9, 0)),
+        (utc(2026, 12, 31, 9, 0), utc(2027, 1, 31, 9, 0)),
+        (warsaw(2026, 12, 31, 9, 0, 0), warsaw(2027, 1, 31, 9, 0, 0)),
+        (date(2026, 12, 31), date(2027, 1, 31)),
+    ];
+    for (series, next) in cases {
+        let x = moved(series, d(2027, 1, 2));
+        assert_eq!(next_due(&x, LAST_DAY, Basis::Due), Some(next));
+    }
+}
+
+#[test]
+fn after_done_ignores_the_moved_due() {
+    let x = moved(date(2026, 12, 31), d(2027, 3, 15));
+    assert_eq!(
+        next_due(&x, LAST_DAY, Basis::Completion(d(2027, 1, 5))),
+        Some(date(2027, 2, 28))
+    );
+}
+
+#[test]
+fn until_and_count_use_the_series() {
+    let cases = [
+        ("20270131", date(2026, 12, 31), date(2027, 1, 31)),
+        (
+            "20270131T090000",
+            fl(2026, 12, 31, 9, 0),
+            fl(2027, 1, 31, 9, 0),
+        ),
+        (
+            "20270131T090000Z",
+            utc(2026, 12, 31, 9, 0),
+            utc(2027, 1, 31, 9, 0),
+        ),
+        (
+            "20270131T080000Z",
+            warsaw(2026, 12, 31, 9, 0, 0),
+            warsaw(2027, 1, 31, 9, 0, 0),
+        ),
+    ];
+    for (until, series, next) in cases {
+        let rule = format!("{LAST_DAY};UNTIL={until}");
+        let early = moved(series.clone(), d(2027, 1, 2));
+        assert_eq!(next_due(&early, &rule, Basis::Due), Some(next), "{until}");
+        let late = moved(series, d(2027, 2, 5));
+        assert_eq!(next_due(&late, &rule, Basis::Due), None, "{until}");
+    }
+    let x = moved(date(2026, 12, 31), d(2027, 1, 2));
+    assert_eq!(
+        next_due(&x, "FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=1", Basis::Due),
+        None
+    );
+}
+
+#[test]
+fn clamped_days_come_back() {
+    let cases = [
+        ("FREQ=MONTHLY;BYMONTHDAY=28,29;BYSETPOS=-1", d(2027, 3, 29)),
+        (
+            "FREQ=MONTHLY;BYMONTHDAY=28,29,30;BYSETPOS=-1",
+            d(2027, 3, 30),
+        ),
+        (LAST_DAY, d(2027, 3, 31)),
+        ("FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=-1", d(2028, 2, 29)),
+    ];
+    for (rule, next) in cases {
+        let x = moved(date(2027, 2, 28), d(2027, 2, 25));
+        assert_eq!(next_due(&x, rule, Basis::Due), Some(D(next)), "{rule}");
+    }
+}
+
+#[test]
+fn a_passed_over_month_moves_the_start_two() {
+    let x = Dates {
+        after: Some(d(2027, 2, 5)),
+        ..dd(d(2026, 12, 31), d(2026, 12, 1))
+    };
+    let y = advance(&x, &r(LAST_DAY), Basis::Due).unwrap();
+    assert_eq!(pair(&y), (date(2027, 2, 1), date(2027, 2, 28)));
 }

@@ -448,3 +448,79 @@ fn an_unknown_zone_warns_once_in_a_new_format_snapshot() {
         .count();
     assert_eq!(n, 1, "{:?}", t.warnings);
 }
+
+fn moved(tag: &str, props: &str) -> LoadReport {
+    let text = todo(&format!("UID:t\nSUMMARY:T\n{props}"));
+    load_files(&format!("series-{tag}"), &[("t.ics", &text)], WARSAW)
+}
+
+#[test]
+fn series_due_is_ignored_when() {
+    const DUE: &str = "DUE;VALUE=DATE:20261228";
+    const RULE: &str = "RRULE:FREQ=MONTHLY;BYMONTHDAY=-1";
+    const SERIES: &str = "X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20261228:20261231";
+    let prop = |params: &str, value: &str| format!("X-TWYDO-SERIES-DUE;VALUE=DATE{params}:{value}");
+    let ok = |series: &str| format!("{DUE}\n{RULE}\n{series}");
+    let cases: Vec<(&str, String)> = vec![
+        ("two-properties", ok(&format!("{SERIES}\n{SERIES}"))),
+        ("unparsable", ok(&prop(";X-TWYDO-FOR=20261228", "garbage"))),
+        ("no-for", ok(&prop("", "20261231"))),
+        (
+            "repeated-for",
+            ok(&prop(
+                ";X-TWYDO-FOR=20261228;X-TWYDO-FOR=20261228",
+                "20261231",
+            )),
+        ),
+        (
+            "two-for-values",
+            ok(&prop(";X-TWYDO-FOR=20261228,20261228", "20261231")),
+        ),
+        ("stale", ok(&prop(";X-TWYDO-FOR=20261229", "20261231"))),
+        (
+            "no-due",
+            format!("DTSTART;VALUE=DATE:20261201\n{RULE}\n{SERIES}"),
+        ),
+        (
+            "until-form",
+            format!(
+                "{DUE}\n{RULE};UNTIL=20271231\n\
+                 X-TWYDO-SERIES-DUE;X-TWYDO-FOR=20261228:20261231T090000"
+            ),
+        ),
+        ("no-rule", format!("{DUE}\n{SERIES}")),
+        (
+            "unsupported-rule",
+            format!("{DUE}\nRRULE:FREQ=HOURLY\n{SERIES}"),
+        ),
+        (
+            "off-the-rule",
+            ok(&prop(";X-TWYDO-FOR=20261228", "20261230")),
+        ),
+    ];
+    for (tag, props) in cases {
+        let r = moved(tag, &props);
+        assert_eq!(task(&r, "t").series_due, None, "{tag}");
+        let why = blocked(&r, "t");
+        if tag == "unsupported-rule" {
+            assert!(
+                why.is_some_and(|w| w.starts_with("repeat rule not supported")),
+                "{why:?}"
+            );
+        } else {
+            assert_eq!(why, None, "{tag}");
+        }
+    }
+}
+
+#[test]
+fn until_is_checked_against_the_series_due() {
+    let r = moved(
+        "until",
+        "DUE:20261228T090000\n\
+         RRULE:FREQ=MONTHLY;BYMONTHDAY=-1;UNTIL=20271231\n\
+         X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20261228T090000:20261231",
+    );
+    assert!(task(&r, "t").series_due.is_some());
+    assert_eq!(blocked(&r, "t"), None);
+}

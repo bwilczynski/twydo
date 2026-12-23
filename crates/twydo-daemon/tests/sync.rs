@@ -1,16 +1,24 @@
 //! Syncs run by the daemon as jobs on the vdir lane: `sync.run`, the `sync.*` and
 //! `job.finished` events, edits queued during a sync, and a run lock held by another process.
-//! The vdirsyncer is a fake script; synthetic fixture content.
+//! The vdirsyncer is a fake script, except where a task goes through the `twydo-testdav`
+//! server; synthetic fixture content.
 
 mod common;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use twydo_core::config::Config;
 
-use common::{Fixture, TestDaemon, edit_title, empty, kind, submit, wait_event};
+use chrono::NaiveDate;
+use twydo_core::config::{Config, StorageFormat, SyncConfig};
+use twydo_core::edit::{Change, Due, Op};
+use twydo_core::ical::value::IcalDateTime;
+use twydo_core::model::Task;
+
+use common::{Fixture, TestDaemon, edit_title, empty, kind, submit, todo_ics, wait_event};
 use twydo_core::sync::lock::LockFile;
 use twydo_core::sync::report::switch_message;
+use twydo_core::sync::vdirsyncer;
 use twydo_daemon::client::{Client, Notification};
 use twydo_daemon::protocol::events::Event;
 use twydo_daemon::protocol::jobs::{JobGetParams, JobResult, JobStarted, JobState, JobView};
@@ -855,4 +863,168 @@ fn sync_run_with_discover_fails_on_missing_remote() {
         r.problems.iter().any(|p| p.contains(":forget-list stale")),
         "{r:?}"
     );
+}
+
+// ---- a moved occurrence through CalDAV ----
+
+/// `text` with folded lines joined and no carriage returns.
+fn unfolded(text: &str) -> String {
+    text.replace('\r', "").replace("\n ", "")
+}
+
+/// A vdir under `root` that real vdirsyncer keeps in step with `server`, list `c1`. Returns the
+/// vdir and the generated config.
+fn dav_side(root: &Path, name: &str, server: &twydo_testdav::FakeDav) -> (PathBuf, PathBuf) {
+    let vdir = root.join(name).join("vdir");
+    std::fs::create_dir_all(vdir.join("c1")).unwrap();
+    let sync = SyncConfig {
+        url: server.url(),
+        username: "alice".into(),
+        password_command: vec!["printf".into(), "secret".into()],
+        ..SyncConfig::default()
+    };
+    let text = vdirsyncer::render(&vdir, &sync, &root.join(name).join("state"), None);
+    let config = root.join(name).join("vdirsyncer.conf");
+    std::fs::write(&config, text).unwrap();
+    (vdir, config)
+}
+
+/// Runs `vdirsyncer <subcommand> twydo` with everything it could read or reach under `root`.
+fn run_vdirsyncer(root: &Path, config: &Path, subcommand: &str) {
+    let out = Command::new("vdirsyncer")
+        .env("HOME", root)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_STATE_HOME", root.join("xdg-state"))
+        .env("TWYDO_SOCKET", root.join("tdo.sock"))
+        .arg("-c")
+        .arg(config)
+        .args([subcommand, "twydo"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "vdirsyncer {subcommand}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The task `uid` of `vdir` and its file, unfolded.
+fn synced_task(vdir: &Path, uid: &str) -> (Task, String) {
+    let task = twydo_core::vdir::load(vdir)
+        .unwrap()
+        .tasks
+        .into_iter()
+        .find(|t| t.uid == uid)
+        .unwrap_or_else(|| panic!("no task {uid}"));
+    let text = unfolded(&std::fs::read_to_string(vdir.join(&task.path)).unwrap());
+    (task, text)
+}
+
+#[test]
+fn series_due_survives_sync() {
+    let installed = Command::new("vdirsyncer")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !installed {
+        eprintln!("skipping: vdirsyncer not installed");
+        return;
+    }
+
+    // Move one occurrence of a date-only and of a zoned series.
+    let fx = Fixture::new(&[]);
+    for (uid, due) in [
+        ("day", "DUE;VALUE=DATE:20261231"),
+        ("zoned", "DUE;TZID=Europe/Warsaw:20261231T090000"),
+    ] {
+        fx.write(
+            &format!("c1/{uid}.ics"),
+            &todo_ics(uid, "Synthetic", None).replace(
+                "END:VTODO",
+                &format!("{due}\r\nRRULE:FREQ=MONTHLY;BYMONTHDAY=-1\r\nEND:VTODO"),
+            ),
+        );
+    }
+    let mut cfg = fx.config();
+    cfg.storage.format = StorageFormat::New;
+    let td = TestDaemon::start_cfg(&fx, cfg, |_| {});
+    let c = td.client();
+    let day = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+    for (uid, due) in [
+        ("day", Due::Date(day)),
+        ("zoned", Due::Time(day.and_hms_opt(9, 0, 0).unwrap())),
+    ] {
+        let op = Op::Edit {
+            uid: uid.into(),
+            changes: vec![Change::DueOnce(due)],
+        };
+        submit(&c, op).unwrap();
+    }
+    drop(td);
+
+    let root = tempfile::tempdir().unwrap();
+    let server_root = root.path().join("server");
+    std::fs::create_dir_all(&server_root).unwrap();
+    let server = twydo_testdav::FakeDav::start(&server_root);
+    twydo_testdav::add_collection(&server_root, "c1", "Synthetic", "#112233");
+
+    let (first, first_config) = dav_side(root.path(), "first", &server);
+    for uid in ["day", "zoned"] {
+        let name = format!("c1/{uid}.ics");
+        std::fs::write(first.join(&name), fx.read(&name)).unwrap();
+    }
+    run_vdirsyncer(root.path(), &first_config, "discover");
+    run_vdirsyncer(root.path(), &first_config, "sync");
+    assert_eq!(twydo_testdav::resources(&server_root, "c1").len(), 2);
+
+    let (second, second_config) = dav_side(root.path(), "second", &server);
+    run_vdirsyncer(root.path(), &second_config, "discover");
+    run_vdirsyncer(root.path(), &second_config, "sync");
+    for (uid, due, property, series) in [
+        (
+            "day",
+            "DUE;VALUE=DATE:20261228\n",
+            "X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20261228:20261231\n",
+            IcalDateTime::Date(NaiveDate::from_ymd_opt(2026, 12, 31).unwrap()),
+        ),
+        (
+            "zoned",
+            "DUE;TZID=Europe/Warsaw:20261228T090000\n",
+            "X-TWYDO-SERIES-DUE;TZID=Europe/Warsaw;X-TWYDO-FOR=20261228T090000:20261231T090000\n",
+            IcalDateTime::Zoned {
+                local: NaiveDate::from_ymd_opt(2026, 12, 31)
+                    .unwrap()
+                    .and_hms_opt(9, 0, 0)
+                    .unwrap(),
+                tzid: "Europe/Warsaw".into(),
+            },
+        ),
+    ] {
+        let (task, text) = synced_task(&second, uid);
+        assert!(text.contains(due), "{text}");
+        assert!(text.contains(property), "{text}");
+        assert_eq!(task.series_due, Some(series), "{uid}");
+    }
+
+    // Another app moves the due on the server.
+    for (name, body) in twydo_testdav::resources(&server_root, "c1") {
+        let moved = body
+            .replace("DUE;VALUE=DATE:20261228", "DUE;VALUE=DATE:20261229")
+            .replace(
+                "DUE;TZID=Europe/Warsaw:20261228T090000",
+                "DUE;TZID=Europe/Warsaw:20261229T090000",
+            );
+        assert_ne!(moved, body, "{name}");
+        twydo_testdav::add_resource(&server_root, "c1", &name, "\"elsewhere\"", &moved);
+    }
+    run_vdirsyncer(root.path(), &second_config, "sync");
+    for uid in ["day", "zoned"] {
+        let (task, text) = synced_task(&second, uid);
+        assert!(text.contains(":20261229"), "{text}");
+        assert!(text.contains("X-TWYDO-SERIES-DUE"), "{text}");
+        assert_eq!(task.series_due, None, "{uid}");
+    }
 }

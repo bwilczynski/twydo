@@ -1217,6 +1217,7 @@ impl<'a> Cx<'a> {
             due: nt.due.clone(),
             start: nt.start.clone(),
             start_day: nt.start_day,
+            after: None,
         };
         let (mut new_steps, mut new_done) = (0usize, false);
         let mut new_err: Option<String> = None;

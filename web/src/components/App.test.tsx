@@ -51,7 +51,7 @@ const family = (open_subtasks: number, addable = true) => ({ open_subtasks, adda
 
 const settingsResult = (): SettingsGetResult => ({
   version: "0.7.1",
-  protocol: 6,
+  protocol: 7,
   server: "dav.example.net",
   sync: { attention: false, headline: "Synced", last_success: "2026-11-17T08:42:00Z" },
 });
@@ -100,7 +100,7 @@ const taskResult = (
     values: { alert: "", due: "", list: "c1", notes: "", repeat: "", start: "", title },
     previews: [],
     alert_editable: true,
-    basis: { repeat: "FREQ=DAILY", alert: "none", is_subtask: false },
+    basis: { repeat: "FREQ=DAILY", alert: "none", is_subtask: false, series_due: null },
   },
 });
 
@@ -882,6 +882,7 @@ describe("editing", () => {
       repeat: "FREQ=DAILY",
       alert: "none",
       is_subtask: false,
+      series_due: null,
     });
   });
 
@@ -1259,7 +1260,7 @@ describe("settings", () => {
 
   it("settings_without_sync_has_no_server_row", () => {
     const { ds } = fake();
-    settingsOf(ds).value = { version: "0.7.1", protocol: 6 };
+    settingsOf(ds).value = { version: "0.7.1", protocol: 7 };
     render(<App ds={ds} />);
     openSettings();
     expect(screen.queryByText("Server")).toBeNull();

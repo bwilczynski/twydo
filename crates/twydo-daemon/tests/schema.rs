@@ -12,9 +12,9 @@ fn def_mut<'a>(doc: &'a mut Value, name: &str) -> &'a mut Value {
 }
 
 #[test]
-fn generation_six_has_only_the_unified_task_and_views() {
+fn the_schema_has_only_the_unified_task_and_views() {
     let mut doc = schema::document();
-    assert_eq!(doc["x-protocol"], 6);
+    assert_eq!(doc["x-protocol"], 7);
     assert!(
         doc["methods"]
             .as_array()

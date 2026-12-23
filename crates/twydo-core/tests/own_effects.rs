@@ -857,3 +857,15 @@ fn a_completed_parent_still_takes_subtasks() {
         },
     );
 }
+
+#[test]
+fn a_moved_occurrence_ends_by_the_series_date() {
+    // Counted from the changed due, 31 December would still be to come.
+    let s = snap_of(&[(
+        "work",
+        "a",
+        "DUE;VALUE=DATE:20261228\nRRULE:FREQ=MONTHLY;BYMONTHDAY=-1;UNTIL=20261231\n\
+         X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20261228:20261231\n",
+    )]);
+    assert_eq!(completion(&s, "a", now()), Completion::EndsInPlace);
+}

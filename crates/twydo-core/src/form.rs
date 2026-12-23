@@ -4,8 +4,9 @@
 //! `tasks.form`.
 
 use crate::alertinput;
-use crate::dateinput::{self, input_text};
+use crate::dateinput::{self, input_text, local_parts};
 use crate::edit::{Change, Due, NewTask, Op, Placement};
+use crate::ical::value::{IcalDateTime, format_date_time};
 use crate::model::{AlertOffset, CustomAlert, Task};
 use crate::recur::parse_strict;
 use crate::repeatinput::{self, EXAMPLES, RepeatSpec};
@@ -75,6 +76,9 @@ pub struct FormBasis {
     pub alert: String,
     /// Whether this task has a parent.
     pub is_subtask: bool,
+    /// The stored series due of a moved occurrence, as `X-TWYDO-SERIES-DUE` carries it
+    /// (`20261231`, `TZID=Europe/Warsaw:20261231T090000`); none unless the due was moved.
+    pub series_due: Option<String>,
 }
 
 /// Why typing into Alert does nothing on a task whose alerts Twydo can't write back.
@@ -133,6 +137,10 @@ pub struct Form {
     stored_repeat: Option<RepeatSpec>,
     /// The stored rule's text, exactly (see [`FormBasis::repeat`]).
     stored_rrule: Option<String>,
+    /// The stored series due (see [`FormBasis::series_due`]).
+    stored_series_due: Option<String>,
+    /// Its date: what the rule is read with while Due keeps its text.
+    series_date: Option<NaiveDate>,
     /// The stored rule cannot be written in the field's syntax: the field starts empty and
     /// the rule stays as it is unless something is typed.
     kept_rule: bool,
@@ -181,6 +189,8 @@ impl Form {
             false => r.clone(),
         });
         f.stored_alert = task.custom_alert;
+        f.stored_series_due = task.series_due.as_ref().map(raw_date);
+        f.series_date = task.series_due.as_ref().map(|d| local_parts(d, tz).0);
         f
     }
 
@@ -225,6 +235,8 @@ impl Form {
             parent,
             stored_repeat,
             stored_rrule: None,
+            stored_series_due: None,
+            series_date: None,
             kept_rule: false,
             stored_alert: CustomAlert::None,
             initial: v,
@@ -380,7 +392,10 @@ impl Form {
         work_days: &[Weekday],
         focused: bool,
     ) -> Option<String> {
-        let due = self.due_date(today);
+        let due = match self.series_date {
+            Some(series) if self.due == self.initial.due => Some(series),
+            _ => self.due_date(today),
+        };
         if self.keeps_rule() {
             let spec = self.stored_repeat.as_ref()?;
             let text = match (due, self.start_date(today)) {
@@ -594,6 +609,7 @@ impl Form {
                 CustomAlert::Unsupported => "unsupported".into(),
             },
             is_subtask: self.is_subtask,
+            series_due: self.stored_series_due.clone(),
         }
     }
 
@@ -652,6 +668,15 @@ impl Form {
     /// The list picker's choice (a collection id).
     pub fn set_list(&mut self, list: String) {
         self.list = list;
+    }
+}
+
+/// A date value as its property carries it, with its zone.
+fn raw_date(v: &IcalDateTime) -> String {
+    let (params, value) = format_date_time(v);
+    match params.iter().find(|p| p.name == "TZID") {
+        Some(p) => format!("TZID={}:{value}", p.values.join(",")),
+        None => value,
     }
 }
 
@@ -825,6 +850,7 @@ mod tests {
                 repeat: Some("FREQ=WEEKLY;UNTIL=20261231T170000Z;FROM-COMPLETION".into()),
                 alert: "90m".into(),
                 is_subtask: true,
+                series_due: None,
             }
         );
         t.custom_alert = CustomAlert::Unsupported;

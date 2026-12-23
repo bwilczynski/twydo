@@ -193,8 +193,9 @@ impl Work<'_> {
                     let m_uid = self.snap.tasks[idx].uid.clone();
                     let m = self.planner.target(self.snap, &m_uid)?;
                     let m_copy = new_uid();
+                    let tz = self.snap.tz();
                     let adv =
-                        edit::advance_member(&m.cal, &m_copy, uid, &copy_uid, step, self.now)?;
+                        edit::advance_member(&m.cal, &m_copy, uid, &copy_uid, step, tz, self.now)?;
                     self.writes.push(create(&t.collection, &m_copy, &adv.copy)?);
                     self.uids.push(m_copy.clone());
                     self.member_copies.push(m_copy);

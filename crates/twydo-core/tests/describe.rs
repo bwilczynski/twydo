@@ -34,6 +34,7 @@ fn task(uid: &str, summary: &str) -> Task {
         copy_of: None,
         order: None,
         start_day: None,
+        series_due: None,
     }
 }
 

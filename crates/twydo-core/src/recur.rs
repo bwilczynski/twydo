@@ -209,6 +209,11 @@ pub fn shape(rule: &RRule) -> Result<Shape, RecurError> {
     }
 }
 
+/// Whether the next due comes from the completion date alone: after done, with no day or date.
+pub fn plain_after_done(rule: &RRule, from_completion: bool) -> bool {
+    from_completion && matches!(shape(rule), Ok(Shape::Every))
+}
+
 fn ymd(y: i32, m: u32, d: u32) -> Result<NaiveDate, RecurError> {
     NaiveDate::from_ymd_opt(y, m, d).ok_or(RecurError::OutOfRange)
 }
@@ -460,11 +465,17 @@ pub fn until_passed(rule: &RRule, next: &IcalDateTime) -> Result<bool, RecurErro
 
 /// The dates of a task that a repeat moves. `start_day` is `X-TWYDO-START-DAY`: the day of the
 /// month the start returns to after a clamp (`None` means the start's own day).
+///
+/// `after` is the civil date of a due changed for this occurrence only. When it is set, `due` is
+/// the series value, `start` has its form, and the next due is after both dates. It is read as a
+/// plain date, with no time zone conversion: the caller converts a changed due with a time into
+/// the series value's zone first. Dates the engine returns have `after: None`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dates {
     pub due: Option<IcalDateTime>,
     pub start: Option<IcalDateTime>,
     pub start_day: Option<u32>,
+    pub after: Option<NaiveDate>,
 }
 
 /// What the next occurrence is counted from.
@@ -477,7 +488,7 @@ pub enum Basis {
 }
 
 /// The civil date of a value in its own frame.
-fn date_of(v: &IcalDateTime) -> NaiveDate {
+pub(crate) fn date_of(v: &IcalDateTime) -> NaiveDate {
     match v {
         IcalDateTime::Date(d) => *d,
         IcalDateTime::Floating(n) => n.date(),
@@ -556,7 +567,9 @@ fn start_reaches_due(start: &IcalDateTime, due: &IcalDateTime) -> Result<bool, R
 }
 
 /// The dates of the next occurrence. `COUNT` and `UNTIL` are the caller's. Each date keeps its
-/// form, frame and time of day; the configured time zone is never used.
+/// form, frame and time of day; the configured time zone is never used. Counted from the due,
+/// the next date is after both the series date and `Dates::after`; the start still steps from
+/// the series date.
 ///
 /// Caller order: check [`count_exhausted`] before computing; compute with `advance`; check
 /// [`until_passed`] on the new due (or start when there is no due); then [`decrement_count`] on
@@ -572,7 +585,7 @@ pub fn advance(dates: &Dates, rule: &RRule, basis: Basis) -> Result<Dates, Recur
     };
     let anchor = date_of(anchor_value);
     let new_anchor = match basis {
-        Basis::Due => next_after(rule, anchor, anchor)?,
+        Basis::Due => next_after(rule, anchor, dates.after.map_or(anchor, |a| a.max(anchor)))?,
         Basis::Completion(c) => completion_next(rule, c)?,
     };
     if !has_due {
@@ -580,6 +593,7 @@ pub fn advance(dates: &Dates, rule: &RRule, basis: Basis) -> Result<Dates, Recur
             due: None,
             start: dates.start.as_ref().map(|s| with_date(s, new_anchor)),
             start_day: None,
+            after: None,
         });
     }
     let due = dates.due.as_ref().map(|v| with_date(v, new_anchor));
@@ -588,6 +602,7 @@ pub fn advance(dates: &Dates, rule: &RRule, basis: Basis) -> Result<Dates, Recur
             due,
             start: None,
             start_day: None,
+            after: None,
         });
     };
     let step = step_between(anchor_value, due.as_ref().expect("due present"), rule.freq);
@@ -604,6 +619,7 @@ pub fn advance(dates: &Dates, rule: &RRule, basis: Basis) -> Result<Dates, Recur
         due,
         start: Some(start),
         start_day,
+        after: None,
     })
 }
 
@@ -679,6 +695,7 @@ pub fn shift_member(dates: &Dates, by: Step) -> Result<Dates, RecurError> {
             due,
             start: None,
             start_day: None,
+            after: None,
         });
     };
     let target = match by {
@@ -697,6 +714,7 @@ pub fn shift_member(dates: &Dates, by: Step) -> Result<Dates, RecurError> {
         due,
         start: Some(start),
         start_day,
+        after: None,
     })
 }
 

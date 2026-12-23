@@ -31,6 +31,8 @@ pub enum Change {
     Description(Option<String>),
     /// `None` removes the due date.
     Due(Option<Due>),
+    /// Move the due of this occurrence of a repeating task only; the series stays.
+    DueOnce(Due),
     /// `None` removes the start. A `Due::Time` start is a floating local time, as for due.
     Start(Option<Due>),
     RepeatInterval(u32),

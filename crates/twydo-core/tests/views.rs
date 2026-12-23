@@ -67,6 +67,7 @@ impl TaskBuilder {
             copy_of: None,
             order: None,
             start_day: None,
+            series_due: None,
         })
     }
     fn title(mut self, s: &str) -> Self {

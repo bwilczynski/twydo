@@ -98,3 +98,92 @@ fn alarm_durations_are_lossless() {
     };
     assert_eq!(offset, Duration::hours(-26));
 }
+
+#[test]
+fn series_due_is_read_when_it_matches_the_due() {
+    let t = load(
+        b"BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:t\r\nSUMMARY:T\r\n\
+DUE;VALUE=DATE:20261228\r\n\
+RRULE:FREQ=MONTHLY;BYMONTHDAY=-1\r\n\
+X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20261228:20261231\r\n\
+END:VTODO\r\nEND:VCALENDAR\r\n",
+    );
+    assert_eq!(t.series_due, Some(day(2026, 12, 31)));
+    assert_eq!(t.series_anchor(), Some(&day(2026, 12, 31)));
+    assert_eq!(t.due, Some(day(2026, 12, 28)));
+    assert!(t.warnings.is_empty(), "{:?}", t.warnings);
+}
+
+/// A daily task with this `DUE` and series property (both as `;params:value`).
+fn with_series(due: &str, series: &str) -> Task {
+    load(
+        format!(
+            "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:t\r\nSUMMARY:T\r\nDUE{due}\r\n\
+             RRULE:FREQ=DAILY\r\nX-TWYDO-SERIES-DUE{series}\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+        )
+        .as_bytes(),
+    )
+}
+
+fn assert_ignored(due: &str, series: &str) {
+    let t = with_series(due, series);
+    assert_eq!(t.series_due, None, "{due} {series}");
+    assert_eq!(t.blocked, None, "{due} {series}");
+}
+
+#[test]
+fn a_series_date_in_an_unknown_zone_is_ignored() {
+    assert_ignored(
+        ":20261228T100000",
+        ";TZID=Nowhere/Town;X-TWYDO-FOR=20261228T100000:20261231T100000",
+    );
+    assert_ignored(
+        ";TZID=Europe/Warsaw:20261228T100000",
+        ";TZID=Nowhere/Town;X-TWYDO-FOR=20261228T100000:20261231T100000",
+    );
+    assert_ignored(
+        ":20261228T100000Z",
+        ";TZID=Nowhere/Town;X-TWYDO-FOR=20261228T100000Z:20261231T100000",
+    );
+}
+
+#[test]
+fn a_series_date_in_an_unknown_zone_counts_beside_a_date() {
+    let t = with_series(
+        ";VALUE=DATE:20261228",
+        ";TZID=Nowhere/Town;X-TWYDO-FOR=20261228:20261231T100000",
+    );
+    assert!(t.series_due.is_some());
+}
+
+#[test]
+fn a_series_date_in_the_dues_own_zone_counts() {
+    for zone in ["Europe/Warsaw", "Nowhere/Town"] {
+        let t = with_series(
+            &format!(";TZID={zone}:20261228T100000"),
+            &format!(";TZID={zone};X-TWYDO-FOR=20261228T100000:20261231T100000"),
+        );
+        assert!(t.series_due.is_some(), "{zone}");
+    }
+}
+
+#[test]
+fn a_series_date_with_repeated_or_conflicting_parameters_is_ignored() {
+    let date = ";VALUE=DATE:20261228";
+    assert_ignored(date, ";VALUE=DATE;VALUE=DATE;X-TWYDO-FOR=20261228:20261231");
+    assert_ignored(date, ";VALUE=DATE,DATE-TIME;X-TWYDO-FOR=20261228:20261231");
+    let timed = ":20261228T100000";
+    for zones in [
+        "TZID=Europe/Warsaw;TZID=Europe/Paris",
+        "TZID=Europe/Warsaw,Europe/Paris",
+    ] {
+        assert_ignored(
+            timed,
+            &format!(";{zones};X-TWYDO-FOR=20261228T100000:20261231T100000"),
+        );
+    }
+    assert_ignored(
+        timed,
+        ";TZID=Europe/Warsaw;X-TWYDO-FOR=20261228T100000:20261231T100000Z",
+    );
+}
