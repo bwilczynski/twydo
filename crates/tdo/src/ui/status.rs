@@ -1,5 +1,5 @@
 //! Bottom line: mode, the unreadable-files indicator, key hints (or the message), and the
-//! position in the view.
+//! open view, with the task cursor's position in it unless the sidebar has focus.
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
@@ -73,13 +73,13 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
             ("INSERT", Some(hint.to_string()))
         }
     };
-    let rows = app.visible_rows().len();
-    let pos = format!(
-        "{}·{}/{}",
-        view_name(&app.snapshot, &app.view),
-        if rows == 0 { 0 } else { app.cursor + 1 },
-        rows
-    );
+    let mut pos = view_name(&app.snapshot, &app.view);
+    // The task cursor is not the active one while the sidebar has focus.
+    if app.focus != Pane::Sidebar {
+        let rows = app.visible_rows().len();
+        let at = if rows == 0 { 0 } else { app.cursor + 1 };
+        pos.push_str(&format!("·{at}/{rows}"));
+    }
 
     let badge = vec![
         Span::styled(format!(" {label} "), theme::badge()),

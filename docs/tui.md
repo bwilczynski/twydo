@@ -33,9 +33,10 @@
   A parent shows its live subtask count, for example `[2/3]`. The bar on the left is
   the list's colour. Overdue rows are red. Completed titles are struck through, including
   selected rows, parents and their completed subtasks.
-- **Details** (right): the selected task's list, dates, repeat, alerts, warnings, its subtasks and notes. It appears when the terminal is at least 110 columns wide.
+- **Details** (right): the selected task's list, dates, repeat, alerts, warnings, its subtasks and notes. It appears when the terminal is at least 110 columns wide, and is empty while the sidebar has focus.
 - **Status line**: the mode (`NORMAL`, `INSERT`, `COMMAND`), the focused pane, key hints or the
-  last message, and the position in the view. An indicator appears when files could not be read
+  last message, and the open view with the task cursor's position in it (only the
+  view's name while the sidebar has focus). An indicator appears when files could not be read
   (`:errors`). With `[sync]` it shows the sync state (`synced 3m ago · 2 pending`, conflicts,
   failures; the count includes edits queued during a sync); while automatic sync is off it starts
   with `sync off` in yellow, whatever the pending count ([sync.md](sync.md#when-edits-sync)).

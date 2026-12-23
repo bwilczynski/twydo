@@ -26,6 +26,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let block = pane_block("Details".into(), app, Pane::Details).padding(Padding::horizontal(1));
     let inner = block.inner(area);
     f.render_widget(block, area);
+    // The sidebar's cursor is on a view or list, not on a task.
+    if app.focus == Pane::Sidebar {
+        return;
+    }
     let Some(idx) = app.selected() else {
         f.render_widget(
             Paragraph::new(Line::styled("No task selected", dim())),
