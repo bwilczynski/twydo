@@ -85,8 +85,15 @@ pub fn apply_changes(
     if changes.iter().any(|c| matches!(c, Change::DueOnce(_))) {
         ordered.sort_by_key(|c| !matches!(c, Change::Start(None)));
     }
+    // A repeat replaced or removed along with the due has no say on the new dates: it goes
+    // last and is judged against what the other changes leave.
+    let replaced = changes.iter().any(|c| matches!(c, Change::Due(_)))
+        && changes.iter().any(|c| matches!(c, Change::Repeat(_)));
+    if replaced {
+        ordered.sort_by_key(|c| matches!(c, Change::Repeat(_)));
+    }
     for c in ordered {
-        apply_one(todo, c, tz, &mut notes)?;
+        apply_one(todo, c, replaced, tz, &mut notes)?;
     }
     touch(todo, now);
     *cal = work;
@@ -253,6 +260,7 @@ fn unsupported(msg: impl Into<String>) -> EditError {
 fn apply_one(
     todo: &mut Component,
     change: &Change,
+    replaced: bool,
     tz: Tz,
     notes: &mut Vec<Notice>,
 ) -> Result<(), EditError> {
@@ -271,13 +279,13 @@ fn apply_one(
         }
         Change::Due(d) => {
             drop_ignored_series_due(todo);
-            set_due(todo, *d, tz, notes)
+            set_due(todo, *d, replaced, tz, notes)
         }
         Change::DueOnce(d) => {
             drop_ignored_series_due(todo);
             set_due_once(todo, *d, tz, notes)
         }
-        Change::Start(s) => set_start(todo, *s, tz, notes),
+        Change::Start(s) => set_start(todo, *s, replaced, tz, notes),
         Change::RepeatInterval(n) => {
             drop_ignored_series_due(todo);
             set_interval(todo, *n)
@@ -634,6 +642,7 @@ fn is_start_related(p: &Property) -> bool {
 fn set_due(
     todo: &mut Component,
     due: Option<Due>,
+    replaced: bool,
     tz: Tz,
     notes: &mut Vec<Notice>,
 ) -> Result<(), EditError> {
@@ -648,7 +657,7 @@ fn set_due(
         if todo.prop("DUE").is_none() {
             return Ok(());
         }
-        if todo.prop("RRULE").is_some() && start.is_none() {
+        if !replaced && todo.prop("RRULE").is_some() && start.is_none() {
             return Err(unsupported("this task repeats: remove the repeat first"));
         }
         if alarm_triggers(todo).any(is_end_related) {
@@ -657,7 +666,9 @@ fn set_due(
             ));
         }
         todo.remove_props("DUE");
-        if let Some(s) = &start {
+        if let Some(s) = &start
+            && !replaced
+        {
             refit_rule(todo, s, old_anchor.as_ref(), Some(frame_date(s)), notes)?;
         }
         todo.remove_props(SERIES_DUE);
@@ -669,13 +680,15 @@ fn set_due(
         .map(|s| reconcile_start(s, &new, tz, notes))
         .transpose()?;
     write_due(todo, &new, start.as_ref().zip(new_start.as_ref()))?;
-    refit_rule(
-        todo,
-        &new,
-        old_anchor.as_ref(),
-        Some(frame_date(&new)),
-        notes,
-    )?;
+    if !replaced {
+        refit_rule(
+            todo,
+            &new,
+            old_anchor.as_ref(),
+            Some(frame_date(&new)),
+            notes,
+        )?;
+    }
     todo.remove_props(SERIES_DUE);
     Ok(())
 }
@@ -713,7 +726,7 @@ fn set_due_once(
         return Err(unsupported("set a due date first"));
     };
     if recur::plain_after_done(&rule, from_completion(todo)) {
-        return set_due(todo, Some(due), tz, notes);
+        return set_due(todo, Some(due), false, tz, notes);
     }
     let series = series_due(todo).unwrap_or(old_due);
     let start = read_date(todo, "DTSTART")?;
@@ -768,6 +781,7 @@ fn write_series_due(todo: &mut Component, series: &IcalDateTime) {
 fn set_start(
     todo: &mut Component,
     start: Option<Due>,
+    replaced: bool,
     tz: Tz,
     notes: &mut Vec<Notice>,
 ) -> Result<(), EditError> {
@@ -801,7 +815,7 @@ fn set_start(
     };
     write_date(todo, "DTSTART", &new, START_AFTER)?;
     todo.remove_props(START_DAY);
-    if due.is_none() {
+    if due.is_none() && !replaced {
         refit_rule(
             todo,
             &new,

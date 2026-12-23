@@ -703,3 +703,39 @@ fn a_series_date_changed_elsewhere_is_reviewed() {
     assert!(r.changed_since);
     assert_eq!(r.form.values.due, g.form.values.due);
 }
+
+#[test]
+fn a_form_that_moves_the_due_and_replaces_the_repeat_is_saved() {
+    for repeat in ["daily", ""] {
+        let (fx, td, g) = with_task(
+            "DUE;VALUE=DATE:20270115\r\nRRULE:FREQ=MONTHLY;BYDAY=2TU\r\n\
+             X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20270115:20270112\r\n",
+        );
+        let r = form_call(
+            &td,
+            json!({
+                "uid": "t",
+                "initial": values_of(&g),
+                "values": typed(&g, json!({"due": "2027-01-20", "repeat": repeat})),
+            }),
+        );
+        assert!(r.once.is_none(), "{repeat}");
+        assert!(r.error.is_none(), "{repeat}: {:?}", r.error);
+        let c = td.client();
+        let based = BasedOn {
+            epoch: r.epoch.clone(),
+            revision: r.revision,
+        };
+        let w = submit_at(&c, based, &c.next_request_id(), r.op.unwrap()).unwrap();
+        assert_eq!(w.outcome, WriteOutcome::Applied, "{repeat}");
+        let written = fx.read("inbox/t.ics");
+        assert!(written.contains("DUE;VALUE=DATE:20270120"), "{written}");
+        assert_eq!(
+            written.contains("FREQ=DAILY"),
+            repeat == "daily",
+            "{written}"
+        );
+        assert_eq!(written.contains("RRULE"), repeat == "daily", "{written}");
+        assert!(!written.contains("X-TWYDO-SERIES-DUE"), "{written}");
+    }
+}
