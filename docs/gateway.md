@@ -154,6 +154,12 @@ repeat, alert and notes. Saving a task someone else changed meanwhile asks you t
 changes first, as does adding an item whose parent changed. While a save is out the form
 is frozen, so nothing typed is lost when it closes.
 
+Saving a changed due on a repeating task first opens a sheet, **Move the due date?**, with
+**Only this one**, **This and future** and **Cancel**. Cancel goes back to the form with nothing
+written. It does not appear where the answer makes no difference; when the rule cannot take the
+new day, only this occurrence moves and a notice says so. The task's screen then shows the series
+date beside the due. See [tasks.md](tasks.md#moving-one-occurrence).
+
 Not on the phone, by design: reordering, indent and outdent, list management, resolving a
 sync conflict, journal recovery, sync control, natural-language input and swipe gestures.
 Use `tdo` for these. A new task from any view goes to
@@ -172,7 +178,7 @@ The daemon applies the same structural checks to phone and desktop writes.
 
 The display device reads `views.get` with `{"view": "dashboard"}` (see
 [the protocol](protocol.md)). The gateway, its embedded page and the daemon use
-protocol generation 6. A page left open through an upgrade gets WebSocket close code
+protocol generation 7. A page left open through an upgrade gets WebSocket close code
 4006 before it sends task requests. Use **Reload** when the page says Twydo was
 updated. Existing pairing and push subscriptions remain available when the gateway's
 origin and state directory stay the same.

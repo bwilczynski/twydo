@@ -94,7 +94,7 @@ These act when the Tasks or Details pane has focus.
 | Key | What it does |
 |---|---|
 | `x` / `Space` | complete the selected task; on a completed task, reopen it. On a parent with open subtasks it asks first: press `x` or `Space` again to confirm, any other key cancels |
-| `t` / `T` | due today / tomorrow (a timed due keeps its time) |
+| `t` / `T` | due today / tomorrow (a timed due keeps its time; on a repeating task, [only this occurrence](#due-keys-on-a-repeating-task)) |
 | `]` / `[` | due one day later / earlier (no due date: counts from today) |
 | `}` / `{` | due one week later / earlier |
 | `dd` | delete |
@@ -111,6 +111,15 @@ These act when the Tasks or Details pane has focus.
 
 On a parent, family operations act on its subtasks; see
 [tasks.md](tasks.md#completing-reopening-moving-deleting).
+
+### Due keys on a repeating task
+
+On a repeating task `t` `T` `]` `[` `}` `{` move only this occurrence and never ask, so `]]]` moves
+it three days. The status line says `only this one; series stays on 31 Dec`; it names the series
+date only while one is kept, not when the due is back on it. To move the series, change Due on the
+[edit card](#the-edit-card) and choose this and future. On an `after done` repeat with no weekday or
+day of the month, or a task with no due, there is no series date to keep and the keys just set the
+due. See [tasks.md](tasks.md#moving-one-occurrence).
 
 ### Editing text
 
@@ -331,6 +340,23 @@ A subtask has no List field because it lives in its parent's list. It otherwise 
 - Only the fields you changed are written, as one save: the changes and the move are written
   together or not at all, and `u` undoes them in one step. If any part is refused, nothing is
   written, and the card stays open with what you typed and the reason.
+
+Saving a changed Due on a repeating task asks, on the card's bottom border, which occurrences it
+is for:
+
+```
+│ │ Due     2026-12-28        → Mon 28 Dec        │ │
+│ │ Repeat  last day                              │ │
+│ ╰ Enter only this one · f this and future · Esc back ╯ │
+```
+
+`Enter` moves only this occurrence, `f` moves the series too, and `Esc` goes back to the card with
+your text. A narrow card shortens the labels and keeps the keys. Nothing is asked when Due did not
+change or was cleared, when Repeat changed too, when a repeating task that had only a start gets a
+due (it changes the series), when the repeat is `after done` with no weekday or day of the month, or
+when Due moved back to the series date. When the rule cannot take the new day, only this occurrence
+moves and the status line says `only this one; the series can't move: …`. See
+[tasks.md](tasks.md#moving-one-occurrence).
 
 When the Tasks pane is narrower than 40 columns or too short for the card, the same card opens
 centred over the screen instead, titled `Edit task`.
