@@ -1,8 +1,17 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { Field, FormValues, ViewsListItem, ViewsListResult } from "../gen/protocol";
+import type {
+  BasedOn,
+  Field,
+  FormValues,
+  OnceSave,
+  Op,
+  ViewsListItem,
+  ViewsListResult,
+} from "../gen/protocol";
 import type { DataSource, FormOpen } from "../data";
 import { useFormState } from "../formState";
 import { ConfirmSheet } from "./ConfirmSheet";
+import { DueSheet } from "./DueSheet";
 
 const CHIPS: [string, string][] = [["15m", "15m"], ["1h", "1h"], ["1d", "1d"], ["none", "none"]];
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -11,6 +20,17 @@ const listsOf = (lists?: ViewsListResult): { id: string; name: string }[] =>
   (lists?.entries ?? [])
     .filter((e): e is ViewsListItem => "view" in e && e.view.view === "list" && !!e.view.list)
     .map((e) => ({ id: e.view.list as string, name: e.name }));
+
+/** Everything one save sends, taken from the form as it was when Save was pressed. */
+type Save = {
+  op: Op;
+  notices?: string[];
+  /** Set when the user has to choose first: `op` and `notices` are then "This and future". */
+  once?: OnceSave | null;
+  basis: BasedOn;
+  values: FormValues;
+  form: FormOpen;
+};
 
 /** The full-screen edit / new-task form (spec §8.3). The daemon checks and writes; this shows. */
 export function TaskForm({
@@ -35,6 +55,10 @@ export function TaskForm({
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState("");
   const [confirm, setConfirm] = useState(false);
+  // The save waiting for an answer, and where focus was when it was asked.
+  const [asking, setAsking] = useState<{ what: Save; from: HTMLElement | null }>();
+  // Set at once, so a second tap before the next render sends nothing.
+  const sending = useRef(false);
   const notes = useRef<HTMLTextAreaElement>(null);
   const answer = f.answer;
   const values = f.values;
@@ -47,28 +71,39 @@ export function TaskForm({
     }
   }, [values?.notes, !!answer]);
 
-  // While a save is out the form is frozen: typing then would be lost when it closes.
+  // While a save is out the form is frozen: typing then would be lost when it closes. The
+  // question freezes it too, so that what is sent is what the form shows.
   const set = (field: Field, text: string) => {
-    if (!busy) f.setField(field, text);
+    if (!busy && !asking) f.setField(field, text);
   };
 
-  const save = () => {
-    if (!f.canSave || !answer?.op || !f.basis || !values || busy) return;
+  const send = ({ op, notices: own, basis, values, form }: Save) => {
+    if (sending.current) return;
+    sending.current = true;
+    setAsking(undefined);
     setBusy(true);
     setRefusal("");
-    const form: FormOpen = { uid: open.uid, new: open.new, initial: f.initial, values, opened: f.opened };
-    ds.save(answer.op, f.basis, { uid: open.uid, title: values.title, form }).then(
+    ds.save(op, basis, { uid: open.uid, title: values.title, form }).then(
       (r) => {
-        const notices = [...new Set([...(answer.notices ?? []), ...(r.notices ?? [])])];
+        const notices = [...new Set([...(own ?? []), ...(r.notices ?? [])])];
         if (notices.length) onSaved(values.title, values, notices);
         else onSaved(values.title, values);
       },
       (e) => {
+        sending.current = false;
         setBusy(false);
         setRefusal(e instanceof Error ? e.message : String(e));
         if ((e as { data?: { kind?: string } }).data?.kind === "stale") f.recheck();
       },
     );
+  };
+
+  const save = () => {
+    if (!f.canSave || !answer?.op || !f.basis || !values || busy || asking) return;
+    const form: FormOpen = { uid: open.uid, new: open.new, initial: f.initial, values, opened: f.opened };
+    const what: Save = { op: answer.op, notices: answer.notices, once: answer.once, basis: f.basis, values, form };
+    if (what.once) setAsking({ what, from: document.activeElement as HTMLElement | null });
+    else send(what);
   };
 
   const preview = (field: Field) => answer?.form.previews.find((p) => p.field === field)?.text;
@@ -193,6 +228,7 @@ export function TaskForm({
       <form
         class="sheet full task-form"
         aria-label={heading}
+        inert={!!asking}
         onSubmit={(e) => {
           e.preventDefault();
           save();
@@ -241,6 +277,14 @@ export function TaskForm({
         )}
         {(answer?.form.fields ?? []).map(render)}
       </form>
+      {asking && (
+        <DueSheet
+          from={asking.from}
+          onOnce={() => send({ ...asking.what, op: asking.what.once!.op, notices: asking.what.once!.notices })}
+          onSeries={() => send(asking.what)}
+          onCancel={() => setAsking(undefined)}
+        />
+      )}
       {confirm && (
         <ConfirmSheet
           title="Discard changes?"

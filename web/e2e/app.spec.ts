@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { pairingCode, startDaemon, stopDaemon, waitForDaemon } from "./setup";
+import { lastDay, pairingCode, startDaemon, stopDaemon, waitForDaemon } from "./setup";
 
 let paired = 0;
 const base = () => process.env.E2E_BASE_URL!;
@@ -211,6 +211,38 @@ test.describe("phone editing", () => {
     await expect(page.getByRole("status")).toContainText(`Saved "${title}"`);
     await expect(page.locator("dl.facts dt", { hasText: "Due" })).toBeVisible();
     await expect(page.locator("dl.facts dt", { hasText: "Repeat" })).toBeVisible();
+  });
+
+  test("move a last-day task once, then complete it", async ({ page }, info) => {
+    const title = `Synthetic monthly ${info.project.name}`;
+    const series = lastDay(1);
+    const moved = new Date(series.getFullYear(), series.getMonth(), 20);
+    const next = lastDay(2);
+    const iso = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    // As the task screen words a date: `31 Jan`, with a weekday or year around it or not.
+    const shown = (d: Date) => `${d.getDate()} ${d.toLocaleString("en-GB", { month: "long" }).slice(0, 3)}`;
+    const due = page.locator("dl.facts dt:text-is('Due') + dd");
+
+    await open(page, title);
+    await expect(due).toContainText(shown(series));
+    await page.getByRole("button", { name: "Edit" }).click();
+    const form = page.getByRole("form", { name: "Edit" });
+    await form.getByLabel("Due", { exact: true }).fill(iso(moved));
+    await save(page, "Save");
+    const sheet = page.getByRole("dialog", { name: "Move the due date?" });
+    await sheet.getByRole("button", { name: "Only this one" }).click();
+    await expect(page.getByRole("status")).toContainText(`Saved "${title}"`);
+    await expect(due).toContainText(shown(moved));
+    await expect(due).toContainText(`(series: ${shown(series)})`);
+
+    await page.getByRole("checkbox", { name: `Complete ${title}` }).click();
+    await expect(page.getByRole("status")).toContainText(`Completed "${title}"`);
+    await expect(due).toContainText(shown(next));
+    await expect(due).not.toContainText("series:");
+    // The daemon is shared with the other colour scheme, which expects nothing done in the Inbox.
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect(due).toContainText(`(series: ${shown(series)})`);
   });
 
   test("add an item", async ({ page }, info) => {
