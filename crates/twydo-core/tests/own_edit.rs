@@ -1000,6 +1000,106 @@ fn due_once_with_an_interval_change() {
     }
 }
 
+/// A task due on the second Tuesday, moved once to the Friday after it.
+fn moved_second_tuesday() -> Calendar {
+    let mut c = task(&["DUE;VALUE=DATE:20270112", "RRULE:FREQ=MONTHLY;BYDAY=2TU"]);
+    edit(&mut c, once(Due::Date(day(2027, 1, 15)))).unwrap();
+    assert!(text(&c).contains(SERIES));
+    c
+}
+
+fn daily() -> RRule {
+    RRule {
+        freq: Freq::Daily,
+        ..monthly()
+    }
+}
+
+/// Both orders of one operation's changes.
+fn either_order(a: &Change, b: &Change) -> [[Change; 2]; 2] {
+    [[a.clone(), b.clone()], [b.clone(), a.clone()]]
+}
+
+#[test]
+fn a_due_saved_with_a_new_repeat_is_not_checked_against_the_old_rule() {
+    // A Wednesday: the old rule cannot take it.
+    let due = Change::Due(Some(Due::Date(day(2027, 1, 20))));
+    for changes in either_order(&due, &spec(daily(), false)) {
+        let mut c = moved_second_tuesday();
+        apply_changes(&mut c, &changes, now(), TZ).unwrap();
+        assert!(has(&c, "DUE;VALUE=DATE:20270120"), "{}", text(&c));
+        assert!(has(&c, "RRULE:FREQ=DAILY"), "{}", text(&c));
+        assert!(!text(&c).contains(SERIES));
+    }
+}
+
+#[test]
+fn a_due_saved_with_the_repeat_removed_is_not_checked_against_it() {
+    let due = Change::Due(Some(Due::Date(day(2027, 1, 20))));
+    for changes in either_order(&due, &Change::Repeat(None)) {
+        let mut c = moved_second_tuesday();
+        apply_changes(&mut c, &changes, now(), TZ).unwrap();
+        assert!(has(&c, "DUE;VALUE=DATE:20270120"), "{}", text(&c));
+        assert!(!text(&c).contains("RRULE") && !text(&c).contains(SERIES));
+    }
+    for changes in either_order(&Change::Due(None), &Change::Repeat(None)) {
+        let mut c = moved_second_tuesday();
+        apply_changes(&mut c, &changes, now(), TZ).unwrap();
+        assert!(!text(&c).contains("DUE") && !text(&c).contains("RRULE"));
+        assert!(!text(&c).contains(SERIES));
+    }
+}
+
+#[test]
+fn a_new_rule_saved_with_a_due_it_does_not_fit_is_judged_as_on_a_task_without_one() {
+    let due = Change::Due(Some(Due::Date(day(2027, 1, 20))));
+    let fridays = RRule {
+        freq: Freq::Weekly,
+        by_day: vec![(None, chrono::Weekday::Fri)],
+        ..monthly()
+    };
+    let mut plain = task(&["DUE;VALUE=DATE:20270112"]);
+    let want = apply_changes(
+        &mut plain,
+        &[due.clone(), spec(fridays.clone(), false)],
+        now(),
+        TZ,
+    );
+    for changes in either_order(&due, &spec(fridays.clone(), false)) {
+        let mut c = moved_second_tuesday();
+        let before = text(&c);
+        let got = apply_changes(&mut c, &changes, now(), TZ);
+        match (&want, got) {
+            (Ok(_), Ok(_)) => {
+                let rule = |c: &Calendar| {
+                    text(c)
+                        .lines()
+                        .find(|l| l.starts_with("RRULE"))
+                        .unwrap()
+                        .to_string()
+                };
+                assert_eq!(rule(&c), rule(&plain));
+                assert!(!text(&c).contains(SERIES));
+            }
+            (Err(want), Err(got)) => {
+                assert_eq!(got.to_string(), want.to_string());
+                assert_eq!(text(&c), before);
+            }
+            (want, got) => panic!("{want:?} {got:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_new_repeat_with_no_date_left_is_refused() {
+    let mut c = moved_second_tuesday();
+    refused(
+        &mut c,
+        &[Change::Due(None), spec(daily(), false)],
+        "set a due or start date first",
+    );
+}
+
 #[test]
 fn a_date_without_a_time_keeps_a_series_in_an_unknown_zone() {
     let kept = "X-TWYDO-SERIES-DUE;TZID=Custom/Zone;X-TWYDO-FOR=20261228:20261231T090000";
