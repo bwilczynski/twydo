@@ -161,6 +161,37 @@ fn the_status_hints_follow_the_focused_pane() {
 }
 
 #[test]
+fn a_focused_sidebar_leaves_details_empty_and_hides_the_position() {
+    let mut a = app();
+    let total = a.visible_rows().len();
+    let position = format!("Today·2/{total}");
+    // The task cursor is off the first row, and comes back where it was.
+    for (key, pane, corner) in [
+        ('j', Pane::Tasks, position.as_str()),
+        ('h', Pane::Sidebar, "Today"),
+        ('l', Pane::Tasks, position.as_str()),
+        ('l', Pane::Details, position.as_str()),
+    ] {
+        a.handle_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
+        assert_eq!(a.focus, pane);
+        let buf = render(&mut a, 160, 30);
+        let top: Vec<char> = line(&buf, 0).chars().collect();
+        assert!(line(&buf, 0).contains("Details"), "{pane:?}");
+        let left = top.iter().rposition(|&c| c == '╭').unwrap();
+        let filled = (1..28).any(|y| {
+            line(&buf, y)
+                .chars()
+                .skip(left + 1)
+                .any(|c| c != ' ' && c != '│')
+        });
+        assert_eq!(filled, pane != Pane::Sidebar, "{pane:?}: {}", text(&buf));
+        // Exactly the last word: the view's name alone, or with the position.
+        let status = line(&buf, 29);
+        assert_eq!(status.split_whitespace().last(), Some(corner), "{status}");
+    }
+}
+
+#[test]
 fn details_hidden_when_narrow() {
     let t = text(&render(&mut app(), 100, 30));
     assert!(!t.contains("Details"), "{t}");
