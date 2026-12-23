@@ -35,4 +35,4 @@ twydo-testdav = { path = "../twydo-testdav" }
 rcgen = "0.14"
 rrule = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-syn = { version = "2", features = ["full", "visit"] }
+syn = { version = "3", features = ["full", "visit"] }
