@@ -1600,3 +1600,28 @@ fn only_this_goes_with_an_interval() {
     ]);
     assert!(o.status.success(), "{}", err(&o));
 }
+
+#[test]
+fn edit_due_reads_the_time_in_the_configured_zone() {
+    let env = Env::on_new_format();
+    let path = env.vdir().join("list1/own-1.ics");
+    let before = fs::read_to_string(&path).unwrap();
+    let extra = "DUE;TZID=Europe/Warsaw:20261205T100000\r\nRRULE:FREQ=MONTHLY;BYMONTHDAY=5\r\n";
+    fs::write(
+        &path,
+        before.replace("END:VTODO", &format!("{extra}END:VTODO")),
+    )
+    .unwrap();
+    // New York is configured: 20:00 there is 02:00 the next day in Warsaw.
+    let o = env.op(&["edit", "own-1", "--due", "2026-12-07T20:00", "--only-this"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let s = fs::read_to_string(&path).unwrap();
+    assert!(s.contains("DUE;TZID=Europe/Warsaw:20261208T020000"), "{s}");
+    assert!(s.contains("BYMONTHDAY=5"), "{s}");
+    let o = env.op(&["edit", "own-1", "--due", "2026-12-07T20:00"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let s = fs::read_to_string(&path).unwrap();
+    assert!(s.contains("DUE;TZID=Europe/Warsaw:20261208T020000"), "{s}");
+    assert!(s.contains("BYMONTHDAY=8"), "{s}");
+    assert!(!s.contains("X-TWYDO-SERIES-DUE"), "{s}");
+}

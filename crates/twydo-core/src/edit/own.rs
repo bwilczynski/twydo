@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
 use chrono_tz::Tz;
 
 use super::alert::{CANT_EDIT, NEEDS_DUE};
@@ -10,6 +10,7 @@ pub(crate) use super::complete::rule_text;
 use super::{
     Change, Due, EditError, NewTask, set_date_prop, set_summary, set_text, the_todo, touch,
 };
+use crate::dateinput::local_parts;
 use crate::ical::value::{IcalDateTime, escape_text, format_date_time, parse_date_time};
 use crate::ical::{Calendar, Component, Param, Property, new_calendar};
 use crate::model::AlertOffset;
@@ -324,13 +325,27 @@ fn gap_error(t: &NaiveDateTime) -> EditError {
     ))
 }
 
-/// The due as written, for the new format. A typed wall time keeps the form of an existing
-/// timed due (a zone, UTC, or floating; a UTC due reads the typed time in the configured
-/// timezone); a due with no time yet becomes floating. A wall time is refused, never shifted,
-/// when it falls in a clock-change gap of the zone it is read in: the due's own zone, or the
-/// configured one for a UTC or floating due.
+/// Whether `v` is shown as the typed time `t`. The text has no seconds and cannot name the
+/// second of two equal wall times, so typing what is shown means `v` itself.
+fn shows(v: &IcalDateTime, t: &NaiveDateTime, tz: Tz) -> bool {
+    let (day, Some(time)) = local_parts(v, tz) else {
+        return false;
+    };
+    day == t.date() && (time == t.time() || time.with_second(0) == Some(t.time()))
+}
+
+/// The due as written, for the new format. A typed wall time is always one of `tz`, the
+/// configured timezone, as the card and the shortcuts show it. It keeps the form of an existing
+/// timed due (a zone, UTC, or floating), converted to it as the same instant; a due with no time
+/// yet becomes floating. The time `shown` is shown as gives `shown` back. Any other
+/// time is refused, never shifted, when it falls in a clock-change gap of `tz` or cannot be told apart in the due's
+/// own zone. A zone Twydo does not know is read, and so written, as local time.
+///
+/// `shown` is the value the user sees, `old` the one whose form is kept: they differ on a moved
+/// occurrence, which shows its own due and keeps the form of the series due.
 pub(crate) fn to_ical_due(
     d: Due,
+    shown: Option<&IcalDateTime>,
     old: Option<&IcalDateTime>,
     tz: Tz,
 ) -> Result<IcalDateTime, EditError> {
@@ -338,33 +353,39 @@ pub(crate) fn to_ical_due(
     let Due::Time(t) = d else {
         return Ok(to_ical(d));
     };
-    let check = |zone: Tz| {
-        if wall_exists(&t, zone) {
-            Ok(())
-        } else {
-            Err(gap_error(&t))
-        }
-    };
+    if let Some(v) = shown.filter(|v| shows(v, &t, tz)) {
+        return Ok(v.clone());
+    }
+    // Back at the series due, to the second: a shortcut carries the seconds of the shown one.
+    if let Some(v) = old.filter(|v| local_parts(v, tz) == (t.date(), Some(t.time()))) {
+        return Ok(v.clone());
+    }
+    let at = tz
+        .from_local_datetime(&t)
+        .earliest()
+        .ok_or_else(|| gap_error(&t))?;
     Ok(match old {
         Some(IcalDateTime::Zoned { tzid, .. }) => {
-            check(tzid.parse::<Tz>().unwrap_or(tz))?;
-            IcalDateTime::Zoned {
-                local: t,
+            let local = match tzid.parse::<Tz>() {
+                Ok(zone) if zone != tz => at.with_timezone(&zone).naive_local(),
+                _ => t,
+            };
+            let new = IcalDateTime::Zoned {
+                local,
                 tzid: tzid.clone(),
+            };
+            // The second of two equal wall times in the due's zone reads back as the first.
+            if instant_of(&new, tz)? != at {
+                return Err(unsupported(format!(
+                    "{} cannot be written in this task's time zone, {tzid}: \
+                     its clocks change then",
+                    t.format("%Y-%m-%d %H:%M")
+                )));
             }
+            new
         }
-        Some(IcalDateTime::Utc(_)) => {
-            check(tz)?;
-            let at = tz
-                .from_local_datetime(&t)
-                .earliest()
-                .ok_or_else(|| gap_error(&t))?;
-            IcalDateTime::Utc(at.with_timezone(&Utc))
-        }
-        _ => {
-            check(tz)?;
-            IcalDateTime::Floating(t)
-        }
+        Some(IcalDateTime::Utc(_)) => IcalDateTime::Utc(at.with_timezone(&Utc)),
+        _ => IcalDateTime::Floating(t),
     })
 }
 
@@ -503,8 +524,8 @@ pub(crate) fn reconcile_form(
     Ok(out)
 }
 
-/// Write a date property. A `TZID` is only written when `DUE`, or the series due that counts,
-/// already carries it.
+/// Write a date property. A `TZID` is only written when the property itself, `DUE`, or the
+/// series due that counts already carries it.
 fn write_date(
     todo: &mut Component,
     name: &str,
@@ -512,12 +533,14 @@ fn write_date(
     after: &[&str],
 ) -> Result<(), EditError> {
     if let IcalDateTime::Zoned { tzid, .. } = v {
-        let due_zone = todo.prop("DUE").and_then(|p| p.param("TZID"));
+        let known = [name, "DUE"]
+            .into_iter()
+            .any(|n| todo.prop(n).and_then(|p| p.param("TZID")) == Some(tzid.as_str()));
         let series_zone = matches!(
             series_due(todo),
             Some(IcalDateTime::Zoned { tzid: series, .. }) if series == *tzid
         );
-        if due_zone != Some(tzid.as_str()) && !series_zone {
+        if !known && !series_zone {
             return Err(unsupported("a new time zone cannot be written"));
         }
     }
@@ -647,11 +670,11 @@ fn set_due(
     notes: &mut Vec<Notice>,
 ) -> Result<(), EditError> {
     let start = read_date(todo, "DTSTART")?;
+    let current = read_date(todo, "DUE")?;
     // The series due, where there is one, stands for the due the rule was written for.
-    let old_due = match series_due(todo) {
-        Some(series) => Some(series),
-        None => read_date(todo, "DUE")?,
-    };
+    let series = series_due(todo);
+    let moved = series.is_some();
+    let old_due = series.or_else(|| current.clone());
     let old_anchor = old_due.clone().or_else(|| start.clone());
     let Some(d) = due else {
         if todo.prop("DUE").is_none() {
@@ -674,13 +697,15 @@ fn set_due(
         todo.remove_props(SERIES_DUE);
         return Ok(());
     };
-    let new = to_ical_due(d, old_due.as_ref(), tz)?;
+    let new = to_ical_due(d, current.as_ref(), old_due.as_ref(), tz)?;
+    // The same due again leaves the rule alone; on a moved occurrence it takes the series along.
+    let unchanged = !moved && current.as_ref() == Some(&new);
     let new_start = start
         .as_ref()
         .map(|s| reconcile_start(s, &new, tz, notes))
         .transpose()?;
     write_due(todo, &new, start.as_ref().zip(new_start.as_ref()))?;
-    if !replaced {
+    if !replaced && !unchanged {
         refit_rule(
             todo,
             &new,
@@ -728,9 +753,9 @@ fn set_due_once(
     if recur::plain_after_done(&rule, from_completion(todo)) {
         return set_due(todo, Some(due), false, tz, notes);
     }
-    let series = series_due(todo).unwrap_or(old_due);
+    let series = series_due(todo).unwrap_or_else(|| old_due.clone());
     let start = read_date(todo, "DTSTART")?;
-    let new = to_ical_due(due, Some(&series), tz)?;
+    let new = to_ical_due(due, Some(&old_due), Some(&series), tz)?;
     // A start timed only for a one-off time on a date-only series goes back to a date.
     let timed_start = start.as_ref().is_some_and(|s| !s.is_date_only());
     if new.is_date_only() && !series.is_date_only() && timed_start {
@@ -803,16 +828,21 @@ fn set_start(
         todo.remove_props(START_DAY);
         return Ok(());
     };
-    if let Due::Time(t) = s
-        && !wall_exists(&t, tz)
-    {
-        return Err(gap_error(&t));
-    }
-    let given = to_ical(s);
     let new = match &due {
-        Some(d) => reconcile_start(&given, d, tz, notes)?,
-        None => given,
+        Some(d) => {
+            let given = match (s, &old_start) {
+                (Due::Time(t), Some(old)) if shows(old, &t, tz) => old.clone(),
+                (Due::Time(t), _) if !wall_exists(&t, tz) => return Err(gap_error(&t)),
+                _ => to_ical(s),
+            };
+            reconcile_start(&given, d, tz, notes)?
+        }
+        // A start alone keeps its form, as a due does.
+        None => to_ical_due(s, old_start.as_ref(), old_start.as_ref(), tz)?,
     };
+    if old_start.as_ref() == Some(&new) {
+        return Ok(());
+    }
     write_date(todo, "DTSTART", &new, START_AFTER)?;
     todo.remove_props(START_DAY);
     if due.is_none() && !replaced {

@@ -33,7 +33,7 @@ due group even if its start is later that day.
 
 When both dates exist, they must have matching date/date-time types and the start must be strictly
 earlier than due. With a date-only due, a typed start time is dropped with a notice. With a timed
-due, a date-only start becomes midnight in the due's zone and is shown as midnight. A start without
+due, a date-only start becomes midnight in the due's zone. A start without
 a due and a due without a start are both valid. Twydo refuses edits that would orphan a repeat or
 relative alert.
 

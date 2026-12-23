@@ -13,7 +13,7 @@ directly. See the [import guide](import.md).
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `vdir` | path | required | Root of the vdir: one subdirectory per list, one `.ics` per task. A leading `~` or `~/` expands to `$HOME`. |
-| `timezone` | IANA name | system zone, else UTC | Zone used for "today" and floating times. |
+| `timezone` | IANA name | system zone, else UTC | Zone used for "today", floating times and the times you type. |
 | `week_start` | `"mon"`..`"sun"` (or full names, any case) | `"mon"` | First day of the week. Reserved: accepted, not used yet. |
 | `work_days` | list of `"mon"`..`"sun"` | `["mon", "tue", "wed", "thu", "fri"]` | The configured work-week days used by last-workday repeat rules. Must not be empty. |
 | `morning_time` | `"HH:MM"` | `"09:00"` | Time of the morning digest of reminders. |

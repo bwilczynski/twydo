@@ -229,3 +229,13 @@ fn non_ascii_suffix_is_an_error_not_a_panic() {
         );
     }
 }
+
+/// A zone Twydo does not know is read as local time, so it is shown as written too.
+#[test]
+fn unknown_zone_wall_time_survives_dst_gap() {
+    let gap = IcalDateTime::Zoned {
+        local: d(2027, 3, 14).and_time(t(2, 30)),
+        tzid: "Nowhere/Land".into(),
+    };
+    assert_eq!(input_text(&gap, NY), "2027-03-14 02:30");
+}

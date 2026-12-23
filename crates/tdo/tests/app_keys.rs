@@ -3498,3 +3498,32 @@ fn a_refusal_over_an_unchanged_task_moves_the_card_to_the_current_revision() {
     );
     assert_eq!(a.write_based_on().revision, 40);
 }
+
+#[test]
+fn a_key_moves_one_occurrence_of_a_due_in_another_zone() {
+    // Shown in Warsaw as 02:00 on 1 January.
+    let (_dir, cfg) = invoice(
+        "DUE;TZID=America/New_York:20261231T200000\r\nRRULE:FREQ=MONTHLY;BYMONTHDAY=-1\r\n",
+    );
+    let w = common::WriteDaemon::start(cfg);
+    let mut a = app_on_invoice(w.snapshot());
+    let evening = |y, m, d| {
+        Some(IcalDateTime::Zoned {
+            local: chrono::NaiveDate::from_ymd_opt(y, m, d)
+                .unwrap()
+                .and_hms_opt(20, 0, 0)
+                .unwrap(),
+            tzid: "America/New_York".into(),
+        })
+    };
+    for d in [1, 2] {
+        press_and_write(&mut a, &w, ']');
+        let t = &a.snapshot.tasks[a.snapshot.find("t").unwrap()];
+        assert_eq!(t.due, evening(2027, 1, d));
+        assert_eq!(t.series_due, evening(2026, 12, 31));
+    }
+    press_and_write(&mut a, &w, ' ');
+    let t = &a.snapshot.tasks[a.snapshot.find("t").unwrap()];
+    assert_eq!(t.due, evening(2027, 1, 31));
+    assert_eq!(t.series_due, None);
+}

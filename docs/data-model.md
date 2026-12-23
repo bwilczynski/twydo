@@ -47,6 +47,26 @@ read-only; unfamiliar properties alone do not.
 
 Date-only and date-time values remain typed. When due and start are both present, they have the
 same value type and start must be strictly earlier than due. A start without a due is permitted.
+
+A typed time is read in the configured `timezone`. A due that already has a time keeps its form
+(floating, UTC or `TZID`), and the typed time is converted to it; so does a start without a due.
+A start with a due takes the due's form. Clients of the daemon send times the same way.
+
+- Typing the time that is shown keeps the stored value as it is, also inside a clock change.
+  Moving a single occurrence back to the time its series date is shown as restores that date too.
+- Any other typed time that a clock change skips in the configured zone is refused. One that comes
+  twice means the first.
+- A time in the second pass of a repeated hour in the stored `TZID` is refused: that form cannot
+  express it.
+- A due whose `TZID` names no known zone is read and written as local time. A start with a time in
+  another form is refused next to such a due.
+- A start typed without a time next to a timed due is midnight in the due's form, not in the
+  configured zone.
+
+The day a repeat counts from is the day in the stored form of the due (or of the start without a
+due; of the series date when only this occurrence was moved). It can differ from the day shown;
+the edit form's repeat preview then names it with its zone.
+
 New relative alerts are due-relative. An existing relative alarm uses its named anchor
 (`RELATED=END` for due, start otherwise). If that date is absent, Twydo uses the other date
 and shows a warning. Without either date the relative alarm has no delivery time. An edit
