@@ -1078,3 +1078,49 @@ fn set_focus_resets_the_caret_on_a_round_trip() {
     type_str(&mut f, "y");
     assert_eq!(f.title, "yabcz");
 }
+
+fn asking() -> EditForm {
+    let mut f = form("Pay water bill");
+    focus(&mut f, Field::Due);
+    let complete = Op::Complete { uid: "once".into() };
+    let delete = Op::Delete {
+        uid: "series".into(),
+    };
+    f.due_question = Some((complete, delete));
+    f
+}
+
+#[test]
+fn the_due_question_is_answered_by_enter_or_f() {
+    assert_eq!(asking().key(code(KeyCode::Enter)), FormAction::OnlyThisOne);
+    assert_eq!(asking().key(key('f')), FormAction::AndFuture);
+}
+
+#[test]
+fn esc_leaves_the_due_question_with_text_and_focus() {
+    let mut f = asking();
+    let due = f.due.clone();
+    assert_eq!(f.key(esc()), FormAction::None);
+    assert!(f.due_question.is_none() && !f.discarding);
+    assert_eq!((f.due.clone(), f.focus), (due, Field::Due));
+}
+
+#[test]
+fn the_due_question_owns_keys_and_paste() {
+    let mut f = asking();
+    let before = f.clone();
+    let alt_f = KeyEvent::new(KeyCode::Char('f'), KeyModifiers::ALT);
+    for k in [key('x'), key('?'), code(KeyCode::Tab), ctrl('s'), ctrl('f')] {
+        assert_eq!(f.key(k), FormAction::None, "{k:?}");
+    }
+    assert_eq!(f.key(alt_f), FormAction::None);
+    f.paste("pasted");
+    assert_eq!(f, before);
+}
+
+#[test]
+fn a_rebased_card_drops_the_due_question() {
+    let f = asking();
+    let (rebased, _) = f.rebase(form("Pay water bill"));
+    assert!(rebased.due_question.is_none());
+}

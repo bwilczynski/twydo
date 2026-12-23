@@ -46,7 +46,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
             "INSERT",
             Some("Tab next action  Ctrl-s save to CalDAV  Esc close".into()),
         ),
-        // The same precedence as the card's footer: the discard question, then the help.
+        // The same precedence as the card's footer: the questions, then the help.
+        Mode::Insert if app.form.as_ref().is_some_and(|f| f.due_question.is_some()) => (
+            "INSERT",
+            Some("Enter only this one  f this and future  Esc back".into()),
+        ),
         Mode::Insert if app.form.as_ref().is_some_and(|f| f.discarding) => (
             "INSERT",
             Some("Discard changes?  y discard  n/Esc keep editing".into()),

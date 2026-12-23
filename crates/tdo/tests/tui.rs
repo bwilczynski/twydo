@@ -12,9 +12,11 @@ use chrono::Utc;
 use common::TestEnv;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use tdo::app::{App, Pane, SYNC_DONE};
+use tdo::form::Field;
 use tdo::term::link::{Connector, Link};
 use tdo::term::{Flow, Session, first_app, step, unit_notice};
 use twydo_daemon::client::Client;
+use twydo_daemon::protocol::events::Cause;
 use twydo_daemon::protocol::methods::{HelloParams, Instance};
 use twydo_daemon::server::lane::LongKind;
 
@@ -61,6 +63,14 @@ fn now() -> chrono::DateTime<chrono_tz::Tz> {
 
 fn key(c: char) -> Event {
     Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+}
+
+fn code(c: KeyCode) -> Event {
+    Event::Key(KeyEvent::new(c, KeyModifiers::NONE))
+}
+
+fn ctrl(c: char) -> Event {
+    Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
 }
 
 /// Steps the loop until `done` holds, within [`BOUND`].
@@ -313,4 +323,115 @@ fn the_warning_switch_reaches_the_tui_live() {
     pump(&mut app, &mut session, "the switch", |a| {
         !a.snapshot.config.daemon.unit_warning
     });
+}
+
+/// An app on a task due on the last day of the month, its card open with `due` typed over the
+/// Due field.
+fn card_on_the_last_day_task(env: &TestEnv, due: &str) -> (App, Session) {
+    let (mut app, mut session) = open(env);
+    step(&mut app, &mut session, Some(key('3')), now());
+    step(&mut app, &mut session, Some(key('i')), now());
+    while app.form.as_ref().expect("card").focus != Field::Due {
+        step(&mut app, &mut session, Some(code(KeyCode::Tab)), now());
+    }
+    step(&mut app, &mut session, Some(ctrl('u')), now());
+    for c in due.chars() {
+        step(&mut app, &mut session, Some(key(c)), now());
+    }
+    (app, session)
+}
+
+fn last_day_env() -> (TestEnv, PathBuf) {
+    let env = TestEnv::new("");
+    let file = env.vdir().join("inbox/t.ics");
+    fs::write(
+        &file,
+        task_ics("uid-t", "Invoice").replace(
+            "END:VTODO",
+            "DUE;VALUE=DATE:20301231\r\nRRULE:FREQ=MONTHLY;BYMONTHDAY=-1\r\nEND:VTODO",
+        ),
+    )
+    .unwrap();
+    (env, file)
+}
+
+fn asked(app: &App) -> bool {
+    app.form.as_ref().is_some_and(|f| f.due_question.is_some())
+}
+
+#[test]
+fn a_moved_due_asks_and_enter_writes_this_occurrence_only() {
+    let (env, file) = last_day_env();
+    let _daemon = env.in_process_daemon(None);
+    let (mut app, mut session) = card_on_the_last_day_task(&env, "2030-12-28");
+    let before = fs::read_to_string(&file).unwrap();
+    step(&mut app, &mut session, Some(ctrl('s')), now());
+    assert!(asked(&app), "{:?}", app.form);
+    assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    step(&mut app, &mut session, Some(code(KeyCode::Enter)), now());
+    assert!(app.form.is_none(), "{:?}", app.form);
+    let after = fs::read_to_string(&file).unwrap();
+    assert!(after.contains("DUE;VALUE=DATE:20301228"), "{after}");
+    assert!(after.contains("BYMONTHDAY=-1"), "{after}");
+    assert!(
+        after.contains("X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20301228:20301231"),
+        "{after}"
+    );
+}
+
+#[test]
+fn a_stale_due_answer_is_refused_and_the_next_save_asks_again() {
+    let (env, file) = last_day_env();
+    let daemon = env.in_process_daemon(None);
+    let (mut app, mut session) = card_on_the_last_day_task(&env, "2030-12-28");
+    step(&mut app, &mut session, Some(ctrl('s')), now());
+    assert!(asked(&app));
+    let synced = fs::read_to_string(&file)
+        .unwrap()
+        .replace("SUMMARY:Invoice", "SUMMARY:From phone");
+    fs::write(&file, &synced).unwrap();
+    daemon.reload_for_test(Cause::Unknown).expect("reload");
+    pump(&mut app, &mut session, "the synced title", |a| {
+        a.snapshot.tasks[0].summary == "From phone"
+    });
+    assert!(asked(&app), "the reload leaves the question");
+    step(&mut app, &mut session, Some(code(KeyCode::Enter)), now());
+    assert_eq!(fs::read_to_string(&file).unwrap(), synced);
+    let f = app.form.as_ref().expect("card stays open");
+    assert!(f.due_question.is_none());
+    assert_eq!(
+        (f.title.as_str(), f.due.as_str()),
+        ("From phone", "2030-12-28")
+    );
+    assert!(f.error.is_some());
+    step(&mut app, &mut session, Some(ctrl('s')), now());
+    assert!(asked(&app), "{:?}", app.form);
+}
+
+#[test]
+fn a_card_left_open_past_the_kept_revisions_saves_on_the_second_try() {
+    let (env, file) = last_day_env();
+    let daemon = env.in_process_daemon(None);
+    let (mut app, mut session) = card_on_the_last_day_task(&env, "2030-12-28");
+    // More publishes than the daemon keeps, none of them touching the task.
+    let other = env.vdir().join("inbox/u.ics");
+    for n in 0..40 {
+        fs::write(&other, task_ics("uid-u", &format!("Other {n}"))).unwrap();
+        daemon.reload_for_test(Cause::Unknown).expect("reload");
+    }
+    pump(&mut app, &mut session, "the last publish", |a| {
+        a.snapshot.tasks.iter().any(|t| t.summary == "Other 39")
+    });
+    let before = fs::read_to_string(&file).unwrap();
+    step(&mut app, &mut session, Some(ctrl('s')), now());
+    step(&mut app, &mut session, Some(code(KeyCode::Enter)), now());
+    assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    let f = app.form.as_ref().expect("card stays open");
+    assert!(f.error.is_some());
+    assert_eq!((f.due.as_str(), f.focus), ("2030-12-28", Field::Due));
+    step(&mut app, &mut session, Some(ctrl('s')), now());
+    step(&mut app, &mut session, Some(code(KeyCode::Enter)), now());
+    assert!(app.form.is_none(), "{:?}", app.form);
+    let after = fs::read_to_string(&file).unwrap();
+    assert!(after.contains("DUE;VALUE=DATE:20301228"), "{after}");
 }
