@@ -497,7 +497,10 @@ impl Server {
             .append(true)
             .open(root.join("requests.log"))
             .unwrap();
-        writeln!(requests, "{} {}", request.method, request.path).unwrap();
+        // In one write: requests come in parallel.
+        requests
+            .write_all(format!("{} {}\n", request.method, request.path).as_bytes())
+            .unwrap();
         if flag_get(&root, "read_only").is_some()
             && !matches!(request.method.as_str(), "PROPFIND" | "GET" | "REPORT")
         {
