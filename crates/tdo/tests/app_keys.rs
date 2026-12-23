@@ -8,7 +8,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tdo::app::{App, Mode, Outcome, Pane, SidebarEntry, default_list, inbox_list};
 use tdo::form::{Field, NewTarget};
 use tdo::write::Request;
-use twydo_core::config::Config;
+use twydo_core::config::{Config, StorageFormat};
 use twydo_core::dateinput::{DueShift, shift_due};
 use twydo_core::edit::{Change, Due, NewTask, Op};
 use twydo_core::ical::value::IcalDateTime;
@@ -3185,4 +3185,316 @@ fn refused_row_save_keeps_the_cursor() {
     );
     type_str(&mut a, "!");
     assert_eq!(a.new_row.as_ref().unwrap().title, "!Socks");
+}
+
+// Moving the due of one occurrence of a repeating task.
+
+const LAST_DAY: &str = "DUE;VALUE=DATE:20261231\r\nRRULE:FREQ=MONTHLY;BYMONTHDAY=-1\r\n";
+const HOME: chrono_tz::Tz = chrono_tz::Europe::Warsaw;
+
+fn december() -> DateTime<Tz> {
+    HOME.with_ymd_and_hms(2026, 12, 23, 10, 0, 0).unwrap()
+}
+
+/// A new-format vdir with one task `t` holding the properties `body`.
+fn invoice(body: &str) -> (tempfile::TempDir, Config) {
+    let dir = tempfile::tempdir().unwrap();
+    let vdir = dir.path().join("vdir");
+    std::fs::create_dir_all(vdir.join("work")).unwrap();
+    std::fs::write(
+        vdir.join("work/t.ics"),
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//synthetic//EN\r\nBEGIN:VTODO\r\n\
+             UID:t\r\nSUMMARY:Invoice\r\n{body}END:VTODO\r\nEND:VCALENDAR\r\n"
+        ),
+    )
+    .unwrap();
+    let mut cfg = Config::with_vdir(vdir);
+    cfg.timezone = Some("Europe/Warsaw".into());
+    cfg.storage.format = StorageFormat::New;
+    cfg.state_dir = Some(dir.path().join("state"));
+    (dir, cfg)
+}
+
+/// The snapshot the running TUI holds: the files read, then sent over the wire, which leaves
+/// them without their bytes.
+fn client_snapshot(cfg: &Config) -> Snapshot {
+    use twydo_daemon::protocol::wire::{from_wire, to_wire};
+    let report = twydo_core::vdir::load_as(&cfg.vdir, StorageFormat::New, HOME).unwrap();
+    from_wire(to_wire(&Snapshot::new(report, cfg.clone()), 1))
+}
+
+/// The app on `snap` with the cursor on the one task, in All.
+fn app_on_invoice(snap: Snapshot) -> App {
+    let mut a = App::new(snap, december());
+    a.handle_key(key('3'));
+    assert_eq!(selected_uid(&a), "t");
+    a
+}
+
+/// The card with `due` typed over the Due field.
+fn type_due(a: &mut App, due: &str) {
+    a.handle_key(key('i'));
+    while a.form.as_ref().unwrap().focus != Field::Due {
+        a.handle_key(code(KeyCode::Tab));
+    }
+    a.handle_key(ctrl('u'));
+    type_str(a, due);
+}
+
+fn due_change(c: Change) -> Op {
+    Op::Save {
+        uid: "t".into(),
+        changes: vec![c],
+        to: None,
+    }
+}
+
+fn the_28th() -> Due {
+    Due::Date(chrono::NaiveDate::from_ymd_opt(2026, 12, 28).unwrap())
+}
+
+fn asked(a: &App) -> bool {
+    a.form.as_ref().is_some_and(|f| f.due_question.is_some())
+}
+
+#[test]
+fn saving_a_moved_due_asks() {
+    let (_dir, cfg) = invoice(LAST_DAY);
+    let mut a = app_on_invoice(client_snapshot(&cfg));
+    type_due(&mut a, "2026-12-28");
+    assert_eq!(a.handle_key(ctrl('s')), Outcome::Continue);
+    assert!(asked(&a));
+}
+
+#[test]
+fn the_question_answers() {
+    let (_dir, cfg) = invoice(LAST_DAY);
+    for (answer, change) in [
+        (code(KeyCode::Enter), Change::DueOnce(the_28th())),
+        (key('f'), Change::Due(Some(the_28th()))),
+    ] {
+        let mut a = app_on_invoice(client_snapshot(&cfg));
+        type_due(&mut a, "2026-12-28");
+        a.handle_key(code(KeyCode::Enter));
+        assert_eq!(a.handle_key(key('x')), Outcome::Continue);
+        assert_eq!(write_op(a.handle_key(answer)), due_change(change));
+        assert!(!asked(&a), "taken out before the write");
+    }
+    let mut a = app_on_invoice(client_snapshot(&cfg));
+    type_due(&mut a, "2026-12-28");
+    a.handle_key(ctrl('s'));
+    assert_eq!(a.handle_key(code(KeyCode::Esc)), Outcome::Continue);
+    let f = a.form.as_ref().unwrap();
+    assert!(f.due_question.is_none());
+    assert_eq!((f.due.as_str(), f.focus), ("2026-12-28", Field::Due));
+}
+
+#[test]
+fn enter_twice_writes_once() {
+    let (_dir, cfg) = invoice(LAST_DAY);
+    let mut a = app_on_invoice(client_snapshot(&cfg));
+    type_due(&mut a, "2026-12-28");
+    a.handle_key(code(KeyCode::Enter));
+    write_op(a.handle_key(code(KeyCode::Enter)));
+    assert_eq!(a.handle_key(code(KeyCode::Enter)), Outcome::Continue);
+}
+
+#[test]
+fn a_stale_answer_is_refused() {
+    let (_dir, cfg) = invoice(LAST_DAY);
+    let mut a = app_on_invoice(client_snapshot(&cfg));
+    a.snapshot_revision = 1;
+    a.reload(client_snapshot(&cfg));
+    type_due(&mut a, "2026-12-28");
+    a.handle_key(code(KeyCode::Enter));
+    let path = cfg.vdir.join("work/t.ics");
+    let renamed = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("SUMMARY:Invoice", "SUMMARY:From phone");
+    std::fs::write(&path, renamed).unwrap();
+    let based_on = a.write_based_on();
+    a.snapshot_revision = based_on + 1;
+    a.reload(client_snapshot(&cfg));
+    assert!(asked(&a));
+    write_op(a.handle_key(code(KeyCode::Enter)));
+    assert_eq!(a.write_based_on(), based_on, "the card's own revision");
+    a.write_refused();
+    a.write_finished(Err("changed on disk".into()));
+    let f = a.form.as_ref().expect("card stays open");
+    assert!(f.due_question.is_none());
+    assert_eq!(
+        (f.title.as_str(), f.due.as_str()),
+        ("From phone", "2026-12-28")
+    );
+    assert_eq!(a.handle_key(ctrl('s')), Outcome::Continue);
+    assert!(asked(&a), "the next save asks again");
+}
+
+#[test]
+fn a_refused_answer_keeps_the_card() {
+    let (_dir, cfg) = invoice(LAST_DAY);
+    for why in ["refused", "daemon did not answer"] {
+        let mut a = app_on_invoice(client_snapshot(&cfg));
+        type_due(&mut a, "2026-12-28");
+        a.handle_key(code(KeyCode::Enter));
+        write_op(a.handle_key(code(KeyCode::Enter)));
+        a.write_refused();
+        a.write_finished(Err(why.into()));
+        let f = a.form.as_ref().expect("card stays open");
+        assert_eq!(f.error.as_deref(), Some(why));
+        assert_eq!(f.due, "2026-12-28");
+        assert!(f.due_question.is_none());
+    }
+}
+
+#[test]
+fn once_only_says_so() {
+    // The second Tuesday, moved to a Friday.
+    let (_dir, cfg) = invoice("DUE;VALUE=DATE:20270112\r\nRRULE:FREQ=MONTHLY;BYDAY=2TU\r\n");
+    let mut a = app_on_invoice(client_snapshot(&cfg));
+    type_due(&mut a, "2027-01-15");
+    let op = write_op(a.handle_key(code(KeyCode::Enter)));
+    assert!(
+        matches!(&op, Op::Save { changes, .. } if matches!(changes[..], [Change::DueOnce(_)])),
+        "{op:?}"
+    );
+    assert!(!asked(&a));
+    assert_eq!(a.message, None, "nothing is said before the write");
+    a.write_finished(Ok("saved · start dropped".into()));
+    let m = a.message.as_deref().unwrap();
+    assert!(
+        m.starts_with("only this one; the series can't move: "),
+        "{m}"
+    );
+    assert!(m.ends_with(" · start dropped"), "{m}");
+}
+
+#[test]
+fn quick_keys_move_one_occurrence() {
+    let (_dir, cfg) = invoice(LAST_DAY);
+    for k in ['t', 'T', ']', '[', '}', '{'] {
+        let mut a = app_on_invoice(client_snapshot(&cfg));
+        let op = write_op(a.handle_key(key(k)));
+        assert!(
+            matches!(&op, Op::Edit { changes, .. } if matches!(changes[..], [Change::DueOnce(_)])),
+            "{k}: {op:?}"
+        );
+    }
+    for body in [
+        "DUE;VALUE=DATE:20261231\r\n",
+        "DUE;VALUE=DATE:20261231\r\nRRULE:FREQ=DAILY\r\nX-TWYDO-REPEAT-FROM:COMPLETION\r\n",
+    ] {
+        let (_dir, cfg) = invoice(body);
+        for k in ['t', 'T', ']', '[', '}', '{'] {
+            let mut a = app_on_invoice(client_snapshot(&cfg));
+            let op = write_op(a.handle_key(key(k)));
+            assert!(
+                matches!(&op, Op::Edit { changes, .. } if matches!(changes[..], [Change::Due(_)])),
+                "{k}: {op:?}"
+            );
+        }
+    }
+}
+
+/// Press `k` and write through the daemon; the status line afterwards.
+fn press_and_write(a: &mut App, w: &common::WriteDaemon, k: char) -> String {
+    let Outcome::Write(req) = a.handle_key(key(k)) else {
+        panic!("{k}: expected a write");
+    };
+    let result = w.run(&req);
+    a.reload(w.fetch());
+    a.write_finished(result);
+    a.message.clone().unwrap_or_default()
+}
+
+#[test]
+fn three_presses_keep_the_series() {
+    let (_dir, cfg) = invoice(LAST_DAY);
+    let w = common::WriteDaemon::start(cfg);
+    let mut a = app_on_invoice(w.snapshot());
+    for _ in 0..3 {
+        assert_eq!(
+            press_and_write(&mut a, &w, ']'),
+            "only this one; series stays on 31 Dec 2026"
+        );
+    }
+    let t = &a.snapshot.tasks[a.snapshot.find("t").unwrap()];
+    let day = |y, m, d| IcalDateTime::Date(chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap());
+    assert_eq!(t.due, Some(day(2027, 1, 3)));
+    assert_eq!(t.series_due, Some(day(2026, 12, 31)));
+}
+
+#[test]
+fn a_key_back_to_the_series_date_says_only_that_it_saved() {
+    let (_dir, cfg) = invoice(LAST_DAY);
+    let w = common::WriteDaemon::start(cfg);
+    let mut a = app_on_invoice(w.snapshot());
+    press_and_write(&mut a, &w, ']');
+    assert_eq!(press_and_write(&mut a, &w, '['), "saved");
+}
+
+#[test]
+fn a_key_on_a_due_off_the_rule_names_no_series_date() {
+    let (_dir, cfg) = invoice("DUE;VALUE=DATE:20261229\r\nRRULE:FREQ=MONTHLY;BYMONTHDAY=-1\r\n");
+    let w = common::WriteDaemon::start(cfg);
+    let mut a = app_on_invoice(w.snapshot());
+    assert_eq!(press_and_write(&mut a, &w, ']'), "saved");
+}
+
+#[test]
+fn a_refused_key_shows_only_the_refusal() {
+    let (_dir, cfg) = invoice(LAST_DAY);
+    let mut a = app_on_invoice(client_snapshot(&cfg));
+    write_op(a.handle_key(key(']')));
+    a.write_refused();
+    a.write_finished(Err("refused".into()));
+    assert_eq!(a.message.as_deref(), Some("refused"));
+}
+
+#[test]
+fn a_read_only_repeating_task_is_refused_without_a_question() {
+    use twydo_core::own::{DueSave, due_save};
+    let (_dir, cfg) = invoice(&format!("{LAST_DAY}RELATED-TO;RELTYPE=PARENT:gone\r\n"));
+    let snap = client_snapshot(&cfg);
+    assert!(snap.tasks[0].blocked.is_some());
+    let op = due_change(Change::Due(Some(the_28th())));
+    assert_eq!(due_save(&snap, op.clone()), DueSave::Write(op));
+    for k in ['t', 'T', ']', '[', '}', '{'] {
+        let mut a = app_on_invoice(snap.clone());
+        let op = write_op(a.handle_key(key(k)));
+        assert!(
+            matches!(&op, Op::Edit { changes, .. } if matches!(changes[..], [Change::Due(_)])),
+            "{k}: {op:?}"
+        );
+    }
+}
+
+#[test]
+fn a_refusal_over_an_unchanged_task_moves_the_card_to_the_current_revision() {
+    let (_dir, cfg) = invoice(LAST_DAY);
+    let mut a = app_on_invoice(client_snapshot(&cfg));
+    a.snapshot_revision = 1;
+    a.reload(client_snapshot(&cfg));
+    type_due(&mut a, "2026-12-28");
+    a.handle_key(code(KeyCode::Enter));
+    // Only another task changes while the card is open.
+    let other = std::fs::read_to_string(cfg.vdir.join("work/t.ics"))
+        .unwrap()
+        .replace("UID:t", "UID:u")
+        .replace("SUMMARY:Invoice", "SUMMARY:Other");
+    std::fs::write(cfg.vdir.join("work/u.ics"), other).unwrap();
+    a.snapshot_revision = 40;
+    a.reload(client_snapshot(&cfg));
+    write_op(a.handle_key(code(KeyCode::Enter)));
+    let before = a.form.clone().unwrap();
+    a.write_refused();
+    a.write_finished(Err("reload and try again".into()));
+    let f = a.form.as_ref().expect("card stays open");
+    assert_eq!(f.error.as_deref(), Some("reload and try again"));
+    assert_eq!(
+        (&f.title, &f.due, f.focus, f.is_dirty()),
+        (&before.title, &before.due, before.focus, true)
+    );
+    assert_eq!(a.write_based_on(), 40);
 }

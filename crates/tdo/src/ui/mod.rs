@@ -266,8 +266,12 @@ const HELP: &[(&str, &str, bool)] = &[
     ("J  K", "reorder nested items down/up (Tasks pane)", false),
     ("dd", "delete", false),
     ("u  Ctrl-r", "undo / redo", false),
-    ("t  T", "due today / tomorrow", false),
-    ("]  [  }  {", "due +1/-1 day, +1/-1 week", false),
+    ("t  T", "due today / tomorrow, this one only", false),
+    (
+        "]  [  }  {",
+        "due +1/-1 day, +1/-1 week, this one only",
+        false,
+    ),
     ("m", "choose a list or parent (type to filter)", false),
     ("m", "move the list within its heading (sidebar)", false),
     (

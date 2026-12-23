@@ -2251,3 +2251,47 @@ fn narrow_short_list_card_keeps_the_focused_action_in_view() {
     let t = text(&render(&mut a, 24, 6));
     assert!(t.contains("› Preview"), "{t}");
 }
+
+#[test]
+fn the_due_question_keeps_its_keys_on_a_narrow_card() {
+    let mut a = app();
+    a.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+    let op = twydo_core::edit::Op::Delete { uid: "u".into() };
+    a.form.as_mut().unwrap().due_question = Some((op.clone(), op));
+    let t = text(&render(&mut a, 120, 30));
+    assert!(
+        t.contains("Enter only this one · f this and future · Esc back"),
+        "{t}"
+    );
+    assert!(!t.contains("Ctrl-s save"), "{t}");
+    // The overlay at a card width of 40, the narrowest the card is drawn in place.
+    let t = text(&render(&mut a, 42, 30));
+    let footer = t.lines().find(|l| l.contains('╰')).expect(&t);
+    for key in ["Enter", " f ", "Esc"] {
+        assert!(footer.contains(key), "{key}: {footer}");
+    }
+    // Narrower still, the keys alone.
+    let t = text(&render(&mut a, 30, 30));
+    let footer = t.lines().find(|l| l.contains('╰')).expect(&t);
+    assert!(footer.contains("Enter · f · Esc"), "{footer}");
+}
+
+#[test]
+fn details_show_the_series_date_of_a_moved_occurrence() {
+    let dir = vdir_with(&[(
+        "t.ics",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:t\r\nSUMMARY:Invoice\r\n\
+         DUE;VALUE=DATE:20261228\r\nRRULE:FREQ=MONTHLY;BYMONTHDAY=-1\r\n\
+         X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20261228:20261231\r\n\
+         END:VTODO\r\nEND:VCALENDAR\r\n",
+    )]);
+    let report =
+        twydo_core::vdir::load_as(dir.path(), twydo_core::config::StorageFormat::New, NY).unwrap();
+    let mut cfg = Config::with_vdir(dir.path().to_path_buf());
+    cfg.timezone = Some("America/New_York".into());
+    cfg.storage.format = twydo_core::config::StorageFormat::New;
+    let mut a = App::new(Snapshot::new(report, cfg), now());
+    a.handle_key(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE));
+    let t = text(&render(&mut a, 140, 30));
+    assert!(t.contains("(series: 31 Dec)"), "{t}");
+}

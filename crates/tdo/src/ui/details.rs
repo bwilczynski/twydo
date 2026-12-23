@@ -6,7 +6,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Padding, Paragraph, Wrap};
-use twydo_core::details::{alert_lines, repeat_text, subtask_count};
+use twydo_core::details::{alert_lines, repeat_text, series_text, subtask_count};
 use twydo_core::format::relative_date;
 use twydo_core::model::Status;
 use twydo_core::views::{compare_items, nested_count};
@@ -49,7 +49,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         ]));
     }
     if let Some(d) = &t.due {
-        lines.push(field("Due", relative_date(d, app.now)));
+        let mut due = relative_date(d, app.now);
+        if let Some(series) = series_text(t, tz) {
+            due.push_str(&format!(" (series: {series})"));
+        }
+        lines.push(field("Due", due));
     }
     if let Some(text) = repeat_text(t, tz) {
         lines.push(field("Repeat", text));

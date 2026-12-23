@@ -27,6 +27,14 @@ const HIDE_HINTS: &str = " ?/Esc hide help · Ctrl-s save · Tab next ";
 /// The footer while `Esc` asks whether to discard the card's changes.
 const DISCARD: &str = " Discard changes? y discard · n/Esc keep editing ";
 
+/// The footer while a save asks which occurrences the new due is for, longest first: the
+/// labels shorten on a narrow card, the keys stay.
+const DUE_QUESTION: [&str; 3] = [
+    " Enter only this one · f this and future · Esc back ",
+    " Enter this one · f future · Esc back ",
+    " Enter · f · Esc ",
+];
+
 /// Text width inside a card `width` cells wide: borders and one cell of padding each side.
 fn text_width(width: u16) -> usize {
     width.saturating_sub(4) as usize
@@ -280,8 +288,14 @@ pub(super) fn height(app: &App, e: &EditForm, width: u16) -> u16 {
     lines(app, e, text_width(width), usize::MAX).len() as u16 + 2
 }
 
-fn block(e: &EditForm) -> Block<'static> {
-    let footer = if e.discarding {
+/// The card's frame, `width` cells wide.
+fn block(e: &EditForm, width: u16) -> Block<'static> {
+    let footer = if e.due_question.is_some() {
+        let room = width.saturating_sub(2) as usize;
+        let [.., keys] = DUE_QUESTION;
+        let text = DUE_QUESTION.into_iter().find(|t| t.width() <= room);
+        Span::styled(text.unwrap_or(keys), theme::accent())
+    } else if e.discarding {
         Span::styled(DISCARD, theme::accent())
     } else if e.shown_help().is_some() {
         Span::styled(HIDE_HINTS, dim())
@@ -301,7 +315,8 @@ fn block(e: &EditForm) -> Block<'static> {
 pub(super) fn render(f: &mut Frame, rect: Rect, app: &App, e: &EditForm) {
     f.render_widget(Clear, rect);
     f.render_widget(
-        Paragraph::new(lines(app, e, text_width(rect.width), rect.height as usize)).block(block(e)),
+        Paragraph::new(lines(app, e, text_width(rect.width), rect.height as usize))
+            .block(block(e, rect.width)),
         rect,
     );
 }
@@ -317,5 +332,8 @@ pub(super) fn render_overlay(f: &mut Frame, area: Rect, app: &App, e: &EditForm)
         " New task "
     };
     f.render_widget(Clear, rect);
-    f.render_widget(Paragraph::new(lines).block(block(e).title(title)), rect);
+    f.render_widget(
+        Paragraph::new(lines).block(block(e, rect.width).title(title)),
+        rect,
+    );
 }

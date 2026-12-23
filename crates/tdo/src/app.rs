@@ -29,8 +29,10 @@ use crate::form::{EditForm, Field, FormAction, NO_CHANGES, one_line};
 use crate::lineedit::{self, Caret, Edit};
 use crate::write::Request;
 use twydo_core::dateinput::{DueShift, shift_due};
+use twydo_core::details::series_text;
 use twydo_core::edit::{Change, Op};
 use twydo_core::model::Status;
+use twydo_core::own::{DueSave, due_save, movable_rule};
 use twydo_core::sync::resolve::Keep;
 use twydo_core::views::{Expansion, NEXT_7_DAYS, Row, Snapshot, View, build_view, nested_count};
 use twydo_daemon::protocol::admin::ConflictView;
@@ -155,6 +157,15 @@ impl PickerTarget {
     }
 }
 
+/// What a successful write that moved one occurrence says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OnceNote {
+    /// A quick key moved task `uid`: name the series date, if one is stored now.
+    Stays(String),
+    /// The card's save could not move the series, for this reason.
+    SeriesCannot(String),
+}
+
 /// Destination chooser shared by movement, editing, recovery and retirement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListPicker {
@@ -247,6 +258,8 @@ pub struct App {
     /// instead of following its UID into Done or to the next occurrence's date.
     /// Cleared by [`App::write_refused`]: after a refused write the task is still open.
     completing: Option<String>,
+    /// Said once the write in flight succeeds.
+    once_note: Option<OnceNote>,
 }
 
 /// Terminal width at which the Details pane becomes visible.
@@ -307,6 +320,7 @@ impl App {
             details_scroll: 0,
             details_uid: None,
             completing: None,
+            once_note: None,
             details_max: Cell::new(0),
         };
         // The Inbox may come before Today in the sidebar.
@@ -1045,9 +1059,16 @@ impl App {
             self.now.date_naive(),
             shift,
         );
+        // On a repeating task a key moves this occurrence only, where it can.
+        let change = if movable_rule(task).is_some() {
+            self.once_note = Some(OnceNote::Stays(uid.clone()));
+            Change::DueOnce(due)
+        } else {
+            Change::Due(Some(due))
+        };
         Some(Op::Edit {
             uid,
-            changes: vec![Change::Due(Some(due))],
+            changes: vec![change],
         })
     }
 
@@ -1198,12 +1219,70 @@ impl App {
                 Err(e) => form.error = Some(e),
                 Ok(op) => {
                     form.error = None;
-                    self.note_create(&op);
-                    return Outcome::Write(Request::Apply(op));
+                    return self.save_form(op);
                 }
             },
+            action @ (FormAction::OnlyThisOne | FormAction::AndFuture) => {
+                if let Some((once, series)) = form.due_question.take() {
+                    let op = if action == FormAction::OnlyThisOne {
+                        once
+                    } else {
+                        series
+                    };
+                    return Outcome::Write(Request::Apply(op));
+                }
+            }
         }
         Outcome::Continue
+    }
+
+    /// Write the card's `op`, or first ask which occurrences its new due is for. Decided on
+    /// the snapshot the card is written against, never a newer one.
+    fn save_form(&mut self, op: Op) -> Outcome {
+        let op = match due_save(self.write_snapshot(), op) {
+            DueSave::Nothing => {
+                self.close_form();
+                self.message = Some(NO_CHANGES.into());
+                return Outcome::Continue;
+            }
+            DueSave::Write(op) => op,
+            DueSave::Ask { once, series } => {
+                if let Some(form) = self.form.as_mut() {
+                    form.due_question = Some((once, series));
+                }
+                return Outcome::Continue;
+            }
+            DueSave::OnceOnly { op, why } => {
+                self.once_note = Some(OnceNote::SeriesCannot(why));
+                op
+            }
+        };
+        self.note_create(&op);
+        Outcome::Write(Request::Apply(op))
+    }
+
+    /// `message` of a successful write with `note` said in place of the plain `saved`; what
+    /// else the daemon said stays on the line.
+    fn with_once_note(&self, note: OnceNote, message: String) -> String {
+        let note = match note {
+            OnceNote::SeriesCannot(why) => {
+                format!("only this one; the series can't move: {why}")
+            }
+            OnceNote::Stays(uid) => {
+                let series = self
+                    .snapshot
+                    .find(&uid)
+                    .and_then(|i| series_text(&self.snapshot.tasks[i], self.snapshot.tz()));
+                let Some(series) = series else {
+                    return message;
+                };
+                format!("only this one; series stays on {series}")
+            }
+        };
+        match message.strip_prefix("saved") {
+            Some(rest) if rest.is_empty() || rest.starts_with(" · ") => format!("{note}{rest}"),
+            _ => format!("{note} · {message}"),
+        }
     }
 
     /// Help, `:errors` or `:conflicts` is drawn over the task list.
@@ -1430,6 +1509,7 @@ impl App {
     pub fn write_finished(&mut self, result: Result<String, String>) {
         self.picker = None;
         let adding = self.adding.take();
+        let once = self.once_note.take();
         // A refused edit keeps the form and its typing (over the saved version if the task
         // changed meanwhile), with the reason in it; a refused row keeps its text too.
         if let Err(e) = &result {
@@ -1462,7 +1542,11 @@ impl App {
             .filter(|e| self.message.as_ref() == Some(e));
         let clears = result.is_ok() && reload_error.is_none();
         let mut text = match result {
-            Ok(m) | Err(m) => m,
+            Ok(m) => match once {
+                Some(note) => self.with_once_note(note, m),
+                None => m,
+            },
+            Err(m) => m,
         };
         if let Some(e) = reload_error {
             text = format!("{text} · {e}");
