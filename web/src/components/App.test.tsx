@@ -702,6 +702,14 @@ describe("task screen", () => {
     expect(link.getAttribute("rel")).toBe("noopener");
   });
 
+  it("shows the series date of a moved occurrence", () => {
+    const { ds, taskSignal } = fake();
+    taskSignal("u1").value = taskResult("u1", "Buy milk", { due: "Mon 28 Dec", series_due: "31 Dec" });
+    render(<App ds={ds} />);
+    openU1();
+    expect(screen.getByText("Mon 28 Dec (series: 31 Dec)")).toBeTruthy();
+  });
+
   it("ticks and unticks children", async () => {
     const { ds, taskSignal } = fake();
     taskSignal("u1").value = taskResult("u1", "Buy milk", {}, [child("c1", "Skim"), child("c2", "Whole", { completed: true })]);

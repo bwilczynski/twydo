@@ -125,10 +125,15 @@ const ics = (uid: string, summary: string, due?: string, extra = "") =>
     "",
   ].join("\r\n");
 
-function today(): string {
-  const d = new Date();
+function ymd(d: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`;
+}
+
+/** The last day of the month `ahead` months after this one. */
+export function lastDay(ahead: number): Date {
+  const d = new Date();
+  return new Date(d.getFullYear(), d.getMonth() + ahead + 1, 0);
 }
 
 async function freePort(): Promise<number> {
@@ -168,7 +173,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   mkdirSync(join(root, "config/twydo"), { recursive: true });
   mkdirSync(join(sockDir, "run"), { recursive: true, mode: 0o700 });
 
-  const t = today();
+  const t = ymd(new Date());
   for (let i = 1; i <= 3; i++) {
     writeFileSync(join(vdir, "inbox", `i${i}.ics`), ics(`i${i}`, `Synthetic task ${i}`));
   }
@@ -190,6 +195,11 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     writeFileSync(
       join(vdir, "inbox", `e-${tag}.ics`),
       ics(`e-${tag}`, `Synthetic edit ${tag}`),
+    );
+    // Next month's last day: never due today or overdue, whatever day the suite runs.
+    writeFileSync(
+      join(vdir, "inbox", `m-${tag}.ics`),
+      ics(`m-${tag}`, `Synthetic monthly ${tag}`, ymd(lastDay(1)), "RRULE:FREQ=MONTHLY;BYMONTHDAY=-1"),
     );
     writeFileSync(join(vdir, "inbox", `d-${tag}.ics`), ics(`d-${tag}`, `Synthetic delete ${tag}`));
     writeFileSync(

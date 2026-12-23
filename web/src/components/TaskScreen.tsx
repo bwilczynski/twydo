@@ -121,7 +121,9 @@ export function TaskScreen({
         {task.due && (
           <>
             <dt>Due</dt>
-            <dd class={task.overdue || task.due_today ? "urgent" : undefined}>{task.due}</dd>
+            <dd class={task.overdue || task.due_today ? "urgent" : undefined}>
+              {task.series_due ? `${task.due} (series: ${task.series_due})` : task.due}
+            </dd>
           </>
         )}
         {task.repeat && (
