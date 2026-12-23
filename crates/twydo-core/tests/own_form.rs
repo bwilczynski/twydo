@@ -197,6 +197,18 @@ fn due_save_asks_for_an_edit_too() {
 }
 
 #[test]
+fn due_save_reads_the_due_in_the_configured_zone() {
+    let body = "DUE;TZID=America/New_York:20261231T100000\nRRULE:FREQ=MONTHLY;BYMONTHDAY=-1\n";
+    let at = |h| {
+        let due = Due::Time(date(31).and_hms_opt(h, 0, 0).unwrap());
+        save(vec![Change::Due(Some(due))], None)
+    };
+    // 10:00 in New York is shown as 16:00.
+    assert_eq!(decide(body, at(16)), DueSave::Nothing);
+    assert!(matches!(decide(body, at(10)), DueSave::Ask { .. }));
+}
+
+#[test]
 fn due_save_does_not_ask() {
     let title = Change::Summary("Renamed".into());
     let moved = Change::Due(Some(on(28)));
@@ -404,4 +416,171 @@ fn due_save_decides_without_file_bytes() {
     assert!(matches!(due_save(&s, due(28)), DueSave::Ask { .. }));
     let s = without_bytes(&snap_of(&[("t", second_tuesday)]));
     assert!(matches!(due_save(&s, due(11)), DueSave::OnceOnly { .. }));
+}
+
+/// The Repeat preview of task `body` after typing `due`, `start` (kept when empty) and `repeat`.
+fn repeat_preview(body: &str, due: &str, start: &str, repeat: &str) -> String {
+    let s = snap_of(&[("t", body)]);
+    let mut f = open(&s, "t", false, StorageFormat::New);
+    let mut v = f.values();
+    for (field, text) in [(&mut v.due, due), (&mut v.start, start)] {
+        if !text.is_empty() {
+            *field = text.into();
+        }
+    }
+    v.repeat = repeat.into();
+    f.set_values(v);
+    f.preview(Field::Repeat, date(1), &[], true).unwrap()
+}
+
+#[test]
+fn repeat_preview_names_the_day_the_rule_is_saved_with() {
+    // Shown as 02:00 on the 16th.
+    let evening = "DUE;TZID=America/New_York:20270115T200000\n";
+    assert_eq!(
+        repeat_preview(evening, "", "", "monthly"),
+        "→ Monthly on the 15th · from due date (15 Jan in America/New_York)"
+    );
+    assert_eq!(
+        repeat_preview(evening, "2027-01-20 2am", "", "monthly"),
+        "→ Monthly on the 19th · from due date (19 Jan in America/New_York)"
+    );
+    // The same day in both zones needs no zone.
+    assert_eq!(
+        repeat_preview(evening, "2027-01-20 16:00", "", "monthly"),
+        "→ Monthly on the 20th · from due date"
+    );
+    // 00:30 on the 16th in Warsaw.
+    assert_eq!(
+        repeat_preview("DUE:20270115T233000Z\n", "", "", "monthly"),
+        "→ Monthly on the 15th · from due date (15 Jan in UTC)"
+    );
+    assert_eq!(
+        repeat_preview("DTSTART:20270115T233000Z\n", "", "", "monthly"),
+        "→ Monthly on the 15th · from start date (15 Jan in UTC)"
+    );
+}
+
+#[test]
+fn repeat_preview_counts_a_moved_due_from_the_stored_series_day() {
+    let moved = "DUE;TZID=America/New_York:20270120T200000\nRRULE:FREQ=MONTHLY;BYMONTHDAY=15\n\
+        X-TWYDO-SERIES-DUE;TZID=America/New_York;X-TWYDO-FOR=20270120T200000:20270115T200000\n";
+    let want = "→ Monthly on the 15th · from due date (15 Jan in America/New_York)";
+    assert_eq!(repeat_preview(moved, "", "", "monthly"), want);
+    // The shown due in other words is still the shown due.
+    assert_eq!(repeat_preview(moved, "2027-01-21 2am", "", "monthly"), want);
+}
+
+#[test]
+fn repeat_preview_refuses_a_rule_the_due_is_not_on() {
+    // Friday in New York, shown as Saturday.
+    let evening = "DUE;TZID=America/New_York:20270115T200000\n";
+    let refused = repeat_preview(evening, "", "", "every sat");
+    assert!(
+        refused.ends_with("the due is not on this repeat's day"),
+        "{refused}"
+    );
+    assert!(repeat_preview(evening, "", "", "every fri").starts_with("→ "));
+}
+
+#[test]
+fn due_save_leaves_a_moved_due_typed_again() {
+    let body = "DUE:20271031T013000Z\nRRULE:FREQ=DAILY\n\
+        X-TWYDO-SERIES-DUE;X-TWYDO-FOR=20271031T013000Z:20271030T013000Z\n";
+    let shown = NaiveDate::from_ymd_opt(2027, 10, 31).unwrap();
+    let due = Due::Time(shown.and_hms_opt(2, 30, 0).unwrap());
+    assert_eq!(
+        decide(body, save(vec![Change::Due(Some(due))], None)),
+        DueSave::Nothing
+    );
+}
+
+/// The Repeat preview of task `body` after typing `due` and `start`, the rule left alone.
+fn kept_preview(body: &str, due: Option<&str>, start: Option<&str>) -> String {
+    let s = snap_of(&[("t", body)]);
+    let mut f = open(&s, "t", false, StorageFormat::New);
+    let mut v = f.values();
+    v.due = due.map_or(v.due, str::to_string);
+    v.start = start.map_or(v.start, str::to_string);
+    f.set_values(v);
+    f.preview(Field::Repeat, date(1), &[], true).unwrap()
+}
+
+#[test]
+fn repeat_preview_shows_what_a_date_edit_writes() {
+    // A start alone takes the rule along without a question.
+    let start = "DTSTART;TZID=America/New_York:20270115T200000\n\
+        RRULE:FREQ=MONTHLY;BYMONTHDAY=15\n";
+    assert_eq!(
+        kept_preview(start, None, Some("2027-01-20 02:00")),
+        "→ Monthly on the 19th · from start date (19 Jan in America/New_York)"
+    );
+    // A yearly rule keeps its own date for "only this one".
+    let yearly = "DUE;VALUE=DATE:20270115\nRRULE:FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=15\n";
+    let both = kept_preview(yearly, Some("2027-02-03"), None);
+    let (once, series) = both.split_once("; this and future: ").expect(&both);
+    assert!(once.contains("15") && !once.contains("Feb"), "{both}");
+    assert!(series.contains("3") && series.contains("Feb"), "{both}");
+    // The same rule either way, or a time alone, needs one description.
+    for (body, due) in [
+        ("DUE;VALUE=DATE:20270115\nRRULE:FREQ=DAILY\n", "2027-01-20"),
+        (
+            "DUE:20270115T100000\nRRULE:FREQ=MONTHLY;BYMONTHDAY=15\n",
+            "2027-01-15 11:00",
+        ),
+    ] {
+        let p = kept_preview(body, Some(due), None);
+        assert!(!p.contains("this and future"), "{p}");
+    }
+    // The series cannot go to a Thursday, so the rule stays.
+    let fridays = "DUE;VALUE=DATE:20270115\nRRULE:FREQ=WEEKLY;BYDAY=FR\n";
+    assert_eq!(
+        kept_preview(fridays, Some("2027-01-14"), None),
+        kept_preview(fridays, None, None)
+    );
+}
+
+#[test]
+fn repeat_preview_compares_what_the_save_writes() {
+    let both = |body: &str, due: &str| {
+        let p = kept_preview(body, Some(due), None);
+        let (once, series) = p.split_once("; this and future: ").expect(&p);
+        (once.to_string(), series.to_string())
+    };
+    // Only the time changes, but the last day of February becomes the 28th of every month.
+    let last = "DUE;TZID=America/New_York:20270228T100000\nRRULE:FREQ=MONTHLY;BYMONTHDAY=-1\n";
+    let (once, series) = both(last, "2027-02-28 17:00");
+    assert!(once.contains("last day"), "{once}");
+    assert_eq!(series, "Monthly on the 28th");
+    // The 30th, on the last day of February, is not a rule for the 28th.
+    let clamped = "DUE;TZID=America/New_York:20270228T200000\n\
+        RRULE:FREQ=MONTHLY;BYMONTHDAY=28,29,30;BYSETPOS=-1\n";
+    let (once, series) = both(clamped, "2027-03-29 02:00");
+    assert!(once.contains("on the 30th"), "{once}");
+    assert_eq!(series, "Monthly on the 28th (28 Mar in America/New_York)");
+    // Nor is 29 February one for the 28th.
+    let leap = "DUE;VALUE=DATE:20270228\nRRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=-1\n";
+    let (once, series) = both(leap, "2028-02-28");
+    assert!(once.contains("29 Feb"), "{once}");
+    assert_eq!(series, "Yearly on 28 Feb");
+}
+
+#[test]
+fn repeat_preview_names_no_day_that_depends_on_the_answer() {
+    let body = "DUE;TZID=America/New_York:20270115T200000\nRRULE:FREQ=WEEKLY;INTERVAL=2\n";
+    assert!(kept_preview(body, None, None).ends_with("(15 Jan in America/New_York)"));
+    let moved = kept_preview(body, Some("2027-01-19 02:00"), None);
+    assert_eq!(moved, "→ Bi-weekly · from due date");
+}
+
+#[test]
+fn repeat_preview_ends_on_the_last_day_in_the_zone_of_the_due() {
+    let body = "DUE;TZID=America/New_York:20270115T090000\n\
+        RRULE:FREQ=MONTHLY;BYMONTHDAY=15;UNTIL=20270701T035959Z\n";
+    // A date due writes UNTIL=20270630.
+    for due in [None, Some("2027-01-15")] {
+        let p = kept_preview(body, due, None);
+        assert!(p.contains("until 30 Jun 2027"), "{p}");
+        assert!(!p.contains("this and future"), "{p}");
+    }
 }

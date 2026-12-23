@@ -244,10 +244,13 @@ fn monthly_shape(r: &RRule) -> Option<Monthly> {
     }
 }
 
-/// Day of month for a plain monthly rule: BYMONTHDAY if given, else the anchor's.
+/// Day of month for a plain monthly rule: BYMONTHDAY if given, else the anchor's. The 29th and
+/// the 30th are written so that a shorter month takes its last day.
 fn month_day(r: &RRule, anchor: Option<NaiveDate>) -> Option<u32> {
-    match r.by_month_day.as_slice() {
-        [d] if *d > 0 => Some(*d as u32),
+    match (r.by_month_day.as_slice(), r.by_set_pos.as_slice()) {
+        ([d], _) if *d > 0 => Some(*d as u32),
+        ([28, 29], [-1]) => Some(29),
+        ([28, 29, 30], [-1]) => Some(30),
         _ => anchor.map(|a| a.day()),
     }
 }
@@ -339,8 +342,14 @@ fn describe_base(r: &RRule, anchor: Option<NaiveDate>) -> String {
             } else {
                 format!("Every {n} Years")
             };
-            match anchor {
-                Some(a) => format!("{head} on {} {}", a.day(), month_abbrev(a.month())),
+            // The rule's own date if given, else the anchor's; the last of February is the 29th.
+            let date = match (r.by_month.as_slice(), r.by_month_day.as_slice()) {
+                ([2], [-1]) => Some((29, 2)),
+                ([m], [d]) if *d > 0 => Some((*d as u32, u32::from(*m))),
+                _ => anchor.map(|a| (a.day(), a.month())),
+            };
+            match date {
+                Some((d, m)) => format!("{head} on {d} {}", month_abbrev(m)),
                 None => head,
             }
         }

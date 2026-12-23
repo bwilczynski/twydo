@@ -5,10 +5,12 @@
 
 use crate::alertinput;
 use crate::dateinput::{self, input_text, local_parts};
+use crate::edit::own::{frame_date, to_ical_due};
 use crate::edit::{Change, Due, NewTask, Op, Placement};
 use crate::ical::value::{IcalDateTime, format_date_time};
-use crate::model::{AlertOffset, CustomAlert, Task};
-use crate::recur::parse_strict;
+use crate::model::repeat::End;
+use crate::model::{AlertOffset, CustomAlert, Task, repeat};
+use crate::recur::{self, DayEdit, parse_strict};
 use crate::repeatinput::{self, EXAMPLES, RepeatSpec};
 use chrono::{NaiveDate, Weekday};
 use chrono_tz::Tz;
@@ -137,10 +139,13 @@ pub struct Form {
     stored_repeat: Option<RepeatSpec>,
     /// The stored rule's text, exactly (see [`FormBasis::repeat`]).
     stored_rrule: Option<String>,
-    /// The stored series due (see [`FormBasis::series_due`]).
-    stored_series_due: Option<String>,
-    /// Its date: what the rule is read with while Due keeps its text.
-    series_date: Option<NaiveDate>,
+    /// The dates as stored; with a series due, that is what the rule is read with while Due
+    /// keeps its text.
+    stored_due: Option<IcalDateTime>,
+    stored_series_due: Option<IcalDateTime>,
+    stored_start: Option<IcalDateTime>,
+    /// The configured time zone, which dates are shown and typed in.
+    tz: Tz,
     /// The stored rule cannot be written in the field's syntax: the field starts empty and
     /// the rule stays as it is unless something is typed.
     kept_rule: bool,
@@ -181,7 +186,7 @@ impl Form {
             },
             notes: task.description.clone().unwrap_or_default(),
         };
-        let mut f = Form::with(Some(task.uid.clone()), None, values, stored_repeat);
+        let mut f = Form::with(Some(task.uid.clone()), None, values, stored_repeat, tz);
         f.is_subtask = is_subtask;
         f.kept_rule = kept_rule;
         f.stored_rrule = task.rrule.as_ref().map(|r| match task.from_completion {
@@ -189,14 +194,15 @@ impl Form {
             false => r.clone(),
         });
         f.stored_alert = task.custom_alert;
-        f.stored_series_due = task.series_due.as_ref().map(raw_date);
-        f.series_date = task.series_due.as_ref().map(|d| local_parts(d, tz).0);
+        f.stored_due = task.due.clone();
+        f.stored_series_due = task.series_due.clone();
+        f.stored_start = task.start.clone();
         f
     }
 
     /// The card for a task not written yet, starting with `title`. Due starts as `today` when
     /// the target asks for it; a checklist item has no Due, so it is never written.
-    pub fn new_task(target: NewTarget, title: String, _tz: Tz) -> Form {
+    pub fn new_task(target: NewTarget, title: String, tz: Tz) -> Form {
         let values = FormValues {
             title,
             list: target.collection,
@@ -210,7 +216,7 @@ impl Form {
             alert: String::new(),
             notes: String::new(),
         };
-        let mut f = Form::with(None, target.parent, values, None);
+        let mut f = Form::with(None, target.parent, values, None, tz);
         f.is_subtask = f.parent.is_some();
         f
     }
@@ -220,6 +226,7 @@ impl Form {
         parent: Option<String>,
         v: FormValues,
         stored_repeat: Option<RepeatSpec>,
+        tz: Tz,
     ) -> Form {
         Form {
             uid,
@@ -235,8 +242,10 @@ impl Form {
             parent,
             stored_repeat,
             stored_rrule: None,
+            stored_due: None,
             stored_series_due: None,
-            series_date: None,
+            stored_start: None,
+            tz,
             kept_rule: false,
             stored_alert: CustomAlert::None,
             initial: v,
@@ -347,12 +356,40 @@ impl Form {
         (onto, out)
     }
 
-    /// The parsed Due field's date; an unreadable one counts as empty (its preview says why).
-    fn due_date(&self, today: NaiveDate) -> Option<NaiveDate> {
-        dateinput::parse(&self.due, today)
-            .ok()
-            .flatten()
-            .map(|d| d.date)
+    /// The date a rule counts from as a save writes it: the due, or the start without one. An
+    /// unreadable field counts as empty (its preview says why).
+    fn anchor(&self, today: NaiveDate) -> Option<Anchor> {
+        let typed = |text: &str| dateinput::parse(text, today).ok().flatten();
+        let series = self.stored_series_due.as_ref();
+        let of_series = |s| Some(Anchor::of(s, local_parts(s, self.tz).0, false));
+        if let Some(s) = series
+            && self.due == self.initial.due
+        {
+            return of_series(s);
+        }
+        let (input, shown, form, from_start) = match typed(&self.due) {
+            Some(d) => {
+                let due = self.stored_due.as_ref();
+                (d, due, series.or(due), false)
+            }
+            None => {
+                let start = self.stored_start.as_ref();
+                (typed(&self.start)?, start, start, true)
+            }
+        };
+        let written = to_ical_due(input.due(), shown, form, self.tz);
+        // The shown due typed again leaves the series where it is.
+        if let (Some(s), Ok(v), false) = (series, &written, from_start)
+            && shown == Some(v)
+        {
+            return of_series(s);
+        }
+        // A time that cannot be written is refused by the save; the typed one stands for it.
+        let v = written.unwrap_or(match input.due() {
+            Due::Date(d) => IcalDateTime::Date(d),
+            Due::Time(t) => IcalDateTime::Floating(t),
+        });
+        Some(Anchor::of(&v, input.date, from_start))
     }
 
     /// The line beside a field: `→ Fri 6 Nov 09:00` for Due and Start; for Repeat the rule in
@@ -378,34 +415,14 @@ impl Form {
         })
     }
 
-    /// The parsed Start field's date; an unreadable one counts as empty.
-    fn start_date(&self, today: NaiveDate) -> Option<NaiveDate> {
-        dateinput::parse(&self.start, today)
-            .ok()
-            .flatten()
-            .map(|d| d.date)
-    }
-
     fn repeat_preview(
         &self,
         today: NaiveDate,
         work_days: &[Weekday],
         focused: bool,
     ) -> Option<String> {
-        let due = match self.series_date {
-            Some(series) if self.due == self.initial.due => Some(series),
-            _ => self.due_date(today),
-        };
         if self.keeps_rule() {
-            let spec = self.stored_repeat.as_ref()?;
-            let text = match (due, self.start_date(today)) {
-                // Without a due the rule counts from the start, as an editable one does.
-                (None, Some(s)) => {
-                    repeatinput::describe(spec, Some(s)).replace("from due date", "from start date")
-                }
-                _ => repeatinput::describe(spec, due),
-            };
-            return Some(format!("→ {text} (kept)"));
+            return Some(self.old_rule_preview(self.stored_repeat.as_ref()?, today));
         }
         // Saving an emptied field on a repeating task removes the rule: say so.
         let removes = self.stored_repeat.is_some();
@@ -415,17 +432,82 @@ impl Form {
         Some(match repeatinput::parse(&self.repeat, today, work_days) {
             Ok(None) if removes => "→ none (removes the repeat)".into(),
             Ok(None) => "→ none".into(),
-            Ok(Some(spec)) => match (due, self.start_date(today)) {
-                (Some(d), _) => format!("→ {}", repeatinput::describe(&spec, Some(d))),
-                (None, Some(s)) => format!(
-                    "→ {}",
-                    repeatinput::describe(&spec, Some(s))
-                        .replace("from due date", "from start date")
-                ),
-                (None, None) => "→ needs a due or start date".into(),
+            Ok(Some(spec)) => match self.anchor(today) {
+                None => "→ needs a due or start date".into(),
+                // The save leaves the rule out when the text means the one stored.
+                Some(_) if self.stored_repeat.as_ref() == Some(&spec) => {
+                    self.old_rule_preview(&spec, today)
+                }
+                // A new rule must fall on the date it counts from.
+                Some(a) => {
+                    match recur::with_day(&spec.rule, a.day, spec.from_completion, DayEdit::Chosen)
+                    {
+                        Err(e) => e.to_string(),
+                        Ok(_) => format!("→ {}", a.describe(&spec)),
+                    }
+                }
             },
             Err(e) => e,
         })
+    }
+
+    /// The date the stored rule counts from.
+    fn stored_anchor(&self) -> Option<Anchor> {
+        let due = self.stored_series_due.as_ref().or(self.stored_due.as_ref());
+        let v = due.or(self.stored_start.as_ref())?;
+        Some(Anchor::of(v, local_parts(v, self.tz).0, due.is_none()))
+    }
+
+    /// The Repeat line while the rule itself is not edited. A date edit can still write its day
+    /// into the rule; where the save asks which occurrences a due is for, both rules are named.
+    fn old_rule_preview(&self, spec: &RepeatSpec, today: NaiveDate) -> String {
+        let kept = if self.keeps_rule() { " (kept)" } else { "" };
+        let Some(new) = self.anchor(today) else {
+            return format!("→ {}{kept}", repeatinput::describe(spec, None));
+        };
+        let Some(old) = self.stored_anchor() else {
+            return format!("→ {}{kept}", new.describe(spec));
+        };
+        let spec = &old.with_last_day(spec);
+        // The save compares whole values: a new time on the same day writes the day too.
+        if (&old.value, old.from_start) == (&new.value, new.from_start) {
+            return format!("→ {}{kept}", new.describe(spec));
+        }
+        let asks = self.stored_due.is_some()
+            && !new.from_start
+            && !recur::plain_after_done(&spec.rule, spec.from_completion);
+        let refit = recur::with_day(
+            &spec.rule,
+            new.day,
+            spec.from_completion,
+            DayEdit::DueEdited,
+        );
+        let written = match refit {
+            Ok(rule) => RepeatSpec {
+                rule,
+                from_completion: spec.from_completion,
+            },
+            // Only this occurrence can move.
+            Err(_) if asks => return format!("→ {}{kept}", old.describe(spec)),
+            Err(e) => return e.to_string(),
+        };
+        let (before, after) = (old.rule_text(spec), new.rule_text(&written));
+        if before == after {
+            // Which day it counts from depends on the answer.
+            let text = match asks && old.day != new.day {
+                true => new.words(&written),
+                false => new.describe(&written),
+            };
+            format!("→ {text}{kept}")
+        } else if asks {
+            format!(
+                "→ {}{kept}; this and future: {after}{}",
+                old.describe(spec),
+                new.zone_note(&written)
+            )
+        } else {
+            format!("→ {}", new.describe(&written))
+        }
     }
 
     fn alert_preview(&self, focused: bool) -> Option<String> {
@@ -609,7 +691,7 @@ impl Form {
                 CustomAlert::Unsupported => "unsupported".into(),
             },
             is_subtask: self.is_subtask,
-            series_due: self.stored_series_due.clone(),
+            series_due: self.stored_series_due.as_ref().map(raw_date),
         }
     }
 
@@ -668,6 +750,76 @@ impl Form {
     /// The list picker's choice (a collection id).
     pub fn set_list(&mut self, list: String) {
         self.list = list;
+    }
+}
+
+/// The date a rule counts from (see [`Form::anchor`]).
+struct Anchor {
+    value: IcalDateTime,
+    /// Its day in the form it is stored in: the day written into the rule.
+    day: NaiveDate,
+    /// The zone of that form, when the day shown on the card is another one.
+    zone: Option<String>,
+    /// It is the start, not the due.
+    from_start: bool,
+}
+
+impl Anchor {
+    fn of(v: &IcalDateTime, shown: NaiveDate, from_start: bool) -> Anchor {
+        let day = frame_date(v);
+        let zone = match v {
+            IcalDateTime::Zoned { tzid, .. } => tzid.as_str(),
+            _ => "UTC",
+        };
+        Anchor {
+            value: v.clone(),
+            day,
+            zone: (day != shown).then(|| zone.to_string()),
+            from_start,
+        }
+    }
+
+    /// `spec` with a UTC end given as the last day in this date's own zone. The save keeps that
+    /// day when the end changes form.
+    fn with_last_day(&self, spec: &RepeatSpec) -> RepeatSpec {
+        let mut spec = spec.clone();
+        if let (End::Until(IcalDateTime::Utc(t)), IcalDateTime::Zoned { tzid, .. }) =
+            (&spec.rule.end, &self.value)
+            && let Ok(zone) = tzid.parse::<Tz>()
+        {
+            spec.rule.end = End::Until(IcalDateTime::Date(t.with_timezone(&zone).date_naive()));
+        }
+        spec
+    }
+
+    /// The rule in words: `Monthly on the 15th · from due date (15 Jan in America/New_York)`.
+    fn describe(&self, spec: &RepeatSpec) -> String {
+        self.words(spec) + &self.zone_note(spec)
+    }
+
+    /// [`Anchor::describe`] without the zone.
+    fn words(&self, spec: &RepeatSpec) -> String {
+        let text = repeatinput::describe(spec, Some(self.day));
+        match self.from_start {
+            true => text.replace("from due date", "from start date"),
+            false => text,
+        }
+    }
+
+    /// The rule alone: `Monthly on the 15th`.
+    fn rule_text(&self, spec: &RepeatSpec) -> String {
+        repeat::describe(&spec.rule, Some(self.day), false)
+    }
+
+    /// ` (15 Jan in America/New_York)` when the card shows another day; nothing for a rule the
+    /// date is not on, which it does not explain.
+    fn zone_note(&self, spec: &RepeatSpec) -> String {
+        match &self.zone {
+            Some(zone) if recur::selects(&spec.rule, self.day).unwrap_or(false) => {
+                format!(" ({} in {zone})", self.day.format("%-d %b"))
+            }
+            _ => String::new(),
+        }
     }
 }
 

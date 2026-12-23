@@ -375,8 +375,16 @@ Due and Start take:
 | a time after any of these, or alone (today) | `5pm`, `930a`, `9:30 pm`, `14:30`, `noon`, `midnight` |
 
 A bare number such as `9` is rejected as ambiguous. Start takes the same input as Due, time
-included; a bare date drops a start's time. The text beside
+included. A bare start date has no time, except next to a due with a time: there it is midnight in
+the due's stored form (see [data-model.md](data-model.md#dates-and-repeats)). The text beside
 each date shows how it was read (`→ Fri 6 Nov 10:00`).
+
+Times are shown and typed in the configured [`timezone`](config.md), also for a task whose due is
+stored in another zone; see [data-model.md](data-model.md#dates-and-repeats). When the stored day
+differs from the one shown, the text beside Repeat names the day it counts from
+(`from due date (15 Jan in America/New_York)`). A new rule whose days do not include that day is
+refused there too. When a changed Due would change the rule, the text names both: the rule that
+stays with `only this one`, then the one `this and future` writes.
 
 Repeat takes a rule, then any modifiers:
 

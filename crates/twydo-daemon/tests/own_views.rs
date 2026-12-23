@@ -460,3 +460,51 @@ fn the_form_refuses_a_move_the_writer_would_refuse_for_a_read_only_child() {
     assert_eq!(r["error"], Value::Null, "{r}");
     assert!(r["op"].is_object(), "{r}");
 }
+
+#[test]
+fn the_form_edits_a_due_in_another_zone() {
+    // Warsaw is configured: shown as 02:00 on 21 January.
+    let fx = work_with(&[(
+        "away",
+        "DUE;TZID=America/New_York:20270120T200000\nRRULE:FREQ=MONTHLY;BYMONTHDAY=20\n",
+    )]);
+    let td = start(&fx, StorageFormat::New);
+    let open = form_call(&td, json!({"uid": "away"}));
+    let initial = &open["form"]["values"];
+    assert_eq!(initial["due"], json!("2027-01-21 02:00"), "{open}");
+    let send = |due: &str| {
+        let mut v = initial.clone();
+        v["due"] = json!(due);
+        form_call(
+            &td,
+            json!({"uid": "away", "initial": initial, "opened": open["form"]["basis"], "values": v}),
+        )
+    };
+    let same = send("2027-01-21 2am");
+    assert!(same["op"].is_null(), "{same}");
+
+    let moved = send("2027-01-23 02:00");
+    let repeat = |r: &Value| {
+        let previews = r["form"]["previews"].as_array().unwrap();
+        let repeat = previews.iter().find(|p| p["field"] == "repeat").unwrap();
+        repeat["text"].as_str().unwrap().to_string()
+    };
+    assert_eq!(
+        repeat(&open),
+        "→ Monthly on the 20th · from due date (20 Jan in America/New_York) (kept)"
+    );
+    // What each answer to "which occurrences?" leaves or writes.
+    assert_eq!(
+        repeat(&moved),
+        "→ Monthly on the 20th · from due date (20 Jan in America/New_York) (kept); \
+         this and future: Monthly on the 22nd (22 Jan in America/New_York)"
+    );
+    let series: Op = serde_json::from_value(moved["op"].clone()).unwrap();
+    common::submit(&td.client(), series).unwrap();
+    let s = fx.read("work/away.ics");
+    assert!(
+        s.contains("DUE;TZID=America/New_York:20270122T200000"),
+        "{s}"
+    );
+    assert!(s.contains("BYMONTHDAY=22"), "{s}");
+}
