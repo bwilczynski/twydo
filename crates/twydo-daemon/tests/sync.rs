@@ -950,6 +950,8 @@ fn series_due_survives_sync() {
     }
     let mut cfg = fx.config();
     cfg.storage.format = StorageFormat::New;
+    // 09:00 typed here is 10:00 in the zone of the due.
+    cfg.timezone = Some("UTC".into());
     let td = TestDaemon::start_cfg(&fx, cfg, |_| {});
     let c = td.client();
     let day = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
@@ -992,8 +994,8 @@ fn series_due_survives_sync() {
         ),
         (
             "zoned",
-            "DUE;TZID=Europe/Warsaw:20261228T090000\n",
-            "X-TWYDO-SERIES-DUE;TZID=Europe/Warsaw;X-TWYDO-FOR=20261228T090000:20261231T090000\n",
+            "DUE;TZID=Europe/Warsaw:20261228T100000\n",
+            "X-TWYDO-SERIES-DUE;TZID=Europe/Warsaw;X-TWYDO-FOR=20261228T100000:20261231T090000\n",
             IcalDateTime::Zoned {
                 local: NaiveDate::from_ymd_opt(2026, 12, 31)
                     .unwrap()
@@ -1014,8 +1016,8 @@ fn series_due_survives_sync() {
         let moved = body
             .replace("DUE;VALUE=DATE:20261228", "DUE;VALUE=DATE:20261229")
             .replace(
-                "DUE;TZID=Europe/Warsaw:20261228T090000",
-                "DUE;TZID=Europe/Warsaw:20261229T090000",
+                "DUE;TZID=Europe/Warsaw:20261228T100000",
+                "DUE;TZID=Europe/Warsaw:20261229T100000",
             );
         assert_ne!(moved, body, "{name}");
         twydo_testdav::add_resource(&server_root, "c1", &name, "\"elsewhere\"", &moved);

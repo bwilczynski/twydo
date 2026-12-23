@@ -48,7 +48,7 @@ pub fn due_save(snap: &Snapshot, op: Op) -> DueSave {
     };
     let old = task.series_due.as_ref().or(task.due.as_ref());
     // A due the editor cannot write goes through, so that its refusal shows.
-    let Ok(new) = to_ical_due(due, old, snap.tz()) else {
+    let Ok(new) = to_ical_due(due, task.due.as_ref(), old, snap.tz()) else {
         return DueSave::Write(op);
     };
     if task.due.as_ref() == Some(&new) {

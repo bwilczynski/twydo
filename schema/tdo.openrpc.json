@@ -818,7 +818,7 @@
         "type": "object"
       },
       "Due": {
-        "description": "A date or floating local date-time supplied by an editor.",
+        "description": "A date, or a wall time in the configured time zone, supplied by an editor. The write keeps\nthe form of the stored date (UTC or its own `TZID`), converting the time to it.",
         "oneOf": [
           {
             "additionalProperties": false,

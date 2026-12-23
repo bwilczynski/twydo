@@ -1,6 +1,7 @@
 use chrono::{NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use twydo_core::config::StorageFormat;
+use twydo_core::dateinput::{DueShift, input_text, shift_due};
 use twydo_core::edit::own::{Notice, Repeated, apply_changes, complete_repeating};
 use twydo_core::edit::{Change, Due};
 use twydo_core::ical::value::IcalDateTime;
@@ -807,7 +808,7 @@ fn due_once_keeps_a_zone() {
         &c,
         "X-TWYDO-SERIES-DUE;TZID=America/New_York;X-TWYDO-FOR=20261228:20261231T100000"
     ));
-    edit(&mut c, once(Due::Time(time(2026, 12, 29, 9, 0)))).unwrap();
+    edit(&mut c, once(Due::Time(time(2026, 12, 29, 15, 0)))).unwrap();
     assert!(has(&c, "DUE;TZID=America/New_York:20261229T090000"));
     assert!(has(
         &c,
@@ -821,7 +822,7 @@ fn due_keeps_a_zone_after_a_date() {
     edit(&mut c, once(date(12, 28))).unwrap();
     edit(
         &mut c,
-        Change::Due(Some(Due::Time(time(2026, 12, 29, 9, 0)))),
+        Change::Due(Some(Due::Time(time(2026, 12, 29, 15, 0)))),
     )
     .unwrap();
     assert!(has(&c, "DUE;TZID=America/New_York:20261229T090000"));
@@ -1131,4 +1132,215 @@ fn a_date_without_a_time_keeps_a_series_in_an_unknown_zone() {
         "{}",
         text(&c)
     );
+}
+
+fn due_at(y: i32, m: u32, d: u32, h: u32, mi: u32) -> Change {
+    Change::Due(Some(Due::Time(time(y, m, d, h, mi))))
+}
+
+#[test]
+fn a_typed_time_is_converted_to_the_zone_of_the_due() {
+    let mut c = task(&[NEW_YORK]);
+    edit(&mut c, due_at(2027, 1, 1, 16, 0)).unwrap();
+    assert!(has(&c, "DUE;TZID=America/New_York:20270101T100000"));
+    // The day differs between the zones.
+    edit(&mut c, due_at(2027, 1, 1, 2, 0)).unwrap();
+    assert!(has(&c, "DUE;TZID=America/New_York:20261231T200000"));
+    // New York changes its clocks on 14 March 2027, Warsaw on 28 March.
+    edit(&mut c, due_at(2027, 3, 13, 16, 0)).unwrap();
+    assert!(has(&c, "DUE;TZID=America/New_York:20270313T100000"));
+    edit(&mut c, due_at(2027, 3, 14, 16, 0)).unwrap();
+    assert!(has(&c, "DUE;TZID=America/New_York:20270314T110000"));
+    edit(&mut c, due_at(2027, 3, 28, 16, 0)).unwrap();
+    assert!(has(&c, "DUE;TZID=America/New_York:20270328T100000"));
+    // An unknown zone is read, and so written, as local time.
+    let mut c = task(&["DUE;TZID=Nowhere/Land:20261231T100000"]);
+    edit(&mut c, due_at(2027, 1, 1, 16, 0)).unwrap();
+    assert!(has(&c, "DUE;TZID=Nowhere/Land:20270101T160000"));
+}
+
+#[test]
+fn due_shortcuts_keep_the_shown_time_of_a_due_in_another_zone() {
+    // Across both clock changes, one press at a time.
+    let mut c = task(&["DUE;TZID=America/New_York:20270310T100000"]);
+    for n in 1..=25 {
+        let shown = loaded(&c).due;
+        let due = shift_due(shown.as_ref(), TZ, day(2027, 3, 1), DueShift::Days(1));
+        edit(&mut c, Change::Due(Some(due))).unwrap();
+        let want = day(2027, 3, 10) + chrono::Duration::days(n);
+        assert_eq!(
+            input_text(&loaded(&c).due.unwrap(), TZ),
+            format!("{want} 16:00")
+        );
+    }
+    assert!(has(&c, "DUE;TZID=America/New_York:20270404T100000"));
+}
+
+#[test]
+fn a_typed_time_between_zones_that_change_clocks_is_never_shifted() {
+    // 02:30 on 28 March does not exist in Warsaw, where it is typed.
+    refused_unchanged(&[NEW_YORK], due_at(2027, 3, 28, 2, 30));
+    // 02:30 on 14 March does not exist in New York, but was not typed there.
+    let mut c = task(&[NEW_YORK]);
+    edit(&mut c, due_at(2027, 3, 14, 2, 30)).unwrap();
+    assert!(has(&c, "DUE;TZID=America/New_York:20270313T203000"));
+    // 01:30 comes twice in New York on 7 November; without an offset it means the first one.
+    edit(&mut c, due_at(2027, 11, 7, 6, 30)).unwrap();
+    assert!(has(&c, "DUE;TZID=America/New_York:20271107T013000"));
+    refused_unchanged(&[NEW_YORK], due_at(2027, 11, 7, 7, 30));
+}
+
+#[test]
+fn retyping_the_shown_due_keeps_the_stored_one() {
+    // The last two are shown as 02:30 in Warsaw, which comes twice that night; they are the
+    // second one.
+    for (stored, typed) in [
+        (NEW_YORK, due_at(2026, 12, 31, 16, 0)),
+        ("DUE:20271031T013000Z", due_at(2027, 10, 31, 2, 30)),
+        (
+            "DUE;TZID=America/New_York:20271030T213000",
+            due_at(2027, 10, 31, 2, 30),
+        ),
+    ] {
+        let mut c = task(&[stored]);
+        edit(&mut c, typed).unwrap();
+        assert!(has(&c, stored), "{stored}");
+    }
+}
+
+#[test]
+fn a_repeat_counts_from_the_day_in_the_zone_of_the_due() {
+    let mut c = task(&[
+        "DUE;TZID=America/New_York:20270110T100000",
+        "RRULE:FREQ=MONTHLY;BYMONTHDAY=10",
+    ]);
+    // 02:00 on the 16th in Warsaw is 20:00 on the 15th in New York.
+    edit(&mut c, due_at(2027, 1, 16, 2, 0)).unwrap();
+    assert!(has(&c, "DUE;TZID=America/New_York:20270115T200000"));
+    assert!(has(&c, "RRULE:FREQ=MONTHLY;BYMONTHDAY=15"));
+}
+
+#[test]
+fn a_typed_start_is_converted_to_the_zone_of_the_due() {
+    let mut c = task(&[NEW_YORK]);
+    edit(
+        &mut c,
+        Change::Start(Some(Due::Time(time(2026, 12, 30, 9, 0)))),
+    )
+    .unwrap();
+    assert!(has(&c, "DTSTART;TZID=America/New_York:20261230T030000"));
+}
+
+#[test]
+fn retyping_a_moved_due_keeps_it_and_its_series() {
+    // Both are shown as 02:30 in Warsaw, the due as the second one that night.
+    for series in ["20271030T013000Z", "20271031T003000Z"] {
+        let property = format!("X-TWYDO-SERIES-DUE;X-TWYDO-FOR=20271031T013000Z:{series}");
+        let lines = ["DUE:20271031T013000Z", "RRULE:FREQ=DAILY", &property];
+        let shown = Due::Time(time(2027, 10, 31, 2, 30));
+        let mut c = task(&lines);
+        edit(&mut c, once(shown)).unwrap();
+        for l in lines {
+            assert!(has(&c, l), "{l}");
+        }
+        // Moving the series there keeps the instant too.
+        edit(&mut c, Change::Due(Some(shown))).unwrap();
+        assert!(has(&c, "DUE:20271031T013000Z"));
+        assert!(!text(&c).contains(SERIES));
+    }
+}
+
+#[test]
+fn a_due_shown_without_its_seconds_keeps_them() {
+    let stored = "DUE;TZID=America/New_York:20261231T100045";
+    let mut c = task(&[stored]);
+    edit(&mut c, due_at(2026, 12, 31, 16, 0)).unwrap();
+    assert!(has(&c, stored));
+}
+
+#[test]
+fn the_same_due_again_leaves_the_rule_alone() {
+    for due in [
+        "DUE;TZID=America/New_York:20270228T100000",
+        "DUE:20270228T160000",
+    ] {
+        let mut c = task(&[due, LAST_DAY]);
+        edit(&mut c, due_at(2027, 2, 28, 16, 0)).unwrap();
+        assert!(has(&c, due));
+        assert!(has(&c, LAST_DAY));
+    }
+}
+
+#[test]
+fn retyping_a_generated_time_in_a_gap_keeps_it() {
+    let mut c = task(&["DUE:20270328T023000", "RRULE:FREQ=DAILY"]);
+    edit(&mut c, due_at(2027, 3, 28, 2, 30)).unwrap();
+    assert!(has(&c, "DUE:20270328T023000"));
+}
+
+fn start_at(y: i32, m: u32, d: u32, h: u32, mi: u32) -> Change {
+    Change::Start(Some(Due::Time(time(y, m, d, h, mi))))
+}
+
+#[test]
+fn retyping_the_shown_start_keeps_the_stored_one() {
+    for (start, due) in [
+        ("DTSTART:20271031T003000Z", "DUE:20271101T120000Z"),
+        ("DTSTART:20271031T013000Z", "DUE:20271101T120000Z"),
+        (
+            "DTSTART;TZID=America/New_York:20271030T213000",
+            "DUE;TZID=America/New_York:20271101T100000",
+        ),
+    ] {
+        let mut c = task(&[start, due, "X-TWYDO-START-DAY:31"]);
+        let shown = input_text(&loaded(&c).start.unwrap(), TZ);
+        assert_eq!(shown, "2027-10-31 02:30");
+        let n = edit(&mut c, start_at(2027, 10, 31, 2, 30)).unwrap();
+        assert!(has(&c, start), "{start}");
+        assert!(has(&c, "X-TWYDO-START-DAY:31"));
+        assert_eq!(n, vec![]);
+    }
+}
+
+#[test]
+fn a_start_alone_keeps_its_form() {
+    let mut c = task(&["DTSTART:20270110T090000Z", "RRULE:FREQ=DAILY"]);
+    edit(&mut c, start_at(2027, 1, 11, 12, 0)).unwrap();
+    assert!(has(&c, "DTSTART:20270111T110000Z"));
+    let mut c = task(&[
+        "DTSTART;TZID=America/New_York:20270110T100000",
+        "RRULE:FREQ=MONTHLY;BYMONTHDAY=10",
+    ]);
+    edit(&mut c, start_at(2027, 1, 16, 2, 0)).unwrap();
+    assert!(has(&c, "DTSTART;TZID=America/New_York:20270115T200000"));
+    assert!(has(&c, "RRULE:FREQ=MONTHLY;BYMONTHDAY=15"));
+}
+
+#[test]
+fn a_shortcut_onto_the_series_day_keeps_its_own_seconds() {
+    let mut c = task(&[
+        "DUE;TZID=America/New_York:20261230T100000",
+        LAST_DAY,
+        "X-TWYDO-SERIES-DUE;TZID=America/New_York;X-TWYDO-FOR=20261230T100000:20261231T100045",
+    ]);
+    let shown = loaded(&c).due;
+    let due = shift_due(shown.as_ref(), TZ, day(2026, 12, 30), DueShift::Days(1));
+    edit(&mut c, once(due)).unwrap();
+    assert!(has(&c, "DUE;TZID=America/New_York:20261231T100000"));
+    assert!(loaded(&c).series_due.is_some());
+}
+
+#[test]
+fn moving_back_to_the_shown_series_time_restores_the_series() {
+    // The series is the second 02:30 of that night in Warsaw.
+    let mut c = task(&[
+        "DUE:20271030T003000Z",
+        "RRULE:FREQ=DAILY",
+        "X-TWYDO-SERIES-DUE;X-TWYDO-FOR=20271030T003000Z:20271031T013000Z",
+    ]);
+    let shown = loaded(&c).due;
+    let due = shift_due(shown.as_ref(), TZ, day(2027, 10, 30), DueShift::Days(1));
+    edit(&mut c, once(due)).unwrap();
+    assert!(has(&c, "DUE:20271031T013000Z"));
+    assert!(!text(&c).contains(SERIES));
 }

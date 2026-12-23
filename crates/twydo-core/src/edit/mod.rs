@@ -12,7 +12,8 @@ mod create;
 pub mod describe;
 pub mod own;
 pub use create::{file_name, new_uid};
-/// A date or floating local date-time supplied by an editor.
+/// A date, or a wall time in the configured time zone, supplied by an editor. The write keeps
+/// the form of the stored date (UTC or its own `TZID`), converting the time to it.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]

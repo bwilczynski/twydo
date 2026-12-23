@@ -178,13 +178,13 @@ pub fn describe(d: &DateInput, today: NaiveDate) -> String {
 }
 
 /// The local date and optional wall time of `v` in `tz`. Date-only, floating, and values
-/// zoned in `tz` itself are taken as written: resolving them first would move a time that
+/// zoned in `tz` itself, or in a zone Twydo does not know and so reads as `tz`, are taken as written: resolving them first would move a time that
 /// falls in a DST gap.
 pub(crate) fn local_parts(v: &IcalDateTime, tz: Tz) -> (NaiveDate, Option<NaiveTime>) {
     match v {
         IcalDateTime::Date(d) => return (*d, None),
         IcalDateTime::Floating(n) => return (n.date(), Some(n.time())),
-        IcalDateTime::Zoned { local, tzid } if tzid.parse::<Tz>() == Ok(tz) => {
+        IcalDateTime::Zoned { local, tzid } if tzid.parse::<Tz>().map_or(true, |z| z == tz) => {
             return (local.date(), Some(local.time()));
         }
         _ => {}
@@ -216,8 +216,8 @@ pub enum DueShift {
 }
 
 /// The due date after a shortcut. `Today`/`Tomorrow` set the date; `Days(n)` moves the current
-/// local date (today when there is none). A timed due keeps its local wall time as floating
-/// time, the way 2Do writes it.
+/// local date (today when there is none). A timed due keeps its wall time
+/// in `tz`; the editor writes it back in the form the due is stored in.
 pub fn shift_due(current: Option<&IcalDateTime>, tz: Tz, today: NaiveDate, s: DueShift) -> Due {
     let (base, time) = match current {
         Some(v) => local_parts(v, tz),
