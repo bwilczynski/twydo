@@ -7,7 +7,7 @@
 use chrono::{DateTime, Utc};
 
 use crate::edit::Op;
-use crate::own::{Effects, Member, Role, effects};
+use crate::own::{Effects, Member, Role, effects_with_notices};
 use crate::views::Snapshot;
 
 use std::fmt;
@@ -25,8 +25,18 @@ impl std::error::Error for Blocked {}
 
 /// Allow `op` on the new format or say why not.
 pub fn check(snap: &Snapshot, op: &Op, now: DateTime<Utc>) -> Result<(), Blocked> {
-    let e = effects(snap, op, now)?;
-    admit(snap, op, &e)
+    check_with_notices(snap, op, now).map(|_| ())
+}
+
+/// [`check`], with what the editor would write differently from what was asked.
+pub fn check_with_notices(
+    snap: &Snapshot,
+    op: &Op,
+    now: DateTime<Utc>,
+) -> Result<Vec<String>, Blocked> {
+    let (e, notices) = effects_with_notices(snap, op, now)?;
+    admit(snap, op, &e)?;
+    Ok(notices)
 }
 
 /// The member admission of [`check`] over effects already computed (the edit form asks the

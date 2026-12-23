@@ -115,6 +115,10 @@ pub struct Task {
     /// Day of month a monthly repeat started on (`X-TWYDO-START-DAY`, new format only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_day: Option<u32>,
+    /// The due the series gives this occurrence, when its due was moved on its own
+    /// (`X-TWYDO-SERIES-DUE`, new format only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_due: Option<IcalDateTime>,
 }
 
 /// Whether a relative alert was counted from the date it names.
@@ -140,6 +144,14 @@ impl Fallback {
 }
 
 impl Task {
+    /// The date the repeat rule is anchored on: the series due, else the due, else the start.
+    pub fn series_anchor(&self) -> Option<&IcalDateTime> {
+        self.series_due
+            .as_ref()
+            .or(self.due.as_ref())
+            .or(self.start.as_ref())
+    }
+
     /// RFC 5545 counts from the named date. If absent, use the other date and report the fallback.
     pub fn alert_anchor(&self, related_end: bool) -> Option<(&IcalDateTime, Fallback)> {
         let (named, other, fallback) = if related_end {

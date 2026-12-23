@@ -97,6 +97,7 @@ fn task(start: Option<IcalDateTime>) -> Task {
         copy_of: None,
         order: None,
         start_day: None,
+        series_due: None,
     }
 }
 

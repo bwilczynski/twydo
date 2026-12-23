@@ -32,6 +32,7 @@ are named from their UID; existing filenames are preserved.
 | `RRULE` | Repeat rule |
 | `X-TWYDO-REPEAT-FROM` | `COMPLETION` for completion-anchored repeats; absent means due/start anchored |
 | `X-TWYDO-START-DAY` | Original day anchor needed to preserve monthly/yearly repeat semantics |
+| `X-TWYDO-SERIES-DUE` | The due the series gives an occurrence whose due was moved on its own |
 | `X-TWYDO-COPY-OF` | UID of the live repeating task represented by a completed copy |
 | `X-TWYDO-ORDER` | Subtask order key |
 | `VALARM` | Reminder; relative triggers written by Twydo are anchored to the end (due) |
@@ -71,6 +72,40 @@ that day. A plain monthly or yearly `after done` rule carries no fixed day.
 `COUNT` and inclusive `UNTIL` end a series. `UNTIL` must match the anchor's date
 type and use UTC for zoned date-times. See the [repeat design](superpowers/specs/2026-12-09-own-data-model-design.md#7-repeats)
 for the supported rule shapes, start movement and DST behavior.
+
+## A moved occurrence
+
+When the due of one occurrence moves on its own ([tasks.md](tasks.md#moving-one-occurrence)), the
+live task keeps the series date in one property, and the rule stays:
+
+```
+DUE;VALUE=DATE:20261228
+RRULE:FREQ=MONTHLY;BYMONTHDAY=-1
+X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20261228:20261231
+```
+
+The value is the due the series gives this occurrence, in the form (`VALUE`, `TZID`) that due had:
+a date has `VALUE=DATE`, a time has no `VALUE`, and a time in a zone carries `TZID`.
+`X-TWYDO-FOR` is the value of `DUE` it was written for. While the property counts, its value takes
+the due's place as the rule's anchor, also for the form of `UNTIL`.
+
+It counts only when there is exactly one, it parses, `X-TWYDO-FOR` equals the current `DUE` value,
+the task has a supported rule, and a rule with a day selects the series date. It does not count
+either with more than one `TZID` or `VALUE`, with a `TZID` on a UTC value, or with a `TZID` that
+names no known time zone, unless `DUE` carries the same one or is a date without a time. Otherwise
+it is ignored and never makes the task read-only, so a due moved by another app does not leave a wrong
+series date in force. Twydo removes an ignored one when it next writes the due or the repeat, or
+completes the task. A completed copy does not have it.
+
+Two limits:
+
+- Another app that changes only the time zone of `DUE`, or moves the due away and back, is not
+  noticed.
+- On a repeat with an end date, another app that changes the due from a date to a time, or back,
+  can make the task read-only, because `UNTIL` no longer matches the due. This is so for any
+  repeat, moved or not.
+
+An older Twydo ignores the property, so upgrade every device before moving a single occurrence.
 
 ## Read-only resources
 

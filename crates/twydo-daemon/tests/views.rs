@@ -772,7 +772,7 @@ fn settings_without_sync() {
     let s = settings(&td);
     let info: DaemonInfo = td.client().call("daemon.info", json!({})).unwrap();
     assert_eq!(s.version, info.version);
-    assert_eq!(s.protocol, 6);
+    assert_eq!(s.protocol, 7);
     assert_eq!(s.server, None);
     assert_eq!(s.sync, None);
     assert_eq!(s.reminders, None);
@@ -1156,4 +1156,30 @@ fn dashboard_refuses_list_param() {
         .call::<_, ViewsGetResult>("views.get", json!({"view": "dashboard", "list": "inbox"}))
         .unwrap_err();
     assert_eq!(kind(&e), ErrorKind::Invalid);
+}
+
+#[test]
+fn the_dashboard_uses_the_changed_due() {
+    // The series gives 30 November; this occurrence was moved to today.
+    let fx = Fixture::new(&[]);
+    fx.write(
+        "inbox/moved.ics",
+        &ics(
+            "moved",
+            "Synthetic",
+            "DUE;VALUE=DATE:20261117\r\nRRULE:FREQ=MONTHLY;BYMONTHDAY=-1\r\n\
+             X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20261117:20261130\r\n",
+        ),
+    );
+    let td = start(&fx, |c| {
+        c.storage.format = twydo_core::config::StorageFormat::New
+    });
+    let r = get_ref(&td, json!({"view": "dashboard"}));
+    let today = r
+        .sections
+        .iter()
+        .find(|s| s.group == SectionKey::Today)
+        .unwrap();
+    assert_eq!(today.rows.len(), 1);
+    assert_eq!(today.rows[0].uid, "moved");
 }

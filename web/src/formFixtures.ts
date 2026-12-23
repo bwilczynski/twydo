@@ -17,6 +17,7 @@ export const basis = (extra: Partial<FormBasis> = {}): FormBasis => ({
   repeat: null,
   alert: "none",
   is_subtask: false,
+  series_due: null,
   ...extra,
 });
 

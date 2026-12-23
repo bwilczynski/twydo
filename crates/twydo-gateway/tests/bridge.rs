@@ -209,6 +209,19 @@ fn phone_may_save_delete_and_create_anything() {
 }
 
 #[test]
+fn phone_may_save_a_one_off_due_but_not_edit_it() {
+    let changes = json!([{"DueOnce": {"Date": "2026-12-28"}}]);
+    let save = json!({"Save": {"uid": "u", "changes": changes, "to": null}});
+    let (_, p) = run(Role::Phone, "op.submit", submit(save.clone())).unwrap();
+    assert_eq!(p["op"], save);
+    assert_refused(run(
+        Role::Phone,
+        "op.submit",
+        submit(json!({"Edit": {"uid": "u", "changes": changes}})),
+    ));
+}
+
+#[test]
 fn tasks_form_phone_only() {
     let p = || Some(json!({"uid": "u", "values": null, "x": 1}));
     let (m, v) = run(Role::Phone, "tasks.form", p()).unwrap();

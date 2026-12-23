@@ -5,11 +5,15 @@
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 
-use super::{START_DAY, from_completion, read_date, recur_err, set_date_prop, write_rule};
+use super::{
+    START_DAY, drop_ignored_series_due, from_completion, read_date, recur_err, series_dates,
+    set_date_prop, write_rule,
+};
 use crate::edit::complete::{State, mark_completed, mark_open, state};
 use crate::edit::{EditError, the_todo, touch};
 use crate::ical::{Calendar, Component, Property};
-use crate::recur::{self, Dates};
+use crate::model::own::{SERIES_DUE, series_due};
+use crate::recur;
 
 pub(super) const COPY_OF: &str = "X-TWYDO-COPY-OF";
 
@@ -34,6 +38,7 @@ pub fn complete(cal: &mut Calendar, now: DateTime<Utc>) -> Result<(), EditError>
         return refuse("use complete_repeating for repeating tasks");
     }
     open_only(todo)?;
+    drop_ignored_series_due(todo);
     mark_completed(todo, now);
     touch(todo, now);
     *cal = work;
@@ -72,15 +77,17 @@ pub fn complete_repeating(
         _ => return refuse("several RRULEs are not supported"),
     };
     let rule = recur::parse_strict(&raw).map_err(recur_err)?;
-    let dates = Dates {
-        due: read_date(todo, "DUE")?,
-        start: read_date(todo, "DTSTART")?,
-        start_day: todo
-            .prop(START_DAY)
+    let dates = series_dates(
+        read_date(todo, "DUE")?,
+        read_date(todo, "DTSTART")?,
+        todo.prop(START_DAY)
             .and_then(|p| crate::model::own::parse_start_day(&p.value)),
-    };
+        series_due(todo),
+        tz,
+    )?;
     let basis = recur::basis_at(from_completion(todo), now, tz);
     let Some(next) = recur::occurrence(&dates, &rule, basis).map_err(recur_err)? else {
+        drop_ignored_series_due(todo);
         mark_completed(todo, now);
         touch(todo, now);
         return Ok(Repeated::Ended(live));
@@ -92,7 +99,13 @@ pub fn complete_repeating(
     if let Some(p) = c.prop_mut("UID") {
         p.set_value(copy_uid);
     }
-    for name in ["RRULE", "X-TWYDO-REPEAT-FROM", START_DAY, COPY_OF] {
+    for name in [
+        "RRULE",
+        "X-TWYDO-REPEAT-FROM",
+        START_DAY,
+        SERIES_DUE,
+        COPY_OF,
+    ] {
         c.remove_props(name);
     }
     let after = ["X-TWYDO-ORDER", "RELATED-TO", "STATUS"]
@@ -111,6 +124,7 @@ pub fn complete_repeating(
         set_date_prop(todo, "DTSTART", v, &[]);
     }
     write_start_day(todo, next.start_day);
+    todo.remove_props(SERIES_DUE);
     write_rule(todo, &recur::decrement_count(&rule));
     touch(todo, now);
     Ok(Repeated::Advanced { live, copy })

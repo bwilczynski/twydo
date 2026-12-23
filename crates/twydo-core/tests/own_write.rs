@@ -715,6 +715,31 @@ fn check_and_plan_agree() {
                 },
             ],
         ),
+        (
+            OwnEnv::from_files(&[
+                (
+                    "work",
+                    "ends",
+                    &ics(
+                        "ends",
+                        &moved_occurrence("RRULE:FREQ=MONTHLY;BYMONTHDAY=-1;UNTIL=20261231\n"),
+                    ),
+                ),
+                ("work", "goes", &ics("goes", &moved_occurrence(LAST_DAY))),
+                (
+                    "work",
+                    "sub",
+                    &ics(
+                        "sub",
+                        &format!(
+                            "RELATED-TO;RELTYPE=PARENT:goes\n{}",
+                            moved_occurrence(LAST_DAY)
+                        ),
+                    ),
+                ),
+            ]),
+            vec![complete("ends"), complete("goes"), complete("sub")],
+        ),
     ];
     for (env, ops) in cases {
         let store = env.store();
@@ -1357,7 +1382,16 @@ fn a_member_copy_of_a_uid_with_escapes_reads_back_as_that_uid() {
         "DUE:20270310T090000\nRELATED-TO:parent\nRRULE:FREQ=DAILY\n",
     );
     let step = twydo_core::recur::Step::Days(1);
-    let adv = edit::advance_member(&cal, "copy-m", "parent", "parent-copy", step, now()).unwrap();
+    let adv = edit::advance_member(
+        &cal,
+        "copy-m",
+        "parent",
+        "parent-copy",
+        step,
+        warsaw(),
+        now(),
+    )
+    .unwrap();
     let todo = adv.copy.root.children_named("VTODO").next().unwrap();
     let p = todo.prop("X-TWYDO-COPY-OF").unwrap();
     assert_eq!(
@@ -1366,4 +1400,200 @@ fn a_member_copy_of_a_uid_with_escapes_reads_back_as_that_uid() {
         "{}",
         p.value
     );
+}
+
+// ---- a moved occurrence ----
+
+const LAST_DAY: &str = "RRULE:FREQ=MONTHLY;BYMONTHDAY=-1\n";
+
+/// Due 28 December 2026 in place of the series' 31 December.
+fn moved_occurrence(rule: &str) -> String {
+    format!(
+        "DUE;VALUE=DATE:20261228\n{rule}\
+         X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20261228:20261231\n"
+    )
+}
+
+/// The whole line of the series due.
+fn series_line(text: &str) -> Option<String> {
+    text.lines()
+        .find(|l| l.starts_with("X-TWYDO-SERIES-DUE"))
+        .map(str::to_string)
+}
+
+fn once(uid: &str, due: Due) -> Op {
+    Op::Edit {
+        uid: uid.into(),
+        changes: vec![Change::DueOnce(due)],
+    }
+}
+
+fn date(y: i32, m: u32, d: u32) -> chrono::NaiveDate {
+    chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap()
+}
+
+#[test]
+fn completing_a_moved_occurrence() {
+    let (live, copy) = advance_at(&moved_occurrence(LAST_DAY), now());
+    assert_eq!(line(&live, "DUE").as_deref(), Some("20270131"));
+    assert_eq!(
+        line(&live, "RRULE").as_deref(),
+        Some("FREQ=MONTHLY;BYMONTHDAY=-1")
+    );
+    assert_eq!(series_line(&live), None);
+    assert_eq!(line(&copy, "DUE").as_deref(), Some("20261228"));
+    assert_eq!(line(&copy, "RRULE"), None);
+    assert_eq!(series_line(&copy), None);
+}
+
+#[test]
+fn a_date_only_series_returns_to_dates() {
+    let body = format!("DTSTART;VALUE=DATE:20261201\nDUE;VALUE=DATE:20261231\n{LAST_DAY}");
+    let env = OwnEnv::from_files(&[("work", "t", &ics("t", &body))]);
+    let mut store = env.store();
+    let due = Due::Time(date(2027, 1, 2).and_hms_opt(17, 0, 0).unwrap());
+    store.apply(&env.snap(), &once("t", due), now()).unwrap();
+    let moved = env.file("work/t.ics");
+    assert_eq!(line(&moved, "DTSTART").as_deref(), Some("20261201T000000"));
+    store.apply(&env.snap(), &complete("t"), later(1)).unwrap();
+    let t = env.file("work/t.ics");
+    assert!(t.contains("DTSTART;VALUE=DATE:20270101\r\n"), "{t}");
+    assert!(t.contains("DUE;VALUE=DATE:20270131\r\n"), "{t}");
+    assert_eq!(series_line(&t), None);
+}
+
+#[test]
+fn a_moved_last_occurrence_ends_in_place() {
+    let body = moved_occurrence("RRULE:FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=1\n");
+    let env = OwnEnv::from_files(&[("work", "t", &ics("t", &body))]);
+    let before = env.file("work/t.ics");
+    let mut store = env.store();
+    store.apply(&env.snap(), &complete("t"), now()).unwrap();
+    let done = env.file("work/t.ics");
+    assert_eq!(line(&done, "STATUS").as_deref(), Some("COMPLETED"));
+    assert_eq!(series_line(&done), series_line(&before));
+    assert_eq!(env.files().len(), 1);
+    store.apply(&env.snap(), &reopen("t"), later(1)).unwrap();
+    let t = env.task("t");
+    assert_eq!(
+        line(&env.file("work/t.ics"), "DUE").as_deref(),
+        Some("20261228")
+    );
+    assert_eq!(
+        t.series_anchor(),
+        Some(&twydo_core::ical::value::IcalDateTime::Date(date(
+            2026, 12, 31
+        )))
+    );
+}
+
+#[test]
+fn a_count_drops_by_one() {
+    let body = "DUE;VALUE=DATE:20270205\nRRULE:FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=10\n\
+                X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20270205:20261231\n";
+    let (live, _) = advance_at(body, now());
+    assert_eq!(line(&live, "DUE").as_deref(), Some("20270228"));
+    assert_eq!(
+        line(&live, "RRULE").as_deref(),
+        Some("FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=9")
+    );
+}
+
+#[test]
+fn a_utc_series_near_midnight() {
+    let body = format!(
+        "DUE;VALUE=DATE:20270101\n{LAST_DAY}\
+         X-TWYDO-SERIES-DUE;X-TWYDO-FOR=20270101:20261231T233000Z\n"
+    );
+    let (live, _) = advance_at(&body, now());
+    assert_eq!(line(&live, "DUE").as_deref(), Some("20270131T233000Z"));
+    // A changed time is compared by its day in the series' zone: 00:30 on 2 January in Warsaw
+    // is still 1 January in UTC.
+    let body = "DUE:20270102T003000\nRRULE:FREQ=DAILY\n\
+                X-TWYDO-SERIES-DUE;X-TWYDO-FOR=20270102T003000:20261231T233000Z\n";
+    let (live, _) = advance_at(body, now());
+    assert_eq!(line(&live, "DUE").as_deref(), Some("20270102T233000Z"));
+}
+
+#[test]
+fn reopening_the_copy_is_ordinary() {
+    let env = OwnEnv::from_files(&[("work", "t", &ics("t", &moved_occurrence(LAST_DAY)))]);
+    let mut store = env.store();
+    let id = store.apply(&env.snap(), &complete("t"), now()).unwrap();
+    let copy = copy_uid(&store, &id, "t");
+    store.apply(&env.snap(), &reopen(&copy), later(1)).unwrap();
+    let text = env.file(&format!("work/{copy}.ics"));
+    assert_eq!(line(&text, "STATUS").as_deref(), Some("NEEDS-ACTION"));
+    assert_eq!(line(&text, "DUE").as_deref(), Some("20261228"));
+    assert_eq!(line(&text, "RRULE"), None);
+    assert_eq!(series_line(&text), None);
+}
+
+#[test]
+fn undo_and_redo_restore_the_property() {
+    let body = format!("DUE;VALUE=DATE:20261231\n{LAST_DAY}");
+    let env = OwnEnv::from_files(&[("work", "t", &ics("t", &body))]);
+    let mut store = env.store();
+    let ops = [once("t", Due::Date(date(2026, 12, 28))), complete("t")];
+    for (n, op) in (0i64..).zip(ops) {
+        let before = every_file(&env);
+        store.apply(&env.snap(), &op, later(3 * n)).unwrap();
+        let after = every_file(&env);
+        assert_ne!(before, after, "{op:?}");
+        store.undo_last(later(3 * n + 1)).unwrap();
+        assert_eq!(every_file(&env), before, "{op:?}");
+        store.redo_last(later(3 * n + 2)).unwrap();
+        assert_eq!(every_file(&env), after, "{op:?}");
+    }
+}
+
+#[test]
+fn moving_lists_keeps_the_property() {
+    let env = OwnEnv::from_files(&[
+        ("work", "t", &ics("t", &moved_occurrence(LAST_DAY))),
+        ("home", "other", &ics("other", "")),
+    ]);
+    let before = series_line(&env.file("work/t.ics"));
+    let mut store = env.store();
+    let op = Op::Move {
+        uid: "t".into(),
+        to: "home".into(),
+    };
+    store.apply(&env.snap(), &op, now()).unwrap();
+    let moved = env
+        .files()
+        .into_iter()
+        .filter(|f| f != "home/other.ics")
+        .map(|f| env.file(&f))
+        .collect::<Vec<_>>();
+    let [text] = &moved[..] else {
+        panic!("{moved:?}")
+    };
+    assert_ne!(line(text, "UID").as_deref(), Some("t"));
+    assert_eq!(series_line(text), before);
+}
+
+#[test]
+fn a_start_cleared_with_a_one_off_date_goes_first() {
+    let body = format!("DTSTART:20261230T090000\nDUE:20261231T170000\n{LAST_DAY}");
+    let due = Change::DueOnce(Due::Date(date(2026, 12, 28)));
+    for changes in [
+        vec![due.clone(), Change::Start(None)],
+        vec![Change::Start(None), due.clone()],
+    ] {
+        let env = OwnEnv::from_files(&[("work", "t", &ics("t", &body))]);
+        let mut store = env.store();
+        let op = Op::Edit {
+            uid: "t".into(),
+            changes,
+        };
+        store.apply(&env.snap(), &op, now()).unwrap();
+        let t = env.file("work/t.ics");
+        assert_eq!(line(&t, "DTSTART"), None);
+        assert!(t.contains("DUE;VALUE=DATE:20261228\r\n"), "{t}");
+        assert_eq!(
+            series_line(&t).as_deref(),
+            Some("X-TWYDO-SERIES-DUE;X-TWYDO-FOR=20261228:20261231T170000")
+        );
+    }
 }

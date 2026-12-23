@@ -1100,3 +1100,161 @@ fn summaries(env: &OwnEnv) -> Vec<String> {
 fn has_duplicate(sorted: &[String]) -> bool {
     sorted.windows(2).any(|w| w[0] == w[1])
 }
+
+// ---- a moved occurrence in a family ----
+
+const LAST_DAY: &str = "RRULE:FREQ=MONTHLY;BYMONTHDAY=-1\n";
+
+/// A series due of 31 December 2026 kept for the due written `due`.
+fn series(due: &str) -> String {
+    format!("X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR={due}:20261231\n")
+}
+
+/// A property left behind by a due that changed again: it does not count.
+const STALE: &str = "X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20200101:20261231\n";
+
+#[test]
+fn subtasks_step_from_the_series() {
+    let parent = format!("DUE;VALUE=DATE:20270102\n{LAST_DAY}{}", series("20270102"));
+    let env = OwnEnv::from_files(&[
+        ("work", "p", &ics("p", &parent)),
+        ("work", "s", &ics("s", &sub(1, "DUE;VALUE=DATE:20261220\n"))),
+    ]);
+    let mut store = env.store();
+    apply(&env, &mut store, &complete("p"), later(1));
+    assert_eq!(
+        line(&env.file("work/p.ics"), "DUE").as_deref(),
+        Some("20270131")
+    );
+    assert_eq!(
+        line(&env.file("work/s.ics"), "DUE").as_deref(),
+        Some("20270120")
+    );
+}
+
+#[test]
+fn a_moved_subtask_returns_then_steps() {
+    let weekly = "DUE;VALUE=DATE:20261227\nRRULE:FREQ=WEEKLY;BYDAY=FR;COUNT=5\n\
+                  X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20261227:20261225\n";
+    let env = OwnEnv::from_files(&[
+        (
+            "work",
+            "p",
+            &ics("p", &format!("DUE;VALUE=DATE:20261231\n{LAST_DAY}")),
+        ),
+        ("work", "s", &ics("s", &sub(1, weekly))),
+    ]);
+    let mut store = env.store();
+    apply(&env, &mut store, &complete("p"), later(1));
+    let s = env.file("work/s.ics");
+    assert_eq!(line(&s, "DUE").as_deref(), Some("20270125"));
+    assert_eq!(line(&s, "X-TWYDO-SERIES-DUE"), None);
+    assert_eq!(
+        line(&s, "RRULE").as_deref(),
+        Some("FREQ=WEEKLY;BYDAY=FR;COUNT=5")
+    );
+    let copy = copy_under(
+        &env,
+        "s",
+        Some(&line(&copy_under(&env, "p", None), "UID").unwrap()),
+    );
+    assert_eq!(line(&copy, "DUE").as_deref(), Some("20261227"));
+    assert_eq!(line(&copy, "X-TWYDO-SERIES-DUE"), None);
+}
+
+/// A due off the rule's day: the next one is in the same month, a step of no months.
+const ZERO_STEP: &str = "DUE;VALUE=DATE:20270105\nRRULE:FREQ=MONTHLY;BYMONTHDAY=20\n";
+
+#[test]
+fn a_moved_subtask_returns_even_when_the_step_is_zero() {
+    let weekly = "DTSTART:20261221T000000\nDUE:20261227T170000\nRRULE:FREQ=WEEKLY;BYDAY=FR\n\
+                  X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20261227T170000:20261225\n";
+    let env = OwnEnv::from_files(&[
+        ("work", "p", &ics("p", ZERO_STEP)),
+        ("work", "s", &ics("s", &sub(1, weekly))),
+    ]);
+    let mut store = env.store();
+    apply(&env, &mut store, &complete("p"), later(1));
+    let s = env.file("work/s.ics");
+    assert!(s.contains("DTSTART;VALUE=DATE:20261221\r\n"), "{s}");
+    assert!(s.contains("DUE;VALUE=DATE:20261225\r\n"), "{s}");
+    assert_eq!(line(&s, "X-TWYDO-SERIES-DUE"), None);
+}
+
+#[test]
+fn ignored_properties_go_on_completion() {
+    let stale_due = format!("DUE;VALUE=DATE:20270110\n{STALE}");
+    // A one-time task, a series that ends in place and a subtask completed with its parent.
+    let env = OwnEnv::from_files(&[
+        ("work", "once", &ics("once", &stale_due)),
+        (
+            "work",
+            "last",
+            &ics("last", &format!("{stale_due}RRULE:FREQ=DAILY;COUNT=1\n")),
+        ),
+        ("work", "p", &ics("p", "")),
+        (
+            "work",
+            "s",
+            &ics("s", &sub(1, &format!("{stale_due}RRULE:FREQ=DAILY\n"))),
+        ),
+    ]);
+    let mut store = env.store();
+    for uid in ["once", "last", "p"] {
+        apply(&env, &mut store, &complete(uid), later(1));
+    }
+    for uid in ["once", "last", "s"] {
+        let t = env.file(&format!("work/{uid}.ics"));
+        assert_eq!(line(&t, "STATUS").as_deref(), Some("COMPLETED"), "{uid}");
+        assert_eq!(line(&t, "X-TWYDO-SERIES-DUE"), None, "{uid}");
+    }
+
+    // A member the step does not move; ended and cancelled ones keep their bytes.
+    let ended = format!("{DONE}{stale_due}RRULE:FREQ=DAILY;COUNT=1\n");
+    let env = OwnEnv::from_files(&[
+        ("work", "p", &ics("p", ZERO_STEP)),
+        ("work", "still", &ics("still", &sub(1, &stale_due))),
+        ("work", "ended", &ics("ended", &sub(2, &ended))),
+        (
+            "work",
+            "cancelled",
+            &ics(
+                "cancelled",
+                &sub(3, &format!("STATUS:CANCELLED\n{stale_due}")),
+            ),
+        ),
+    ]);
+    let before = every_file(&env);
+    let mut store = env.store();
+    apply(&env, &mut store, &complete("p"), later(1));
+    let still = env.file("work/still.ics");
+    assert_eq!(line(&still, "DUE").as_deref(), Some("20270110"));
+    assert_eq!(line(&still, "X-TWYDO-SERIES-DUE"), None);
+    unchanged(&env, &before, &["ended", "cancelled"]);
+}
+
+#[test]
+fn a_moved_subtask_completed_in_place_reopens_with_both_dates() {
+    let moved = format!("DUE;VALUE=DATE:20261228\n{LAST_DAY}{}", series("20261228"));
+    let env = OwnEnv::from_files(&[
+        ("work", "p", &ics("p", "")),
+        ("work", "s", &ics("s", &sub(1, &moved))),
+    ]);
+    let kept = |t: &str| {
+        assert_eq!(line(t, "DUE").as_deref(), Some("20261228"), "{t}");
+        assert_eq!(
+            line(t, "X-TWYDO-SERIES-DUE").as_deref(),
+            Some("20261231"),
+            "{t}"
+        );
+    };
+    let mut store = env.store();
+    apply(&env, &mut store, &complete("p"), later(1));
+    let s = env.file("work/s.ics");
+    assert_eq!(line(&s, "STATUS").as_deref(), Some("COMPLETED"));
+    kept(&s);
+    apply(&env, &mut store, &reopen("p"), later(2));
+    let s = env.file("work/s.ics");
+    assert_eq!(line(&s, "STATUS").as_deref(), Some("NEEDS-ACTION"));
+    kept(&s);
+}

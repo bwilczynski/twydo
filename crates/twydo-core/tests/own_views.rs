@@ -7,6 +7,9 @@ use chrono::{DateTime, TimeZone};
 use chrono_tz::Tz;
 use twydo_core::config::{Config, ListPrefs, SortField, StorageFormat};
 use twydo_core::details::subtask_count;
+use twydo_core::edit::{Change, Due, own::apply_changes};
+use twydo_core::ical::{parse, serialize};
+use twydo_core::remind::timed;
 use twydo_core::vdir::load_as;
 use twydo_core::views::{Counts, DateGroup, Expansion, Row, Snapshot, View, build_view, counts};
 
@@ -344,4 +347,57 @@ fn family_facts_are_none_without_the_files_bytes_or_sent_facts() {
         bare.with_family(sent).family(p).map(|f| f.open_subtasks),
         Some(2)
     );
+}
+
+#[test]
+fn views_and_reminders_use_the_changed_due() {
+    // A series on the last day, started on the 14th, with an alert one day before the due.
+    let text = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\nBEGIN:VTODO\r\nUID:t\r\n\
+                SUMMARY:t\r\nDTSTART;VALUE=DATE:20270114\r\nDUE;VALUE=DATE:20270131\r\n\
+                RRULE:FREQ=MONTHLY;BYMONTHDAY=-1\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\n\
+                DESCRIPTION:x\r\nTRIGGER;RELATED=END:-P1D\r\nEND:VALARM\r\nEND:VTODO\r\n\
+                END:VCALENDAR\r\n";
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("l")).unwrap();
+    let load = |bytes: &[u8]| {
+        std::fs::write(dir.path().join("l/t.ics"), bytes).unwrap();
+        let report = load_as(dir.path(), StorageFormat::New, WARSAW).unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let mut cfg = Config::with_vdir(dir.path().to_path_buf());
+        cfg.storage.format = StorageFormat::New;
+        cfg.timezone = Some("Europe/Warsaw".to_string());
+        Snapshot::new(report, cfg)
+    };
+    let today = |s: &Snapshot, g| {
+        group(
+            s,
+            &build_view(s, &View::Today, now(), &Expansion::default()).groups,
+            g,
+        )
+    };
+    let in_next_7_days =
+        |s: &Snapshot| all_uids(s, &View::NextDays(7), &Expansion::default()).contains("t");
+    let alert = |s: &Snapshot| timed(&s.tasks[0], WARSAW)[0].at.to_rfc3339();
+
+    let before = load(text.as_bytes());
+    assert_eq!(today(&before, DateGroup::InProgress), ["t"]);
+    assert!(!in_next_7_days(&before));
+    assert_eq!(alert(&before), "2027-01-29T23:00:00+00:00");
+
+    let mut cal = parse(text.as_bytes()).unwrap();
+    let due = Due::Date(now().date_naive());
+    apply_changes(&mut cal, &[Change::DueOnce(due)], now().to_utc(), WARSAW).unwrap();
+    let written = String::from_utf8(serialize(&cal)).unwrap();
+    let moved = load(written.as_bytes());
+    assert_eq!(today(&moved, DateGroup::Today), ["t"]);
+    assert!(today(&moved, DateGroup::InProgress).is_empty());
+    assert!(in_next_7_days(&moved));
+    assert_eq!(alert(&moved), "2027-01-13T23:00:00+00:00");
+
+    let kept = |s: &str| {
+        let alarm = &s[s.find("BEGIN:VALARM").unwrap()..s.find("END:VALARM").unwrap()];
+        let start = s.lines().find(|l| l.starts_with("DTSTART")).unwrap();
+        (alarm.to_string(), start.to_string())
+    };
+    assert_eq!(kept(&written), kept(text));
 }

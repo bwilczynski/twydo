@@ -1,7 +1,9 @@
 use chrono::{NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
-use twydo_core::edit::own::{Notice, apply_changes};
+use twydo_core::config::StorageFormat;
+use twydo_core::edit::own::{Notice, Repeated, apply_changes, complete_repeating};
 use twydo_core::edit::{Change, Due};
+use twydo_core::ical::value::IcalDateTime;
 use twydo_core::ical::{Calendar, parse, serialize};
 use twydo_core::model::AlertOffset;
 use twydo_core::model::repeat::{End, Freq, RRule};
@@ -26,7 +28,8 @@ fn text(cal: &Calendar) -> String {
 }
 
 fn has(cal: &Calendar, line: &str) -> bool {
-    text(cal).lines().any(|l| l == line)
+    // Long lines are folded on the wire.
+    text(cal).replace("\r\n ", "").lines().any(|l| l == line)
 }
 
 fn day(y: i32, m: u32, d: u32) -> NaiveDate {
@@ -606,4 +609,426 @@ fn a_whitespace_only_description_is_not_written() {
     .unwrap()
     .0;
     assert!(!text(&t).contains("DESCRIPTION"));
+}
+
+const LAST_DAY: &str = "RRULE:FREQ=MONTHLY;BYMONTHDAY=-1";
+const SERIES: &str = "X-TWYDO-SERIES-DUE";
+
+fn last_day_task() -> Calendar {
+    task(&["DUE;VALUE=DATE:20261231", LAST_DAY])
+}
+
+fn once(d: Due) -> Change {
+    Change::DueOnce(d)
+}
+
+fn date(m: u32, d: u32) -> Due {
+    Due::Date(day(2026, m, d))
+}
+
+fn refused(cal: &mut Calendar, changes: &[Change], why: &str) {
+    let before = text(cal);
+    let e = apply_changes(cal, changes, now(), TZ)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(e, why, "{changes:?}");
+    assert_eq!(text(cal), before);
+}
+
+#[test]
+fn due_once_keeps_the_rule() {
+    let mut c = task(&[
+        "DUE;VALUE=DATE:20261231",
+        LAST_DAY,
+        "DTSTAMP:20260101T000000Z",
+        "LAST-MODIFIED:20260101T000000Z",
+    ]);
+    let before = text(&c);
+    assert!(edit(&mut c, once(date(12, 28))).unwrap().is_empty());
+    let expect = before
+        .replace("DUE;VALUE=DATE:20261231", "DUE;VALUE=DATE:20261228")
+        .replace(
+            "BYMONTHDAY=-1\r\n",
+            "BYMONTHDAY=-1\r\nX-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20261228:20261231\r\n",
+        )
+        .replace("20260101T000000Z", "20270101T120000Z");
+    assert_eq!(text(&c), expect);
+}
+
+#[test]
+fn due_once_twice_keeps_the_first_series_date() {
+    let mut c = last_day_task();
+    edit(&mut c, once(date(12, 28))).unwrap();
+    edit(&mut c, once(date(12, 29))).unwrap();
+    assert!(has(&c, "DUE;VALUE=DATE:20261229"));
+    assert!(has(
+        &c,
+        "X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20261229:20261231"
+    ));
+    assert_eq!(text(&c).matches(SERIES).count(), 1);
+}
+
+#[test]
+fn due_once_back_to_the_series_removes_the_property() {
+    let mut c = last_day_task();
+    edit(&mut c, once(date(12, 28))).unwrap();
+    edit(&mut c, once(date(12, 31))).unwrap();
+    assert!(has(&c, "DUE;VALUE=DATE:20261231"));
+    assert!(!text(&c).contains(SERIES));
+
+    let mut c = task(&["DUE:20261231T100000", LAST_DAY]);
+    edit(&mut c, once(Due::Time(time(2026, 12, 31, 11, 0)))).unwrap();
+    assert!(has(
+        &c,
+        "X-TWYDO-SERIES-DUE;X-TWYDO-FOR=20261231T110000:20261231T100000"
+    ));
+}
+
+#[test]
+fn due_once_allows_a_day_off_the_pattern() {
+    let mut c = task(&["DUE;VALUE=DATE:20270112", "RRULE:FREQ=MONTHLY;BYDAY=2TU"]);
+    edit(&mut c, once(Due::Date(day(2027, 1, 15)))).unwrap();
+    assert!(has(&c, "DUE;VALUE=DATE:20270115"));
+    assert!(has(&c, "RRULE:FREQ=MONTHLY;BYDAY=2TU"));
+    assert!(has(
+        &c,
+        "X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20270115:20270112"
+    ));
+}
+
+#[test]
+fn due_once_is_refused() {
+    let new = once(date(12, 28));
+    let mut c = task(&["DUE;VALUE=DATE:20261231"]);
+    refused(
+        &mut c,
+        std::slice::from_ref(&new),
+        "this task does not repeat",
+    );
+
+    let mut c = task(&["DTSTART;VALUE=DATE:20261201", LAST_DAY]);
+    refused(&mut c, std::slice::from_ref(&new), "set a due date first");
+
+    let mut c = last_day_task();
+    for other in [
+        Change::Due(Some(date(12, 29))),
+        Change::Due(None),
+        spec(monthly(), false),
+        Change::Repeat(None),
+        once(date(12, 29)),
+    ] {
+        let why = "one due change at a time";
+        refused(&mut c, &[new.clone(), other.clone()], why);
+        refused(&mut c, &[other, new.clone()], why);
+    }
+
+    let mut c = task(&["DTSTART:20261201T090000", "DUE:20261231T170000", LAST_DAY]);
+    refused(
+        &mut c,
+        std::slice::from_ref(&new),
+        "this would drop the start's time: change the start first",
+    );
+
+    let mut c = task(&[
+        "DTSTART;VALUE=DATE:20261228",
+        "DUE;VALUE=DATE:20261231",
+        LAST_DAY,
+    ]);
+    refused(&mut c, &[new], "the start must be before the due date");
+}
+
+#[test]
+fn due_once_on_plain_after_done_acts_as_due() {
+    let lines = [
+        "DUE;VALUE=DATE:20261231",
+        "RRULE:FREQ=MONTHLY",
+        "X-TWYDO-REPEAT-FROM:COMPLETION",
+    ];
+    let (mut a, mut b) = (task(&lines), task(&lines));
+    edit(&mut a, Change::Due(Some(date(12, 28)))).unwrap();
+    edit(&mut b, once(date(12, 28))).unwrap();
+    assert_eq!(text(&a), text(&b));
+    assert!(!text(&b).contains(SERIES));
+}
+
+#[test]
+fn due_moves_the_series_and_forgets() {
+    let mut c = last_day_task();
+    edit(&mut c, once(date(12, 28))).unwrap();
+    edit(&mut c, Change::Due(Some(date(12, 29)))).unwrap();
+    assert!(has(&c, "DUE;VALUE=DATE:20261229"));
+    assert!(has(&c, "RRULE:FREQ=MONTHLY;BYMONTHDAY=28,29;BYSETPOS=-1"));
+    assert!(!text(&c).contains(SERIES));
+}
+
+#[test]
+fn repeat_change_uses_the_series_date() {
+    let kept = "X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20261228:20261231";
+    let mut c = last_day_task();
+    edit(&mut c, once(date(12, 28))).unwrap();
+    let mut every_two = monthly();
+    every_two.interval = 2;
+    every_two.by_month_day = vec![-1];
+    edit(&mut c, spec(every_two, false)).unwrap();
+    assert!(has(&c, "RRULE:FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=-1"));
+    assert!(has(&c, kept));
+
+    edit(&mut c, spec(monthly(), false)).unwrap();
+    assert!(has(&c, LAST_DAY));
+    assert!(has(&c, "DUE;VALUE=DATE:20261228"));
+    assert!(has(&c, kept));
+}
+
+#[test]
+fn clearing_forgets() {
+    let mut c = last_day_task();
+    edit(&mut c, once(date(12, 28))).unwrap();
+    edit(&mut c, Change::Repeat(None)).unwrap();
+    assert!(!text(&c).contains(SERIES));
+
+    let mut c = task(&[
+        "DTSTART;VALUE=DATE:20261201",
+        "DUE;VALUE=DATE:20261231",
+        LAST_DAY,
+    ]);
+    edit(&mut c, once(date(12, 28))).unwrap();
+    edit(&mut c, Change::Due(None)).unwrap();
+    assert!(!text(&c).contains("DUE"));
+}
+
+const NEW_YORK: &str = "DUE;TZID=America/New_York:20261231T100000";
+
+#[test]
+fn due_once_keeps_a_zone() {
+    let mut c = task(&[NEW_YORK, LAST_DAY]);
+    edit(&mut c, once(date(12, 28))).unwrap();
+    assert!(has(&c, "DUE;VALUE=DATE:20261228"));
+    assert!(has(
+        &c,
+        "X-TWYDO-SERIES-DUE;TZID=America/New_York;X-TWYDO-FOR=20261228:20261231T100000"
+    ));
+    edit(&mut c, once(Due::Time(time(2026, 12, 29, 9, 0)))).unwrap();
+    assert!(has(&c, "DUE;TZID=America/New_York:20261229T090000"));
+    assert!(has(
+        &c,
+        "X-TWYDO-SERIES-DUE;TZID=America/New_York;X-TWYDO-FOR=20261229T090000:20261231T100000"
+    ));
+}
+
+#[test]
+fn due_keeps_a_zone_after_a_date() {
+    let mut c = task(&[NEW_YORK, LAST_DAY]);
+    edit(&mut c, once(date(12, 28))).unwrap();
+    edit(
+        &mut c,
+        Change::Due(Some(Due::Time(time(2026, 12, 29, 9, 0)))),
+    )
+    .unwrap();
+    assert!(has(&c, "DUE;TZID=America/New_York:20261229T090000"));
+    assert!(!text(&c).contains(SERIES));
+}
+
+#[test]
+fn due_once_off_the_pattern_stores_nothing() {
+    let rule = "RRULE:FREQ=WEEKLY;BYDAY=FR";
+    let mut c = task(&["DUE;VALUE=DATE:20270104", rule]);
+    edit(&mut c, once(Due::Date(day(2027, 1, 5)))).unwrap();
+    assert!(has(&c, "DUE;VALUE=DATE:20270105"));
+    assert!(has(&c, rule));
+    assert!(!text(&c).contains(SERIES));
+
+    // With nothing stored the new due is the anchor, so `UNTIL` takes its form.
+    let mut c = task(&[
+        "DUE;VALUE=DATE:20270104",
+        "RRULE:FREQ=WEEKLY;BYDAY=FR;UNTIL=20270630",
+    ]);
+    let n = edit(&mut c, once(Due::Time(time(2027, 1, 5, 9, 0)))).unwrap();
+    assert!(has(&c, "RRULE:FREQ=WEEKLY;BYDAY=FR;UNTIL=20270630T235959"));
+    assert_eq!(n, vec![Notice::UntilConverted]);
+}
+
+#[test]
+fn interval_change_keeps_a_valid_series_date() {
+    let mut c = last_day_task();
+    edit(&mut c, once(date(12, 28))).unwrap();
+    edit(&mut c, Change::RepeatInterval(2)).unwrap();
+    assert!(has(
+        &c,
+        "X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20261228:20261231"
+    ));
+}
+
+#[test]
+fn stale_property_is_removed() {
+    let stale = "X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20261201:20261130";
+    let fresh = || task(&["DUE;VALUE=DATE:20261231", LAST_DAY, stale, stale]);
+    for change in [
+        Change::Due(Some(date(12, 29))),
+        spec(monthly(), false),
+        Change::RepeatInterval(1),
+        Change::RepeatInterval(2),
+    ] {
+        let mut c = fresh();
+        edit(&mut c, change.clone()).unwrap();
+        assert!(!text(&c).contains(SERIES), "{change:?}");
+    }
+    let mut c = fresh();
+    edit(&mut c, once(date(12, 28))).unwrap();
+    assert_eq!(text(&c).matches(SERIES).count(), 1);
+    assert!(has(
+        &c,
+        "X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20261228:20261231"
+    ));
+
+    let mut c = fresh();
+    edit(&mut c, Change::Summary("New".into())).unwrap();
+    assert_eq!(text(&c).lines().filter(|l| *l == stale).count(), 2);
+}
+
+/// The task as the store reads it back from `cal`.
+fn loaded(cal: &Calendar) -> twydo_core::model::Task {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("work")).unwrap();
+    std::fs::write(tmp.path().join("work/t.ics"), serialize(cal)).unwrap();
+    let mut r = twydo_core::vdir::load_as(tmp.path(), StorageFormat::New, TZ).unwrap();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    r.tasks.remove(0)
+}
+
+#[test]
+fn a_one_off_time_can_be_taken_back() {
+    let start = "DTSTART;VALUE=DATE:20261201";
+    let timed = || {
+        let mut c = task(&[start, "DUE;VALUE=DATE:20261231", LAST_DAY]);
+        let n = edit(&mut c, once(Due::Time(time(2026, 12, 28, 10, 0)))).unwrap();
+        assert_eq!(n, vec![Notice::StartAtMidnight]);
+        assert!(has(&c, "DTSTART:20261201T000000"));
+        c
+    };
+    let mut c = timed();
+    let n = edit(&mut c, once(date(12, 31))).unwrap();
+    assert_eq!(n, vec![Notice::StartTimeDropped]);
+    assert!(has(&c, start));
+    assert!(has(&c, "DUE;VALUE=DATE:20261231"));
+    assert!(has(&c, LAST_DAY));
+    assert!(!text(&c).contains(SERIES));
+
+    let mut c = timed();
+    edit(&mut c, once(date(12, 29))).unwrap();
+    assert!(has(&c, start));
+    assert!(has(&c, "DUE;VALUE=DATE:20261229"));
+    assert!(has(
+        &c,
+        "X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20261229:20261231"
+    ));
+}
+
+#[test]
+fn a_one_off_time_keeps_the_remembered_start_day() {
+    let remembered = "X-TWYDO-START-DAY:31";
+    let mut c = task(&[
+        "DTSTART;VALUE=DATE:20261130",
+        "DUE;VALUE=DATE:20261231",
+        LAST_DAY,
+        remembered,
+    ]);
+    edit(&mut c, once(Due::Time(time(2026, 12, 28, 10, 0)))).unwrap();
+    assert!(has(&c, remembered));
+    edit(&mut c, once(date(12, 31))).unwrap();
+    assert!(has(&c, remembered));
+}
+
+#[test]
+fn due_once_with_a_time_keeps_an_until_date() {
+    let rule = "RRULE:FREQ=MONTHLY;BYMONTHDAY=-1;UNTIL=20270131";
+    let mut c = task(&["DUE;VALUE=DATE:20261231", rule]);
+    let n = edit(&mut c, once(Due::Time(time(2026, 12, 28, 10, 0)))).unwrap();
+    assert!(n.is_empty());
+    assert!(has(&c, rule));
+    let t = loaded(&c);
+    assert_eq!(t.blocked, None);
+    assert_eq!(t.series_due, Some(IcalDateTime::Date(day(2026, 12, 31))));
+}
+
+#[test]
+fn due_once_on_a_utc_series() {
+    let series = IcalDateTime::Utc(time(2026, 12, 31, 10, 0).and_utc());
+    let base = || task(&["DUE:20261231T100000Z", LAST_DAY]);
+    for (due, written, line) in [
+        (
+            Due::Time(time(2026, 12, 28, 9, 0)),
+            "DUE:20261228T080000Z",
+            "X-TWYDO-SERIES-DUE;X-TWYDO-FOR=20261228T080000Z:20261231T100000Z",
+        ),
+        (
+            date(12, 28),
+            "DUE;VALUE=DATE:20261228",
+            "X-TWYDO-SERIES-DUE;X-TWYDO-FOR=20261228:20261231T100000Z",
+        ),
+    ] {
+        let mut c = base();
+        edit(&mut c, once(due)).unwrap();
+        assert!(has(&c, written), "{}", text(&c));
+        assert!(has(&c, line), "{}", text(&c));
+        let t = loaded(&c);
+        assert_eq!(t.blocked, None);
+        assert_eq!(t.series_due, Some(series.clone()));
+    }
+}
+
+#[test]
+fn due_once_keeps_a_zoned_start() {
+    let start = "DTSTART;TZID=Europe/Warsaw:20261201T090000";
+    let mut c = task(&[start, "DUE;TZID=Europe/Warsaw:20261231T170000", LAST_DAY]);
+    let n = edit(&mut c, once(Due::Time(time(2026, 12, 28, 17, 0)))).unwrap();
+    assert!(n.is_empty());
+    assert!(has(&c, start));
+    assert!(has(&c, "DUE;TZID=Europe/Warsaw:20261228T170000"));
+}
+
+#[test]
+fn due_once_with_an_interval_change() {
+    let interval = Change::RepeatInterval(2);
+    let new = once(date(12, 28));
+    for changes in [[new.clone(), interval.clone()], [interval, new]] {
+        let mut c = last_day_task();
+        apply_changes(&mut c, &changes, now(), TZ).unwrap();
+        assert!(has(&c, "RRULE:FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=-1"));
+        let t = loaded(&c);
+        assert_eq!(t.blocked, None);
+        assert_eq!(t.series_due, Some(IcalDateTime::Date(day(2026, 12, 31))));
+    }
+}
+
+#[test]
+fn a_date_without_a_time_keeps_a_series_in_an_unknown_zone() {
+    let kept = "X-TWYDO-SERIES-DUE;TZID=Custom/Zone;X-TWYDO-FOR=20261228:20261231T090000";
+    let mut c = task(&[
+        "DUE;TZID=Custom/Zone:20261231T090000",
+        "RRULE:FREQ=WEEKLY;INTERVAL=2",
+    ]);
+    edit(&mut c, once(date(12, 28))).unwrap();
+    assert!(has(&c, "DUE;VALUE=DATE:20261228"), "{}", text(&c));
+    assert!(has(&c, kept), "{}", text(&c));
+    assert!(loaded(&c).series_due.is_some());
+
+    let Repeated::Advanced { live, .. } = complete_repeating(&c, now(), TZ, "copy-1").unwrap()
+    else {
+        panic!("the series ended");
+    };
+    assert!(
+        has(&live, "DUE;TZID=Custom/Zone:20270114T090000"),
+        "{}",
+        text(&live)
+    );
+
+    edit(&mut c, once(date(12, 29))).unwrap();
+    assert!(
+        has(
+            &c,
+            "X-TWYDO-SERIES-DUE;TZID=Custom/Zone;X-TWYDO-FOR=20261229:20261231T090000"
+        ),
+        "{}",
+        text(&c)
+    );
 }

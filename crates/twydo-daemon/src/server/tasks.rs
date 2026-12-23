@@ -5,10 +5,13 @@ use std::sync::Arc;
 
 use chrono::{NaiveDate, Weekday};
 use serde_json::Value;
+use twydo_core::admission::check_with_notices;
 use twydo_core::details;
-use twydo_core::form::{Form, NewTarget};
+use twydo_core::edit::Op;
+use twydo_core::form::{Form, NO_CHANGES, NewTarget};
 use twydo_core::format::relative_date;
 use twydo_core::model::Status;
+use twydo_core::own::{DueSave, due_save};
 use twydo_core::views::Snapshot;
 
 use super::Shared;
@@ -16,8 +19,8 @@ use super::admin::unresolved_conflict_uids;
 use super::views::{due_flags, list_color, list_name};
 use crate::protocol::rpc::{ErrorKind, RpcError};
 use crate::protocol::tasks::{
-    ChildRow, FieldPreview, FormState, RebasedForm, TaskDetail, TaskParent, TasksFormParams,
-    TasksFormResult, TasksGetParams, TasksGetResult,
+    ChildRow, FieldPreview, FormState, OnceSave, RebasedForm, TaskDetail, TaskParent,
+    TasksFormParams, TasksFormResult, TasksGetParams, TasksGetResult,
 };
 use crate::protocol::views::{RowList, SubtaskCount};
 
@@ -72,6 +75,7 @@ pub fn get(shared: &Arc<Shared>, p: TasksGetParams) -> Result<Value, RpcError> {
             color: list_color(snap, &t.collection),
         },
         due: t.due.as_ref().map(|d| relative_date(d, now)),
+        series_due: details::series_text(t, tz),
         overdue,
         due_today,
         start: t.start.as_ref().map(|s| relative_date(s, now)),
@@ -127,6 +131,12 @@ pub fn get(shared: &Arc<Shared>, p: TasksGetParams) -> Result<Value, RpcError> {
         form,
     })
     .map_err(internal)
+}
+
+/// The notices of a save that moves this occurrence only because the series cannot move.
+fn once_only(mut notices: Vec<String>, why: &str) -> Vec<String> {
+    notices.insert(0, format!("only this one; the series can't move: {why}"));
+    notices
 }
 
 /// `tasks.form`: checks a typed form against the published snapshot; writes nothing and keeps
@@ -191,23 +201,44 @@ pub fn form(shared: &Arc<Shared>, p: TasksFormParams) -> Result<Value, RpcError>
         (cur, false, None)
     };
     let mut notices = Vec::new();
-    let (op, error) = match form.save(today, &snap.config.work_days) {
-        // The new format's rules (a repeat needs a date, a start comes before its due, a
-        // dependent alert needs its due) are the editor's: ask it before the client submits.
-        Ok(op) => {
-            match twydo_core::own::effects_with_notices(snap, &op, shared.clock.now()) {
-                // Admission also looks at the family members the operation carries.
-                Ok((fx, notes)) => match twydo_core::admission::admit(snap, &op, &fx) {
-                    Ok(()) => {
-                        notices = notes;
-                        (Some(op), None)
-                    }
-                    Err(why) => (None, Some(why.0)),
+    let mut once = None;
+    // The new format's rules (a repeat needs a date, a start comes before its due, a dependent
+    // alert needs its due) are the editor's: ask it before the client submits.
+    let now = shared.clock.now();
+    let check = |op: &Op| check_with_notices(snap, op, now).map_err(|why| why.0);
+    let write = form
+        .save(today, &snap.config.work_days)
+        .and_then(|op| match due_save(snap, op) {
+            DueSave::Nothing => Err(NO_CHANGES.to_string()),
+            DueSave::Write(op) => Ok((check(&op)?, op)),
+            DueSave::Ask {
+                once: this_one,
+                series,
+            } => match check(&series) {
+                Ok(notes) => {
+                    once = Some(OnceSave {
+                        notices: check(&this_one).unwrap_or_default(),
+                        op: this_one,
+                    });
+                    Ok((notes, series))
+                }
+                // Only the series is refused: there is nothing left to ask.
+                Err(why) => match check(&this_one) {
+                    Ok(notes) => Ok((once_only(notes, &why), this_one)),
+                    Err(_) => Err(why),
                 },
-                Err(why) => (None, Some(why.0)),
-            }
+            },
+            DueSave::OnceOnly { op, why } => Ok((once_only(check(&op)?, &why), op)),
+        });
+    let (op, error) = match write {
+        Ok((notes, op)) => {
+            notices = notes;
+            (Some(op), None)
         }
-        Err(e) => (None, Some(e)),
+        Err(e) => {
+            once = None;
+            (None, Some(e))
+        }
     };
     serde_json::to_value(TasksFormResult {
         epoch: shared.epoch.clone(),
@@ -218,6 +249,7 @@ pub fn form(shared: &Arc<Shared>, p: TasksFormParams) -> Result<Value, RpcError>
         changed_since,
         rebased,
         notices,
+        once,
     })
     .map_err(internal)
 }

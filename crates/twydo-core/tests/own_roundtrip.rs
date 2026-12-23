@@ -20,7 +20,7 @@ use twydo_core::vdir::load_as;
 use twydo_core::views::Snapshot;
 
 const TZ: Tz = Tz::Europe__Warsaw;
-const FILES: [&str; 8] = [
+const FILES: [&str; 9] = [
     "work/parent.ics",
     "work/sub-dated.ics",
     "work/sub-undated.ics",
@@ -29,6 +29,7 @@ const FILES: [&str; 8] = [
     "home/zoned.ics",
     "home/utc.ics",
     "home/twodo.ics",
+    "home/moved.ics",
 ];
 
 fn root() -> PathBuf {
@@ -163,7 +164,7 @@ fn loads_the_vdir() {
     let mut ids: Vec<&str> = report.collections.iter().map(|c| c.id.as_str()).collect();
     ids.sort();
     assert_eq!(ids, ["home", "work"]);
-    assert_eq!(report.tasks.len(), 8);
+    assert_eq!(report.tasks.len(), 9);
     let task = |uid: &str| report.tasks.iter().find(|t| t.uid == uid).unwrap();
 
     let parent = task("parent-1");
@@ -207,6 +208,11 @@ fn loads_the_vdir() {
             local: day(2027, 3, 10).and_hms_opt(17, 0, 0).unwrap(),
             tzid: "Europe/Warsaw".into()
         })
+    );
+
+    assert_eq!(
+        task("moved-1").series_due,
+        Some(IcalDateTime::Date(day(2026, 12, 31)))
     );
 
     let blocked: Vec<(&str, &str)> = report
@@ -595,6 +601,18 @@ fn every_field_edit_round_trips() {
                 &["SUMMARY:Done title"],
             )],
             check: |t| assert_eq!(t.copy_of.as_deref(), Some("sub-1")),
+        },
+        Case {
+            name: "title keeps the series date",
+            file: "home/moved.ics",
+            uid: "moved-1",
+            changes: vec![Change::Summary("Moved title".into())],
+            notices: vec![],
+            replacements: &[(
+                &["SUMMARY:Synthetic moved occurrence"],
+                &["SUMMARY:Moved title"],
+            )],
+            check: |t| assert_eq!(t.series_due, Some(IcalDateTime::Date(day(2026, 12, 31)))),
         },
     ];
 

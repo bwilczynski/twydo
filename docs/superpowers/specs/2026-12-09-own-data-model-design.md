@@ -223,6 +223,9 @@ do not depend on the vdir.
 
 ## 7. Repeats
 
+The due of a single occurrence can also move without changing the rule: see
+[Changing the due of one occurrence](2026-12-23-due-only-this-one-design.md).
+
 **Patterns.** Everything the repeat field accepts today becomes settable and completable: every
 N days, weeks (with weekdays), months, years; Nth or last weekday; **last day of month**;
 **last workday**; **Nth/last weekend day**; with `after done`, `until <date>` and `N times`.

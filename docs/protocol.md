@@ -3,7 +3,7 @@
 `tdo daemon` serves the TUI and the CLI over a Unix socket. You can write your own client
 against the same protocol. This page is the short version; the design has the detail
 ([§6](superpowers/specs/2026-11-09-daemon-design.md#6-the-protocol), with later generations in the current schema), and the schema files below
-are the reference. The protocol is generation 6, as declared by the daemon. The generated schema is the reference for client integrations. Read the schema before building an independent client; method results evolve with the generation.
+are the reference. The protocol is generation 7, as declared by the daemon. The generated schema is the reference for client integrations. Read the schema before building an independent client; method results evolve with the generation.
 
 ## The socket
 
@@ -37,7 +37,7 @@ The first call. It names the client and the instance it means:
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"hello","params":{"client":"my-client","version":"0.1.0",
- "protocol":6,"session":null,
+ "protocol":7,"session":null,
  "instance":{"config":"/home/user/.config/twydo/config.toml","vdir":null}}}
 ```
 
@@ -124,6 +124,16 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   task changed since opening, the daemon rebases the typed form and reports `changed_since`,
   `rebased` (new initial values/basis, overwritten and dropped fields), plus any date conversion
   `notices`. The method reads one published snapshot and does not write.
+- One occurrence of a repeating task can have its due changed on its own
+  ([tasks.md](tasks.md#moving-one-occurrence)). In a `save` or `edit` op the change
+  `{"DueOnce": due}` moves this occurrence only, and `{"Due": due}` moves the series.
+  `DueOnce` takes the same value as `Due`, but not `null`. It is refused on a task without a
+  repeat or a due, or in one op with `Due` or `Repeat`; on an `after done` repeat with no
+  weekday or day of the month it does what `Due` does. When a client should ask which is meant,
+  `tasks.form` sets `once` (`{op, notices}`): `op` and `notices` beside it are then "This and
+  future", and those inside it "Only this one". Without `once`, submit `op` as it is.
+  `tasks.get` returns `series_due` (`31 Dec`, with the time when it differs from the due's) on a
+  moved occurrence.
 - `snapshot.get` returns the whole loaded vdir with a `revision`; `status.get` returns sync,
   conflict, journal and refusal state with a `status_rev`.
 - `events.subscribe` starts notifications: `event` (with a rising `seq`: `data.changed`,

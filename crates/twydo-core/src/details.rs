@@ -1,8 +1,9 @@
 //! Task details wording shared by the TUI details pane and the daemon's `tasks.get`.
 
-use chrono::TimeZone;
+use chrono::{Datelike, TimeZone};
 use chrono_tz::Tz;
 
+use crate::dateinput::local_parts;
 use crate::format::describe_alarm;
 use crate::ical::value::Resolved;
 use crate::model::repeat::describe;
@@ -27,10 +28,28 @@ pub fn subtask_count(snap: &Snapshot, idx: usize) -> Option<(usize, usize)> {
 /// The repeat rule in words; `None` without a rule, `"unsupported rule"` when it does not parse.
 pub fn repeat_text(t: &Task, tz: Tz) -> Option<String> {
     let raw = t.rrule.as_ref()?;
-    let anchor = t.due.as_ref().or(t.start.as_ref());
+    let anchor = t.series_anchor();
     Some(match parse_strict(raw) {
         Ok(r) => describe(&r, anchor.map(|d| d.local_date(tz)), t.from_completion),
         Err(_) => "unsupported rule".to_string(),
+    })
+}
+
+/// The date the series gives a moved occurrence: `31 Dec`, with the time (`31 Dec 09:00`) when
+/// it differs from the due's, and with the year when it is not the due's; `None` when the due was not moved on its own.
+pub fn series_text(t: &Task, tz: Tz) -> Option<String> {
+    let (day, time) = local_parts(t.series_due.as_ref()?, tz);
+    let (due_day, due_time) = t.due.as_ref().map(|d| local_parts(d, tz)).unzip();
+    let due_time = due_time.flatten();
+    let format = if due_day.is_some_and(|d| d.year() != day.year()) {
+        "%-d %b %Y"
+    } else {
+        "%-d %b"
+    };
+    let day = day.format(format);
+    Some(match time.filter(|_| time != due_time) {
+        Some(time) => format!("{day} {}", time.format("%H:%M")),
+        None => day.to_string(),
     })
 }
 
@@ -108,6 +127,7 @@ mod tests {
             copy_of: None,
             order: None,
             start_day: None,
+            series_due: None,
         }
     }
 

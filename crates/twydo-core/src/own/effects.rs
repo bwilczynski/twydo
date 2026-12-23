@@ -15,7 +15,7 @@ use crate::ical::Calendar;
 use crate::model::Status;
 #[cfg(test)]
 use crate::model::own::{master_todo, parent_links};
-use crate::recur::{self, Dates};
+use crate::recur;
 use crate::views::{FamilyFacts, Snapshot, Source, compare_items};
 
 const SUBTASK_OF_SUBTASK: &str = "subtasks cannot have subtasks";
@@ -620,11 +620,14 @@ impl Cx<'_> {
         let wrong = |e: recur::RecurError| Blocked(e.to_string());
         let rule = recur::parse_strict(raw).map_err(wrong)?;
         let basis = recur::basis_at(t.from_completion, self.now, self.snap.tz());
-        let dates = Dates {
-            due: t.due.clone(),
-            start: t.start.clone(),
-            start_day: t.start_day,
-        };
+        let dates = edit::series_dates(
+            t.due.clone(),
+            t.start.clone(),
+            t.start_day,
+            t.series_due.clone(),
+            self.snap.tz(),
+        )
+        .map_err(|e| Blocked(e.to_string()))?;
         Ok(
             match recur::occurrence(&dates, &rule, basis).map_err(wrong)? {
                 Some(_) => Completion::Advances,

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::alert::{AlertOffset, CustomAlert};
 use super::task::{Task, Trigger, date_field, read_alarms, read_status, text_field};
-use crate::ical::value::{IcalDateTime, parse_duration, unescape_text};
+use crate::ical::value::{IcalDateTime, parse_date_time, parse_duration, unescape_text};
 use crate::ical::{Calendar, Component};
 use crate::model::repeat::{End, Freq};
 use chrono::{LocalResult, NaiveDateTime, TimeZone, Utc};
@@ -130,7 +130,68 @@ fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
         copy_of,
         order,
         start_day,
+        series_due: series_due(c),
     }
+}
+
+/// The due the series gives this occurrence, kept while its due is moved on its own.
+pub(crate) const SERIES_DUE: &str = "X-TWYDO-SERIES-DUE";
+
+/// The value of [`SERIES_DUE`], when it counts: there is exactly one, it parses, its single
+/// `X-TWYDO-FOR` is the current `DUE` value, and the task has a supported rule that selects it.
+/// It has at most one `TZID` and `VALUE`, and no `TZID` on a UTC value. A zone Twydo does not
+/// know counts only when `DUE` carries the same one or is a date.
+/// Otherwise it is ignored and never blocks the task. The one reader.
+pub(crate) fn series_due(todo: &Component) -> Option<IcalDateTime> {
+    let mut all = todo.props_named(SERIES_DUE);
+    let (Some(p), None) = (all.next(), all.next()) else {
+        return None;
+    };
+    let mut written_for = p
+        .params
+        .iter()
+        .filter(|a| a.name.eq_ignore_ascii_case("X-TWYDO-FOR"))
+        .flat_map(|a| &a.values);
+    let (Some(written_for), None) = (written_for.next(), written_for.next()) else {
+        return None;
+    };
+    if written_for != todo.prop("DUE")?.value.trim() {
+        return None;
+    }
+    let values = |name: &str| {
+        p.params
+            .iter()
+            .filter(|a| a.name.eq_ignore_ascii_case(name))
+            .map(|a| a.values.len().max(1))
+            .sum::<usize>()
+    };
+    if values("TZID") > 1 || values("VALUE") > 1 {
+        return None;
+    }
+    let value = parse_date_time(p).ok()?;
+    match &value {
+        IcalDateTime::Utc(_) if p.param("TZID").is_some() => return None,
+        IcalDateTime::Zoned { tzid, .. }
+            if tzid.parse::<chrono_tz::Tz>().is_err()
+                && todo.prop("DUE")?.param("TZID") != Some(tzid.as_str())
+                // A one-off date without a time drops the zone from `DUE`.
+                && !parse_date_time(todo.prop("DUE")?).is_ok_and(|d| d.is_date_only()) =>
+        {
+            return None;
+        }
+        _ => {}
+    }
+    let raw = rrule_text(todo.prop("RRULE")?);
+    let from_completion = todo
+        .prop("X-TWYDO-REPEAT-FROM")
+        .is_some_and(|p| p.value.trim().eq_ignore_ascii_case("COMPLETION"));
+    if repeat_problem(&raw, Some(&value), from_completion).is_some() {
+        return None;
+    }
+    let rule = crate::recur::parse_strict(&raw).ok()?;
+    crate::recur::selects(&rule, crate::recur::date_of(&value))
+        .ok()?
+        .then_some(value)
 }
 
 /// The single alert Twydo edits: exactly one VALARM with a relative `RELATED=END` trigger of a
@@ -204,7 +265,7 @@ fn facts(cal: &Calendar) -> Option<Facts> {
             .props
             .iter()
             .map(|p| p.name.to_ascii_uppercase())
-            .filter(|n| n.starts_with("X-TWYDO-"))
+            .filter(|n| n.starts_with("X-TWYDO-") && n != SERIES_DUE)
             .find(|n| !seen.insert(n.clone()));
     }
     let master_uids: Vec<String> = master
@@ -457,11 +518,10 @@ fn classify_with(
     }
     // The repeat rule, with its repeat mode.
     for (t, reason) in tasks.iter().zip(&mut reasons) {
-        if let (None, Some(raw)) = (&*reason, &t.rrule) {
-            let anchor = t.due.as_ref().or(t.start.as_ref());
-            if let Some(why) = repeat_problem(raw, anchor, t.from_completion) {
-                *reason = Some(format!("repeat rule not supported: {why}"));
-            }
+        if let (None, Some(raw)) = (&*reason, &t.rrule)
+            && let Some(why) = repeat_problem(raw, t.series_anchor(), t.from_completion)
+        {
+            *reason = Some(format!("repeat rule not supported: {why}"));
         }
     }
     // The tree. A parent is a unique, loaded UID in the same collection.

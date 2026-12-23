@@ -10,11 +10,13 @@ pub(crate) use super::complete::rule_text;
 use super::{
     Change, Due, EditError, NewTask, set_date_prop, set_summary, set_text, the_todo, touch,
 };
-use crate::ical::value::{IcalDateTime, escape_text, parse_date_time};
+use crate::ical::value::{IcalDateTime, escape_text, format_date_time, parse_date_time};
 use crate::ical::{Calendar, Component, Param, Property, new_calendar};
 use crate::model::AlertOffset;
 use crate::model::alert::CustomAlert;
-use crate::model::own::{custom_alert, instant_in, repeat_problem, until_fits};
+use crate::model::own::{
+    SERIES_DUE, custom_alert, instant_in, repeat_problem, series_due, until_fits,
+};
 use crate::model::repeat::{End, RRule};
 use crate::recur::{self, DayEdit};
 
@@ -76,13 +78,83 @@ pub fn apply_changes(
 ) -> Result<Vec<Notice>, EditError> {
     let mut work = cal.clone();
     let todo = the_todo(&mut work)?;
+    check_due_changes(changes)?;
     let mut notes = Vec::new();
-    for c in changes {
+    let mut ordered: Vec<&Change> = changes.iter().collect();
+    // A start cleared with a one-off due goes first: the due is checked against the start left.
+    if changes.iter().any(|c| matches!(c, Change::DueOnce(_))) {
+        ordered.sort_by_key(|c| !matches!(c, Change::Start(None)));
+    }
+    for c in ordered {
         apply_one(todo, c, tz, &mut notes)?;
     }
     touch(todo, now);
     *cal = work;
     Ok(notes)
+}
+
+/// A [`Change::DueOnce`] is the only change of the due or the repeat in its operation.
+fn check_due_changes(changes: &[Change]) -> Result<(), EditError> {
+    let once = changes
+        .iter()
+        .filter(|c| matches!(c, Change::DueOnce(_)))
+        .count();
+    let other = changes
+        .iter()
+        .any(|c| matches!(c, Change::Due(_) | Change::Repeat(_)));
+    if once > 1 || (once == 1 && other) {
+        return Err(unsupported("one due change at a time"));
+    }
+    Ok(())
+}
+
+/// Remove [`SERIES_DUE`] when it does not count (see [`series_due`]); true when it did.
+pub(super) fn drop_ignored_series_due(todo: &mut Component) -> bool {
+    let ignored = todo.prop(SERIES_DUE).is_some() && series_due(todo).is_none();
+    if ignored {
+        todo.remove_props(SERIES_DUE);
+    }
+    ignored
+}
+
+/// The dates a completion counts from. With a series due the due is that value, the start is in
+/// its form and [`recur::Dates::after`] is the day of the changed due: a timed one is read in
+/// the series value's frame (its `TZID`, UTC, or `tz` for a floating one), a date as written.
+pub(crate) fn series_dates(
+    due: Option<IcalDateTime>,
+    start: Option<IcalDateTime>,
+    start_day: Option<u32>,
+    series_due: Option<IcalDateTime>,
+    tz: Tz,
+) -> Result<recur::Dates, EditError> {
+    let (due, start, after) = match (due, series_due) {
+        (Some(changed), Some(series)) => {
+            let after = if changed.is_date_only() || series.is_date_only() {
+                frame_date(&changed)
+            } else {
+                let at = instant_of(&changed, tz)?;
+                match &series {
+                    IcalDateTime::Utc(_) => at.date_naive(),
+                    IcalDateTime::Zoned { tzid, .. } => at
+                        .with_timezone(&tzid.parse::<Tz>().unwrap_or(tz))
+                        .date_naive(),
+                    _ => at.with_timezone(&tz).date_naive(),
+                }
+            };
+            // The start goes back to the series' form; a completion reports no notices.
+            let start = start
+                .map(|s| reconcile_form(&s, &series, tz, &mut Vec::new()))
+                .transpose()?;
+            (Some(series), start, Some(after))
+        }
+        (due, _) => (due, start, None),
+    };
+    Ok(recur::Dates {
+        due,
+        start,
+        start_day,
+        after,
+    })
 }
 
 /// Give the task rank `rank` (`X-TWYDO-ORDER`) and stamp it. Every other line keeps its bytes.
@@ -197,10 +269,23 @@ fn apply_one(
             }
             Ok(())
         }
-        Change::Due(d) => set_due(todo, *d, tz, notes),
+        Change::Due(d) => {
+            drop_ignored_series_due(todo);
+            set_due(todo, *d, tz, notes)
+        }
+        Change::DueOnce(d) => {
+            drop_ignored_series_due(todo);
+            set_due_once(todo, *d, tz, notes)
+        }
         Change::Start(s) => set_start(todo, *s, tz, notes),
-        Change::RepeatInterval(n) => set_interval(todo, *n),
-        Change::Repeat(spec) => set_repeat(todo, spec.as_ref(), notes),
+        Change::RepeatInterval(n) => {
+            drop_ignored_series_due(todo);
+            set_interval(todo, *n)
+        }
+        Change::Repeat(spec) => {
+            drop_ignored_series_due(todo);
+            set_repeat(todo, spec.as_ref(), notes)
+        }
         Change::Alert(a) => set_alert(todo, *a),
     }
 }
@@ -236,7 +321,11 @@ fn gap_error(t: &NaiveDateTime) -> EditError {
 /// timezone); a due with no time yet becomes floating. A wall time is refused, never shifted,
 /// when it falls in a clock-change gap of the zone it is read in: the due's own zone, or the
 /// configured one for a UTC or floating due.
-fn to_ical_due(d: Due, old: Option<&IcalDateTime>, tz: Tz) -> Result<IcalDateTime, EditError> {
+pub(crate) fn to_ical_due(
+    d: Due,
+    old: Option<&IcalDateTime>,
+    tz: Tz,
+) -> Result<IcalDateTime, EditError> {
     use chrono::TimeZone;
     let Due::Time(t) = d else {
         return Ok(to_ical(d));
@@ -272,7 +361,7 @@ fn to_ical_due(d: Due, old: Option<&IcalDateTime>, tz: Tz) -> Result<IcalDateTim
 }
 
 /// The civil date of a value in its own frame (the day a repeat is counted from).
-fn frame_date(v: &IcalDateTime) -> NaiveDate {
+pub(crate) fn frame_date(v: &IcalDateTime) -> NaiveDate {
     match v {
         IcalDateTime::Date(d) => *d,
         IcalDateTime::Floating(n) => n.date(),
@@ -406,7 +495,8 @@ pub(crate) fn reconcile_form(
     Ok(out)
 }
 
-/// Write a date property. A `TZID` is only written when `DUE` already carries it.
+/// Write a date property. A `TZID` is only written when `DUE`, or the series due that counts,
+/// already carries it.
 fn write_date(
     todo: &mut Component,
     name: &str,
@@ -415,7 +505,11 @@ fn write_date(
 ) -> Result<(), EditError> {
     if let IcalDateTime::Zoned { tzid, .. } = v {
         let due_zone = todo.prop("DUE").and_then(|p| p.param("TZID"));
-        if due_zone != Some(tzid.as_str()) {
+        let series_zone = matches!(
+            series_due(todo),
+            Some(IcalDateTime::Zoned { tzid: series, .. }) if series == *tzid
+        );
+        if due_zone != Some(tzid.as_str()) && !series_zone {
             return Err(unsupported("a new time zone cannot be written"));
         }
     }
@@ -428,7 +522,7 @@ fn from_completion(todo: &Component) -> bool {
         .is_some_and(|p| p.value.trim().eq_ignore_ascii_case("COMPLETION"))
 }
 
-fn recur_err(e: recur::RecurError) -> EditError {
+pub(crate) fn recur_err(e: recur::RecurError) -> EditError {
     unsupported(e.to_string())
 }
 
@@ -544,7 +638,11 @@ fn set_due(
     notes: &mut Vec<Notice>,
 ) -> Result<(), EditError> {
     let start = read_date(todo, "DTSTART")?;
-    let old_due = read_date(todo, "DUE")?;
+    // The series due, where there is one, stands for the due the rule was written for.
+    let old_due = match series_due(todo) {
+        Some(series) => Some(series),
+        None => read_date(todo, "DUE")?,
+    };
     let old_anchor = old_due.clone().or_else(|| start.clone());
     let Some(d) = due else {
         if todo.prop("DUE").is_none() {
@@ -562,6 +660,7 @@ fn set_due(
         if let Some(s) = &start {
             refit_rule(todo, s, old_anchor.as_ref(), Some(frame_date(s)), notes)?;
         }
+        todo.remove_props(SERIES_DUE);
         return Ok(());
     };
     let new = to_ical_due(d, old_due.as_ref(), tz)?;
@@ -569,8 +668,26 @@ fn set_due(
         .as_ref()
         .map(|s| reconcile_start(s, &new, tz, notes))
         .transpose()?;
-    write_date(todo, "DUE", &new, DUE_AFTER)?;
-    if let (Some(old), Some(fresh)) = (&start, &new_start)
+    write_due(todo, &new, start.as_ref().zip(new_start.as_ref()))?;
+    refit_rule(
+        todo,
+        &new,
+        old_anchor.as_ref(),
+        Some(frame_date(&new)),
+        notes,
+    )?;
+    todo.remove_props(SERIES_DUE);
+    Ok(())
+}
+
+/// Write the new due, and the start as it now reads next to it (`(old, new)`).
+fn write_due(
+    todo: &mut Component,
+    due: &IcalDateTime,
+    start: Option<(&IcalDateTime, &IcalDateTime)>,
+) -> Result<(), EditError> {
+    write_date(todo, "DUE", due, DUE_AFTER)?;
+    if let Some((old, fresh)) = start
         && old != fresh
     {
         write_date(todo, "DTSTART", fresh, START_AFTER)?;
@@ -578,13 +695,74 @@ fn set_due(
             todo.remove_props(START_DAY);
         }
     }
-    refit_rule(
-        todo,
-        &new,
-        old_anchor.as_ref(),
-        Some(frame_date(&new)),
-        notes,
-    )
+    Ok(())
+}
+
+/// Move the due of this occurrence, leaving the rule and remembering the series due.
+fn set_due_once(
+    todo: &mut Component,
+    due: Due,
+    tz: Tz,
+    notes: &mut Vec<Notice>,
+) -> Result<(), EditError> {
+    let Some(p) = todo.prop("RRULE") else {
+        return Err(unsupported("this task does not repeat"));
+    };
+    let rule = recur::parse_strict(&p.value).map_err(recur_err)?;
+    let Some(old_due) = read_date(todo, "DUE")? else {
+        return Err(unsupported("set a due date first"));
+    };
+    if recur::plain_after_done(&rule, from_completion(todo)) {
+        return set_due(todo, Some(due), tz, notes);
+    }
+    let series = series_due(todo).unwrap_or(old_due);
+    let start = read_date(todo, "DTSTART")?;
+    let new = to_ical_due(due, Some(&series), tz)?;
+    // A start timed only for a one-off time on a date-only series goes back to a date.
+    let timed_start = start.as_ref().is_some_and(|s| !s.is_date_only());
+    if new.is_date_only() && !series.is_date_only() && timed_start {
+        return Err(unsupported(
+            "this would drop the start's time: change the start first",
+        ));
+    }
+    let new_start = start
+        .as_ref()
+        .map(|s| reconcile_start(s, &new, tz, notes))
+        .transpose()?;
+    write_due(todo, &new, start.as_ref().zip(new_start.as_ref()))?;
+    if new == series {
+        todo.remove_props(SERIES_DUE);
+        return Ok(());
+    }
+    write_series_due(todo, &series);
+    // Off the rule's days the property does not count: the new due is then the rule's anchor.
+    if drop_ignored_series_due(todo) {
+        refit_rule(todo, &new, Some(&series), None, notes)?;
+    }
+    Ok(())
+}
+
+/// Write [`SERIES_DUE`] for the current `DUE`, after `RRULE`.
+fn write_series_due(todo: &mut Component, series: &IcalDateTime) {
+    let (mut params, value) = format_date_time(series);
+    params.push(Param {
+        name: "X-TWYDO-FOR".into(),
+        values: vec![
+            todo.prop("DUE")
+                .map_or_else(String::new, |p| p.value.trim().to_string()),
+        ],
+    });
+    match todo.prop_mut(SERIES_DUE) {
+        Some(p) => {
+            if p.params != params {
+                p.set_params(params);
+            }
+            if p.value != value {
+                p.set_value(&value);
+            }
+        }
+        None => todo.insert_prop(Property::new(SERIES_DUE, params, &value), Some("RRULE")),
+    }
 }
 
 fn set_start(
@@ -641,12 +819,16 @@ fn set_repeat(
     notes: &mut Vec<Notice>,
 ) -> Result<(), EditError> {
     let Some(spec) = spec else {
-        for name in ["RRULE", "X-TWYDO-REPEAT-FROM", START_DAY] {
+        for name in ["RRULE", "X-TWYDO-REPEAT-FROM", START_DAY, SERIES_DUE] {
             todo.remove_props(name);
         }
         return Ok(());
     };
-    let anchor = match read_date(todo, "DUE")? {
+    let due = match series_due(todo) {
+        Some(series) => Some(series),
+        None => read_date(todo, "DUE")?,
+    };
+    let anchor = match due {
         Some(a) => a,
         None => read_date(todo, "DTSTART")?
             .ok_or_else(|| unsupported("set a due or start date first"))?,
@@ -677,6 +859,8 @@ fn set_repeat(
     } else {
         todo.remove_props("X-TWYDO-REPEAT-FROM");
     }
+    // The series due may not count under the new rule.
+    drop_ignored_series_due(todo);
     Ok(())
 }
 

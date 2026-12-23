@@ -213,6 +213,19 @@
           },
           {
             "additionalProperties": false,
+            "description": "Move the due of this occurrence of a repeating task only; the series stays.",
+            "properties": {
+              "DueOnce": {
+                "$ref": "#/components/schemas/Due"
+              }
+            },
+            "required": [
+              "DueOnce"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "description": "`None` removes the start. A `Due::Time` start is a floating local time, as for due.",
             "properties": {
               "Start": {
@@ -1173,6 +1186,13 @@
           },
           "repeat": {
             "description": "The stored `RRULE` value, with `;FROM-COMPLETION` appended when it repeats from the\ncompletion date; none without a rule.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "series_due": {
+            "description": "The stored series due of a moved occurrence, as `X-TWYDO-SERIES-DUE` carries it\n(`20261231`, `TZID=Europe/Warsaw:20261231T090000`); none unless the due was moved.",
             "type": [
               "string",
               "null"
@@ -2410,6 +2430,25 @@
             "type": "boolean"
           }
         },
+        "type": "object"
+      },
+      "OnceSave": {
+        "description": "The write that moves the due of one occurrence only.",
+        "properties": {
+          "notices": {
+            "description": "what the editor would write differently from what was typed.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "op": {
+            "$ref": "#/components/schemas/Op"
+          }
+        },
+        "required": [
+          "op"
+        ],
         "type": "object"
       },
       "Op": {
@@ -3919,6 +3958,13 @@
               "null"
             ]
           },
+          "series_due": {
+            "description": "The date the series gives this occurrence (`31 Dec`), when its due was moved on its own.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "start": {
             "description": "The start value, shown whenever it is set.",
             "type": [
@@ -4066,6 +4112,17 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "once": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OnceSave"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when the client should ask: `op` and `notices` are then \"This and future\", and this\nis \"Only this one\"."
           },
           "op": {
             "anyOf": [
@@ -5106,6 +5163,17 @@
               "null"
             ]
           },
+          "series_due": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IcalDateTime"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The due the series gives this occurrence, when its due was moved on its own\n(`X-TWYDO-SERIES-DUE`, new format only)."
+          },
           "start": {
             "anyOf": [
               {
@@ -5220,7 +5288,7 @@
   },
   "info": {
     "title": "tdo",
-    "version": "6"
+    "version": "7"
   },
   "methods": [
     {
@@ -6175,5 +6243,5 @@
       }
     }
   },
-  "x-protocol": 6
+  "x-protocol": 7
 }
