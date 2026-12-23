@@ -2781,10 +2781,10 @@ fn an_open_copy_marked_task_takes_no_parent() {
 /// Opens `m` on `uid`, then delivers a reload of `tasks` at a newer revision, as the loop does.
 fn reload_under_picker(uid: &str, tasks: &[(&str, &str, &str, &str)]) -> App {
     let mut a = parent_rules_app(PARENT_RULES);
-    a.snapshot_revision = 7;
+    a.snapshot_based_on.revision = 7;
     press_m_on(&mut a, uid);
     assert!(a.picker.is_some());
-    a.snapshot_revision = 8;
+    a.snapshot_based_on.revision = 8;
     a.reload(parent_rules_app(tasks).snapshot);
     assert!(
         a.picker.is_some(),
@@ -2826,7 +2826,7 @@ fn move_picker_refuses_enter_after_a_reload() {
 #[test]
 fn move_picker_moves_when_nothing_changed() {
     let mut a = parent_rules_app(PARENT_RULES);
-    a.snapshot_revision = 7;
+    a.snapshot_based_on.revision = 7;
     press_m_on(&mut a, "leaf");
     type_str(&mut a, "Synthetic list2");
     assert_eq!(
@@ -3304,7 +3304,7 @@ fn enter_twice_writes_once() {
 fn a_stale_answer_is_refused() {
     let (_dir, cfg) = invoice(LAST_DAY);
     let mut a = app_on_invoice(client_snapshot(&cfg));
-    a.snapshot_revision = 1;
+    a.snapshot_based_on.revision = 1;
     a.reload(client_snapshot(&cfg));
     type_due(&mut a, "2026-12-28");
     a.handle_key(code(KeyCode::Enter));
@@ -3314,7 +3314,7 @@ fn a_stale_answer_is_refused() {
         .replace("SUMMARY:Invoice", "SUMMARY:From phone");
     std::fs::write(&path, renamed).unwrap();
     let based_on = a.write_based_on();
-    a.snapshot_revision = based_on + 1;
+    a.snapshot_based_on.revision = based_on.revision + 1;
     a.reload(client_snapshot(&cfg));
     assert!(asked(&a));
     write_op(a.handle_key(code(KeyCode::Enter)));
@@ -3474,7 +3474,7 @@ fn a_read_only_repeating_task_is_refused_without_a_question() {
 fn a_refusal_over_an_unchanged_task_moves_the_card_to_the_current_revision() {
     let (_dir, cfg) = invoice(LAST_DAY);
     let mut a = app_on_invoice(client_snapshot(&cfg));
-    a.snapshot_revision = 1;
+    a.snapshot_based_on.revision = 1;
     a.reload(client_snapshot(&cfg));
     type_due(&mut a, "2026-12-28");
     a.handle_key(code(KeyCode::Enter));
@@ -3484,7 +3484,7 @@ fn a_refusal_over_an_unchanged_task_moves_the_card_to_the_current_revision() {
         .replace("UID:t", "UID:u")
         .replace("SUMMARY:Invoice", "SUMMARY:Other");
     std::fs::write(cfg.vdir.join("work/u.ics"), other).unwrap();
-    a.snapshot_revision = 40;
+    a.snapshot_based_on.revision = 40;
     a.reload(client_snapshot(&cfg));
     write_op(a.handle_key(code(KeyCode::Enter)));
     let before = a.form.clone().unwrap();
@@ -3496,5 +3496,5 @@ fn a_refusal_over_an_unchanged_task_moves_the_card_to_the_current_revision() {
         (&f.title, &f.due, f.focus, f.is_dirty()),
         (&before.title, &before.due, before.focus, true)
     );
-    assert_eq!(a.write_based_on(), 40);
+    assert_eq!(a.write_based_on().revision, 40);
 }

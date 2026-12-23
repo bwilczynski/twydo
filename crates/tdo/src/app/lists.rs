@@ -188,7 +188,7 @@ impl App {
                 .into_iter()
                 .map(|c| PickerTarget::List(c.id.clone()))
                 .collect(),
-            revision: self.snapshot_revision,
+            based_on: self.snapshot_based_on.clone(),
             cursor: 0,
             query: String::new(),
             query_caret: Default::default(),

@@ -36,6 +36,7 @@ use twydo_core::own::{DueSave, due_save, movable_rule};
 use twydo_core::sync::resolve::Keep;
 use twydo_core::views::{Expansion, NEXT_7_DAYS, Row, Snapshot, View, build_view, nested_count};
 use twydo_daemon::protocol::admin::ConflictView;
+use twydo_daemon::protocol::methods::BasedOn;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pane {
@@ -171,9 +172,9 @@ enum OnceNote {
 pub struct ListPicker {
     pub action: ListPickerAction,
     pub targets: Vec<PickerTarget>,
-    /// The daemon revision the targets were read from: a move is refused once the snapshot
-    /// has moved on, since a reload can change what a row means.
-    pub revision: u64,
+    /// The snapshot the targets were read from: a move is refused once the app has moved
+    /// on, since a reload can change what a row means.
+    pub based_on: BasedOn,
     pub cursor: usize,
     pub query: String,
     /// The cursor in `query`.
@@ -233,10 +234,11 @@ pub struct App {
     /// The snapshot the form opened on: its save is checked against these bytes, so a sync
     /// that lands meanwhile makes the save stale instead of being overwritten.
     form_base: Option<Snapshot>,
-    /// The daemon revision `form_base` was built from.
-    form_base_revision: u64,
-    /// The daemon revision of `snapshot`, set by the loop on each `Update::Snapshot`.
-    pub snapshot_revision: u64,
+    /// The daemon epoch and revision `form_base` was built from.
+    form_based_on: BasedOn,
+    /// The daemon epoch and revision of `snapshot`, set by the loop on each
+    /// `Update::Snapshot`; revision 0 before the first one.
+    pub snapshot_based_on: BasedOn,
     /// The new row (`o`, `O`, `a`); open while `mode` is Insert.
     pub new_row: Option<NewRow>,
     /// A create sent to the store, to follow the new task after the reload.
@@ -260,6 +262,14 @@ pub struct App {
     completing: Option<String>,
     /// Said once the write in flight succeeds.
     once_note: Option<OnceNote>,
+}
+
+/// The `based_on` of an app that has not seen a snapshot.
+fn no_snapshot() -> BasedOn {
+    BasedOn {
+        epoch: String::new(),
+        revision: 0,
+    }
 }
 
 /// Terminal width at which the Details pane becomes visible.
@@ -308,8 +318,8 @@ impl App {
             picker: None,
             form: None,
             form_base: None,
-            form_base_revision: 0,
-            snapshot_revision: 0,
+            form_based_on: no_snapshot(),
+            snapshot_based_on: no_snapshot(),
             new_row: None,
             adding: None,
             now,
@@ -524,6 +534,7 @@ impl App {
         {
             self.cursor = row;
         }
+        self.drop_question_from_before_a_restart();
     }
 
     /// Show `text` as a note that clears itself like a success message.
@@ -1104,7 +1115,7 @@ impl App {
     /// Remember the current snapshot (and its revision) as the one the open card is built on.
     pub(crate) fn hold_form_base(&mut self) {
         self.form_base = Some(self.snapshot.clone());
-        self.form_base_revision = self.snapshot_revision;
+        self.form_based_on = self.snapshot_based_on.clone();
     }
 
     fn close_form(&mut self) {
@@ -1124,12 +1135,34 @@ impl App {
         }
     }
 
-    /// The daemon revision [`App::write_snapshot`] was built from: what a write is
-    /// `based_on`.
-    pub fn write_based_on(&self) -> u64 {
+    /// The daemon epoch and revision [`App::write_snapshot`] was built from: what a write
+    /// is `based_on`.
+    pub fn write_based_on(&self) -> BasedOn {
         match (&self.form, &self.form_base) {
-            (Some(f), Some(_)) if f.uid.is_some() => self.form_base_revision,
-            _ => self.snapshot_revision,
+            (Some(f), Some(_)) if f.uid.is_some() => self.form_based_on.clone(),
+            _ => self.snapshot_based_on.clone(),
+        }
+    }
+
+    /// A due question asked before the daemon restarted cannot be answered: drop it and
+    /// move the card, with its typing, to the new daemon's snapshot.
+    fn drop_question_from_before_a_restart(&mut self) {
+        if self.form_based_on.epoch == self.snapshot_based_on.epoch {
+            return;
+        }
+        let Some(form) = self.form.as_mut() else {
+            return;
+        };
+        if form.due_question.take().is_some() {
+            let gone = form
+                .uid
+                .as_deref()
+                .is_some_and(|uid| self.snapshot.find(uid).is_none());
+            self.refresh_form(if gone {
+                "the task no longer exists".into()
+            } else {
+                "daemon restarted; save again".into()
+            });
         }
     }
 
@@ -1356,7 +1389,7 @@ impl App {
         self.picker = Some(ListPicker {
             action: uid.map_or(ListPickerAction::SetList, ListPickerAction::Move),
             targets,
-            revision: self.snapshot_revision,
+            based_on: self.snapshot_based_on.clone(),
             cursor: 0,
             query: String::new(),
             query_caret: Default::default(),
@@ -1385,7 +1418,7 @@ impl App {
                 // A reload since the picker opened can complete an offered parent (which the
                 // core accepts) or give the task subtasks, widening the move: choose again.
                 if matches!(p.action, ListPickerAction::Move(_))
-                    && p.revision != self.snapshot_revision
+                    && p.based_on != self.snapshot_based_on
                 {
                     self.picker = None;
                     self.message = Some("the tasks changed while choosing; press m again".into());

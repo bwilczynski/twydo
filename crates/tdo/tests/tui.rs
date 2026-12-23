@@ -18,6 +18,7 @@ use tdo::term::{Flow, Session, first_app, step, unit_notice};
 use twydo_daemon::client::Client;
 use twydo_daemon::protocol::events::Cause;
 use twydo_daemon::protocol::methods::{HelloParams, Instance};
+use twydo_daemon::server::DaemonHandle;
 use twydo_daemon::server::lane::LongKind;
 
 const BOUND: Duration = Duration::from_secs(20);
@@ -259,7 +260,7 @@ fn a_write_answer_follows_its_snapshot_so_the_new_row_is_followed() {
     let _daemon = env.in_process_daemon(None);
     let (mut app, mut session) = open(&env);
     app.view = twydo_core::views::View::List("inbox".into());
-    let revision = app.snapshot_revision;
+    let revision = app.snapshot_based_on.revision;
     // `o` opens the new row; type a title; Enter saves.
     for e in [key('o'), key('N'), key('e'), key('w')] {
         step(&mut app, &mut session, Some(e), now());
@@ -274,7 +275,7 @@ fn a_write_answer_follows_its_snapshot_so_the_new_row_is_followed() {
         now(),
     );
     assert!(
-        app.snapshot_revision > revision,
+        app.snapshot_based_on.revision > revision,
         "the snapshot came with the answer"
     );
     assert_eq!(app.snapshot.tasks.len(), 2);
@@ -434,4 +435,89 @@ fn a_card_left_open_past_the_kept_revisions_saves_on_the_second_try() {
     assert!(app.form.is_none(), "{:?}", app.form);
     let after = fs::read_to_string(&file).unwrap();
     assert!(after.contains("DUE;VALUE=DATE:20301228"), "{after}");
+}
+
+/// Replace the daemon with a new one over files changed meanwhile (its revisions start again),
+/// and wait until the app shows them.
+fn restart_with_a_changed_title(
+    env: &TestEnv,
+    file: &PathBuf,
+    daemon: DaemonHandle,
+    app: &mut App,
+    session: &mut Session,
+) -> (DaemonHandle, String) {
+    daemon.shutdown();
+    drop(daemon);
+    let synced = fs::read_to_string(file)
+        .unwrap()
+        .replace("SUMMARY:Invoice", "SUMMARY:From phone");
+    fs::write(file, &synced).unwrap();
+    let again = env.in_process_daemon(None);
+    pump(app, session, "the new daemon's snapshot", |a| {
+        a.snapshot.tasks[0].summary == "From phone"
+    });
+    (again, synced)
+}
+
+#[test]
+fn a_card_saved_after_a_restart_is_refused_and_writes_nothing() {
+    let (env, file) = last_day_env();
+    let daemon = env.in_process_daemon(None);
+    let (mut app, mut session) = card_on_the_last_day_task(&env, "2030-12-28");
+    let (_again, synced) =
+        restart_with_a_changed_title(&env, &file, daemon, &mut app, &mut session);
+    step(&mut app, &mut session, Some(ctrl('s')), now());
+    step(&mut app, &mut session, Some(code(KeyCode::Enter)), now());
+    assert_eq!(fs::read_to_string(&file).unwrap(), synced);
+    let f = app.form.as_ref().expect("card stays open");
+    assert!(f.error.is_some());
+    assert_eq!(
+        (f.title.as_str(), f.due.as_str()),
+        ("From phone", "2030-12-28")
+    );
+    step(&mut app, &mut session, Some(ctrl('s')), now());
+    step(&mut app, &mut session, Some(code(KeyCode::Enter)), now());
+    assert!(app.form.is_none(), "{:?}", app.form);
+    let after = fs::read_to_string(&file).unwrap();
+    assert!(after.contains("DUE;VALUE=DATE:20301228"), "{after}");
+}
+
+#[test]
+fn a_due_question_open_across_a_restart_is_dropped_and_asked_again() {
+    let (env, file) = last_day_env();
+    let daemon = env.in_process_daemon(None);
+    let (mut app, mut session) = card_on_the_last_day_task(&env, "2030-12-28");
+    step(&mut app, &mut session, Some(ctrl('s')), now());
+    assert!(asked(&app));
+    let (_again, _) = restart_with_a_changed_title(&env, &file, daemon, &mut app, &mut session);
+    let f = app.form.as_ref().expect("card stays open");
+    assert!(f.due_question.is_none());
+    assert_eq!(
+        (f.title.as_str(), f.due.as_str()),
+        ("From phone", "2030-12-28")
+    );
+    step(&mut app, &mut session, Some(ctrl('s')), now());
+    assert!(asked(&app), "{:?}", app.form);
+    step(&mut app, &mut session, Some(code(KeyCode::Enter)), now());
+    assert!(app.form.is_none(), "{:?}", app.form);
+    let after = fs::read_to_string(&file).unwrap();
+    assert!(after.contains("DUE;VALUE=DATE:20301228"), "{after}");
+}
+
+#[test]
+fn a_due_question_about_a_task_gone_after_a_restart_says_so() {
+    let (env, file) = last_day_env();
+    let daemon = env.in_process_daemon(None);
+    let (mut app, mut session) = card_on_the_last_day_task(&env, "2030-12-28");
+    step(&mut app, &mut session, Some(ctrl('s')), now());
+    assert!(asked(&app));
+    daemon.shutdown();
+    drop(daemon);
+    fs::remove_file(&file).unwrap();
+    let _again = env.in_process_daemon(None);
+    pump(&mut app, &mut session, "the new daemon's snapshot", |a| {
+        a.snapshot.tasks.is_empty()
+    });
+    assert!(app.form.is_none(), "{:?}", app.form);
+    assert_eq!(app.message.as_deref(), Some("the task no longer exists"));
 }

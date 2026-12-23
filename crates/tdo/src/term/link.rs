@@ -111,7 +111,8 @@ pub enum Update {
     /// Not connected: `daemon not running: ...; retrying`.
     Down(String),
     Snapshot {
-        revision: u64,
+        /// The epoch and revision of `snapshot`: what a write planned on it is `based_on`.
+        based_on: BasedOn,
         snapshot: Snapshot,
         cause: Cause,
         uids: Vec<String>,
@@ -475,12 +476,13 @@ impl Thread {
             .iter()
             .map(|t| (t.uid.clone(), t.summary.clone()))
             .collect();
-        *self.based_on.lock().unwrap() = Some(BasedOn {
+        let based_on = BasedOn {
             epoch: held.epoch.clone(),
             revision,
-        });
+        };
+        *self.based_on.lock().unwrap() = Some(based_on.clone());
         self.send(Update::Snapshot {
-            revision,
+            based_on,
             snapshot,
             cause,
             uids,
