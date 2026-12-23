@@ -69,6 +69,78 @@ Completing a repeating task creates a completed copy and advances the live task.
 copied with their family; cancelled subtasks are left untouched. Repeats with an end complete in
 place at their final occurrence. See [data-model.md](data-model.md) for the iCalendar properties.
 
+### Moving one occurrence
+
+A repeating task's due can move for one occurrence and leave the series alone: a monthly task due
+on the last day can be due on 28 December this time and still on 31 January next. The **series
+date** is the due the series gives this occurrence. Lists, date groups, counts, reminders and the
+dashboard use the changed due; the Details pane and the phone's task screen add the series date,
+as in `Mon 28 Dec (series: 31 Dec)`.
+
+Saving a changed due on a repeating task, on the TUI's [edit card](tui.md#the-edit-card) or on
+the [phone](gateway.md#editing-on-the-phone), asks which you mean:
+
+| Choice | Result |
+|---|---|
+| **Only this one** (the default) | the due changes; the repeat rule and the series date stay |
+| **This and future** | the due changes and the rule takes its day |
+
+Nothing is asked, and the save does what it says here, when:
+
+- the due did not change, or was cleared;
+- Repeat changed in the same save: the new rule is set for the new due;
+- the repeating task had only a start and now gets a due: the due changes the series;
+- the repeat is `after done` with no weekday or day of the month: the next due counts from the
+  completion date either way;
+- the due moved back to the series date: the one-off change ends;
+- the rule cannot take the new day (a `2nd tue` task moved to a Friday): only this occurrence
+  moves, and Twydo says so.
+
+The TUI's [due keys](tui.md#keys) always move only this occurrence. On the command line
+`tdo op edit <uid> --due <date> --only-this` does the same; `--due` without it moves the series.
+`--only-this` goes with `--due`, and not with `--clear-due`, `--repeat` or `--no-repeat`.
+
+**Completing** keeps the due the occurrence really had on the completed copy. The live task moves
+to the first date of the series after both the series date and the changed due, at the series'
+time of day. Weekly and longer intervals keep counting from the series date:
+
+| Rule | Series date | Changed to | Next due |
+|---|---|---|---|
+| last day | 31 Dec | 28 Dec | 31 Jan |
+| last day | 31 Dec | 2 Jan | 31 Jan |
+| last day | 31 Dec | 5 Feb | 28 Feb (January is passed over) |
+| every Friday | Fri 1 Jan | Thu 31 Dec | Fri 8 Jan |
+| every 2 weeks | Fri 1 Jan | Mon 4 Jan | Fri 15 Jan |
+| daily | 23 Dec | 24 Dec | 25 Dec |
+
+The start and the subtasks move by the step from the series date to the next due, not from the
+changed one. An `after done` repeat with a weekday or day of the month still counts from the
+completion date, even when that gives a date before the changed due. Completing uses up one of
+`10 times`, however many dates are passed over, and `until` is compared with the next series date.
+A series that ends with this occurrence completes in place; reopening it brings back the changed
+due and the series date. Reopening a completed copy gives an ordinary task.
+
+**Editing again.** Another **Only this one** replaces the due and keeps the series date. **This
+and future** writes the new day into the rule and forgets the series date. A new Repeat is checked
+against the series date and the changed due stays. Removing the repeat or the due forgets the
+series date. If the due was already off the rule's days before the change (another app moved it,
+or a parent's repeat moved a subtask), **Only this one** keeps no series date, and the next due is
+the first date of the rule after the new one.
+
+**Start and alerts.** Alerts before the due follow the changed due. The start does not move; a start
+edited in the same save changes for later occurrences too. A due at or before the start is refused.
+**Only this one** checks a start replaced in the same save against the old one, so it can be
+refused: save the start first.
+**Only this one** is also refused for a date without a time, but only when the series itself has a
+time and the task has a start with a time: it would drop the start's time. A time typed for one
+occurrence of a series that has only dates is gone from the start too after completing.
+
+**Subtasks.** A repeating subtask can have its own changed due. When its parent repeats, the
+subtask first returns to its series date and then moves with the parent.
+
+Upgrade Twydo on every device before moving a single occurrence. An older Twydo does not read the
+series date: changing the due there changes the rule, and completing there can give a second
+occurrence in the same period.
 
 ## Views and date groups
 
