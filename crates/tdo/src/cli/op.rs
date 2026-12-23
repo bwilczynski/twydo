@@ -143,6 +143,9 @@ pub struct EditArgs {
     due: Option<String>,
     #[arg(long)]
     clear_due: bool,
+    /// With --due on a repeating task: move this occurrence only, not the series
+    #[arg(long, requires = "due", conflicts_with_all = ["clear_due", "repeat", "no_repeat"])]
+    only_this: bool,
     /// YYYY-MM-DD or YYYY-MM-DDTHH:MM
     #[arg(long, value_name = "DATE", conflicts_with = "clear_start")]
     start: Option<String>,
@@ -260,7 +263,12 @@ fn edit_changes(a: &EditArgs, cfg: &Config, today: NaiveDate) -> Result<Vec<Chan
         changes.push(Change::Description(None));
     }
     if let Some(d) = &a.due {
-        changes.push(Change::Due(Some(parse_due(d)?)));
+        let due = parse_due(d)?;
+        changes.push(if a.only_this {
+            Change::DueOnce(due)
+        } else {
+            Change::Due(Some(due))
+        });
     } else if a.clear_due {
         changes.push(Change::Due(None));
     }

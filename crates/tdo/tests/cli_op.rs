@@ -1550,3 +1550,53 @@ fn op_check_reports_the_structural_reason_without_writing() {
     assert!(line.contains("2Do"), "{line}");
     assert_eq!(fs::read_to_string(path).unwrap(), before);
 }
+
+#[test]
+fn only_this_moves_one_occurrence() {
+    let env = Env::new();
+    let file = env.vdir().join(format!("list1/{TASK_E}.ics"));
+    let o = env.op(&["edit", TASK_E, "--due", "2026-12-03", "--only-this"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let s = fs::read_to_string(&file).unwrap();
+    assert!(s.contains("BYMONTHDAY=5"), "{s}");
+    assert!(s.contains("X-TWYDO-SERIES-DUE"), "{s}");
+    // Without the flag the series moves.
+    let o = env.op(&["edit", TASK_E, "--due", "2026-12-10"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let s = fs::read_to_string(&file).unwrap();
+    assert!(s.contains("BYMONTHDAY=10"), "{s}");
+    assert!(!s.contains("X-TWYDO-SERIES-DUE"), "{s}");
+}
+
+#[test]
+fn only_this_goes_with_a_new_due_and_no_new_rule() {
+    let env = Env::new();
+    let before = list_files(&env);
+    let due = ["--due", "2026-12-03"];
+    for args in [
+        vec![],
+        vec!["--title", "x"],
+        vec!["--clear-due"],
+        [&due[..], &["--repeat", "weekly"]].concat(),
+        [&due[..], &["--no-repeat"]].concat(),
+    ] {
+        let o = env.tdo(&[&["op", "edit", TASK_E, "--only-this"], &args[..]].concat());
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {}", err(&o));
+    }
+    assert_eq!(list_files(&env), before);
+}
+
+#[test]
+fn only_this_goes_with_an_interval() {
+    let env = Env::new();
+    let o = env.op(&[
+        "edit",
+        TASK_E,
+        "--due",
+        "2026-12-03",
+        "--only-this",
+        "--every",
+        "2",
+    ]);
+    assert!(o.status.success(), "{}", err(&o));
+}
