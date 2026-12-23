@@ -374,7 +374,7 @@ fn notices_reach_the_status_line() {
 #[test]
 fn delete_of_a_parent_asks_about_open_subtasks() {
     let mut a = app_on("views");
-    a.snapshot_revision = 7;
+    a.snapshot_based_on.revision = 7;
     press(&mut a, "3");
     select(&mut a, "parent");
 
@@ -392,7 +392,7 @@ fn delete_of_a_parent_asks_about_open_subtasks() {
     assert_eq!(press(&mut a, "dd"), Outcome::Continue, "asks again");
 
     // Confirm: one Delete, based on the revision the user saw.
-    assert_eq!(a.write_based_on(), 7);
+    assert_eq!(a.write_based_on().revision, 7);
     let op = write_op(press(&mut a, "d"));
     assert_eq!(
         op,

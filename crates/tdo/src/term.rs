@@ -24,7 +24,7 @@ use twydo_core::config::Config;
 use twydo_core::sync::resolve::Keep;
 use twydo_core::views::Snapshot;
 use twydo_daemon::protocol::admin::WireKeep;
-use twydo_daemon::protocol::methods::{BasedOn, ConfigStatus};
+use twydo_daemon::protocol::methods::ConfigStatus;
 
 use crate::app::{App, ClientSync, Outcome, Pane, SYNC_DONE};
 use crate::ui;
@@ -79,7 +79,7 @@ impl Session {
             seq: 0,
             awaiting: None,
             answer: None,
-            down: (app.snapshot_revision == 0)
+            down: (app.snapshot_based_on.revision == 0)
                 .then(|| app.message.clone())
                 .flatten(),
             seen_refusals: HashSet::new(),
@@ -98,7 +98,10 @@ impl Session {
 /// warning off (`[daemon] unit_warning = false`). Without a first snapshot the switch is
 /// unknown and the connection message stays.
 pub fn unit_notice(app: &mut App, unit_installed: bool) {
-    if !unit_installed && app.snapshot_revision != 0 && app.snapshot.config.daemon.unit_warning {
+    if !unit_installed
+        && app.snapshot_based_on.revision != 0
+        && app.snapshot.config.daemon.unit_warning
+    {
         app.notice("daemon won't start at login; run tdo daemon install");
     }
 }
@@ -114,9 +117,9 @@ pub fn first_app(link: &Link, vdir: Option<&Path>, wait: Duration) -> App {
     loop {
         match link.next_update(end.saturating_duration_since(Instant::now())) {
             Some(Update::Snapshot {
-                revision, snapshot, ..
+                based_on, snapshot, ..
             }) => {
-                first = Some((revision, snapshot));
+                first = Some((Some(based_on), snapshot));
                 break;
             }
             Some(Update::Down(m)) => {
@@ -127,17 +130,19 @@ pub fn first_app(link: &Link, vdir: Option<&Path>, wait: Duration) -> App {
             None => break,
         }
     }
-    let (revision, snapshot) = first.unwrap_or_else(|| {
+    let (based_on, snapshot) = first.unwrap_or_else(|| {
         let vdir = vdir.map(Path::to_path_buf).unwrap_or_default();
-        (0, Snapshot::empty(Config::with_vdir(vdir)))
+        (None, Snapshot::empty(Config::with_vdir(vdir)))
     });
     let tz = snapshot.tz();
     let warnings = snapshot.config.warnings();
     let mut app = App::new(snapshot, Utc::now().with_timezone(&tz));
     // The usual first move is to pick a view or list.
     app.focus = Pane::Sidebar;
-    app.snapshot_revision = revision;
-    if revision == 0 {
+    if let Some(based_on) = based_on {
+        app.snapshot_based_on = based_on;
+    }
+    if app.snapshot_based_on.revision == 0 {
         app.message = Some(down.unwrap_or_else(|| CONNECTING.into()));
     } else if !warnings.is_empty() {
         app.message = Some(warnings.join("; "));
@@ -256,7 +261,7 @@ fn outcome(app: &mut App, session: &mut Session, o: Outcome) -> Flow {
 
 /// Sends a write and waits for its answer (see [`WRITE_WAIT`]), handling other updates meanwhile.
 fn write(app: &mut App, session: &mut Session, request: Request) {
-    let Some(held) = session.link.based_on() else {
+    if session.link.based_on().is_none() {
         // The daemon never sent a snapshot: nothing here can be planned against it.
         app.write_refused();
         let why = session
@@ -264,20 +269,17 @@ fn write(app: &mut App, session: &mut Session, request: Request) {
             .clone()
             .unwrap_or_else(|| "daemon not running; try again".into());
         return app.write_finished(Err(why));
-    };
+    }
+    // The pair of the snapshot the write was planned on, never the link's newest: the link
+    // may already be on a restarted daemon whose snapshot the app has not handled.
+    let based_on = app.write_based_on();
     session.seq += 1;
     let seq = session.seq;
     session.awaiting = Some(seq);
     session.answer = None;
     session.link.send(Command::Write {
         seq,
-        write: WriteRequest {
-            request,
-            based_on: BasedOn {
-                epoch: held.epoch,
-                revision: app.write_based_on(),
-            },
-        },
+        write: WriteRequest { request, based_on },
     });
     let end = Instant::now() + WRITE_WAIT;
     let result = loop {
@@ -305,9 +307,9 @@ fn write(app: &mut App, session: &mut Session, request: Request) {
 pub fn handle(app: &mut App, session: &mut Session, update: Update) {
     match update {
         Update::Snapshot {
-            revision, snapshot, ..
+            based_on, snapshot, ..
         } => {
-            app.snapshot_revision = revision;
+            app.snapshot_based_on = based_on;
             app.reload(snapshot);
         }
         Update::Status(status) => status_update(app, session, status),
@@ -420,7 +422,7 @@ mod tests {
     use crate::client::ConnectError;
     use twydo_core::views::View;
     use twydo_daemon::protocol::events::Cause;
-    use twydo_daemon::protocol::methods::RefusalView;
+    use twydo_daemon::protocol::methods::{BasedOn, RefusalView};
 
     const FORCE_DELETE: &str = "list \"inbox\" was emptied on the server; to apply that here run: tdo sync --force-delete \"inbox\"";
 
@@ -448,7 +450,10 @@ mod tests {
 
     fn update(revision: u64, titles: &[&str]) -> Update {
         Update::Snapshot {
-            revision,
+            based_on: BasedOn {
+                epoch: "e".into(),
+                revision,
+            },
             snapshot: snapshot(titles),
             cause: Cause::Unknown,
             uids: Vec::new(),
@@ -460,7 +465,7 @@ mod tests {
         let first = snapshot(&["Synthetic task"]);
         let mut app = App::new(first, Utc::now().with_timezone(&chrono_tz::UTC));
         app.view = View::List("inbox".into());
-        app.snapshot_revision = 1;
+        app.snapshot_based_on.revision = 1;
         assert_eq!(app.visible_rows().len(), 1);
         let session = Session::new(offline(), &app);
         (app, session)
@@ -519,7 +524,7 @@ mod tests {
 
         assert!(app.visible_rows().is_empty());
         assert!(app.snapshot.tasks.is_empty());
-        assert_eq!(app.snapshot_revision, 2);
+        assert_eq!(app.snapshot_based_on.revision, 2);
         assert_eq!(app.view, View::List("inbox".into()));
         assert_eq!(app.message, None);
     }
@@ -605,7 +610,7 @@ mod tests {
         app.picker = Some(crate::app::ListPicker {
             action: crate::app::ListPickerAction::Move("synthetic".into()),
             targets: vec![crate::app::PickerTarget::List("elsewhere".into())],
-            revision: app.snapshot_revision,
+            based_on: app.snapshot_based_on.clone(),
             cursor: 0,
             query: String::new(),
             query_caret: Default::default(),
@@ -636,7 +641,7 @@ mod tests {
     fn an_app_that_started_without_the_daemon_drops_its_message_on_connect() {
         let link = offline();
         let app = first_app(&link, None, Duration::from_millis(50));
-        assert_eq!(app.snapshot_revision, 0);
+        assert_eq!(app.snapshot_based_on.revision, 0);
         let mut app = app;
         assert!(app.message.is_some(), "it says what it is waiting for");
         let mut session = Session::new(link, &app);

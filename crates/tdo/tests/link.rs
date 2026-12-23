@@ -65,12 +65,12 @@ fn link_delivers_the_first_snapshot_and_status() {
                 seen.push("connected");
             }
             Update::Snapshot {
-                revision,
+                based_on,
                 snapshot: s,
                 ..
             } => {
                 seen.push("snapshot");
-                snapshot = Some((revision, s.tasks.len()));
+                snapshot = Some((based_on.revision, s.tasks.len()));
             }
             Update::Status(s) => {
                 seen.push("status");
@@ -173,8 +173,8 @@ fn missed_events_refetch_snapshot_and_status() {
     }
     let tasks = until(&link, |u| match u {
         Update::Snapshot {
-            revision, snapshot, ..
-        } if revision == last => Some(snapshot.tasks.len()),
+            based_on, snapshot, ..
+        } if based_on.revision == last => Some(snapshot.tasks.len()),
         _ => None,
     });
     assert_eq!(tasks, 12);
