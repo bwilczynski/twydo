@@ -11,7 +11,7 @@ use crate::ical::value::{escape_text, unescape_text};
 use crate::ical::{Calendar, Component, Param, Property, serialize};
 use crate::model::fields::{
     CustomField, FIELD, MAX_FIELDS, OCCURRENCE, Per, check_name, check_value, kind_of, read_fields,
-    same_name, stamp_of,
+    same_name, stamp_of, tied_to_occurrence,
 };
 use crate::model::own::{SERIES_DUE, series_due};
 use crate::views::rev_of;
@@ -192,7 +192,7 @@ pub(super) fn set(
         )));
     }
     let result = per.or(stored.flatten()).unwrap_or(Per::Occurrence);
-    if result == Per::Occurrence || stored.is_some_and(|k| k != Some(result)) {
+    if tied_to_occurrence(stored, Some(result)) {
         check_stamp(todo, &name, stamp)?;
     }
     if let Some(v) = value {
@@ -240,7 +240,7 @@ pub(super) fn remove(
     let Some(i) = position(todo, &name) else {
         return Err(unsupported(format!("there is no field named \"{name}\"")));
     };
-    if kind_of(&todo.props[i]) != Some(Per::Series) {
+    if tied_to_occurrence(Some(kind_of(&todo.props[i])), None) {
         check_stamp(todo, &name, stamp)?;
     }
     let at = Cell::new(0);

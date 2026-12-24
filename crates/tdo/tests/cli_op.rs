@@ -1625,3 +1625,366 @@ fn edit_due_reads_the_time_in_the_configured_zone() {
     assert!(s.contains("BYMONTHDAY=8"), "{s}");
     assert!(!s.contains("X-TWYDO-SERIES-DUE"), "{s}");
 }
+
+const REPEAT_UID: &str = "own-rep";
+
+/// The new format with a monthly task `own-rep` carrying one field of each kind.
+fn with_repeating_fields() -> Env {
+    let env = Env::on_new_format();
+    fs::write(
+        task_path(&env, REPEAT_UID),
+        synthetic_task(
+            REPEAT_UID,
+            "Synthetic bill",
+            "DUE;VALUE=DATE:20261205\r\nRRULE:FREQ=MONTHLY;BYMONTHDAY=5\r\n\
+             X-TWYDO-FIELD;X-NAME=Supplier;X-PER=SERIES:Synthetic Co\r\n\
+             X-TWYDO-FIELD;X-NAME=Amount;X-PER=OCCURRENCE:10\r\n",
+        ),
+    )
+    .unwrap();
+    env
+}
+
+fn task_path(env: &Env, uid: &str) -> PathBuf {
+    env.vdir().join(format!("list1/{uid}.ics"))
+}
+
+fn task_text(env: &Env, uid: &str) -> String {
+    fs::read_to_string(task_path(env, uid))
+        .unwrap()
+        .replace("\r\n ", "")
+}
+
+fn exported(env: &Env, uid: &str) -> serde_json::Value {
+    env.ensure_daemon();
+    let o = env.tdo(&["export-json"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let doc: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    doc["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["uid"] == uid)
+        .unwrap_or_else(|| panic!("no task {uid}"))
+        .clone()
+}
+
+fn journal_len(env: &Env) -> usize {
+    out(&env.op(&["journal"])).lines().count()
+}
+
+#[test]
+fn op_edit_writes_several_fields_as_one_undoable_edit() {
+    let env = with_repeating_fields();
+    let before = fs::read(task_path(&env, REPEAT_UID)).unwrap();
+    let o = env.op(&[
+        "edit",
+        REPEAT_UID,
+        "--this-time",
+        "Amount=214.50 PLN",
+        "--every-time",
+        "Customer no=7",
+        "--remove-field",
+        "Supplier",
+        "--this-time",
+        "Invoice=FV 12",
+    ]);
+    assert!(o.status.success(), "{}", err(&o));
+    let id = out(&o).trim().to_string();
+    assert!(op_id_ok(&id), "{id}");
+    assert_eq!(journal_len(&env), 1);
+    assert_eq!(
+        exported(&env, REPEAT_UID)["fields"],
+        serde_json::json!([
+            {"name": "Amount", "value": "214.50 PLN", "per": "occurrence"},
+            {"name": "Customer no", "value": "7", "per": "series"},
+            {"name": "Invoice", "value": "FV 12", "per": "occurrence"},
+        ])
+    );
+    let o = env.op(&["undo", &id]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(fs::read(task_path(&env, REPEAT_UID)).unwrap(), before);
+}
+
+#[test]
+fn a_removal_makes_room_for_a_new_field() {
+    let env = Env::on_new_format();
+    let fields: String = (0..20)
+        .map(|i| format!("X-TWYDO-FIELD;X-NAME=F{i};X-PER=SERIES:v\r\n"))
+        .collect();
+    fs::write(
+        task_path(&env, "own-full"),
+        synthetic_task("own-full", "Synthetic full", &fields),
+    )
+    .unwrap();
+    let o = env.op(&[
+        "edit",
+        "own-full",
+        "--every-time",
+        "New=1",
+        "--remove-field",
+        "F0",
+    ]);
+    assert!(o.status.success(), "{}", err(&o));
+    let text = task_text(&env, "own-full");
+    assert!(
+        text.contains("X-NAME=New;") && !text.contains("X-NAME=F0;"),
+        "{text}"
+    );
+}
+
+#[test]
+fn op_add_takes_fields() {
+    let env = Env::on_new_format();
+    let o = env.op(&[
+        "add",
+        "--list",
+        "list1",
+        "--title",
+        "Synthetic new",
+        "--this-time",
+        "Amount=1",
+        "--every-time",
+        "Supplier=Synthetic Co",
+    ]);
+    assert!(o.status.success(), "{}", err(&o));
+    let text = file_titled(&env, "Synthetic new").replace("\r\n ", "");
+    let every = text.find("X-NAME=Supplier;X-PER=SERIES:Synthetic Co");
+    let this = text.find("X-NAME=Amount;X-PER=OCCURRENCE:1");
+    assert!(every.is_some() && every < this, "{text}");
+}
+
+#[test]
+fn a_value_may_contain_an_equals_sign() {
+    let env = Env::on_new_format();
+    let o = env.op(&["edit", "own-1", "--this-time", "Query=a=b"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let task = exported(&env, "own-1");
+    assert_eq!(task["fields"][0]["name"], "Query");
+    assert_eq!(task["fields"][0]["value"], "a=b");
+    assert_eq!(task["occurrence"], serde_json::Value::Null);
+}
+
+#[test]
+fn field_usage_errors_exit_2() {
+    let env = Env::on_new_format();
+    let before = list_files(&env);
+    let edit = |extra: &[&str]| {
+        let mut args = vec!["edit", "own-1"];
+        args.extend_from_slice(extra);
+        env.op(&args)
+    };
+    let cases: [&[&str]; 6] = [
+        &["--this-time", "Amount"],
+        &["--every-time", "Amount"],
+        &["--this-time", "Amount=1", "--this-time", "amount=2"],
+        &["--this-time", "Amount=1", "--every-time", "AMOUNT =2"],
+        &["--every-time", "Amount=1", "--remove-field", "amount"],
+        &["--title", "Synthetic other", "--occurrence", "abc"],
+    ];
+    for args in cases {
+        let o = edit(args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {}", err(&o));
+        assert!(err(&o).starts_with("tdo: "), "{args:?}: {}", err(&o));
+    }
+    let o = env.op(&[
+        "add",
+        "--list",
+        "list1",
+        "--title",
+        "Synthetic new",
+        "--this-time",
+        "A=1",
+        "--every-time",
+        "a=2",
+    ]);
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+    assert_eq!(list_files(&env), before);
+}
+
+#[test]
+fn an_edit_for_a_completed_occurrence_exits_1() {
+    let env = with_repeating_fields();
+    // Never advanced: no option needed, and "" says the same.
+    let o = env.op(&[
+        "edit",
+        REPEAT_UID,
+        "--this-time",
+        "Amount=11",
+        "--occurrence",
+        "",
+    ]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(env.op(&["complete", REPEAT_UID]).status.success());
+    let first = exported(&env, REPEAT_UID)["occurrence"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(env.op(&["complete", REPEAT_UID]).status.success());
+    let second = exported(&env, REPEAT_UID)["occurrence"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(first, second);
+    let before = fs::read(task_path(&env, REPEAT_UID)).unwrap();
+
+    const HINT: &str = "tdo: this task has repeated; pass --occurrence with the \"occurrence\" \
+                        from tdo export-json\n";
+    let guarded: [&[&str]; 4] = [
+        &["--this-time", "Amount=12"],
+        &["--this-time", "Invoice=1"],
+        &["--every-time", "Amount=12"],
+        &["--remove-field", "Amount"],
+    ];
+    for args in guarded {
+        let mut all = vec!["edit", REPEAT_UID];
+        all.extend_from_slice(args);
+        let o = env.op(&all);
+        assert_eq!(o.status.code(), Some(1), "{args:?}: {}", err(&o));
+        assert_eq!(err(&o), HINT, "{args:?}");
+        for stale in ["", first.as_str()] {
+            let mut with = all.clone();
+            with.extend_from_slice(&["--occurrence", stale]);
+            let o = env.op(&with);
+            assert_eq!(o.status.code(), Some(1), "{with:?}: {}", err(&o));
+            assert!(err(&o).contains("now completed"), "{with:?}: {}", err(&o));
+        }
+    }
+    assert_eq!(fs::read(task_path(&env, REPEAT_UID)).unwrap(), before);
+    assert_eq!(exported(&env, REPEAT_UID)["fields"][1]["value"], "");
+
+    let o = env.op(&[
+        "edit",
+        REPEAT_UID,
+        "--this-time",
+        "Amount=12",
+        "--occurrence",
+        &second,
+    ]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(exported(&env, REPEAT_UID)["fields"][1]["value"], "12");
+}
+
+#[test]
+fn the_stamp_of_another_days_next_occurrence_is_refused() {
+    use twydo_core::edit::own::{Repeated, complete_repeating};
+    let env = Env::on_new_format();
+    let text = synthetic_task(
+        REPEAT_UID,
+        "Synthetic bill",
+        "DUE;VALUE=DATE:20261228\r\nRRULE:FREQ=DAILY\r\nX-TWYDO-REPEAT-FROM:COMPLETION\r\n\
+         X-TWYDO-FIELD;X-NAME=Amount;X-PER=OCCURRENCE:10\r\n",
+    );
+    fs::write(task_path(&env, REPEAT_UID), &text).unwrap();
+    // The same completion made on another day elsewhere.
+    let then = chrono::DateTime::parse_from_rfc3339("2020-01-01T12:00:00Z").unwrap();
+    let other = complete_repeating(
+        &twydo_core::ical::parse(text.as_bytes()).unwrap(),
+        then.to_utc(),
+        chrono_tz::America::New_York,
+        "copy",
+    )
+    .unwrap();
+    let Repeated::Advanced { live, .. } = other else {
+        panic!("{other:?}")
+    };
+    let live = String::from_utf8(twydo_core::ical::serialize(&live)).unwrap();
+    let other = live
+        .lines()
+        .find_map(|l| l.strip_prefix("X-TWYDO-OCCURRENCE:"))
+        .unwrap();
+    assert!(env.op(&["complete", REPEAT_UID]).status.success());
+    let before = fs::read(task_path(&env, REPEAT_UID)).unwrap();
+
+    let edit = [
+        "edit",
+        REPEAT_UID,
+        "--this-time",
+        "Amount=12",
+        "--occurrence",
+    ];
+    let o = env.op(&[&edit[..], &[other]].concat());
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert!(err(&o).contains("now completed"), "{}", err(&o));
+    assert_eq!(fs::read(task_path(&env, REPEAT_UID)).unwrap(), before);
+}
+
+#[test]
+fn an_every_time_edit_needs_no_occurrence() {
+    let env = with_repeating_fields();
+    assert!(env.op(&["complete", REPEAT_UID]).status.success());
+    for args in [
+        ["--every-time", "Supplier=Synthetic Two"],
+        ["--every-time", "Customer no=7"],
+        ["--remove-field", "supplier"],
+    ] {
+        let o = env.op(&["edit", REPEAT_UID, args[0], args[1]]);
+        assert!(o.status.success(), "{args:?}: {}", err(&o));
+    }
+}
+
+#[test]
+fn a_bad_last_field_writes_nothing() {
+    let env = Env::on_new_format();
+    let before = list_files(&env);
+    let o = env.op(&[
+        "edit",
+        "own-1",
+        "--title",
+        "Synthetic renamed",
+        "--every-time",
+        "Good=1",
+        "--this-time",
+        "Bad:name=2",
+    ]);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert!(err(&o).contains("field name"), "{}", err(&o));
+    let o = env.op(&[
+        "add",
+        "--list",
+        "list1",
+        "--title",
+        "Synthetic new",
+        "--every-time",
+        "Good=1",
+        "--this-time",
+        "Bad:name=2",
+    ]);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert!(err(&o).contains("field name"), "{}", err(&o));
+    assert_eq!(list_files(&env), before);
+    assert_eq!(journal_len(&env), 0);
+}
+
+#[test]
+fn an_unclear_or_doubled_field_of_a_repeated_task_gets_the_right_refusal() {
+    let env = Env::on_new_format();
+    fs::write(
+        task_path(&env, "own-odd"),
+        synthetic_task(
+            "own-odd",
+            "Synthetic odd",
+            "X-TWYDO-FIELD;X-NAME=Odd;X-PER=SOMETIMES:1\r\n\
+             X-TWYDO-FIELD;X-NAME=Twice;X-PER=OCCURRENCE:2\r\n\
+             X-TWYDO-FIELD;X-NAME=Twice;X-PER=SERIES:3\r\n\
+             X-TWYDO-OCCURRENCE:first\r\n",
+        ),
+    )
+    .unwrap();
+    let before = list_files(&env);
+    // Where the stamp would not help, the daemon's own reason is shown.
+    for (option, arg, reason) in [
+        ("--remove-field", "Odd", "is unclear"),
+        ("--remove-field", "Twice", "is unclear"),
+        ("--this-time", "Twice=4", "two fields are named"),
+        ("--every-time", "Twice=4", "two fields are named"),
+        // A kind given to an unclear field is a change of kind.
+        ("--every-time", "Odd=4", "pass --occurrence"),
+        ("--this-time", "Odd=4", "pass --occurrence"),
+    ] {
+        let o = env.op(&["edit", "own-odd", option, arg]);
+        assert_eq!(o.status.code(), Some(1), "{option} {arg}: {}", err(&o));
+        assert!(err(&o).contains(reason), "{option} {arg}: {}", err(&o));
+    }
+    assert_eq!(list_files(&env), before);
+}

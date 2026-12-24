@@ -887,3 +887,47 @@ fn field_changes_survive_the_socket() {
         ("Other", &None, None)
     );
 }
+
+#[test]
+fn export_json_and_tasks_get_list_fields() {
+    let fx = fx();
+    fx.write(
+        "inbox/bill.ics",
+        &ics(
+            "bill",
+            "Synthetic bill",
+            "X-TWYDO-FIELD;X-NAME=Amount;X-PER=OCCURRENCE:10\r\n\
+             X-TWYDO-FIELD;X-NAME=Odd;X-PER=SOMETIMES:hidden-raw-value\r\n\
+             X-TWYDO-OCCURRENCE:5aae6b3e8744417c8bbe0488fb83dce5\r\n",
+        ),
+    );
+    let td = start(&fx);
+    let fields = json!([
+        {"name": "Amount", "value": "10", "per": "occurrence"},
+        {"name": "Odd", "value": null, "per": null, "unclear": "kind"},
+    ]);
+    let stamp = "5aae6b3e8744417c8bbe0488fb83dce5";
+
+    let r = get(&td, "bill");
+    assert_eq!(serde_json::to_value(&r.task.fields).unwrap(), fields);
+    assert_eq!(r.task.occurrence.as_deref(), Some(stamp));
+
+    let export: serde_json::Value = td.client().call("export", empty()).unwrap();
+    let tasks = export["document"]["tasks"].as_array().unwrap();
+    let task = |uid: &str| tasks.iter().find(|t| t["uid"] == uid).unwrap();
+    assert_eq!(task("bill")["fields"], fields);
+    assert_eq!(task("bill")["occurrence"], stamp);
+    assert_eq!(task("chk")["fields"], json!([]));
+    assert_eq!(task("chk")["occurrence"], serde_json::Value::Null);
+
+    for text in [
+        export.to_string(),
+        serde_json::to_string(&r).unwrap(),
+        td.client()
+            .call::<_, serde_json::Value>("snapshot.get", empty())
+            .unwrap()
+            .to_string(),
+    ] {
+        assert!(!text.contains("hidden-raw-value"), "{text}");
+    }
+}
