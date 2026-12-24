@@ -1,6 +1,6 @@
 # Custom fields on tasks
 
-Date: 2026-12-24. Status: design for review; nothing is approved or built.
+Date: 2026-12-24. Status: approved by the user on 2026-12-24; not built yet.
 
 The user chose own fields over built-in invoice fields and over templates. The first use is
 bills from email (`2026-12-24-bills-from-email-design.md`, proposed separately), which needs an amount per occurrence.
@@ -160,11 +160,14 @@ that, two versions that differ only in the amount look the same.
 - `Change` gains `SetField {name, value?, per?, occurrence?}` and `RemoveField {name, occurrence?}`.
   `RemoveFieldAt {index, rev}` removes an unclear or doubled one.
   What is not given stays as it is; an empty value empties the field. `NewTask` gains `fields`, empty
-  when missing. `tasks.form` returns such changes, so this is **protocol generation 8**, with the web
+  when missing. The operation `tasks.form` returns can hold such changes (it takes no field input
+  yet), so this is **protocol generation 8**, with the web
   app's number raised at the same time.
 - Snapshot, `tasks.get` and `export-json` gain `fields: [{name, value, per, unclear?}]` and the stamp.
 - `tdo op edit <UID> --this-time "Amount=214.50 PLN" --every-time "Supplier=…" --remove-field "Old"`,
-  each repeatable and written as one edit. `tdo op add` takes the first two.
+  each repeatable and written as one edit. `tdo op add` takes the first two. Once a task has
+  repeated, a "this time" edit also needs `--occurrence <stamp>`, from `tdo export-json`: the CLI
+  cannot know which occurrence a script looked at, so it never fills the stamp in.
 - The phone's edit form leaves fields alone: what it does not send stays as it is. It shows them in
   phase 2.
 
