@@ -1,6 +1,6 @@
 # Web Push reminders on the phone
 
-Date: 2026-11-22. Status: draft for review. Follows the
+Date: 2026-11-22. Status: implemented; shipped in 0.7.1. Follows the
 [phone companion MVP](2026-11-17-phone-companion-mvp-design.md) §10 item 2 and the
 [notifier design](2026-11-14-notifier-design.md) ("Later sinks … Web Push plug in here").
 The [main spec](2026-10-31-terminal-tasks-design.md) §7 notification delivery contract, as the
@@ -238,8 +238,7 @@ no settings screen and the Views tab is the place for things that are not a list
 
 `docs/gateway.md` (turning reminders on, the server's `[notifications] command`, HTTPS needed,
 iOS 16.4+ home-screen app), `docs/config.md` (`TWYDO_REMINDER_KEY`/`UID` for commands),
-`docs/protocol.md` and the schema (`reminders` in `views.get`), `docs/architecture.md`, and the
-roadmap paragraph in `AGENTS.md`.
+`docs/protocol.md` and the schema (`reminders` in `views.get`), and `docs/architecture.md`.
 
 ## 11. Left to the builder
 

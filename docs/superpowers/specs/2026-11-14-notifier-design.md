@@ -1,9 +1,9 @@
 # Notifier (Plan 2)
 
-Status: proposed, awaiting approval. Amends the [main design](2026-10-31-terminal-tasks-design.md)
+Status: implemented; shipped in 0.4.0. Amends the [main design](2026-10-31-terminal-tasks-design.md)
 §5 "Notifications" and §7 "Notification delivery contract", and fills in the
 [daemon design](2026-11-09-daemon-design.md) §9. Where this document differs from those
-sections, this document wins once approved; the user asked for the old contract to be challenged
+sections, this document wins; the user asked for the old contract to be challenged
 against the current code (2026-11-14).
 
 ## Intent
@@ -241,8 +241,8 @@ work is developed on Linux.
 `docs/tasks.md` (Alerts), `docs/config.md` (`morning_time`, `[notifications]`, the line about
 hidden and archived lists), `docs/install.md` (the service unit is what makes reminders
 reliable; `terminal-notifier`; `tdo notify test`), `docs/protocol.md` and the OpenRPC schema
-(`notify.test`, `notifier_error`), `docs/architecture.md`, the main spec (a pointer to this
-amendment at §5 and §7), and the roadmap paragraph in `AGENTS.md`.
+(`notify.test`, `notifier_error`), `docs/architecture.md`, and the main spec (a pointer to
+this amendment at §5 and §7).
 
 ## Tests
 

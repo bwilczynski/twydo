@@ -1,6 +1,7 @@
 # Adding, editing and reshaping tasks in the TUI: design
 
-Date: 2026-11-03. Status: draft for review.
+Date: 2026-11-03. Status: phase 1 implemented, shipped in 0.1.2; later features
+built in part (the [TUI page](../../tui.md) lists what exists); phase 3 not built.
 
 This design covers how tasks are added and reshaped in the `tdo` TUI. It has three phases:
 
@@ -220,7 +221,7 @@ Rules for the field:
   This likely needs a grouped journal entry in the core, with its own recovery tests.
 - Nothing new in the sync, conflict or recovery contracts; this design only adds operations.
 - `tdo op` gets the same operations (create with parent, type and repeat; convert; set repeat),
-  so they can be tested and scripted outside the TUI, as Plan 4 did for the existing ones.
+  so they can be tested and scripted outside the TUI, like the existing ones.
 
 ## 4. Phase 1 keys
 

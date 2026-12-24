@@ -159,7 +159,7 @@ fn a_list_operation_holds_the_run_lock_and_a_shared_vdir_lock_until_it_ends() {
     assert_eq!(service.state("new-id").unwrap().name, "Renamed");
 }
 
-/// The fence moved from `Queue::push` to the drain (daemon plan 2): an edit queued while a
+/// The fence is checked at the drain, not in `Queue::push`: an edit queued while a
 /// list operation runs is written to the queue, and a drain during the operation refuses an
 /// item of the fenced list with the fence's message; unrelated queued work waits.
 #[test]

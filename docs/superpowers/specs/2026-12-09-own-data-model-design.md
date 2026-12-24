@@ -1,6 +1,6 @@
 # Twydo's own data model (leaving 2Do compatibility): design
 
-Date: 2026-12-09 · Status: revised after second design review; awaiting approval
+Date: 2026-12-09 · Status: approved 2026-12-24; shipped in 0.8.0
 
 This design ends Twydo's compatibility with 2Do. It describes the data model and behaviour
 Twydo will have once it is no longer bound by 2Do's format, and how the user's data moves into
@@ -676,7 +676,8 @@ for the list client) and before the import:
 - Internal restructuring of `twydo-core` once the gates go.
 - How the import's report and manifest are laid out.
 - Whether the repeat engine stays hand-rolled or moves to the `rrule` crate, after the §7
-  comparison.
+  comparison. Decided: it stays hand-rolled (`recur.rs`). It agreed with the crate on every compared
+  occurrence (`tests/recur_differential.rs`), and Twydo's DST and off-rule policies deliberately
+  differ from the crate's, so `rrule` is only a dev-dependency.
 - Alarm durations: the alarm model keeps nominal days (`-P1D`) apart from elapsed hours
-  (`-PT24H`) so DST behaves as RFC 5545 §3.3.6 says; today's parser collapses both (owned by
-  Plan 2).
+  (`-PT24H`) so DST behaves as RFC 5545 §3.3.6 says; the 2Do-era parser collapsed both.

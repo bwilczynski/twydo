@@ -1,6 +1,6 @@
 # Start time design (issue #98)
 
-Status: draft for review, 2026-11-21.
+Status: implemented; shipped in 0.7.0. Date: 2026-11-21.
 
 ## Intent
 

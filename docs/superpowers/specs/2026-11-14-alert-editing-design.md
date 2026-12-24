@@ -1,6 +1,6 @@
 # Alert editing design (issue #111)
 
-Status: draft for review, 2026-11-14.
+Status: implemented; shipped in 0.4.1. Date: 2026-11-14.
 
 ## Intent
 

@@ -1,6 +1,6 @@
 # Phone app icon and Today badge
 
-Date: 2026-11-23. Status: draft for review. Issue #168. Builds on the
+Date: 2026-11-23. Status: implemented; shipped in 0.7.2. Issue #168. Builds on the
 [phone companion MVP](2026-11-17-phone-companion-mvp-design.md) and
 [Web Push](2026-11-22-web-push-design.md) designs.
 
