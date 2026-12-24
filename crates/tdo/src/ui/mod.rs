@@ -268,6 +268,15 @@ pub(crate) fn pad(s: &str, width: usize) -> String {
     format!("{s}{}", " ".repeat(width.saturating_sub(w)))
 }
 
+/// The label column of a card or pane that lists custom fields: the longest name and two
+/// spaces, between 8 and 14 cells. 8 without any.
+fn label_column<'a>(names: impl Iterator<Item = &'a str>) -> usize {
+    let widest = names
+        .map(|n| flatten(conflicts::shown_name(n)).width())
+        .max();
+    widest.map_or(8, |w| (w + 2).clamp(8, 14))
+}
+
 const HELP: &[(&str, &str, bool)] = &[
     ("j/k  gg/G  Ctrl-d/u", "move (in Details: scroll)", false),
     ("h/l  Tab", "focus pane", false),

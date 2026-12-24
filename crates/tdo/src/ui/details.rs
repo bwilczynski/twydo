@@ -6,20 +6,57 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Padding, Paragraph, Wrap};
-use twydo_core::details::{alert_lines, repeat_text, series_text, subtask_count};
+use twydo_core::details::{alert_lines, repeat_text, repeats, series_text, subtask_count};
 use twydo_core::format::relative_date;
 use twydo_core::model::Status;
+use twydo_core::model::fields::{CustomField, Per, Unclear};
 use twydo_core::views::{compare_items, nested_count};
+use unicode_width::UnicodeWidthStr;
 
+use super::conflicts::shown_name;
 use super::tasks::{glyph, type_mark};
-use super::{dim, list_name, pane_block, theme};
+use super::{dim, label_column, list_name, pad, pane_block, theme, truncate};
 use crate::app::{App, Pane};
 
-fn field(label: &str, value: String) -> Line<'static> {
+fn field(label: &str, value: String, column: usize) -> Line<'static> {
     Line::from(vec![
-        Span::styled(format!("{label:<8}"), dim()),
+        Span::styled(pad(label, column), dim()),
         Span::raw(value),
     ])
+}
+
+/// A custom field in one line of `width` cells: only the value is cut.
+fn custom_field(f: &CustomField, repeats: bool, column: usize, width: usize) -> Line<'static> {
+    let value = match &f.value {
+        None => Unclear::Kind.words(),
+        Some(v) if v.is_empty() => "—",
+        Some(v) => v,
+    };
+    let once = (repeats && f.per == Some(Per::Occurrence)).then(|| Per::Occurrence.words());
+    // An unknown kind is already the value.
+    let mark = f
+        .unclear
+        .filter(|u| *u != Unclear::Kind)
+        .map(Unclear::words);
+    let room = width.saturating_sub(column);
+    let mut notes: Vec<String> = [once, mark]
+        .into_iter()
+        .flatten()
+        .map(|n| format!(" · {n}"))
+        .collect();
+    // A narrow pane has no room for both: the flaw is the one to see.
+    if notes.len() > 1 && notes.iter().map(|n| n.width()).sum::<usize>() > room {
+        notes.remove(0);
+    }
+    let notes = notes.concat();
+    // The value keeps a cell, or a filled field would look empty: the label gives way.
+    let label = column.min(width.saturating_sub(notes.width() + 1));
+    let longest = column.saturating_sub(2).min(label.saturating_sub(1));
+    let name = truncate(shown_name(&f.name), longest);
+    let room = width.saturating_sub(label + notes.width());
+    let mut line = field(&name, truncate(value, room), label);
+    line.spans.push(Span::styled(notes, dim()));
+    line
 }
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
@@ -40,6 +77,8 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.snapshot.tasks[idx];
     let tz = app.snapshot.tz();
     let yellow = theme::warning();
+    let column = label_column(t.fields.iter().map(|f| f.name.as_str()));
+    let field = |label: &str, value: String| field(label, value, column);
 
     let mut lines = vec![
         Line::styled(t.summary.clone(), Style::new().add_modifier(Modifier::BOLD)),
@@ -48,7 +87,8 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     ];
     if let Some((done, total)) = subtask_count(&app.snapshot, idx) {
         lines.push(Line::from(vec![
-            Span::styled("Subtasks ", dim()),
+            // The one label wider than the column without custom fields.
+            Span::styled(pad("Subtasks", column.max(9)), dim()),
             Span::raw(format!("{done}/{total}")),
         ]));
     }
@@ -68,6 +108,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     if let Some(s) = &t.start {
         lines.push(field("Start", relative_date(s, app.now)));
     }
+    let repeats = repeats(&app.snapshot, idx);
+    let width = inner.width as usize;
+    let custom = t.fields.iter();
+    lines.extend(custom.map(|f| custom_field(f, repeats, column, width)));
     for w in &t.warnings {
         lines.push(Line::styled(format!("! {w}"), yellow));
     }

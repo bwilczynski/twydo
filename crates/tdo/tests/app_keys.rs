@@ -3722,7 +3722,7 @@ fn a_field_changed_on_both_sides_or_no_longer_usable_is_named() {
     assert!(save_card(&mut a, &w));
     let e = card_error(&a);
     let dropped = "your Amount 214 could not be kept";
-    assert!(e.contains(&format!("; {dropped}")), "{e}");
+    assert!(e.starts_with(&format!("{dropped}; ")), "{e}");
     // It stays with the card, which now has nothing to write.
     assert!(!save_card(&mut a, &w));
     assert!(a.form.is_none());
