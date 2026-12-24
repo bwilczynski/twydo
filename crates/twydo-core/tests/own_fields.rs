@@ -13,6 +13,7 @@ use twydo_core::config::StorageFormat;
 use twydo_core::conflicts::{FieldDiff, field_differences};
 use twydo_core::edit::own::{apply_changes, new_task};
 use twydo_core::edit::{Change, Due, NewField, NewTask, Op};
+use twydo_core::form::Form;
 use twydo_core::ical::{self, Calendar};
 use twydo_core::model::Task;
 use twydo_core::model::fields::{
@@ -1019,6 +1020,11 @@ fn daily_env() -> OwnEnv {
     env(&[("p", &body)])
 }
 
+fn open_card(env: &OwnEnv) -> Form {
+    let task = env.task("p");
+    Form::open(&task, false, chrono_tz::UTC).with_file(Some("rev"), false)
+}
+
 #[test]
 fn next_occurrences_of_different_days_have_different_stamps() {
     let (first, second, same) = (daily_env(), daily_env(), daily_env());
@@ -1027,6 +1033,16 @@ fn next_occurrences_of_different_days_have_different_stamps() {
     complete_on(&same, december(28, 17));
     assert_ne!(stamp(&first, "p"), stamp(&second, "p"));
     assert_eq!(stamp(&first, "p"), stamp(&same, "p"), "the same day");
+
+    // Typed for the one, carried onto the other: it expires.
+    let mut typed = open_card(&first);
+    typed.row_text_mut(0).unwrap().push_str("215");
+    let (card, rebased) = typed.rebase(open_card(&second));
+    assert_eq!(
+        rebased.expired,
+        ["Amount 215 was for 29 Dec, now completed"]
+    );
+    assert_eq!(card.custom.rows[0].value, "");
 }
 
 #[test]

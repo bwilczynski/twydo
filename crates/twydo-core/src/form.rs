@@ -3,6 +3,10 @@
 //! (`tdo::form::EditForm` adds focus, keys and the discard question) and the daemon's
 //! `tasks.form`.
 
+mod fields;
+
+pub use fields::{CustomFields, FieldRow};
+
 use crate::alertinput;
 use crate::dateinput::{self, input_text, local_parts};
 use crate::edit::own::{frame_date, to_ical_due};
@@ -56,13 +60,21 @@ impl Field {
     }
 }
 
-/// What [`Form::rebase`] reports besides the card, each list in Tab order.
+/// What [`Form::rebase`] reports besides the card. The built-in fields are listed in Tab order,
+/// custom ones with removals first, then rows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rebased {
     /// Typed fields the saved version changed as well: saving replaces its value.
     pub overlap: Vec<Field>,
     /// Typed fields the saved version's card cannot take: their typing is lost.
     pub dropped: Vec<Field>,
+    /// Custom fields changed here that the saved version changed or removed: saving replaces
+    /// that.
+    pub field_overlap: Vec<String>,
+    /// Custom fields whose change the saved version cannot take.
+    pub field_dropped: Vec<String>,
+    /// What was typed for an occurrence that is completed by now: not carried.
+    pub expired: Vec<String>,
 }
 
 /// What a form's text cannot show about where it started: the stored rule and alert exactly,
@@ -131,6 +143,7 @@ pub struct Form {
     /// Typed alert offset (`alertinput` syntax); empty for none.
     pub alert: String,
     pub notes: String,
+    pub custom: CustomFields,
     /// Whether this task stays in its parent's list.
     pub is_subtask: bool,
     /// A new task's parent UID.
@@ -197,6 +210,7 @@ impl Form {
         f.stored_due = task.due.clone();
         f.stored_series_due = task.series_due.clone();
         f.stored_start = task.start.clone();
+        f.custom = CustomFields::open(task);
         f
     }
 
@@ -237,6 +251,7 @@ impl Form {
             repeat: v.repeat.clone(),
             alert: v.alert.clone(),
             notes: v.notes.clone(),
+            custom: CustomFields::default(),
             insertion: None,
             is_subtask: false,
             parent,
@@ -284,7 +299,7 @@ impl Form {
         if self.uid.is_none() && !self.title.trim().is_empty() {
             return true;
         }
-        self.values() != self.initial
+        self.values() != self.initial || self.custom.is_dirty()
     }
 
     /// The field values as they stand now.
@@ -353,6 +368,10 @@ impl Form {
         carry!(Field::Repeat, repeat);
         carry!(Field::Alert, alert);
         carry!(Field::Notes, notes);
+        let due = self.stored_due.as_ref();
+        let day = due.map(|d| local_parts(d, self.tz).0.format("%-d %b").to_string());
+        self.custom
+            .rebase(&mut onto.custom, day.as_deref(), &mut out);
         (onto, out)
     }
 
@@ -581,7 +600,7 @@ impl Form {
     }
 
     /// The changes for the fields whose text differs from when the card opened, in field
-    /// order. A changed due date comes before the repeat.
+    /// order, then those for the custom fields. A changed due date comes before the repeat.
     pub fn changes(&self, today: NaiveDate, work_days: &[Weekday]) -> Result<Vec<Change>, String> {
         let i = &self.initial;
         let mut out = Vec::new();
@@ -609,6 +628,7 @@ impl Form {
                 (!self.notes.is_empty()).then(|| self.notes.clone()),
             ));
         }
+        out.extend(self.custom.changes()?);
         Ok(out)
     }
 
