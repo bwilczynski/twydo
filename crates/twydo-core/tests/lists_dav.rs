@@ -523,12 +523,9 @@ fn a_failed_probe_before_create_is_not_sent() {
 
 #[test]
 fn a_refused_connection_is_a_connect_failure_that_sent_nothing() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let base = format!("http://127.0.0.1:{port}/dav/alice/");
+    // Nothing listens on port 1. A free port that was bound and released could be taken by
+    // another test's server before the request.
+    let base = "http://127.0.0.1:1/dav/alice/".to_string();
     let config = sync(base.clone(), &["printf", "secret"]);
     let dav = connect(&config, Instant::now() + Duration::from_secs(20)).unwrap();
     let list = dav.collection(&format!("{base}work/"), "work").unwrap();
