@@ -707,3 +707,84 @@ mod sync {
         }
     }
 }
+
+mod conflicts {
+    use chrono::Utc;
+    use twydo_core::conflicts::{ConflictKind, ConflictStore, NewConflict, Side};
+
+    fn version(amount: &str, extra: &str) -> String {
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:u1\r\nSUMMARY:Synthetic bill\r\n\
+             X-TWYDO-FIELD;X-NAME=Amount;X-PER=OCCURRENCE:{amount}\r\n{extra}\
+             END:VTODO\r\nEND:VCALENDAR\r\n"
+        )
+    }
+
+    fn shown(local: String, remote: String) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("work")).unwrap();
+        let env = crate::common::VdirEnv::new(dir.path());
+        let config = env.config_dir().join("twydo");
+        std::fs::create_dir_all(&config).unwrap();
+        let toml = format!("vdir = {:?}\n[storage]\nformat = \"new\"\n", dir.path());
+        std::fs::write(config.join("config.toml"), toml).unwrap();
+        let state_dir = env.config_dir().with_file_name("state").join("twydo");
+        let state = twydo_core::store::bind_vdir_state(&state_dir, dir.path()).unwrap();
+        let conflict = ConflictStore::open(&state)
+            .unwrap()
+            .record(
+                NewConflict {
+                    uid: "u1".into(),
+                    collection: "work".into(),
+                    path: "work/u1.ics".into(),
+                    kind: ConflictKind::BothChanged,
+                    held: false,
+                    vdir_holds: Side::Local,
+                    local: Some(local),
+                    remote: Some(remote),
+                },
+                Utc::now(),
+            )
+            .unwrap();
+        let o = env.tdo(&["conflicts", "show", &conflict.id]);
+        assert!(o.status.success(), "{o:?}");
+        String::from_utf8(o.stdout).unwrap()
+    }
+
+    #[test]
+    fn versions_that_differ_only_in_an_amount_show_both_amounts() {
+        let out = shown(version("198.20 PLN", ""), version("214.50 PLN", ""));
+        assert!(
+            out.contains(
+                "fields that differ:\n  Amount: local 198.20 PLN · remote 214.50 PLN\ncurrent:\n"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_field_on_one_side_only_is_said_to_be_not_there() {
+        let extra = "X-TWYDO-FIELD;X-NAME=Ref;X-PER=SERIES:a\tb\r\n";
+        let out = shown(version("1", ""), version("1", extra));
+        assert!(
+            out.contains("fields that differ:\n  Ref: local not there · remote a b\ncurrent:\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_changed_kind_is_said_on_both_sides() {
+        let remote = version("1", "").replace("X-PER=OCCURRENCE", "X-PER=SERIES");
+        let out = shown(version("1", ""), remote);
+        assert!(
+            out.contains("  Amount: local 1 (this time) · remote 1 (every time)\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn versions_with_the_same_fields_list_none() {
+        let out = shown(version("1", ""), version("1", ""));
+        assert!(!out.contains("differ"), "{out}");
+    }
+}

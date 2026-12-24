@@ -2,7 +2,7 @@
 //! 16 ANSI colours; true colour appears solely on the `▌` list bars.
 
 mod card;
-mod conflicts;
+pub(crate) mod conflicts;
 mod details;
 mod listcard;
 mod picker;
@@ -201,7 +201,7 @@ pub(crate) fn bar_color(snapshot: &Snapshot, id: &str) -> Color {
 }
 
 /// Replace control characters (tabs, newlines) so a title occupies one cell per char.
-fn flatten(s: &str) -> String {
+pub(crate) fn flatten(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()

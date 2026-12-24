@@ -2326,3 +2326,214 @@ fn details_show_the_series_date_of_a_moved_occurrence() {
     let t = text(&render(&mut a, 140, 30));
     assert!(t.contains("(series: 31 Dec)"), "{t}");
 }
+
+/// A conflict `id` whose two versions hold these fields, as `(name, value)` of kind "this time".
+fn conflict_with_fields(
+    id: &str,
+    local: &[(&str, &str)],
+    remote: &[(&str, &str)],
+) -> twydo_core::conflicts::Conflict {
+    let version = |fields: &[(&str, &str)]| {
+        let lines: String = fields
+            .iter()
+            .map(|(n, v)| format!("X-TWYDO-FIELD;X-NAME={n};X-PER=OCCURRENCE:{v}\r\n"))
+            .collect();
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:{id}\r\n\
+             SUMMARY:Synthetic {id}\r\n{lines}END:VTODO\r\nEND:VCALENDAR\r\n"
+        )
+    };
+    let mut c = conflict_on(id);
+    c.id = id.to_string();
+    c.local = Some(version(local));
+    c.remote = Some(version(remote));
+    c
+}
+
+fn chooser(conflicts: Vec<twydo_core::conflicts::Conflict>, w: u16, h: u16) -> (App, String) {
+    let mut a = app();
+    a.set_sync(Some(summary(Default::default(), 0, conflicts)));
+    a.show_conflicts = true;
+    let t = text(&render(&mut a, w, h));
+    (a, t)
+}
+
+#[test]
+fn versions_that_differ_only_in_an_amount_show_both_amounts() {
+    let c = |id| conflict_with_fields(id, &[("Amount", "198.20 PLN")], &[("Amount", "214.50 PLN")]);
+    let (_, t) = chooser(vec![c("c1"), c("c2")], 120, 30);
+    assert_eq!(
+        t.matches("Amount: local 198.20 PLN · remote 214.50 PLN")
+            .count(),
+        1,
+        "{t}"
+    );
+    assert_eq!(t.matches("1 field differs").count(), 1, "{t}");
+}
+
+#[test]
+fn a_long_common_start_does_not_hide_the_difference() {
+    let start = "Invoice for the synthetic water supply of the whole house, ".repeat(3);
+    let local = format!("{start}198.20 PLN");
+    let remote = format!("{start}214.50 PLN");
+    let (_, t) = chooser(
+        vec![conflict_with_fields(
+            "c1",
+            &[("Amount", &local)],
+            &[("Amount", &remote)],
+        )],
+        80,
+        24,
+    );
+    assert!(t.contains("local …198.20 PLN · remote …214.50 PLN"), "{t}");
+}
+
+#[test]
+fn wide_characters_and_control_characters_stay_within_their_side() {
+    let start = "家計".repeat(40);
+    let local = format!("{start}一");
+    let remote = format!("{start}二");
+    let (_, t) = chooser(
+        vec![conflict_with_fields(
+            "c1",
+            &[("Note", &local), ("Tab", "a\tb")],
+            &[("Note", &remote), ("Tab", "c\td")],
+        )],
+        80,
+        24,
+    );
+    let packed = t.replace(' ', "");
+    assert!(packed.contains("一·remote…"), "{t}");
+    assert!(packed.contains('二'), "{t}");
+    assert!(t.contains("Tab: local a b · remote c d"), "{t}");
+}
+
+#[test]
+fn the_chooser_keeps_the_selected_conflict_in_sight() {
+    let names: Vec<String> = (1..=20).map(|i| format!("Field{i:02}")).collect();
+    let side = |v| names.iter().map(|n| (n.as_str(), v)).collect::<Vec<_>>();
+    let conflicts: Vec<_> = ["c1", "c2", "c3"]
+        .iter()
+        .map(|id| conflict_with_fields(id, &side("1"), &side("2")))
+        .collect();
+    let mut a = app();
+    a.set_sync(Some(summary(Default::default(), 0, conflicts)));
+    a.show_conflicts = true;
+    for (i, id) in ["c1", "c2", "c3"].iter().enumerate() {
+        a.conflict_cursor = i;
+        let t = text(&render(&mut a, 100, 24));
+        assert!(t.contains("Field01: local 1 · remote 2"), "{t}");
+        assert!(t.contains("Field17:"), "{t}");
+        assert!(!t.contains("Field18:"), "{t}");
+        assert!(
+            t.contains(&format!("+ 3 more: tdo conflicts show {id}")),
+            "{t}"
+        );
+        assert!(t.contains("Esc close"), "{t}");
+    }
+}
+
+/// [`conflict_with_fields`] with every remote field of kind "every time".
+fn conflict_of_kinds(local: &str, remote: &str) -> twydo_core::conflicts::Conflict {
+    let mut c = conflict_with_fields("c1", &[("Amount", local)], &[("Amount", remote)]);
+    c.remote = c
+        .remote
+        .map(|text| text.replace("X-PER=OCCURRENCE", "X-PER=SERIES"));
+    c
+}
+
+#[test]
+fn the_kind_stays_after_a_cut_value() {
+    let start = "Invoice for the synthetic water supply of the whole house, ".repeat(3);
+    let local = format!("{start}198.20 PLN");
+    let remote = format!("{start}214.50 PLN");
+    let (_, t) = chooser(vec![conflict_of_kinds(&local, &remote)], 90, 24);
+    assert!(
+        t.contains("local …198.20 PLN (this time) · remote …214.50 PLN (every time)"),
+        "{t}"
+    );
+    let (_, t) = chooser(vec![conflict_of_kinds(&local, &local)], 80, 24);
+    assert!(
+        t.contains("local Invoice for… (this time) · remote Invoice f… (every time)"),
+        "{t}"
+    );
+}
+
+/// A name of 30 characters.
+const LONG_NAME: &str = "Synthetic reference of a meter";
+
+#[test]
+fn a_narrow_chooser_puts_each_side_on_its_own_line() {
+    let start = "Invoice for the synthetic water supply, ";
+    let local = format!("{start}198.20 PLN");
+    let remote = format!("{start}214.50 PLN");
+    let (_, t) = chooser(
+        vec![conflict_with_fields(
+            "c1",
+            &[(LONG_NAME, &local)],
+            &[(LONG_NAME, &remote)],
+        )],
+        40,
+        24,
+    );
+    let lines: Vec<&str> = t.lines().collect();
+    let name = lines
+        .iter()
+        .position(|l| l.contains(&format!("    {LONG_NAME}:")))
+        .unwrap_or_else(|| panic!("{t}"));
+    assert!(lines[name + 1].contains("      local …198.20 PLN"), "{t}");
+    assert!(lines[name + 2].contains("      remote …214.50 PLN"), "{t}");
+}
+
+#[test]
+fn a_long_name_is_shortened_before_the_sides_are_parted() {
+    let (_, t) = chooser(
+        vec![conflict_with_fields(
+            "c1",
+            &[(LONG_NAME, "198.20 PLN")],
+            &[(LONG_NAME, "214.50 PLN")],
+        )],
+        55,
+        24,
+    );
+    assert!(t.contains("…: local 198.20 P… · remote 214.50 …"), "{t}");
+}
+
+#[test]
+fn parted_sides_are_counted_when_scrolling() {
+    let names: Vec<String> = (1..=20)
+        .map(|i| format!("Synthetic reference number {i:02}"))
+        .collect();
+    let side = |v| names.iter().map(|n| (n.as_str(), v)).collect::<Vec<_>>();
+    let conflicts: Vec<_> = ["c1", "c2", "c3"]
+        .iter()
+        .map(|id| conflict_with_fields(id, &side("198.20 PLN"), &side("214.50 PLN")))
+        .collect();
+    let mut a = app();
+    a.set_sync(Some(summary(Default::default(), 0, conflicts)));
+    a.show_conflicts = true;
+    for (i, id) in ["c1", "c2", "c3"].iter().enumerate() {
+        a.conflict_cursor = i;
+        let t = text(&render(&mut a, 40, 24));
+        assert!(t.contains("number 05:"), "{t}");
+        assert!(!t.contains("number 06:"), "{t}");
+        assert_eq!(t.matches("remote 214.50 PLN").count(), 5, "{t}");
+        assert!(
+            t.contains(&format!("+ 15 more: tdo conflicts show {id}")),
+            "{t}"
+        );
+        assert!(t.contains("j/k move"), "{t}");
+    }
+}
+
+#[test]
+fn equal_side_texts_are_cut_from_the_end() {
+    let mut c = conflict_with_fields("c1", &[("Code", "hidden-one")], &[("Code", "hidden-two")]);
+    for side in [&mut c.local, &mut c.remote] {
+        *side = side
+            .take()
+            .map(|text| text.replace("X-PER=OCCURRENCE", "X-PER=MONTH"));
+    }
+    let (_, t) = chooser(vec![c], 50, 24);
+    assert!(t.contains("local kind unkn… · remote kind unk…"), "{t}");
+}
