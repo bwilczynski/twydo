@@ -1,6 +1,5 @@
-# The web app as a workspace package, so that release-plz counts commits under web/ as
-# changes to a released package (and puts them in tdo's changelog). The Rust side only
-# embeds the Vite build output (dist/) for the gateway; the app itself is TypeScript in src/.
+# The Rust side of the web app: it only embeds the Vite build output (dist/) for the
+# gateway; the app itself is TypeScript in src/.
 [package]
 name = "twydo-web"
 version.workspace = true

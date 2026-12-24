@@ -1,0 +1,55 @@
+name: Release Please
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  # Keeps one release PR open; when it merges, creates a draft GitHub release and
+  # tags vX.Y.Z. The tag triggers dist (release.yml), which uploads the archives
+  # and publishes the draft. Uses a PAT (RELEASE_PLZ_TOKEN, named after the tool
+  # used before): tags and PRs created with GITHUB_TOKEN do not trigger workflows.
+  #
+  # The release type is `simple`, not `rust`, which cannot update a workspace whose
+  # members inherit `[workspace.package] version`. `extra-files` bumps that version
+  # and every workspace crate in Cargo.lock (the packages without a `source`).
+  release-please:
+    runs-on: ubuntu-latest
+    needs: ci
+    concurrency:
+      group: release-please-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: googleapis/release-please-action@v5
+        id: release-please
+        with:
+          token: ${{ secrets.RELEASE_PLZ_TOKEN }}
+
+      # `always-update` rebuilds the release branch from main on every push, which drops
+      # this commit and picks up protocol changes, so the refresh runs every time.
+      - uses: actions/checkout@v7
+        if: ${{ steps.release-please.outputs.prs_created == 'true' }}
+        with:
+          ref: ${{ fromJSON(steps.release-please.outputs.pr || '{}').headBranchName }}
+          token: ${{ secrets.RELEASE_PLZ_TOKEN }}
+
+      - name: Refresh the released protocol schema on the release PR branch
+        if: ${{ steps.release-please.outputs.prs_created == 'true' }}
+        run: |
+          tools/refresh_released_schema.sh
+          if git diff --quiet schema/released.openrpc.json; then
+            echo "released schema already current"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add schema/released.openrpc.json
+          git commit -m "ci: refresh the released protocol schema"
+          git push

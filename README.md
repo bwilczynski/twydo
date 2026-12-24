@@ -79,7 +79,7 @@ mise run demo    # re-record the README demo (needs vhs, ttyd, ffmpeg)
 ```
 
 Commits and pull request titles follow [Conventional Commits](https://www.conventionalcommits.org/).
-`feat` and `fix` changes open a release PR; merging it tags the version and publishes binaries.
+`feat`, `fix` and `perf` changes open a release PR; merging it tags the version and publishes binaries.
 
 Test data is synthetic. Never commit real tasks, list names or account details; fixtures come
 from an isolated test account ([AGENTS.md](AGENTS.md) has the full rules).
