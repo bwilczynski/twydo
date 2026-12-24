@@ -27,5 +27,5 @@
 | Folder | What it holds |
 |---|---|
 | [reference/](reference/README.md) | Historical 2Do format observations and implementation evidence |
-| [superpowers/](superpowers/) | The design spec and the implementation plans Twydo was built from |
+| [superpowers/](superpowers/) | The design specs Twydo was built from |
 | [demo/](demo/) | The VHS tape and script that record the README demo (`mise run demo`) |

@@ -1,6 +1,6 @@
 # Rust list client: remove the Python wrapper around vdirsyncer
 
-Issue: #86 (phase 1 only). Status: awaiting approval.
+Issue: #86 (phase 1 only). Status: implemented; shipped in 0.5.0.
 
 ## Intent
 

@@ -1,7 +1,7 @@
 # Own the CalDAV settings and guide setup: `tdo config init` and `tdo config check` (design)
 
 Date: 2026-11-12
-Status: draft, awaiting review
+Status: implemented; shipped in 0.3.0
 Issue: [#88](https://github.com/bwilczynski/twydo/issues/88)
 
 ## Why

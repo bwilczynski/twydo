@@ -6,7 +6,7 @@ For current behavior, read [the documentation](../README.md). This directory con
 |---|---|
 | [2Do formats](2do/README.md) | Historical observed and inferred formats, task semantics, metadata, and sync behavior |
 | [Compatibility evidence](evidence.md) | Historical operation evidence from the retired 2Do compatibility gate |
-| [Designs and plans](../superpowers/) | Design history and implementation decisions |
+| [Designs](../superpowers/) | Design history and implementation decisions |
 
 The current data model is described in the [data model page](../data-model.md). The one-time
 account migration procedure is in the [import guide](../import.md). Historical reference pages

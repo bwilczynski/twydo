@@ -1,6 +1,6 @@
 # Phone task screen and editing
 
-Date: 2026-11-20. Status: proposed. Builds on the
+Date: 2026-11-20. Status: implemented; shipped in 0.6.2 and 0.6.3. Builds on the
 [phone companion MVP](2026-11-17-phone-companion-mvp-design.md) and its follow-ups (Views tab,
 #145). Changes the MVP's scope (§12 below).
 

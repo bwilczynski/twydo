@@ -1,7 +1,7 @@
 # The Twydo daemon: one owner for data, sync and scheduling
 
-Date: 2026-11-09 · Status: draft for review (revised after a second review, 2026-11-09; the daemon
-owns the configuration, 2026-11-09)
+Date: 2026-11-09 · Status: shipped in 0.1.9 (reminders in 0.4.0), except field-level
+rebasing (§12 step 3) and `job.progress`, which are not built
 
 A long-running `tdo daemon` process becomes the only owner of a vdir: it reads and writes the
 task files, runs vdirsyncer, schedules syncs and (later) reminders. The TUI, `tdo op` and the
@@ -227,7 +227,7 @@ the live previews of the date and repeat grammars, and computing views.
   open (the task and configuration types inside the snapshot) gain values only with a new
   generation.
 - `rpc.discover` on a running daemon and `tdo daemon schema` print the same document
-  *(builder decision, plan 4: `tdo daemon schema` is built and needs no daemon)*.
+  *(builder decision: `tdo daemon schema` is built and needs no daemon)*.
 - A real break needs a new **protocol generation** (an integer, starting at 1), chosen on
   purpose.
 
@@ -405,8 +405,8 @@ the live previews of the date and repeat grammars, and computing views.
   is exactly as strong as today's in-process check.
 - **`request_id`** is required on **every method that changes anything**: `op.*`,
   `journal.revert`, `journal.abandon`, `conflicts.resolve`, `sync.run`, `sync.set_auto`,
-  `refusals.ack` and every `lists.*` job *(widened after review; `sync.run` added by the builder
-  in plan 2, since it starts a job record)*. It is chosen by the client and globally
+  `refusals.ack` and every `lists.*` job *(widened after review; `sync.run` added by the
+  builder, since it starts a job record)*. It is chosen by the client and globally
   unique (session id plus a counter, the session id itself being random). The daemon records
   it, with the session, in what the call produces: the journal entry, the queue item, the
   refused-items record, the cancellation record (an undo that withdrew a queued item, §6.7),
@@ -556,7 +556,7 @@ In order, before accepting any request other than `hello` and `daemon.info` (whi
 List create, update, delete, recover and forget (#69) and `sync.run` take seconds and talk to
 the network. They answer at once with a `job_id` and end with `job.finished` carrying the result
 or the error kind; `job.get` returns the same outcome later (§6.5). `job.progress`, which would
-report progress where the adapter can, is **not built yet** *(builder decision, plan 2: jobs only
+report progress where the adapter can, is **not built yet** *(builder decision: jobs only
 end; the event's shape is left to the builder, §16)*. Jobs run on the vdir lane (§5), one at a
 time with syncs and writes.
 `:recover` therefore no longer waits on a lock or says "a sync is running; try again": it runs
@@ -685,7 +685,7 @@ from login, so syncs and reminders happen with no terminal open. A systemd socke
 optional and the builder's call. The TUI shows `daemon restarted` once when the epoch
 changes, so a crash does not go unnoticed.
 
-*(Builder decisions, plan 4.)* launchd cannot exclude one exit code from `KeepAlive`, so a
+*(Builder decisions.)* launchd cannot exclude one exit code from `KeepAlive`, so a
 daemon that loses the lock to another is restarted every 10 seconds (launchd's throttle) until it
 wins or the unit is removed; `install` stops a detached daemon first, so this happens only in a
 race. The unit names the `tdo` by a stable path: the first `tdo` on `PATH`, else mise's shim,
@@ -758,12 +758,12 @@ differently)*:
    `tdo daemon install` / `uninstall` / `status`; the `contrib/` timer units replaced by
    reference copies of what `install` writes; docs rewritten. After this no client opens the
    vdir at all (D9).
-3. **Plan 3 rebasing** inside the daemon (write queue design §6.4 steps 2–4 behind
+3. **Rebasing** inside the daemon (write queue design §6.4 steps 2–4 behind
    `rebase-merge`).
-4. **Plan 2, the notifier**, inside the daemon.
+4. **The notifier**, inside the daemon.
 
 Between steps 1 and 2 only read-only commands still open the vdir; no direct write path
-remains after step 1, and none is kept as a fallback. The write-queue plan 3 is not started
+remains after step 1, and none is kept as a fallback. Rebasing is not started
 on today's cross-process design.
 
 ## 13. Tests

@@ -34,7 +34,7 @@ use crate::protocol::wire::WireSnapshot;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Empty {}
 
-/// One method of the protocol. Plans 2 and 3 add rows.
+/// One method of the protocol.
 pub struct MethodSpec {
     pub name: &'static str,
     /// Lifecycle methods are frozen across protocol versions (spec §6.3).

@@ -2542,7 +2542,7 @@ fn stopped_pass_that_drained_leaves_no_rerun_request() {
     assert!(!fx.state().join("sync/requested").exists());
 }
 
-// Daemon plan 2, Task 6: a vdirsyncer left by a runner that is gone, reaped at startup.
+// A vdirsyncer left by a runner that is gone, reaped at startup.
 
 /// A finished process: its pid names no live runner.
 fn dead_pid() -> u32 {

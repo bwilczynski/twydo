@@ -1,4 +1,4 @@
-//! Params and results of the plan-1 methods.
+//! Params and results of the protocol methods.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

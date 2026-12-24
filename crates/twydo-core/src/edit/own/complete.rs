@@ -1,5 +1,5 @@
-//! Completing and reopening a task on the new format (design section 7 and plan 3a calls
-//! 5 to 7). The decision whether a repeat advances or ends is [`recur::occurrence`], the one
+//! Completing and reopening a task on the new format (design section 7).
+//! The decision whether a repeat advances or ends is [`recur::occurrence`], the one
 //! the effects use too, so the check and the plan cannot disagree.
 
 use chrono::{DateTime, Utc};

@@ -1,4 +1,4 @@
-//! Plan-1 review debt: behaviour of the write queue and the status refresher that had no
+//! Behaviour of the write queue and the status refresher that had no
 //! test. Synthetic fixture content.
 
 mod common;

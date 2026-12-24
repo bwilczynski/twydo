@@ -1,6 +1,6 @@
 # Best-effort list rename, recolor and deletion
 
-Date: 2026-11-12 · Status: draft for user review.
+Date: 2026-11-12 · Status: implemented; shipped in 0.2.2.
 
 ## Intent and decisions
 

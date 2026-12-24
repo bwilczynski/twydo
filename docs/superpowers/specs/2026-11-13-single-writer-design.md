@@ -52,7 +52,7 @@ Each item was found by reading the code at `2d30601`; line numbers are from that
 
 The cost shows in the history. `store/mod.rs` is the most-changed source file since
 2026-11-05 (24 commits). `writes.rs` opens with a 110-line lock-order comment. Most review
-items deferred from daemon plans 1 and 2 are about this seam: the drain/undo lock order, a
+items deferred from the daemon work are about this seam: the drain/undo lock order, a
 revert opened outside the lane and gate, a drain re-gating with a stale configuration, the
 fence flag deferring unrelated edits. (As built: `timezone` and `work_days` only take effect
 after a daemon restart, so the stale configuration was not an observable problem and no test
@@ -164,7 +164,7 @@ Points that matter:
   `prepared.entry.request: null` (0.3.1 stamped it); both old and new drains overwrite it
   from `item.request`, so either daemon reads either file.
 - **The drain takes the live configuration** from `Ctx`, so a time-zone change is not
-  half-applied (deferred from daemon plan 2, task 9). As built, `timezone` and `work_days` only
+  half-applied (deferred from the daemon work). As built, `timezone` and `work_days` only
   take effect after a daemon restart, so a half-applied change was not observable and no test
   covers it.
 - **`WriteError::Busy` leaves the commit path.** `lock` returning `None` is the "busy" of a

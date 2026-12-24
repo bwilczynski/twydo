@@ -1,6 +1,7 @@
 # Twydo (terminal 2Do replacement): design
 
-Date: 2026-10-31 · Status: revised after RE review; CalDAV compatibility gate pending
+Date: 2026-10-31 · Status: implemented except natural-language entry; superseded in part by the
+[own data model design](2026-12-09-own-data-model-design.md), which retired the 2Do compatibility gate in 0.8.0
 App name: **Twydo** · pronounced **“twhy-doo”** · terminal command: **`tdo`**
 
 Background research on 2Do, recovered from the shipped app, is in `docs/reference/2do/`

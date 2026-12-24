@@ -1010,7 +1010,7 @@ impl DaemonHandle {
         !g.running
     }
 
-    /// Holds the vdir lane for a long job of `kind` (a sync or a list job in plan 2; tests use
+    /// Holds the vdir lane for a long job of `kind` (a sync or a list job; tests use
     /// [`lane::LongKind::Test`]). Writes meanwhile are queued; dropping the guard drains them.
     pub fn hold_long(&self, kind: lane::LongKind) -> lane::LongGuard<'_> {
         self.shared.lane.long(kind)

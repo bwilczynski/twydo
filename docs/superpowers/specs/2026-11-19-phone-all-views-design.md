@@ -1,6 +1,6 @@
 # Phone app: every view, from a third tab
 
-Date: 2026-11-19. Status: draft for review. Issue #145.
+Date: 2026-11-19. Status: implemented; shipped in 0.6.1. Issue #145.
 
 This extends the [phone companion MVP](2026-11-17-phone-companion-mvp-design.md) (its §10 lists
 "Other views: All, Lists, a single list" as a later step). That design and the

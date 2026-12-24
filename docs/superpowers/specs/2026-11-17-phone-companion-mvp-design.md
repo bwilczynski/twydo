@@ -1,6 +1,6 @@
 # Phone companion MVP: a PWA over the daemon's JSON-RPC
 
-Date: 2026-11-17. Status: draft for review. Issue #39.
+Date: 2026-11-17. Status: implemented; shipped in 0.6.0. Issue #39.
 
 This design replaces the architecture of the
 [phone web app design](2026-11-05-phone-web-app-design.md) (2026-11-05) now that the

@@ -19,14 +19,18 @@ The 2Do format reference and compatibility evidence are retained historical mate
 remain significant as historical claims; they are not current compatibility rules or permission
 to access a device or service.
 
-## Current work and roadmap
+## Current work
 
 Twydo uses the new iCalendar task model: one task type, at most one level of subtasks, typed due
 and start dates, RFC 5545 repeats, VALARM alerts, and read-only handling for unsupported
 structures. The daemon owns configuration, data, sync and scheduling; TUI/CLI clients use its
 Unix socket. The import CLI copies a frozen old account into a separate new account and is
-resumable. Follow the [own-data-model roadmap](docs/superpowers/plans/2026-12-10-own-data-model.md)
-and as-is documentation before choosing new work. Do not revive the retired operation compatibility matrix as a write-policy gate.
+resumable. The own data model shipped in 0.8.0; open GitHub issues track what is next. Read the
+as-is documentation before choosing new work. Do not revive the retired operation compatibility matrix as a write-policy gate.
+
+Executed plans live in git history (`git log -- docs/superpowers/plans`); the specs
+are the current references. New plans in `docs/superpowers/plans/` are gitignored local files: never
+force-add one, and fold any decision worth keeping into the spec or the commit message.
 
 Tests must isolate `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `TWYDO_SOCKET`. Stop only an isolated test daemon
 with `tdo daemon stop`. A new-format config must explicitly use `[storage] format = "new"` and
@@ -35,7 +39,7 @@ must point to its own fresh account and vdir.
 ## Device and data boundaries
 
 The [§13 server check](docs/superpowers/specs/2026-12-09-own-data-model-design.md#13-server-check-needs-the-users-approval)
-requires separate user approval before release. No phone/server rounds are authorized by this handoff. Preserve synthetic lists/families and
+passed on 2026-12-15, before the 0.8.0 release; repeating it needs fresh user approval. No phone/server rounds are authorized by this handoff. Preserve synthetic lists/families and
 private backups/session state outside git. Do not change accounts, global write mode or other
 data. Any further device scope needs a bounded unresolved question and fresh approval; ask before
 production 2Do, NAS or iPhone access. Existing captures and local preservation tests should be
@@ -72,7 +76,7 @@ separate authorization.
   - `fixtures/`: synthetic historical cases used by importer tests
   - `contrib/`: example configuration for external tools (vdirsyncer, systemd, launchd, Docker)
   - `tools/`: helper scripts (tests in `tools/tests/`)
-  - `docs/`: current as-is pages, historical references, demo, specs and plans
+  - `docs/`: current as-is pages, historical references, demo and specs
 - User decisions in the applicable design spec are fixed. Proposals may be refined with
   justification except where the spec marks them binding, including preservation, conflict,
   recovery and notification contracts.
