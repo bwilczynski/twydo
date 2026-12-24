@@ -4101,10 +4101,26 @@
             ],
             "description": "what the file's own parent links say."
           },
+          "fields": {
+            "default": [],
+            "description": "Custom fields in file order.",
+            "items": {
+              "$ref": "#/components/schemas/CustomField"
+            },
+            "type": "array"
+          },
           "list": {
             "$ref": "#/components/schemas/RowList"
           },
           "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "occurrence": {
+            "default": null,
+            "description": "The stamp of this occurrence; none before the task first advanced.",
             "type": [
               "string",
               "null"

@@ -14,7 +14,9 @@ use twydo_core::edit::own::{apply_changes, new_task};
 use twydo_core::edit::{Change, Due, NewField, NewTask, Op};
 use twydo_core::ical::{self, Calendar};
 use twydo_core::model::Task;
-use twydo_core::model::fields::{CustomField, Per, Unclear, check_name, check_value};
+use twydo_core::model::fields::{
+    CustomField, Per, Unclear, check_name, check_value, tied_to_occurrence,
+};
 use twydo_core::model::repeat::{End, Freq, RRule};
 use twydo_core::repeatinput::RepeatSpec;
 use twydo_core::store::DrainOutcome;
@@ -1053,6 +1055,33 @@ fn members_of_a_parent_completed_on_different_days_have_different_stamps() {
     complete_on(&second, december(29, 9));
     for uid in ["undated", "dated"] {
         assert_ne!(stamp(&first, uid), stamp(&second, uid), "{uid}");
+    }
+}
+
+#[test]
+fn what_a_change_is_tied_to() {
+    let (series, this) = (Some(Some(Per::Series)), Some(Some(Per::Occurrence)));
+    let (absent, unclear) = (None, Some(None));
+    // Stored, then the kind asked for; none asked for is a removal.
+    for (stored, result, tied) in [
+        (absent, Some(Per::Occurrence), true),
+        (absent, Some(Per::Series), false),
+        (absent, None, false),
+        (unclear, Some(Per::Occurrence), true),
+        (unclear, Some(Per::Series), true),
+        (unclear, None, true),
+        (series, Some(Per::Occurrence), true),
+        (series, Some(Per::Series), false),
+        (series, None, false),
+        (this, Some(Per::Occurrence), true),
+        (this, Some(Per::Series), true),
+        (this, None, true),
+    ] {
+        assert_eq!(
+            tied_to_occurrence(stored, result),
+            tied,
+            "{stored:?} {result:?}"
+        );
     }
 }
 

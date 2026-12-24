@@ -65,6 +65,7 @@ pub struct CustomField {
     /// Decoded; `None` exactly when the kind is unclear.
     pub value: Option<String>,
     pub per: Option<Per>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unclear: Option<Unclear>,
 }
 
@@ -104,6 +105,16 @@ pub fn check_value(value: &str) -> Result<(), String> {
         return Err("a field value is one line without control characters".to_string());
     }
     Ok(())
+}
+
+/// Whether a change of a field belongs to one occurrence, and so must name it. `stored` is the
+/// field's [`CustomField::per`], or `None` when there is no such field; `result` is the kind it
+/// gets, or `None` when it is removed.
+pub fn tied_to_occurrence(stored: Option<Option<Per>>, result: Option<Per>) -> bool {
+    match result {
+        Some(kind) => kind == Per::Occurrence || stored.is_some_and(|stored| stored != Some(kind)),
+        None => stored.is_some_and(|stored| stored != Some(Per::Series)),
+    }
 }
 
 /// The only value of the only parameter of that name.

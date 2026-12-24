@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use chrono::{NaiveDate, NaiveDateTime, Utc};
 use clap::{Args, Subcommand};
 use twydo_core::config::Config;
-use twydo_core::edit::{Change, Due, NewTask, Op};
+use twydo_core::edit::{Change, Due, NewField, NewTask, Op};
+use twydo_core::model::fields::{check_name, same_name, tied_to_occurrence};
+use twydo_core::model::{Per, Task};
 use twydo_core::repeatinput::{self, RepeatSpec};
 use twydo_daemon::client::{Client, ClientError, Notification};
 use twydo_daemon::protocol::admin::{
@@ -64,6 +66,12 @@ pub enum OpCommand {
         /// Repeat rule in words, e.g. "weekly", "2w", "mon thu" (requires --due or --start)
         #[arg(long, value_name = "TEXT")]
         repeat: Option<String>,
+        /// A custom field of this occurrence (repeatable)
+        #[arg(long, value_name = "NAME=VALUE")]
+        this_time: Vec<String>,
+        /// A custom field of the whole series (repeatable)
+        #[arg(long, value_name = "NAME=VALUE")]
+        every_time: Vec<String>,
         #[arg(long, help = WAIT_HELP)]
         wait: bool,
     },
@@ -166,6 +174,18 @@ pub struct EditArgs {
     /// Remove the alert
     #[arg(long)]
     no_alert: bool,
+    /// Set a custom field of this occurrence (repeatable)
+    #[arg(long, value_name = "NAME=VALUE")]
+    this_time: Vec<String>,
+    /// Set a custom field of the whole series (repeatable)
+    #[arg(long, value_name = "NAME=VALUE")]
+    every_time: Vec<String>,
+    /// Remove a custom field (repeatable)
+    #[arg(long, value_name = "NAME")]
+    remove_field: Vec<String>,
+    /// The "occurrence" from `tdo export-json` that the field options are about
+    #[arg(long, value_name = "STAMP")]
+    occurrence: Option<String>,
     #[arg(long, help = WAIT_HELP)]
     wait: bool,
 }
@@ -251,6 +271,66 @@ fn parse_repeat(text: &str, today: NaiveDate, cfg: &Config) -> Result<RepeatSpec
     }
 }
 
+/// The custom fields of one command, `--every-time` first. A name is used once across these
+/// and `removed`.
+fn parse_fields(
+    every_time: &[String],
+    this_time: &[String],
+    removed: &[String],
+) -> Result<Vec<(String, String, Per)>, Failure> {
+    let mut fields = Vec::new();
+    for (args, per) in [(every_time, Per::Series), (this_time, Per::Occurrence)] {
+        for arg in args {
+            let Some((name, value)) = arg.split_once('=') else {
+                return usage(format!("invalid field {arg:?}; expected NAME=VALUE"));
+            };
+            fields.push((name.to_string(), value.to_string(), per));
+        }
+    }
+    let names: Vec<&String> = removed
+        .iter()
+        .chain(fields.iter().map(|(name, ..)| name))
+        .collect();
+    for (i, name) in names.iter().enumerate() {
+        if names[..i].iter().any(|n| same_name(n, name)) {
+            return usage(format!("field {:?} is named twice", name.trim()));
+        }
+    }
+    Ok(fields)
+}
+
+/// Whether the daemon will refuse one of `changes` for naming no occurrence, as far as the
+/// snapshot tells. When unsure, no: the daemon has the last word.
+fn needs_occurrence(task: &Task, changes: &[Change]) -> bool {
+    if task.occurrence.is_none() {
+        return false;
+    }
+    changes.iter().any(|change| {
+        // The kind the field gets; none for a removal.
+        let (name, result) = match change {
+            Change::SetField {
+                name,
+                per: Some(per),
+                ..
+            } => (name, Some(*per)),
+            Change::RemoveField { name, .. } => (name, None),
+            _ => return false,
+        };
+        if check_name(name).is_err() {
+            return false;
+        }
+        let mut found = task.fields.iter().filter(|f| same_name(&f.name, name));
+        let (field, None) = (found.next(), found.next()) else {
+            return false;
+        };
+        // An unclear field cannot be removed by name at all.
+        if result.is_none() && field.is_some_and(|f| f.unclear.is_some()) {
+            return false;
+        }
+        tied_to_occurrence(field.map(|f| f.per), result)
+    })
+}
+
 /// Builds the requested field edits; the daemon validates date and repeat anchors.
 fn edit_changes(a: &EditArgs, cfg: &Config, today: NaiveDate) -> Result<Vec<Change>, Failure> {
     let mut changes = Vec::new();
@@ -292,6 +372,27 @@ fn edit_changes(a: &EditArgs, cfg: &Config, today: NaiveDate) -> Result<Vec<Chan
     } else if a.no_alert {
         changes.push(Change::Alert(None));
     }
+    let fields = parse_fields(&a.every_time, &a.this_time, &a.remove_field)?;
+    if a.occurrence.is_some() && fields.is_empty() && a.remove_field.is_empty() {
+        return usage("--occurrence goes with --this-time, --every-time or --remove-field");
+    }
+    // Never filled in from the task as it is now: the script may have seen an earlier one.
+    let occurrence = a.occurrence.clone().filter(|s| !s.is_empty());
+    // Removals go first, so they make room under the field limit.
+    changes.extend(a.remove_field.iter().map(|name| Change::RemoveField {
+        name: name.clone(),
+        occurrence: occurrence.clone(),
+    }));
+    changes.extend(
+        fields
+            .into_iter()
+            .map(|(name, value, per)| Change::SetField {
+                name,
+                value: Some(value),
+                per: Some(per),
+                occurrence: occurrence.clone(),
+            }),
+    );
     if changes.is_empty() {
         return usage("nothing to change; pass at least one option");
     }
@@ -460,6 +561,8 @@ fn run_inner(target: &Target, cmd: OpCommand) -> Result<(), Failure> {
             start,
             parent,
             repeat,
+            this_time,
+            every_time,
             wait: w,
         } => {
             wait = w;
@@ -474,13 +577,32 @@ fn run_inner(target: &Target, cmd: OpCommand) -> Result<(), Failure> {
                 start: start.as_deref().map(parse_start).transpose()?,
                 parent,
                 repeat,
+                fields: parse_fields(&every_time, &this_time, &[])?
+                    .into_iter()
+                    .map(|(name, value, per)| NewField {
+                        name,
+                        value,
+                        per: Some(per),
+                    })
+                    .collect(),
                 ..NewTask::plain(&list, &title)
             })
         }
         OpCommand::Edit(a) => {
             wait = a.wait;
+            let changes = edit_changes(&a, cfg, today)?;
+            if a.occurrence.is_none()
+                && let Some(i) = snap.find(&a.uid)
+                && needs_occurrence(&snap.tasks[i], &changes)
+            {
+                return Err(Failure::Blocked(
+                    "this task has repeated; pass --occurrence with the \"occurrence\" from \
+                     tdo export-json"
+                        .into(),
+                ));
+            }
             Op::Edit {
-                changes: edit_changes(&a, cfg, today)?,
+                changes,
                 uid: a.uid,
             }
         }

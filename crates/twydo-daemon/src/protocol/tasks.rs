@@ -6,6 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use twydo_core::edit::Op;
 use twydo_core::form::{Field, FormBasis, FormValues};
+use twydo_core::model::CustomField;
 
 use super::views::{RowList, SubtaskCount};
 use twydo_core::views::FamilyFacts;
@@ -83,6 +84,12 @@ pub struct TaskDetail {
     /// what the file's own parent links say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub family: Option<FamilyFacts>,
+    /// Custom fields in file order.
+    #[serde(default)]
+    pub fields: Vec<CustomField>,
+    /// The stamp of this occurrence; none before the task first advanced.
+    #[serde(default)]
+    pub occurrence: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
