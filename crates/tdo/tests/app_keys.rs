@@ -6,7 +6,7 @@ use chrono::{DateTime, TimeZone};
 use chrono_tz::Tz;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tdo::app::{App, Mode, Outcome, Pane, SidebarEntry, default_list, inbox_list};
-use tdo::form::{Field, NewTarget};
+use tdo::form::{Field, NewTarget, Spot};
 use tdo::write::Request;
 use twydo_core::config::{Config, StorageFormat};
 use twydo_core::dateinput::{DueShift, shift_due};
@@ -977,7 +977,7 @@ fn i_opens_form_in_insert_mode() {
     assert_eq!(a.handle_key(key('i')), Outcome::Continue);
     let f = a.form.as_ref().expect("form open");
     assert_eq!(f.uid, Some(uid));
-    assert_eq!(f.focus, Field::Title);
+    assert_eq!(f.focus(), Some(Field::Title));
     assert_eq!(a.mode, Mode::Insert);
 }
 
@@ -987,7 +987,7 @@ fn r_opens_repeat_on_a_plain_task() {
     select(&mut a, "Water plants");
     a.handle_key(key('r'));
     let f = a.form.as_ref().unwrap();
-    assert_eq!((f.focus, f.repeat.as_str()), (Field::Repeat, "wed"));
+    assert_eq!((f.focus(), f.repeat.as_str()), (Some(Field::Repeat), "wed"));
     let mut a = app();
     select(&mut a, "Call the dentist");
     a.handle_key(key('r'));
@@ -995,7 +995,7 @@ fn r_opens_repeat_on_a_plain_task() {
         .form
         .as_ref()
         .expect("the card opens on a task that does not repeat");
-    assert_eq!((f.focus, f.repeat.as_str()), (Field::Repeat, ""));
+    assert_eq!((f.focus(), f.repeat.as_str()), (Some(Field::Repeat), ""));
     assert_eq!(a.mode, Mode::Insert);
 
     // A subtask has a repeat field too.
@@ -1005,7 +1005,7 @@ fn r_opens_repeat_on_a_plain_task() {
     a.handle_key(code(KeyCode::Enter));
     select(&mut a, "Passport");
     a.handle_key(key('r'));
-    assert_eq!(a.form.as_ref().unwrap().focus, Field::Repeat);
+    assert_eq!(a.form.as_ref().unwrap().focus(), Some(Field::Repeat));
 }
 
 #[test]
@@ -1014,7 +1014,7 @@ fn capital_a_opens_card_on_alert() {
     select(&mut a, "Call the dentist");
     a.handle_key(key('A'));
     let f = a.form.as_ref().expect("the card opens");
-    assert_eq!(f.focus, Field::Alert);
+    assert_eq!(f.focus(), Some(Field::Alert));
     assert_eq!(a.mode, Mode::Insert);
 
     let mut a = app();
@@ -1023,7 +1023,7 @@ fn capital_a_opens_card_on_alert() {
     a.handle_key(code(KeyCode::Enter));
     select(&mut a, "Passport");
     a.handle_key(key('A'));
-    assert_eq!(a.form.as_ref().unwrap().focus, Field::Alert);
+    assert_eq!(a.form.as_ref().unwrap().focus(), Some(Field::Alert));
 }
 
 /// Open the card on the selected task and type `s` into the Repeat field.
@@ -1065,7 +1065,7 @@ fn card_list_field_picks_without_writing() {
     let task = a.snapshot.tasks[a.selected().unwrap()].clone();
     a.handle_key(key('i'));
     a.handle_key(code(KeyCode::Tab));
-    assert_eq!(a.form.as_ref().unwrap().focus, Field::List);
+    assert_eq!(a.form.as_ref().unwrap().focus(), Some(Field::List));
     assert_eq!(a.handle_key(code(KeyCode::Enter)), Outcome::Continue);
     let p = a.picker.as_ref().expect("picker open");
     assert_eq!(
@@ -1112,7 +1112,7 @@ fn refused_save_keeps_card_and_text() {
     a.write_finished(Err("months-nth-weekday repeats are not verified yet".into()));
     let f = a.form.as_ref().expect("card stays open");
     assert_eq!(f.repeat, "2nd tue");
-    assert_eq!(f.focus, Field::Repeat);
+    assert_eq!(f.focus(), Some(Field::Repeat));
     assert_eq!(
         f.error.as_deref(),
         Some("months-nth-weekday repeats are not verified yet")
@@ -1256,7 +1256,7 @@ fn enter_on_notes_requests_editor() {
     let mut a = app();
     a.handle_key(key('i'));
     a.handle_key(code(KeyCode::BackTab));
-    assert_eq!(a.form.as_ref().unwrap().focus, Field::Notes);
+    assert_eq!(a.form.as_ref().unwrap().focus(), Some(Field::Notes));
     a.form.as_mut().unwrap().set_notes("old".into());
     assert_eq!(
         a.handle_key(code(KeyCode::Enter)),
@@ -3235,7 +3235,7 @@ fn app_on_invoice(snap: Snapshot) -> App {
 /// The card with `due` typed over the Due field.
 fn type_due(a: &mut App, due: &str) {
     a.handle_key(key('i'));
-    while a.form.as_ref().unwrap().focus != Field::Due {
+    while a.form.as_ref().unwrap().focus() != Some(Field::Due) {
         a.handle_key(code(KeyCode::Tab));
     }
     a.handle_key(ctrl('u'));
@@ -3287,7 +3287,10 @@ fn the_question_answers() {
     assert_eq!(a.handle_key(code(KeyCode::Esc)), Outcome::Continue);
     let f = a.form.as_ref().unwrap();
     assert!(f.due_question.is_none());
-    assert_eq!((f.due.as_str(), f.focus), ("2026-12-28", Field::Due));
+    assert_eq!(
+        (f.due.as_str(), f.focus()),
+        ("2026-12-28", Some(Field::Due))
+    );
 }
 
 #[test]
@@ -3493,8 +3496,8 @@ fn a_refusal_over_an_unchanged_task_moves_the_card_to_the_current_revision() {
     let f = a.form.as_ref().expect("card stays open");
     assert_eq!(f.error.as_deref(), Some("reload and try again"));
     assert_eq!(
-        (&f.title, &f.due, f.focus, f.is_dirty()),
-        (&before.title, &before.due, before.focus, true)
+        (&f.title, &f.due, f.focus(), f.is_dirty()),
+        (&before.title, &before.due, before.focus(), true)
     );
     assert_eq!(a.write_based_on().revision, 40);
 }
@@ -3526,4 +3529,383 @@ fn a_key_moves_one_occurrence_of_a_due_in_another_zone() {
     let t = &a.snapshot.tasks[a.snapshot.find("t").unwrap()];
     assert_eq!(t.due, evening(2027, 1, 31));
     assert_eq!(t.series_due, None);
+}
+
+const BILL: &str = "DUE;VALUE=DATE:20261228\r\nRRULE:FREQ=MONTHLY;BYMONTHDAY=28\r\n\
+    X-TWYDO-FIELD;X-NAME=Supplier;X-PER=SERIES:billing@supplier.example\r\n\
+    X-TWYDO-FIELD;X-NAME=Amount;X-PER=OCCURRENCE:198.20 PLN\r\n";
+
+fn spot(a: &App) -> Spot {
+    a.form.as_ref().expect("the card is open").spot()
+}
+
+fn card_error(a: &App) -> String {
+    a.form
+        .as_ref()
+        .and_then(|f| f.shown_error())
+        .unwrap_or_default()
+}
+
+/// The app takes the daemon's current snapshot, as its loop does.
+fn take(a: &mut App, w: &common::WriteDaemon) {
+    let snap = w.fetch();
+    a.snapshot_based_on.epoch = w.epoch.clone();
+    a.snapshot_based_on.revision = w.revision();
+    a.reload(snap);
+}
+
+/// The app on the invoice, fed by `w`.
+fn app_on(w: &common::WriteDaemon) -> App {
+    let mut a = app_on_invoice(w.snapshot());
+    take(&mut a, w);
+    a
+}
+
+/// `Enter` on the card, written as the loop writes it: on what the card was built from.
+/// `false` when the card asked for no write.
+fn save_card(a: &mut App, w: &common::WriteDaemon) -> bool {
+    let Outcome::Write(req) = a.handle_key(code(KeyCode::Enter)) else {
+        return false;
+    };
+    let result = tdo::write::execute(
+        &w.client.caller(),
+        &w.client.session().unwrap(),
+        &a.write_based_on(),
+        a.write_snapshot(),
+        &req,
+        &w.client.next_request_id(),
+    );
+    if result.is_err() {
+        a.write_refused();
+    }
+    take(a, w);
+    a.write_finished(result);
+    true
+}
+
+/// Every task file of the vdir.
+fn all_files(cfg: &Config) -> String {
+    let mut out = String::new();
+    for list in std::fs::read_dir(&cfg.vdir).unwrap() {
+        for f in std::fs::read_dir(list.unwrap().path()).unwrap() {
+            out.push_str(&std::fs::read_to_string(f.unwrap().path()).unwrap());
+        }
+    }
+    out
+}
+
+fn complete_elsewhere(w: &common::WriteDaemon) {
+    w.run_fresh(&Request::Apply(Op::Complete { uid: "t".into() }))
+        .unwrap();
+}
+
+#[test]
+fn f_opens_the_first_this_time_field_also_when_filled() {
+    let (_dir, cfg) = invoice(BILL);
+    let mut a = app_on_invoice(client_snapshot(&cfg));
+    a.handle_key(key('F'));
+    assert_eq!(a.mode, Mode::Insert);
+    assert_eq!(spot(&a), Spot::Row(1));
+    type_str(&mut a, "!");
+    let f = a.form.as_ref().unwrap();
+    assert_eq!(f.custom.rows[1].value, "198.20 PLN!");
+    assert_eq!(f.title, "Invoice");
+}
+
+#[test]
+fn f_opens_the_add_row_without_one() {
+    let mut a = app();
+    a.handle_key(key('F'));
+    assert_eq!(spot(&a), Spot::Add);
+    a.handle_key(code(KeyCode::Esc));
+    assert!(a.form.is_none(), "nothing was typed");
+}
+
+#[test]
+fn f_does_nothing_in_the_sidebar() {
+    let mut a = app();
+    a.focus = Pane::Sidebar;
+    a.handle_key(key('F'));
+    assert!(a.form.is_none());
+    assert_eq!(a.mode, Mode::Normal);
+}
+
+#[test]
+fn an_amount_typed_for_a_completed_occurrence_is_named_and_not_saved() {
+    for restarted in [false, true] {
+        let (_dir, cfg) = invoice(BILL);
+        let mut w = common::WriteDaemon::start(cfg.clone());
+        let mut a = app_on(&w);
+        a.handle_key(key('F'));
+        a.handle_key(ctrl('u'));
+        type_str(&mut a, "214");
+        complete_elsewhere(&w);
+        if restarted {
+            drop(w);
+            w = common::WriteDaemon::start(cfg.clone());
+        }
+        take(&mut a, &w);
+        let named = "Amount 214 was for 28 Dec, now completed";
+        assert!(save_card(&mut a, &w), "{restarted}");
+        assert!(card_error(&a).contains(named), "{}", card_error(&a));
+        assert!(!all_files(&cfg).contains("214"), "{restarted}");
+        assert!(!save_card(&mut a, &w), "nothing is left to write");
+        assert!(a.form.is_none());
+        assert_eq!(a.message.as_deref(), Some(named), "{restarted}");
+        assert!(!all_files(&cfg).contains("214"), "{restarted}");
+    }
+}
+
+#[test]
+fn a_supplier_typed_meanwhile_is_still_saved() {
+    let (_dir, cfg) = invoice(BILL);
+    let w = common::WriteDaemon::start(cfg.clone());
+    let mut a = app_on(&w);
+    a.handle_key(key('F'));
+    a.handle_key(ctrl('u'));
+    type_str(&mut a, "214");
+    a.handle_key(code(KeyCode::BackTab));
+    a.handle_key(ctrl('u'));
+    type_str(&mut a, "new@supplier.example");
+    complete_elsewhere(&w);
+    take(&mut a, &w);
+    assert!(save_card(&mut a, &w));
+    assert_eq!(spot(&a), Spot::Row(0), "the focus stays on the field");
+    assert!(card_error(&a).contains("Amount 214 was for 28 Dec"));
+    assert!(save_card(&mut a, &w));
+    assert!(a.form.is_none(), "{:?}", a.message);
+    // What expired is said again, first, and does not clear itself.
+    let said = "Amount 214 was for 28 Dec, now completed; saved";
+    assert_eq!(a.message.as_deref(), Some(said));
+    a.expire_message(december());
+    a.expire_message(december() + chrono::Duration::seconds(60));
+    assert_eq!(a.message.as_deref(), Some(said));
+    let files = all_files(&cfg);
+    assert!(files.contains("new@supplier.example"), "{files}");
+    assert!(!files.contains("214"), "{files}");
+}
+
+#[test]
+fn a_field_changed_on_both_sides_or_no_longer_usable_is_named() {
+    let (_dir, cfg) = invoice(BILL);
+    let w = common::WriteDaemon::start(cfg.clone());
+    let mut a = app_on(&w);
+    a.handle_key(key('F'));
+    a.handle_key(ctrl('u'));
+    type_str(&mut a, "214");
+    let edit = |value: &str| {
+        Request::Apply(Op::Edit {
+            uid: "t".into(),
+            changes: vec![Change::SetField {
+                name: "Amount".into(),
+                value: Some(value.into()),
+                per: None,
+                occurrence: None,
+            }],
+        })
+    };
+    w.run_fresh(&edit("200")).unwrap();
+    take(&mut a, &w);
+    assert!(save_card(&mut a, &w));
+    let e = card_error(&a);
+    assert!(e.starts_with("saving replaces its Amount; "), "{e}");
+
+    // Doubled by another program: what was typed cannot be placed.
+    let path = cfg.vdir.join("work/t.ics");
+    let text = std::fs::read_to_string(&path).unwrap().replace(
+        "END:VTODO",
+        "X-TWYDO-FIELD;X-NAME=Amount;X-PER=OCCURRENCE:1\r\nEND:VTODO",
+    );
+    std::fs::write(&path, text).unwrap();
+    w.snapshot();
+    take(&mut a, &w);
+    assert!(save_card(&mut a, &w));
+    let e = card_error(&a);
+    let dropped = "your Amount 214 could not be kept";
+    assert!(e.contains(&format!("; {dropped}")), "{e}");
+    // It stays with the card, which now has nothing to write.
+    assert!(!save_card(&mut a, &w));
+    assert!(a.form.is_none());
+    assert_eq!(a.message.as_deref(), Some(dropped));
+}
+
+/// The whole screen, `w` by `h` cells.
+fn screen_of(a: &mut App, w: u16, h: u16) -> String {
+    use ratatui::{Terminal, backend::TestBackend};
+    a.resize(w, h);
+    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+    term.draw(|f| tdo::ui::draw(f, a)).unwrap();
+    let buf = term.backend().buffer().clone();
+    (0..h)
+        .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
+        .collect()
+}
+
+#[test]
+fn the_overwrite_warning_comes_first_and_stays_until_a_save() {
+    let (_dir, cfg) = invoice(BILL);
+    let w = common::WriteDaemon::start(cfg.clone());
+    let mut a = app_on(&w);
+    let amount = "9".repeat(500);
+    a.handle_key(key('F'));
+    a.handle_key(ctrl('u'));
+    type_str(&mut a, &amount);
+    a.handle_key(code(KeyCode::BackTab));
+    a.handle_key(ctrl('u'));
+    type_str(&mut a, "mine@supplier.example");
+    let edit = |change: Change| {
+        w.run_fresh(&Request::Apply(Op::Edit {
+            uid: "t".into(),
+            changes: vec![change],
+        }))
+        .unwrap();
+    };
+    edit(Change::SetField {
+        name: "Supplier".into(),
+        value: Some("theirs@supplier.example".into()),
+        per: None,
+        occurrence: None,
+    });
+    complete_elsewhere(&w);
+    let warning = "saving replaces its Supplier";
+    let shown = |a: &mut App, when: &str| {
+        let screen = screen_of(a, 150, 14);
+        assert!(screen.contains(warning), "{when}\n{screen}");
+    };
+
+    take(&mut a, &w);
+    assert!(save_card(&mut a, &w));
+    shown(&mut a, "refused");
+
+    edit(Change::Summary("Invoice from elsewhere".into()));
+    take(&mut a, &w);
+    assert!(save_card(&mut a, &w));
+    shown(&mut a, "refused again");
+
+    while spot(&a) != Spot::Builtin(Field::Title) {
+        a.handle_key(code(KeyCode::Tab));
+    }
+    a.handle_key(ctrl('u'));
+    assert!(!save_card(&mut a, &w), "a title is needed");
+    shown(&mut a, "invalid");
+
+    type_str(&mut a, "Invoice");
+    assert!(save_card(&mut a, &w));
+    assert!(a.form.is_none(), "{}", card_error(&a));
+    let screen = screen_of(&mut a, 150, 14);
+    assert!(!screen.contains(warning), "{screen}");
+    assert!(all_files(&cfg).contains("mine@supplier.example"));
+}
+
+#[test]
+fn several_field_edits_are_one_undo_step() {
+    let (_dir, cfg) = invoice(BILL);
+    let w = common::WriteDaemon::start(cfg.clone());
+    let mut a = app_on(&w);
+    let before = all_files(&cfg);
+    a.handle_key(key('F'));
+    a.handle_key(ctrl('u'));
+    type_str(&mut a, "214");
+    a.handle_key(code(KeyCode::BackTab));
+    type_str(&mut a, ".pl");
+    a.handle_key(code(KeyCode::Tab));
+    a.handle_key(code(KeyCode::Tab));
+    type_str(&mut a, "Invoice:FV/12");
+    assert!(save_card(&mut a, &w));
+    let after = all_files(&cfg);
+    for typed in [":214\r\n", "example.pl", "FV/12"] {
+        assert!(after.contains(typed), "{typed}: {after}");
+    }
+    w.run(&Request::Undo).unwrap();
+    assert_eq!(all_files(&cfg), before);
+}
+
+#[test]
+fn a_doubled_first_field_is_not_skipped() {
+    let (_dir, cfg) = invoice(
+        "X-TWYDO-FIELD;X-NAME=Amount;X-PER=OCCURRENCE:1\r\n\
+         X-TWYDO-FIELD;X-NAME=Amount;X-PER=OCCURRENCE:2\r\n\
+         X-TWYDO-FIELD;X-NAME=Ref;X-PER=OCCURRENCE:3\r\n",
+    );
+    let mut a = app_on_invoice(client_snapshot(&cfg));
+    a.handle_key(key('F'));
+    assert_eq!(spot(&a), Spot::Row(0));
+    type_str(&mut a, "9");
+    assert!(card_error(&a).contains("two fields are named"));
+}
+
+#[test]
+fn an_amount_for_a_moved_task_is_named() {
+    let (_dir, cfg) = invoice(BILL);
+    std::fs::create_dir_all(cfg.vdir.join("home")).unwrap();
+    let w = common::WriteDaemon::start(cfg.clone());
+    let mut a = app_on(&w);
+    a.handle_key(key('F'));
+    a.handle_key(ctrl('u'));
+    type_str(&mut a, "214");
+    a.handle_key(code(KeyCode::Tab));
+    type_str(&mut a, "Ref");
+    w.run_fresh(&Request::Apply(Op::Move {
+        uid: "t".into(),
+        to: "home".into(),
+    }))
+    .unwrap();
+    take(&mut a, &w);
+    // The first Enter finishes the new name, the next one saves.
+    a.handle_key(code(KeyCode::Enter));
+    assert!(save_card(&mut a, &w));
+    assert!(a.form.is_none());
+    let m = a.message.clone().unwrap();
+    assert!(m.starts_with("not saved: Amount 214, Ref —; "), "{m}");
+    assert!(!all_files(&cfg).contains("214"));
+}
+
+#[test]
+fn an_unclear_field_is_removed_from_the_card_also_after_a_change_elsewhere() {
+    let (_dir, cfg) = invoice("X-TWYDO-FIELD;X-NAME=Odd;X-PER=WEEKLY:1\r\n");
+    let w = common::WriteDaemon::start(cfg.clone());
+    let mut a = app_on(&w);
+    a.handle_key(key('F'));
+    assert_eq!(spot(&a), Spot::Add);
+    a.handle_key(code(KeyCode::BackTab));
+    assert_eq!(spot(&a), Spot::Row(0));
+    a.handle_key(code(KeyCode::Tab));
+    type_str(&mut a, "Ref:1");
+    let path = cfg.vdir.join("work/t.ics");
+    let text = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("SUMMARY:Invoice", "SUMMARY:Invoice 2");
+    std::fs::write(&path, text).unwrap();
+    w.snapshot();
+    // The refusal rebuilds the card from the newer file.
+    take(&mut a, &w);
+    assert!(save_card(&mut a, &w));
+    a.handle_key(code(KeyCode::BackTab));
+    assert_eq!(spot(&a), Spot::Row(0));
+    a.handle_key(ctrl('x'));
+    assert_eq!(a.form.as_ref().unwrap().custom.rows.len(), 1);
+    assert!(save_card(&mut a, &w));
+    assert!(a.form.is_none(), "{:?}", a.message);
+    assert!(!all_files(&cfg).contains("X-NAME=Odd"));
+}
+
+#[test]
+fn a_subtask_of_a_repeating_parent_can_switch_the_kind() {
+    let (_dir, cfg) = invoice(LAST_DAY);
+    std::fs::write(
+        cfg.vdir.join("work/s.ics"),
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:s\r\nSUMMARY:Step\r\n\
+         RELATED-TO;RELTYPE=PARENT:t\r\nX-TWYDO-FIELD;X-NAME=Ref;X-PER=OCCURRENCE:1\r\n\
+         END:VTODO\r\nEND:VCALENDAR\r\n",
+    )
+    .unwrap();
+    let mut a = App::new(client_snapshot(&cfg), december());
+    a.handle_key(key('3'));
+    a.handle_key(code(KeyCode::Enter));
+    a.handle_key(key('j'));
+    assert_eq!(selected_uid(&a), "s");
+    a.handle_key(key('F'));
+    a.handle_key(ctrl('t'));
+    assert_eq!(card_error(&a), "");
+    assert!(a.form.as_ref().unwrap().is_dirty());
 }

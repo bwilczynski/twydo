@@ -62,6 +62,8 @@ pub struct Session {
     down: Option<String>,
     /// Refusals already shown (and acknowledged) in this run.
     seen_refusals: HashSet<String>,
+    /// Refusals the status line has not shown, as `(id, message)`; not acknowledged.
+    unshown: Vec<(String, String)>,
     /// The daemon's notes about its configuration and queue, as last shown.
     notes: Vec<String>,
     /// Whether the daemon's last status said a sync is running.
@@ -83,6 +85,7 @@ impl Session {
                 .then(|| app.message.clone())
                 .flatten(),
             seen_refusals: HashSet::new(),
+            unshown: Vec::new(),
             notes: Vec::new(),
             running: false,
             last_tick: Instant::now(),
@@ -196,7 +199,7 @@ fn event_loop(terminal: &mut Tui, app: &mut App, session: &mut Session, tz: Tz) 
 pub fn step(app: &mut App, session: &mut Session, event: Option<Event>, now: DateTime<Tz>) -> Flow {
     let updates: Vec<Update> = session.link.try_updates().collect();
     for update in updates {
-        handle(app, session, update);
+        apply(app, session, update);
     }
     let mut flow = Flow::Continue;
     let mut ticked = false;
@@ -221,6 +224,10 @@ pub fn step(app: &mut App, session: &mut Session, event: Option<Event>, now: Dat
     if ticked || session.last_tick.elapsed() >= TICK_EVERY {
         app.tick(now);
         session.last_tick = Instant::now();
+    }
+    // Last, so nothing replaces them before the loop draws.
+    if flow == Flow::Continue {
+        show_refusals(app, session);
     }
     flow
 }
@@ -293,7 +300,7 @@ fn write(app: &mut App, session: &mut Session, request: Request) {
             break Err(NO_ANSWER.to_string());
         }
         if let Some(update) = session.link.next_update(left) {
-            handle(app, session, update);
+            apply(app, session, update);
         }
     };
     session.awaiting = None;
@@ -303,8 +310,26 @@ fn write(app: &mut App, session: &mut Session, request: Request) {
     app.write_finished(result);
 }
 
-/// Applies one update from the link to the app.
+/// Applies one update from the link to the app, as a turn of its own.
 pub fn handle(app: &mut App, session: &mut Session, update: Update) {
+    apply(app, session, update);
+    show_refusals(app, session);
+}
+
+/// Puts the refusals nobody has seen on the status line and acknowledges them, once the user
+/// can read it (see [`ui::message_visible`]). Until then they stay unacknowledged, so a later
+/// run shows them.
+fn show_refusals(app: &mut App, session: &mut Session) {
+    if session.unshown.is_empty() || !ui::message_visible(app) {
+        return;
+    }
+    let (ids, mut shown): (Vec<String>, Vec<String>) = session.unshown.drain(..).unzip();
+    session.link.send(Command::Ack(ids));
+    shown.extend(app.message.take().filter(|m| m != SYNC_DONE));
+    app.message = Some(shown.join(" \u{b7} "));
+}
+
+fn apply(app: &mut App, session: &mut Session, update: Update) {
     match update {
         Update::Snapshot {
             based_on, snapshot, ..
@@ -341,32 +366,29 @@ pub fn handle(app: &mut App, session: &mut Session, update: Update) {
 }
 
 /// The daemon's status: the sync summary for the status line and the conflict overlay, the
-/// refusals nobody has seen (shown once, then acknowledged), and what is wrong with its
+/// refusals nobody has seen (kept for [`show_refusals`]), and what is wrong with its
 /// configuration or queue (shown once per change).
 fn status_update(app: &mut App, session: &mut Session, status: ClientSync) {
     session.running = status.running();
-    let fresh: Vec<_> = status
+    let before = session.unshown.len();
+    let fresh = status
         .refusals
         .iter()
-        .filter(|r| session.seen_refusals.insert(r.id.clone()))
-        .collect();
-    let mut shown: Vec<String> = fresh.iter().map(|r| r.message.clone()).collect();
-    if !fresh.is_empty() {
-        session
-            .link
-            .send(Command::Ack(fresh.iter().map(|r| r.id.clone()).collect()));
-    }
+        .filter(|r| session.seen_refusals.insert(r.id.clone()));
+    session
+        .unshown
+        .extend(fresh.map(|r| (r.id.clone(), r.message.clone())));
     let notes = notes_of(&status);
     if notes != session.notes {
-        shown.extend(notes.iter().cloned());
+        if !notes.is_empty() {
+            let mut shown = notes.clone();
+            // Refusals about to be shown keep what the line said.
+            if session.unshown.len() > before {
+                shown.extend(app.message.take().filter(|m| m != SYNC_DONE));
+            }
+            app.message = Some(shown.join(" \u{b7} "));
+        }
         session.notes = notes;
-    }
-    if !shown.is_empty() {
-        let shown = shown.join(" · ");
-        app.message = Some(match app.message.take() {
-            Some(m) if m != SYNC_DONE && !fresh.is_empty() => format!("{shown} · {m}"),
-            _ => shown,
-        });
     }
     let configured = status.sync.is_some();
     app.set_sync(configured.then_some(status));
@@ -654,6 +676,21 @@ mod tests {
             },
         );
         assert_eq!(app.message, None);
+    }
+
+    #[test]
+    fn refusals_wait_for_a_screen_wide_enough_to_say_them() {
+        let (mut app, mut session) = inbox();
+        app.resize(12, 24);
+        handle(
+            &mut app,
+            &mut session,
+            Update::Status(refusal("op-1", "first")),
+        );
+        assert_eq!(app.message, None);
+        app.resize(80, 24);
+        handle(&mut app, &mut session, Update::Status(status()));
+        assert_eq!(app.message.as_deref(), Some("first"));
     }
 
     #[test]

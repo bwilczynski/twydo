@@ -1122,7 +1122,7 @@ fn press_key(a: &mut App, c: KeyCode, m: KeyModifiers) {
 /// Tab (at most once round the card) until `f` is focused.
 fn tab_to(a: &mut App, f: Field) {
     for _ in 0..8 {
-        if a.form.as_ref().unwrap().focus == f {
+        if a.form.as_ref().unwrap().focus() == Some(f) {
             return;
         }
         press_key(a, KeyCode::Tab, KeyModifiers::NONE);
@@ -2536,4 +2536,154 @@ fn equal_side_texts_are_cut_from_the_end() {
     }
     let (_, t) = chooser(vec![c], 50, 24);
     assert!(t.contains("local kind unkn… · remote kind unk…"), "{t}");
+}
+
+/// The whole screen with the card of a task that has no custom fields: the Details pane beside
+/// it, and the card itself.
+#[test]
+fn a_task_without_fields_looks_as_before() {
+    let dir = vdir_with(&[(
+        "bill.ics",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:bill\r\nSUMMARY:Synthetic bill\r\n\
+         DUE;VALUE=DATE:20261128\r\nRRULE:FREQ=MONTHLY;BYMONTHDAY=28\r\nDESCRIPTION:Synthetic note\r\n\
+         BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Synthetic bill\r\n\
+         TRIGGER;RELATED=END:-P1D\r\nEND:VALARM\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
+    )]);
+    let mut a = App::new(snapshot_at(dir.path()), now());
+    a.view = View::All;
+    let before = text(&render(&mut a, 120, 24));
+    a.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+    let card = text(&render(&mut a, 120, 24));
+    let pane = [
+        "╭ Views ───────────────╮╭ All ───────────────────────────────────────────────────╮╭ Details ───────────────────────────╮",
+        "│  Today               ││ NEXT 30 DAYS                                         1 ││ Synthetic bill                     │",
+        "│  Next 7 Days         ││ ›▌↺ Synthetic bill                      monthly 28 Nov ││                                    │",
+        "│◷ All                1││                                                        ││ List    synthetic                  │",
+        "│  Done                ││                                                        ││ Due     28 Nov                     │",
+        "│─ Lists ──────────────││                                                        ││ Repeat  Monthly on the 28th        │",
+        "│▌ synthetic          1││                                                        ││ Alert   1 d before due             │",
+        "│                      ││                                                        ││                                    │",
+        "│                      ││                                                        ││ ── Notes ──                        │",
+        "│                      ││                                                        ││ Synthetic note                     │",
+        "│                      ││                                                        ││                                    │",
+        "│                      ││                                                        ││                                    │",
+        "│                      ││                                                        ││                                    │",
+        "│                      ││                                                        ││                                    │",
+        "│                      ││                                                        ││                                    │",
+        "│                      ││                                                        ││                                    │",
+        "│                      ││                                                        ││                                    │",
+        "│                      ││                                                        ││                                    │",
+        "│                      ││                                                        ││                                    │",
+        "│                      ││                                                        ││                                    │",
+        "│                      ││                                                        ││                                    │",
+        "│                      ││                                                        ││                                    │",
+        "╰──────────────────────╯╰────────────────────────────────────────────────────────╯╰────────────────────────────────────╯",
+        " NORMAL  Tasks · j/k move  x done  t today  ] +1d  o new  / search  : cmd  ? help                                All·1/1",
+    ]
+    .join("\n");
+    assert_eq!(before, pane, "{before}");
+    let edit = [
+        "╭ Views ───────────────╮╭ All ───────────────────────────────────────────────────╮╭ Details ───────────────────────────╮",
+        "│  Today               ││ NEXT 30 DAYS                                         1 ││ Synthetic bill                     │",
+        "│  Next 7 Days         ││ ╭────────────────────────────────────────────────────╮ ││                                    │",
+        "│◷ All                1││ │ Synthetic bill                                     │ ││ List    synthetic                  │",
+        "│  Done                ││ │ ▌synthetic ▸                                       │ ││ Due     28 Nov                     │",
+        "│─ Lists ──────────────││ │ Due     2026-11-28  → Sat 28 Nov                   │ ││ Repeat  Monthly on the 28th        │",
+        "│▌ synthetic          1││ │ Start   —                                          │ ││ Alert   1 d before due             │",
+        "│                      ││ │ Repeat  —                                          │ ││                                    │",
+        "│                      ││ │         → Monthly on the 28th · from due date      │ ││ ── Notes ──                        │",
+        "│                      ││ │         (kept)                                     │ ││ Synthetic note                     │",
+        "│                      ││ │ Alert   1d  → 1 d before due                       │ ││                                    │",
+        "│                      ││ │ Notes   Synthetic note                             │ ││                                    │",
+        "│                      ││ ╰ Ctrl-s save · Tab next · Esc cancel ───────────────╯ ││                                    │",
+        "│                      ││                                                        ││                                    │",
+        "│                      ││                                                        ││                                    │",
+        "│                      ││                                                        ││                                    │",
+        "│                      ││                                                        ││                                    │",
+        "│                      ││                                                        ││                                    │",
+        "│                      ││                                                        ││                                    │",
+        "│                      ││                                                        ││                                    │",
+        "│                      ││                                                        ││                                    │",
+        "│                      ││                                                        ││                                    │",
+        "╰──────────────────────╯╰────────────────────────────────────────────────────────╯╰────────────────────────────────────╯",
+        " INSERT  Tasks · Tab next field  Enter save  Esc cancel                                                          All·1/1",
+    ]
+    .join("\n");
+    assert_eq!(card, edit, "{card}");
+}
+
+#[test]
+fn a_focused_custom_field_leaves_no_cursor_on_a_builtin_one() {
+    let mut a = app();
+    a.handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::NONE));
+    for typed in ["Ref:", "7"] {
+        for c in typed.chars() {
+            a.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        for (w, h) in [(120, 30), (59, 30), (120, 8), (20, 5), (1, 1), (0, 0)] {
+            render(&mut a, w, h);
+        }
+        let shown = marked_text(&render(&mut a, 120, 30));
+        // The status line's mode chip is reversed too.
+        let panes = shown.rsplit_once('\n').unwrap().0;
+        assert!(!panes.contains('['), "{shown}");
+    }
+}
+
+fn status_of(a: &mut App, w: u16) -> String {
+    let buf = render(a, w, 30);
+    line(&buf, buf.area.height - 1)
+}
+
+#[test]
+fn the_status_hints_follow_a_custom_field() {
+    let mut a = app();
+    let press = |a: &mut App, c: KeyCode| {
+        a.handle_key(KeyEvent::new(c, KeyModifiers::NONE));
+    };
+    press(&mut a, KeyCode::Char('F'));
+    // Shift-Tab from Notes: onto "+ field".
+    press(&mut a, KeyCode::Tab);
+    assert!(status_of(&mut a, 120).contains("Enter edit in $EDITOR"));
+    press(&mut a, KeyCode::BackTab);
+    let status = status_of(&mut a, 120);
+    assert!(status.contains("type a field name"), "{status}");
+    assert!(status.contains("Enter save"), "{status}");
+    press(&mut a, KeyCode::Char('R'));
+    let status = status_of(&mut a, 120);
+    assert!(status.contains("Enter or : to the value"), "{status}");
+    assert!(!status.contains("Enter save"), "{status}");
+    press(&mut a, KeyCode::Enter);
+    // Tab from Alert: onto the first row.
+    press(&mut a, KeyCode::BackTab);
+    let status = status_of(&mut a, 120);
+    assert!(status.contains("? format help"), "on Alert: {status}");
+    press(&mut a, KeyCode::Tab);
+    let status = status_of(&mut a, 120);
+    assert!(status.contains("Enter save"), "{status}");
+    assert!(status.contains("Ctrl-x remove"), "{status}");
+    assert!(!status.contains("format help"), "{status}");
+    assert!(!status.contains("$EDITOR"), "{status}");
+    // The task does not repeat, so there is no kind to switch.
+    assert!(!status.contains("Ctrl-t"), "{status}");
+}
+
+#[test]
+fn a_typed_value_of_a_task_that_is_gone_is_on_the_status_line() {
+    let title = "Synthetic electricity invoice of the whole house with a very long title";
+    let body = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:bill\r\nSUMMARY:{title}\r\n\
+         END:VTODO\r\nEND:VCALENDAR\r\n"
+    );
+    let dir = vdir_with(&[("bill.ics", &body)]);
+    let mut a = App::new(snapshot_at(dir.path()), now());
+    a.view = View::All;
+    for c in "FAmount:214".chars() {
+        a.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    fs::remove_file(dir.path().join("synthetic/bill.ics")).unwrap();
+    a.reload(snapshot_at(dir.path()));
+    a.write_finished(Err(format!("\"{title}\" no longer exists")));
+    let status = status_of(&mut a, 80);
+    assert!(status.contains("not saved: Amount 214; "), "{status}");
 }

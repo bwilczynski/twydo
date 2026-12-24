@@ -63,6 +63,29 @@ impl FieldRow {
         belongs_once(self.per, self.unclear)
     }
 
+    /// Whether only the kind was changed here, so there is no typed value to name.
+    fn only_kind(&self) -> bool {
+        self.origin
+            .as_ref()
+            .is_some_and(|o| !self.value_changed() || (o.per.is_none() && self.value.is_empty()))
+    }
+
+    /// What was typed here, as a message names it: the value, or only the kind.
+    fn typed_text(&self) -> String {
+        let name = self.shown_name();
+        match () {
+            _ if self.only_kind() => format!("the kind of {name}"),
+            _ if self.value.is_empty() => format!("{name} —"),
+            _ => format!("{name} {}", self.value),
+        }
+    }
+
+    /// The sentence for a change here that the saved version cannot take.
+    fn dropped_text(&self) -> String {
+        let whose = if self.only_kind() { "" } else { "your " };
+        format!("{whose}{} could not be kept", self.typed_text())
+    }
+
     fn shown_name(&self) -> String {
         match self.name.is_empty() {
             true => "(no name)".into(),
@@ -102,6 +125,27 @@ impl CustomFields {
         !self.removed.is_empty()
             || self.rows.iter().any(FieldRow::changed)
             || !self.adding.trim().is_empty()
+    }
+
+    /// The custom field called `name`, in the spelling the card has, if a save would still
+    /// write or remove it.
+    pub fn still_changes(&self, name: &str) -> Option<String> {
+        let mut changed = self
+            .rows
+            .iter()
+            .filter(|r| r.changed())
+            .chain(&self.removed);
+        let row = changed.find(|r| same_name(&r.shown_name(), name))?;
+        Some(row.shown_name())
+    }
+
+    /// What was typed and is not saved yet, each as a message names it.
+    pub fn typed(&self) -> Vec<String> {
+        let rows = self.rows.iter().filter(|r| r.changed());
+        let adding = Some(self.adding.trim()).filter(|a| !a.is_empty());
+        rows.map(FieldRow::typed_text)
+            .chain(adding.map(str::to_string))
+            .collect()
     }
 
     /// Removals first: they make room under the limit, and a removed name may be added again.
@@ -170,7 +214,8 @@ impl CustomFields {
             let at = |s: &FieldRow| s.origin.as_ref().map(|s| s.at);
             let target = if o.unclear.is_some() {
                 if !same_file {
-                    push_new(&mut out.field_dropped, name);
+                    let text = format!("removing {name} could not be kept");
+                    push_new(&mut out.field_dropped, text);
                     continue;
                 }
                 Some(o.at)
@@ -184,7 +229,8 @@ impl CustomFields {
                         at(s)
                     }
                     _ => {
-                        push_new(&mut out.field_dropped, name);
+                        let text = format!("removing {name} could not be kept");
+                        push_new(&mut out.field_dropped, text);
                         None
                     }
                 }
@@ -213,14 +259,7 @@ impl CustomFields {
                 || found.iter().any(|s| s.is_once());
             let name = r.shown_name();
             if completed && once {
-                let typed = match &r.origin {
-                    Some(o) if !r.value_changed() || (o.per.is_none() && r.value.is_empty()) => {
-                        format!("the kind of {name}")
-                    }
-                    _ if r.value.is_empty() => format!("{name} —"),
-                    _ => format!("{name} {}", r.value),
-                };
-                out.expired.push(format!("{typed} {was}"));
+                out.expired.push(format!("{} {was}", r.typed_text()));
                 continue;
             }
             // The saved row, unless a carried removal has taken it away.
@@ -247,7 +286,7 @@ impl CustomFields {
                 None => true,
             };
             if found.len() > 1 || (s.unclear.is_some() && (r.origin.is_none() || changed_there)) {
-                push_new(&mut out.field_dropped, name);
+                push_new(&mut out.field_dropped, r.dropped_text());
                 continue;
             }
             let value = match r.value_changed() {

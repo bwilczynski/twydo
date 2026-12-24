@@ -22,7 +22,9 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use twydo_core::views::Snapshot;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::{App, Pane};
+use crate::app::{App, CollectionBackups, ListPicker, Pane};
+use crate::form::EditForm;
+use crate::listform::ListForm;
 
 /// The narrowest and widest the Details pane gets.
 const DETAILS_MIN: u16 = 36;
@@ -60,32 +62,56 @@ pub fn draw(f: &mut Frame, app: &App) {
         details::render(f, right, app);
     }
     status::render(f, bottom, app);
-    if app.show_help {
-        render_help(f, area, &app.snapshot);
+    for overlay in overlays(app) {
+        match overlay {
+            Overlay::Help => render_help(f, area, &app.snapshot),
+            Overlay::Errors => render_errors(f, area, app),
+            Overlay::Conflicts => conflicts::render(f, area, app),
+            Overlay::Card(e) if !card_in_place => card::render_overlay(f, area, app, e),
+            Overlay::Card(_) => {}
+            Overlay::Picker(p) => picker::render(f, area, app, p),
+            Overlay::ListForm(form) => listcard::render(f, area, form),
+            Overlay::Backups(panel) => listcard::backups(f, area, panel),
+            Overlay::Recovery => recovery::render(f, area, app),
+        }
     }
-    if app.show_errors {
-        render_errors(f, area, app);
-    }
-    if app.show_conflicts {
-        conflicts::render(f, area, app);
-    }
-    if let Some(e) = &app.form
-        && !card_in_place
-    {
-        card::render_overlay(f, area, app, e);
-    }
-    if let Some(p) = &app.picker {
-        picker::render(f, area, app, p);
-    }
-    if let Some(form) = &app.list_form {
-        listcard::render(f, area, form);
-    }
-    if let Some(panel) = &app.collection_backups {
-        listcard::backups(f, area, panel);
-    }
-    if app.picker.is_none() {
-        recovery::render(f, area, app);
-    }
+}
+
+/// What can be drawn over the panes and the status line.
+enum Overlay<'a> {
+    Help,
+    Errors,
+    Conflicts,
+    Card(&'a EditForm),
+    Picker(&'a ListPicker),
+    ListForm(&'a ListForm),
+    Backups(&'a CollectionBackups),
+    Recovery,
+}
+
+/// The open overlays, in drawing order. [`draw`] draws only these, and any of them holds
+/// [`message_visible`] back, so a new one cannot be left out of either.
+fn overlays(app: &App) -> Vec<Overlay<'_>> {
+    let recovery = app.recovery.is_some() || app.confirmation.is_some();
+    [
+        app.show_help.then_some(Overlay::Help),
+        app.show_errors.then_some(Overlay::Errors),
+        app.show_conflicts.then_some(Overlay::Conflicts),
+        app.form.as_ref().map(Overlay::Card),
+        app.picker.as_ref().map(Overlay::Picker),
+        app.list_form.as_ref().map(Overlay::ListForm),
+        app.collection_backups.as_ref().map(Overlay::Backups),
+        (recovery && app.picker.is_none()).then_some(Overlay::Recovery),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// Whether the user can read `app.message` on the screen as it would be drawn now: nothing
+/// covers the status line, and the line has a place for the message.
+pub(crate) fn message_visible(app: &App) -> bool {
+    overlays(app).is_empty() && status::shows_message(app)
 }
 
 /// A centred, cleared rectangle of at most `width` x `height` cells.
@@ -281,6 +307,7 @@ const HELP: &[(&str, &str, bool)] = &[
     ),
     ("r", "card on the Repeat field", false),
     ("A", "card on the Alert field", false),
+    ("F", "card on the first this-time field", false),
     ("a", "add items to a project or checklist", false),
     (
         "ct  cp  cc",

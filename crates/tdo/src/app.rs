@@ -31,6 +31,7 @@ use crate::write::Request;
 use twydo_core::dateinput::{DueShift, shift_due};
 use twydo_core::details::series_text;
 use twydo_core::edit::{Change, Op};
+use twydo_core::form::Form;
 use twydo_core::model::Status;
 use twydo_core::own::{DueSave, due_save, movable_rule};
 use twydo_core::sync::resolve::Keep;
@@ -251,6 +252,8 @@ pub struct App {
     /// successful reload clears the message while it still shows this.
     reload_error: Option<String>,
     details_visible: bool,
+    /// The terminal's width and height; unbounded until [`App::resize`] says.
+    pub(crate) size: (u16, u16),
     /// Lines the Details pane is scrolled down, for the task `details_uid`.
     details_scroll: u16,
     details_uid: Option<String>,
@@ -270,6 +273,11 @@ fn no_snapshot() -> BasedOn {
         epoch: String::new(),
         revision: 0,
     }
+}
+
+/// `message`, then each text of what the card could not save.
+fn with_not_saved(message: String, not_saved: &[String]) -> String {
+    not_saved.iter().fold(message, |m, t| format!("{m}; {t}"))
 }
 
 /// Terminal width at which the Details pane becomes visible.
@@ -327,6 +335,7 @@ impl App {
             pending: None,
             reload_error: None,
             details_visible: true,
+            size: (u16::MAX, u16::MAX),
             details_scroll: 0,
             details_uid: None,
             completing: None,
@@ -345,6 +354,7 @@ impl App {
 
     /// Keep keyboard focus on a visible pane and paging in step with terminal size.
     pub fn resize(&mut self, width: u16, height: u16) {
+        self.size = (width, height);
         self.details_visible = width >= DETAILS_MIN_TERMINAL;
         self.page = (height.saturating_sub(3) / 2).max(1) as usize;
         if !self.details_visible && self.focus == Pane::Details {
@@ -932,6 +942,12 @@ impl App {
             'J' | 'K' => return self.reorder_item(c == 'J'),
             'r' => self.open_form(Field::Repeat),
             'A' => self.open_form(Field::Alert),
+            'F' => {
+                self.open_form(Field::Title);
+                if let Some(form) = self.form.as_mut() {
+                    form.open_fields();
+                }
+            }
             'm' => self.open_picker(),
             _ => {}
         }
@@ -1087,7 +1103,10 @@ impl App {
     fn card_for(&self, idx: usize) -> EditForm {
         let s = &self.snapshot;
         let is_subtask = s.parent(idx).is_some();
-        let mut card = EditForm::open(&s.tasks[idx], is_subtask, s.tz());
+        let parent_repeats = s.parent(idx).is_some_and(|p| s.tasks[p].rrule.is_some());
+        let form =
+            Form::open(&s.tasks[idx], is_subtask, s.tz()).with_file(s.rev(idx), parent_repeats);
+        let mut card = EditForm::from_form(form);
         card.error = s.tasks[idx].blocked.as_deref().map(read_only);
         card
     }
@@ -1168,9 +1187,11 @@ impl App {
 
     /// After a refused save: if the task changed on disk since the form opened, rebuild the
     /// form from the current version with the user's typing on top (see [`EditForm::rebase`]),
-    /// so the next save writes only what was typed; a typed field the saved version changed
-    /// too is named in the error, since saving replaces it. When the task is gone the
-    /// form closes and the error becomes the message.
+    /// so the next save writes only what was typed; what could not be carried is named in the
+    /// error, and a typed field the saved version changed too is named before it (see
+    /// [`EditForm::shown_error`]), since saving replaces it.
+    /// When the task is gone the form closes and the error becomes the message, after the
+    /// typed custom fields, which would otherwise go unseen or be cut off.
     fn refresh_form(&mut self, error: String) {
         let (Some(form), Some(base)) = (&self.form, &self.form_base) else {
             return;
@@ -1182,8 +1203,14 @@ impl App {
         };
         let old = base.find(&uid);
         let Some(now_idx) = self.snapshot.find(&uid) else {
+            let mut typed = form.custom.typed();
+            typed.extend(form.not_saved.iter().cloned());
+            let message = match typed.is_empty() {
+                true => error,
+                false => format!("not saved: {}; {error}", typed.join(", ")),
+            };
             self.close_form();
-            self.message = Some(error);
+            self.message = Some(message);
             return;
         };
         let task = &self.snapshot.tasks[now_idx];
@@ -1191,37 +1218,26 @@ impl App {
         let changed = old.is_none_or(|i| {
             base.tasks[i].path != task.path || base.rev(i) != self.snapshot.rev(now_idx)
         });
-        let focus = form.focus;
         let mut form = if changed {
             // The saved version, with what the user typed on top: nothing typed is lost, and
             // `Esc` still asks before discarding it.
             let (mut f, rebased) = form.rebase(self.card_for(now_idx));
-            if f.fields().contains(&focus) {
-                f.set_focus(focus);
-            }
-            let names = |fs: &[Field]| fs.iter().map(|f| f.name()).collect::<Vec<_>>().join(", ");
+            f.keep_focus(form);
             let mut msg = format!("{error}; the form now shows the saved version");
             if f.is_dirty() {
                 msg.push_str(" with your changes");
             }
-            if !rebased.overlap.is_empty() {
-                msg.push_str(&format!(
-                    " (saving replaces its {})",
-                    names(&rebased.overlap)
-                ));
+            let dropped: Vec<&str> = rebased.dropped.iter().map(|f| f.name()).collect();
+            if !dropped.is_empty() {
+                let dropped = dropped.join(", ");
+                msg.push_str(&format!("; your {dropped} could not be kept"));
             }
-            if !rebased.dropped.is_empty() {
-                msg.push_str(&format!(
-                    "; your {} could not be kept",
-                    names(&rebased.dropped)
-                ));
-            }
-            f.error = Some(msg);
+            f.error = Some(with_not_saved(msg, &f.not_saved));
             self.hold_form_base();
             f
         } else {
             let mut f = form.clone();
-            f.error = Some(error);
+            f.error = Some(with_not_saved(error, &f.not_saved));
             // The daemon keeps only so many revisions, and none across a restart: an old one
             // would have every later save refused.
             self.hold_form_base();
@@ -1245,10 +1261,7 @@ impl App {
             }
             FormAction::Cancel => self.close_form(),
             FormAction::Save => match form.save(today, &work_days) {
-                Err(e) if e == NO_CHANGES => {
-                    self.close_form();
-                    self.message = Some(e);
-                }
+                Err(e) if e == NO_CHANGES => self.close_unwritten(),
                 Err(e) => form.error = Some(e),
                 Ok(op) => {
                     form.error = None;
@@ -1269,13 +1282,21 @@ impl App {
         Outcome::Continue
     }
 
+    /// Close a card with nothing to write, saying what it could not save, if anything.
+    fn close_unwritten(&mut self) {
+        let not_saved = self.form.as_ref().map(|f| f.not_saved.join("; "));
+        self.close_form();
+        self.message = not_saved
+            .filter(|t| !t.is_empty())
+            .or_else(|| Some(NO_CHANGES.into()));
+    }
+
     /// Write the card's `op`, or first ask which occurrences its new due is for. Decided on
     /// the snapshot the card is written against, never a newer one.
     fn save_form(&mut self, op: Op) -> Outcome {
         let op = match due_save(self.write_snapshot(), op) {
             DueSave::Nothing => {
-                self.close_form();
-                self.message = Some(NO_CHANGES.into());
+                self.close_unwritten();
                 return Outcome::Continue;
             }
             DueSave::Write(op) => op,
@@ -1554,6 +1575,9 @@ impl App {
                 return;
             }
         }
+        // What the card could not save is said again, before the result.
+        let not_saved = self.form.as_ref().map(|f| f.not_saved.join("; "));
+        let not_saved = not_saved.filter(|t| !t.is_empty());
         if self.form.is_some() {
             self.close_form();
         }
@@ -1573,7 +1597,7 @@ impl App {
             .reload_error
             .take()
             .filter(|e| self.message.as_ref() == Some(e));
-        let clears = result.is_ok() && reload_error.is_none();
+        let clears = result.is_ok() && reload_error.is_none() && not_saved.is_none();
         let mut text = match result {
             Ok(m) => match once {
                 Some(note) => self.with_once_note(note, m),
@@ -1581,6 +1605,9 @@ impl App {
             },
             Err(m) => m,
         };
+        if let Some(t) = not_saved {
+            text = format!("{t}; {text}");
+        }
         if let Some(e) = reload_error {
             text = format!("{text} · {e}");
             self.reload_error = Some(text.clone());

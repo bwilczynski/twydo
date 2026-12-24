@@ -71,7 +71,8 @@ pub struct Rebased {
     /// Custom fields changed here that the saved version changed or removed: saving replaces
     /// that.
     pub field_overlap: Vec<String>,
-    /// Custom fields whose change the saved version cannot take.
+    /// Changes to custom fields the saved version cannot take, each as a sentence with what
+    /// was typed: none of it is written.
     pub field_dropped: Vec<String>,
     /// What was typed for an occurrence that is completed by now: not carried.
     pub expired: Vec<String>,
@@ -373,6 +374,20 @@ impl Form {
         self.custom
             .rebase(&mut onto.custom, day.as_deref(), &mut out);
         (onto, out)
+    }
+
+    /// Whether a save would still write the built-in field `f`.
+    pub fn still_changes(&self, f: Field) -> bool {
+        let (now, was) = (self.values(), &self.initial);
+        match f {
+            Field::Title => now.title != was.title,
+            Field::List => now.list != was.list,
+            Field::Due => now.due != was.due,
+            Field::Start => now.start != was.start,
+            Field::Repeat => now.repeat != was.repeat,
+            Field::Alert => now.alert != was.alert,
+            Field::Notes => now.notes != was.notes,
+        }
     }
 
     /// The date a rule counts from as a save writes it: the due, or the start without one. An

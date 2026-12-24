@@ -15,6 +15,7 @@ use twydo_core::edit::Op;
 use twydo_core::form::Form;
 pub use twydo_core::form::{ALERT_READ_ONLY, Field, NO_CHANGES, NewTarget, Rebased};
 use twydo_core::model::Task;
+use twydo_core::model::fields::{Per, same_name};
 
 use crate::lineedit::{self, Caret};
 
@@ -33,11 +34,35 @@ pub enum FormAction {
     AndFuture,
 }
 
+/// Where the card's focus can be: a built-in field, one of the custom field rows, or
+/// "+ field".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spot {
+    Builtin(Field),
+    Row(usize),
+    Add,
+}
+
+/// A field a save replaces: a custom one may be named like a built-in one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Replaced {
+    Builtin(Field),
+    Custom(String),
+}
+
 /// The card: the form model plus what the terminal needs to drive it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditForm {
     pub form: Form,
-    pub focus: Field,
+    /// The built-in field last focused; [`EditForm::focus`] says whether it still is.
+    focus: Field,
+    /// The focused custom spot, which takes the keys instead of `focus`.
+    custom_spot: Option<Spot>,
+    /// What was typed that a rebuilt card could not take, as [`Rebased::expired`] and
+    /// [`Rebased::field_dropped`] word it: none of it is written.
+    pub not_saved: Vec<String>,
+    /// The fields a save replaces although they changed elsewhere meanwhile.
+    replaces: Vec<Replaced>,
     /// Why the last save was refused.
     pub error: Option<String>,
     /// `Esc` was pressed with changes: the card asks whether to discard them. `y` cancels,
@@ -50,9 +75,9 @@ pub struct EditForm {
     /// `?` was pressed: the card shows the focused field's format help (see [`Field::help`])
     /// until `?` or `Esc`. It follows the focus to the other fields that have help.
     pub help: bool,
-    /// The cursor and the field it was left in; any other focused field starts at its end
+    /// The cursor and the spot it was left in; any other focused spot starts at its end
     /// (see [`EditForm::caret`]).
-    caret: (Field, Caret),
+    caret: (Spot, Caret),
 }
 
 impl Deref for EditForm {
@@ -69,39 +94,82 @@ impl DerefMut for EditForm {
 }
 
 impl EditForm {
-    fn wrap(form: Form) -> EditForm {
+    pub fn from_form(form: Form) -> EditForm {
         EditForm {
             form,
             focus: Field::Title,
+            custom_spot: None,
+            not_saved: Vec::new(),
+            replaces: Vec::new(),
             error: None,
             discarding: false,
             due_question: None,
             help: false,
-            caret: (Field::Title, Caret::End),
+            caret: (Spot::Builtin(Field::Title), Caret::End),
         }
     }
 
     /// The card for an existing task, with its current parent membership.
     pub fn open(task: &Task, is_subtask: bool, tz: Tz) -> EditForm {
-        EditForm::wrap(Form::open(task, is_subtask, tz))
+        EditForm::from_form(Form::open(task, is_subtask, tz))
     }
 
     /// The card for a task not written yet, starting with `title` (see [`Form::new_task`]).
     pub fn new_task(target: NewTarget, title: String, tz: Tz) -> EditForm {
-        EditForm::wrap(Form::new_task(target, title, tz))
+        EditForm::from_form(Form::new_task(target, title, tz))
     }
 
     /// This card's typing carried onto `onto` (see [`Form::rebase`]); the result starts with
-    /// the default focus and no error.
+    /// the default focus and no error, and keeps what could not be taken, now and before.
     pub fn rebase(&self, onto: EditForm) -> (EditForm, Rebased) {
         let (form, rebased) = self.form.rebase(onto.form);
-        (EditForm::wrap(form), rebased)
+        let mut card = EditForm::from_form(form);
+        card.not_saved = self.not_saved.clone();
+        let lost = rebased.expired.iter().chain(&rebased.field_dropped);
+        card.not_saved.extend(lost.cloned());
+        let builtin = rebased.overlap.iter().map(|&f| Replaced::Builtin(f));
+        let custom = rebased.field_overlap.iter().cloned().map(Replaced::Custom);
+        for r in self.replaces.iter().cloned().chain(builtin).chain(custom) {
+            // A custom name is compared as the core compares it, and said as it is saved now.
+            let kept = match r {
+                Replaced::Builtin(f) => card.form.still_changes(f).then_some(r),
+                Replaced::Custom(name) => {
+                    card.form.custom.still_changes(&name).map(Replaced::Custom)
+                }
+            };
+            if let Some(kept) = kept
+                && !card.replaces.contains(&kept)
+            {
+                card.replaces.push(kept);
+            }
+        }
+        (card, rebased)
+    }
+
+    /// What the card says under its fields: first what saving replaces, which stays until a
+    /// save succeeds, then why the last save was refused.
+    pub fn shown_error(&self) -> Option<String> {
+        if self.replaces.is_empty() {
+            return self.error.clone();
+        }
+        let names = self.replaces.iter().map(|r| match r {
+            Replaced::Builtin(f) => f.name(),
+            Replaced::Custom(name) => name,
+        });
+        let mut text = format!(
+            "saving replaces its {}",
+            names.collect::<Vec<_>>().join(", ")
+        );
+        if let Some(e) = &self.error {
+            text = format!("{text}; {e}");
+        }
+        Some(text)
     }
 
     /// The line beside a field (see [`Form::preview`]); the examples show on the focused one,
     /// unless its fuller help is shown below it.
     pub fn preview(&self, f: Field, today: NaiveDate, work_days: &[Weekday]) -> Option<String> {
-        let examples = self.focus == f && self.shown_help().is_none();
+        let examples = self.spot() == Spot::Builtin(f) && self.shown_help().is_none();
         self.form.preview(f, today, work_days, examples)
     }
 
@@ -112,7 +180,15 @@ impl EditForm {
 
     /// The help the card shows now: `?` was pressed and the focused field has some.
     pub fn shown_help(&self) -> Option<&'static [(&'static str, &'static str)]> {
-        self.help.then(|| self.focus.help()).flatten()
+        self.help.then(|| self.spot_help()).flatten()
+    }
+
+    /// The focused spot's format help: custom fields are free text and have none.
+    pub(crate) fn spot_help(&self) -> Option<&'static [(&'static str, &'static str)]> {
+        match self.spot() {
+            Spot::Builtin(f) => f.help(),
+            Spot::Row(_) | Spot::Add => None,
+        }
     }
 
     /// A key while the discard question is shown.
@@ -140,27 +216,76 @@ impl EditForm {
         FormAction::None
     }
 
-    fn step(&mut self, delta: isize) {
-        let fields = self.fields();
-        let at = fields.iter().position(|f| *f == self.focus).unwrap_or(0) as isize;
-        let n = fields.len() as isize;
-        self.set_focus(fields[(at + delta).rem_euclid(n) as usize]);
-    }
-
-    /// Focus `f`; a different field than the focused one starts with the cursor at its end.
-    pub fn set_focus(&mut self, f: Field) {
-        if f != self.focus {
-            self.focus = f;
-            self.caret = (f, Caret::End);
+    /// The built-in field that has the keys; `None` while a custom spot has them.
+    pub fn focus(&self) -> Option<Field> {
+        match self.spot() {
+            Spot::Builtin(f) => Some(f),
+            Spot::Row(_) | Spot::Add => None,
         }
     }
 
-    /// The cursor in the focused field: where it was left, unless focus moved since, then the
-    /// end. Move focus in code with [`EditForm::set_focus`]: a direct assignment is noticed
-    /// only until the next edit.
+    /// What has the keys.
+    pub fn spot(&self) -> Spot {
+        self.custom_spot.unwrap_or(Spot::Builtin(self.focus))
+    }
+
+    /// The spots in Tab order: the built-in fields, with the custom rows and "+ field"
+    /// before Notes.
+    pub fn spots(&self) -> Vec<Spot> {
+        let mut out = Vec::new();
+        for f in self.fields() {
+            if f == Field::Notes {
+                out.extend((0..self.custom.rows.len()).map(Spot::Row));
+                if self.custom.show_add {
+                    out.push(Spot::Add);
+                }
+            }
+            out.push(Spot::Builtin(f));
+        }
+        out
+    }
+
+    /// Focus `s`; a different spot than the focused one starts with the cursor at its end.
+    pub fn set_spot(&mut self, s: Spot) {
+        if s == self.spot() {
+            return;
+        }
+        match s {
+            Spot::Builtin(f) => {
+                self.focus = f;
+                self.custom_spot = None;
+            }
+            Spot::Row(_) | Spot::Add => self.custom_spot = Some(s),
+        }
+        self.caret = (s, Caret::End);
+    }
+
+    /// Focus the built-in field `f` (see [`EditForm::set_spot`]).
+    pub fn set_focus(&mut self, f: Field) {
+        self.set_spot(Spot::Builtin(f));
+    }
+
+    /// Show "+ field" and focus the first field for this time, else "+ field". By kind only:
+    /// a field that cannot be typed into is not passed over for the next one.
+    pub fn open_fields(&mut self) {
+        self.custom.show_add = true;
+        let once = |r: &twydo_core::form::FieldRow| r.per == Some(Per::Occurrence);
+        let row = self.custom.rows.iter().position(once);
+        self.set_spot(row.map_or(Spot::Add, Spot::Row));
+    }
+
+    fn step(&mut self, delta: isize) {
+        let spots = self.spots();
+        let at = spots.iter().position(|s| *s == self.spot()).unwrap_or(0) as isize;
+        let n = spots.len() as isize;
+        self.set_spot(spots[(at + delta).rem_euclid(n) as usize]);
+    }
+
+    /// The cursor in the focused spot: where it was left, unless focus moved since, then the
+    /// end. Move focus with [`EditForm::set_spot`].
     pub fn caret(&self) -> Caret {
         match self.caret {
-            (f, c) if f == self.focus => c,
+            (s, c) if s == self.spot() => c,
             _ => Caret::End,
         }
     }
@@ -175,44 +300,147 @@ impl EditForm {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         // Only a bare or shifted `?` (Alt-? and the like stay unbound, as in the text keys).
         let plain = (k.modifiers - KeyModifiers::SHIFT).is_empty();
+        let spot = self.spot();
+        let naming = spot == Spot::Add && !self.custom.adding.trim().is_empty();
         match (k.code, ctrl) {
             // No date, repeat or alert is written with a `?`, so it is free in those fields.
-            (KeyCode::Char('?'), _) if plain && self.focus.help().is_some() => {
+            (KeyCode::Char('?'), _) if plain && self.spot_help().is_some() => {
                 self.help = !self.help;
             }
             (KeyCode::Esc, _) if self.shown_help().is_some() => self.help = false,
             (KeyCode::Esc, _) if self.is_dirty() => self.discarding = true,
             (KeyCode::Esc, _) => return FormAction::Cancel,
             (KeyCode::Char('s'), true) => return FormAction::Save,
-            (KeyCode::Enter, _) if self.focus == Field::Notes => return FormAction::EditNotes,
-            (KeyCode::Enter, _) if self.focus == Field::List => return FormAction::PickList,
+            (KeyCode::Enter, _) if spot == Spot::Builtin(Field::Notes) => {
+                return FormAction::EditNotes;
+            }
+            (KeyCode::Enter, _) if spot == Spot::Builtin(Field::List) => {
+                return FormAction::PickList;
+            }
+            (KeyCode::Enter, _) if naming => self.finish_new_field(),
+            (KeyCode::Char(':'), _) if plain && naming => self.finish_new_field(),
             (KeyCode::Enter, _) => return FormAction::Save,
             (KeyCode::Tab | KeyCode::Down, _) => self.step(1),
             (KeyCode::BackTab | KeyCode::Up, _) => self.step(-1),
-            _ if self.focus == Field::Alert && !self.alert_editable() => {
-                self.error = Some(ALERT_READ_ONLY.into());
-            }
-            _ => {
-                let (focus, mut caret) = (self.focus, self.caret());
-                if let Some(t) = self.form.text_mut(focus) {
-                    lineedit::edit(t, &mut caret, k);
-                    self.caret = (focus, caret);
+            (KeyCode::Char('t'), true) if matches!(spot, Spot::Row(_)) => {
+                if let Spot::Row(i) = spot
+                    && let Err(e) = self.form.toggle_kind(i)
+                {
+                    self.error = Some(e);
                 }
             }
+            (KeyCode::Char('x'), true) if matches!(spot, Spot::Row(_)) => {
+                if let Spot::Row(i) = spot {
+                    self.remove_field(i);
+                }
+            }
+            _ if spot == Spot::Builtin(Field::Alert) && !self.alert_editable() => {
+                self.error = Some(ALERT_READ_ONLY.into());
+            }
+            _ => self.edit_text(|t, caret| {
+                lineedit::edit(t, caret, k);
+            }),
         }
         FormAction::None
     }
 
+    /// Run `edit` on the focused spot's text, if it has one, or say why it takes none.
+    fn edit_text(&mut self, edit: impl FnOnce(&mut String, &mut Caret)) {
+        let (spot, mut caret) = (self.spot(), self.caret());
+        let text = match spot {
+            Spot::Builtin(f) => self.form.text_mut(f),
+            Spot::Add => Some(&mut self.form.custom.adding),
+            Spot::Row(i) => match self.form.row_text_mut(i) {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    self.error = Some(e);
+                    None
+                }
+            },
+        };
+        if let Some(t) = text {
+            edit(t, &mut caret);
+            self.caret = (spot, caret);
+        }
+    }
+
+    /// The name typed after "+ field" becomes a row, whose value takes the keys.
+    fn finish_new_field(&mut self) {
+        match self.form.finish_name() {
+            Ok(i) => self.set_spot(Spot::Row(i)),
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// Remove row `i`; the focus goes to the row now in its place, else to "+ field".
+    fn remove_field(&mut self, i: usize) {
+        if let Err(e) = self.form.remove_row(i) {
+            self.error = Some(e);
+            return;
+        }
+        let next = match i < self.custom.rows.len() {
+            true => Spot::Row(i),
+            false => Spot::Add,
+        };
+        self.custom_spot = Some(next);
+        self.caret = (next, Caret::End);
+    }
+
     /// Insert pasted text into the focused text field as one line: line breaks become
     /// spaces, a trailing one is dropped. Notes take no paste (they are edited in `$EDITOR`).
+    /// On "+ field", `name: value` fills in both.
     pub fn paste(&mut self, text: &str) {
         if self.discarding || self.due_question.is_some() {
             return;
         }
-        let (focus, mut caret) = (self.focus, self.caret());
-        if let Some(t) = self.form.text_mut(focus) {
-            lineedit::insert(t, &mut caret, &one_line(text));
-            self.caret = (focus, caret);
+        if self.spot() == Spot::Add && text.contains(':') {
+            match self.form.paste_field(text) {
+                Ok(Some(i)) => self.set_spot(Spot::Row(i)),
+                Ok(None) => {}
+                Err(e) => self.error = Some(e),
+            }
+            return;
+        }
+        self.edit_text(|t, caret| lineedit::insert(t, caret, &one_line(text)));
+    }
+
+    /// The row the focus is on, as a name and which of that name it is: what finds it again
+    /// on a rebuilt card.
+    fn focused_name(&self) -> Option<(String, usize)> {
+        let Spot::Row(i) = self.spot() else {
+            return None;
+        };
+        let rows = &self.custom.rows;
+        let name = &rows.get(i)?.name;
+        let before = rows[..i].iter().filter(|r| same_name(&r.name, name));
+        Some((name.clone(), before.count()))
+    }
+
+    /// Focus on this card, rebuilt from `old`, what had the keys there: a custom row by its
+    /// name, else "+ field".
+    pub fn keep_focus(&mut self, old: &EditForm) {
+        match old.spot() {
+            Spot::Builtin(f) => {
+                if self.fields().contains(&f) {
+                    self.set_focus(f);
+                }
+            }
+            spot => {
+                let row = old.focused_name().and_then(|(name, nth)| {
+                    let rows = self.custom.rows.iter().enumerate();
+                    rows.filter(|(_, r)| same_name(&r.name, &name))
+                        .nth(nth)
+                        .map(|(i, _)| i)
+                });
+                let next = match (spot, row) {
+                    (Spot::Row(_), Some(i)) => Spot::Row(i),
+                    _ => {
+                        self.custom.show_add = true;
+                        Spot::Add
+                    }
+                };
+                self.set_spot(next);
+            }
         }
     }
 }
