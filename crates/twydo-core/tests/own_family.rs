@@ -6,7 +6,7 @@ mod common;
 use chrono::{DateTime, TimeZone, Utc};
 use common::own::OwnEnv;
 use twydo_core::admission;
-use twydo_core::edit::Op;
+use twydo_core::edit::{Change, Due, Op};
 use twydo_core::store::WriteError;
 
 fn now() -> DateTime<Utc> {
@@ -361,13 +361,24 @@ fn start_only_parent_shifts_dated_children() {
         line(&env.file("work/start.ics"), "DTSTART").as_deref(),
         Some("20270218")
     );
-    assert_eq!(
-        env.file("work/undated.ics"),
-        undated,
-        "an undated step does not move"
-    );
-    // The undated step is still copied.
+    // An undated step does not move: only the edit stamps and the occurrence stamp change.
+    let kept = |t: &str| -> Vec<String> {
+        t.lines()
+            .filter(|l| {
+                !["DTSTAMP:", "LAST-MODIFIED:", "X-TWYDO-OCCURRENCE:"]
+                    .iter()
+                    .any(|p| l.starts_with(p))
+            })
+            .map(str::to_string)
+            .collect()
+    };
+    let now_undated = env.file("work/undated.ics");
+    assert_eq!(kept(&now_undated), kept(&undated));
+    // The undated step is still copied, and gets a stamp of its own.
     assert_eq!(copies_of(&env, "undated").len(), 1);
+    let stamp = line(&now_undated, "X-TWYDO-OCCURRENCE");
+    assert!(stamp.is_some());
+    assert_ne!(stamp, line(&env.file("work/p.ics"), "X-TWYDO-OCCURRENCE"));
 }
 
 #[test]
@@ -1257,4 +1268,40 @@ fn a_moved_subtask_completed_in_place_reopens_with_both_dates() {
     let s = env.file("work/s.ics");
     assert_eq!(line(&s, "STATUS").as_deref(), Some("NEEDS-ACTION"));
     kept(&s);
+}
+
+#[test]
+fn a_zero_step_keeps_the_date_line() {
+    // Completed early, seven days from today is the due the parent already has.
+    let p = "DUE;VALUE=DATE:20270119\nRRULE:FREQ=WEEKLY\nX-TWYDO-REPEAT-FROM:COMPLETION\n";
+    let line = "DUE;VALUE=DATE-TIME:20270120T090000";
+    let m = sub(1, &format!("{line}\n"));
+    let env = OwnEnv::from_files(&[("work", "p", &ics("p", p)), ("work", "m", &ics("m", &m))]);
+    let mut store = env.store();
+    apply(&env, &mut store, &complete("p"), later(1));
+    let m = env.file("work/m.ics");
+    assert!(m.contains(&format!("{line}\r\n")), "{m}");
+    assert!(m.contains("X-TWYDO-OCCURRENCE:"), "{m}");
+
+    // The parameter stays with another time, goes with a date and is not added back.
+    let at = |day| chrono::NaiveDate::from_ymd_opt(2027, 1, day).unwrap();
+    for (due, want) in [
+        (
+            Due::Time(at(21).and_hms_opt(10, 0, 0).unwrap()),
+            "DUE;VALUE=DATE-TIME:20270121T100000",
+        ),
+        (Due::Date(at(22)), "DUE;VALUE=DATE:20270122"),
+        (
+            Due::Time(at(23).and_hms_opt(11, 0, 0).unwrap()),
+            "DUE:20270123T110000",
+        ),
+    ] {
+        let op = Op::Edit {
+            uid: "m".into(),
+            changes: vec![Change::Due(Some(due))],
+        };
+        apply(&env, &mut store, &op, later(2));
+        let m = env.file("work/m.ics");
+        assert!(m.contains(&format!("{want}\r\n")), "{want}: {m}");
+    }
 }

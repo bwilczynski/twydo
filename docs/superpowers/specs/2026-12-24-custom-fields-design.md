@@ -60,9 +60,15 @@ X-TWYDO-OCCURRENCE:5aae6b3e8744417c8bbe0488fb83dce5
   properties keep their bytes; on a rewritten line, unknown parameters keep their names and values but
   may be quoted differently.
 - `X-TWYDO-OCCURRENCE` tells one occurrence from the next. When a task advances, the live task gets a
-  new stamp: the UID made for the completed copy. The copy keeps the stamp it had. Nothing looks the UID up. A task that has never
-  advanced has no stamp. It is written also when the task has no fields, so that a first field is
-  protected too.
+  new stamp: the first 32 lowercase hex digits of SHA-256 over these lines, joined with newlines:
+  its UID; its previous stamp, or empty; the raw date the series gives the occurrence it leaves (a
+  counting `X-TWYDO-SERIES-DUE`, else `DUE`, else `DTSTART`, else empty); the raw `DUE`, else
+  `DTSTART`, else empty, after the advance; and for a family member that advances with its parent,
+  the parent's new stamp, else empty. So each occurrence has its own, also when the due stays the
+  same. Two devices that reach the same next occurrence write the same stamp and need no conflict;
+  completions on different days that give different next occurrences give different stamps, also for
+  undated members. The copy keeps the stamp it had. A task that has never advanced has no stamp. It
+  is written also when the task has no fields, so that a first field is protected too.
 
 **Unclear fields** come from other programs: a missing or unknown `X-PER`, a parameter given twice, a
 name used twice, or a value outside the limits. Twydo keeps them byte for byte and never guesses:

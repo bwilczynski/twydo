@@ -10,7 +10,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use common::own::OwnEnv;
 use twydo_core::config::{StorageFormat, SyncConfig};
 use twydo_core::conflicts::{ConflictKind, ConflictStore, Side};
-use twydo_core::edit::{Change, NewTask, Op, Placement};
+use twydo_core::edit::{Change, Due, NewTask, Op, Placement};
 use twydo_core::ical;
 use twydo_core::model::own::tasks_from_calendar;
 use twydo_core::remind::{Plan, Sent, Settings, plan_with};
@@ -538,6 +538,74 @@ fn identical_completion_on_two_desktops() {
         ["t:t@2027-04-05T06:30:00Z", "t:t@2027-04-05T07:00:00Z"]
     );
     assert_eq!(alert_keys(&d.a, &[&d.b.file("work/t.ics")], clock), keys);
+}
+
+#[test]
+fn two_desktops_stamp_an_occurrence_alike() {
+    let amount = |value: &str| format!("X-TWYDO-FIELD;X-NAME=Amount;X-PER=OCCURRENCE:{value}\n");
+    let sub = "RELATED-TO;RELTYPE=PARENT:p\nX-TWYDO-ORDER";
+    let files = [
+        (
+            "p",
+            format!(
+                "DUE;VALUE=DATE:20270305\nRRULE:FREQ=MONTHLY;BYMONTHDAY=5\n{}",
+                amount("1")
+            ),
+        ),
+        (
+            "dated",
+            format!("{sub}:1\nDUE;VALUE=DATE:20270310\n{}", amount("2")),
+        ),
+        ("undated", format!("{sub}:2\n{}", amount("3"))),
+    ]
+    .map(|(uid, body)| (uid, ics(uid, &body)));
+    let files: Vec<(&str, &str, &str)> = files
+        .iter()
+        .map(|(uid, text)| ("work", *uid, text.as_str()))
+        .collect();
+    let make = || {
+        let mut env = OwnEnv::from_files(&files);
+        env.cfg.sync = Some(SyncConfig::default());
+        env
+    };
+    let (a, b) = (make(), make());
+    let base = every_file(&a);
+    let d = Desktops { a, b, base };
+    for env in [&d.a, &d.b] {
+        env.store()
+            .apply(&env.snap(), &complete("p"), now())
+            .unwrap();
+    }
+    for uid in ["p", "dated", "undated"] {
+        let path = format!("work/{uid}.ics");
+        let text = d.a.file(&path);
+        assert_eq!(text, d.b.file(&path), "{uid}");
+        assert!(line(&text, "X-TWYDO-OCCURRENCE").is_some(), "{uid}");
+    }
+    assert!(d.sync(later(1)).is_empty(), "the advance needs no conflict");
+}
+
+#[test]
+fn a_due_moved_on_one_desktop_keeps_the_stamp() {
+    let d = desktops("DUE;VALUE=DATE:20270305\nRRULE:FREQ=MONTHLY;BYMONTHDAY=5\n");
+    let day = chrono::NaiveDate::from_ymd_opt(2027, 3, 9).unwrap();
+    let moved = Op::Edit {
+        uid: "t".into(),
+        changes: vec![Change::DueOnce(Due::Date(day))],
+    };
+    d.a.store().apply(&d.a.snap(), &moved, now()).unwrap();
+    for env in [&d.a, &d.b] {
+        env.store()
+            .apply(&env.snap(), &complete("t"), now())
+            .unwrap();
+    }
+    let (mine, theirs) = (d.a.file("work/t.ics"), d.b.file("work/t.ics"));
+    assert_eq!(line(&mine, "DUE"), line(&theirs, "DUE"));
+    assert!(line(&mine, "X-TWYDO-OCCURRENCE").is_some());
+    assert_eq!(
+        line(&mine, "X-TWYDO-OCCURRENCE"),
+        line(&theirs, "X-TWYDO-OCCURRENCE")
+    );
 }
 
 #[test]

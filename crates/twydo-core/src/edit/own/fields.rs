@@ -3,14 +3,17 @@
 use std::cell::Cell;
 use std::collections::BTreeSet;
 
+use sha2::{Digest, Sha256};
+
 use super::unsupported;
 use crate::edit::{Change, EditError, NewField};
 use crate::ical::value::{escape_text, unescape_text};
 use crate::ical::{Calendar, Component, Param, Property, serialize};
 use crate::model::fields::{
-    CustomField, FIELD, MAX_FIELDS, Per, check_name, check_value, kind_of, read_fields, same_name,
-    stamp_of,
+    CustomField, FIELD, MAX_FIELDS, OCCURRENCE, Per, check_name, check_value, kind_of, read_fields,
+    same_name, stamp_of,
 };
+use crate::model::own::{SERIES_DUE, series_due};
 use crate::views::rev_of;
 
 const CHANGED: &str = "the task changed; open it again";
@@ -50,6 +53,53 @@ pub(super) fn remove_at(
     let at = Cell::new(0);
     todo.remove_props_where(|p| p.name == FIELD && gone.contains(&at.replace(at.get() + 1)));
     Ok(())
+}
+
+/// What the next stamp takes from the occurrence `todo` holds, so ask before its dates or stamp
+/// change: UID, stamp and the date left. That date is the series', so moving this occurrence's
+/// due on one device changes nothing.
+pub(super) fn leaving(todo: &Component) -> String {
+    let date_of = if series_due(todo).is_some() {
+        SERIES_DUE
+    } else {
+        due_or_start(todo)
+    };
+    let previous = stamp_of(todo).unwrap_or_default();
+    [raw(todo, "UID"), &previous, raw(todo, date_of)].join("\n")
+}
+
+fn raw<'a>(todo: &'a Component, name: &str) -> &'a str {
+    todo.prop(name).map_or("", |p| p.value.as_str())
+}
+
+fn due_or_start(todo: &Component) -> &'static str {
+    if todo.prop("DUE").is_some() {
+        "DUE"
+    } else {
+        "DTSTART"
+    }
+}
+
+/// The live task has moved on to another occurrence, its new dates written: empty its "this
+/// time" values and stamp it. A field of unclear kind keeps its line. The stamp is made from
+/// `left` (see [`leaving`]), the date entered and, for a member that advances with its parent,
+/// the parent's new stamp: two devices reaching the same occurrence write the same.
+pub(super) fn next_occurrence(todo: &mut Component, left: &str, parent: Option<&str>) {
+    let entered = raw(todo, due_or_start(todo));
+    let of = [left, entered, parent.unwrap_or("")].join("\n");
+    let stamp: String = Sha256::digest(of.as_bytes())[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    for p in &mut todo.props {
+        if p.name == FIELD && kind_of(p) == Some(Per::Occurrence) && !p.value.is_empty() {
+            p.set_value("");
+        }
+    }
+    match todo.prop_mut(OCCURRENCE) {
+        Some(p) => p.set_value(&stamp),
+        None => todo.insert_prop(Property::new(OCCURRENCE, Vec::new(), &stamp), None),
+    }
 }
 
 /// The name, and the fields of the unedited task that carry it.

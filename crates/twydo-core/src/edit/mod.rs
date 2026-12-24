@@ -253,6 +253,11 @@ pub(crate) fn set_date_prop(todo: &mut Component, name: &str, v: &IcalDateTime, 
                     params.push(q.clone());
                 } else if let Some(f) = fresh.iter().find(|f| f.name == q.name) {
                     params.push(f.clone());
+                } else if !matches!(v, IcalDateTime::Date(_))
+                    && matches!(q.values.as_slice(), [t] if t.eq_ignore_ascii_case("DATE-TIME"))
+                {
+                    // Redundant, but it is how the file says it.
+                    params.push(q.clone());
                 }
             }
             for f in &fresh {

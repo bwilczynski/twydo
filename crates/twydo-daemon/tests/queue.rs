@@ -11,10 +11,12 @@ use common::{
     todo_ics, undo,
 };
 use twydo_core::edit::{Change, Op};
+use twydo_core::model::fields::Per;
 use twydo_core::store::bind_vdir_state;
 use twydo_core::store::fsio::VdirLock;
 use twydo_core::store::journal::RequestRef;
 use twydo_core::store::queue::Queue;
+use twydo_core::store::{Ctx, Writer};
 use twydo_daemon::client::{Client, Notification};
 use twydo_daemon::protocol::events::{Cause, Event};
 use twydo_daemon::protocol::methods::{
@@ -823,4 +825,206 @@ fn a_queued_field_edit_keeps_to_its_occurrence() {
         after.contains("X-TWYDO-FIELD;X-NAME=Amount;X-PER=OCCURRENCE:214.50 PLN"),
         "{after}"
     );
+}
+
+const AMOUNT: &str = "X-TWYDO-FIELD;X-NAME=Amount;X-PER=OCCURRENCE:";
+const SUPPLIER: &str = "X-TWYDO-FIELD;X-NAME=Supplier;X-PER=SERIES:billing@supplier.example";
+
+/// A monthly task `u1` of the occurrence `first` with these field lines.
+fn bill(fields: &[&str]) -> Fixture {
+    let fx = fx();
+    let mut lines = vec![
+        "DUE;VALUE=DATE:20300105",
+        "RRULE:FREQ=MONTHLY;BYMONTHDAY=5",
+        "X-TWYDO-OCCURRENCE:first",
+    ];
+    lines.extend(fields);
+    lines.push("END:VTODO");
+    let text = todo_ics("u1", "One", None).replace("END:VTODO", &lines.join("\r\n"));
+    fx.write("inbox/u1.ics", &text);
+    fx
+}
+
+fn set_field(name: &str, value: Option<&str>, per: Option<Per>, stamp: &str) -> Change {
+    Change::SetField {
+        name: name.into(),
+        value: value.map(Into::into),
+        per,
+        occurrence: Some(stamp.into()),
+    }
+}
+
+fn edit_field(change: Change) -> Op {
+    Op::Edit {
+        uid: "u1".into(),
+        changes: vec![change],
+    }
+}
+
+/// Completes `u1` as another writer of the vdir, past the daemon's queue.
+fn complete_elsewhere(fx: &Fixture) {
+    let cfg = fx.config();
+    let writer = Writer::open(&cfg).unwrap();
+    let now = chrono::Utc::now();
+    let op = Op::Complete { uid: "u1".into() };
+    let prepared = writer.plan(&fx.snapshot(), &op, now).unwrap();
+    let ctx = Ctx {
+        now,
+        request: None,
+        config: &cfg,
+    };
+    writer
+        .lock_waiting()
+        .unwrap()
+        .commit(prepared, &ctx)
+        .unwrap();
+}
+
+/// The one completed copy of `u1`.
+fn copy_of_u1(fx: &Fixture) -> String {
+    let found: Vec<String> = std::fs::read_dir(fx.vdir().join("inbox"))
+        .unwrap()
+        .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap_or_default())
+        .filter(|t| t.contains("X-TWYDO-COPY-OF:u1\r\n"))
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    found[0].clone()
+}
+
+fn assert_line(text: &str, line: &str) {
+    assert!(text.lines().any(|l| l == line), "{line}: {text}");
+}
+
+#[test]
+fn a_queued_amount_is_refused_after_the_task_advanced() {
+    let amount = format!("{AMOUNT}214.50 PLN");
+    let unclear = "X-TWYDO-FIELD;X-NAME=Amount:214.50 PLN";
+    let cases: [(&str, Vec<&str>, Change); 6] = [
+        (
+            "a value",
+            vec![&amount],
+            set_field("Amount", Some("1"), None, "first"),
+        ),
+        (
+            "a removal",
+            vec![&amount],
+            Change::RemoveField {
+                name: "Amount".into(),
+                occurrence: Some("first".into()),
+            },
+        ),
+        (
+            "to every time",
+            vec![&amount],
+            set_field("Amount", None, Some(Per::Series), "first"),
+        ),
+        (
+            "to this time",
+            vec![SUPPLIER],
+            set_field("Supplier", None, Some(Per::Occurrence), "first"),
+        ),
+        (
+            "a kind for an unclear one",
+            vec![unclear],
+            set_field("Amount", None, Some(Per::Series), "first"),
+        ),
+        (
+            "a first field",
+            vec![],
+            set_field("Amount", Some("1"), None, "first"),
+        ),
+    ];
+    for (what, fields, change) in cases {
+        let fx = bill(&fields);
+        let td = TestDaemon::start(&fx);
+        let c = td.client();
+        let _: serde_json::Value = c.call("events.subscribe", empty()).unwrap();
+        let job = td.handle().hold_long(LongKind::Test);
+        let r = submit(&c, edit_field(change)).unwrap();
+        assert_eq!(r.outcome, WriteOutcome::Queued, "{what}");
+        complete_elsewhere(&fx);
+        let completed = fx.read("inbox/u1.ics");
+        drop(job);
+        let (_, state) = op_finished(&c, &r.op_id);
+        assert!(
+            matches!(state, OpState::Refused { .. }),
+            "{what}: {state:?}"
+        );
+        assert_eq!(fx.read("inbox/u1.ics"), completed, "{what}");
+
+        let copy = copy_of_u1(&fx);
+        let stamp = completed
+            .lines()
+            .find_map(|l| l.strip_prefix("X-TWYDO-OCCURRENCE:"))
+            .unwrap();
+        assert_ne!(stamp, "first", "{what}");
+        assert_line(&copy, "X-TWYDO-OCCURRENCE:first");
+        for field in fields {
+            assert_line(&copy, field);
+            let live = if field == amount { AMOUNT } else { field };
+            assert_line(&completed, live);
+        }
+    }
+}
+
+/// Queues a completion of `u1` and, from a second client, an amount for the occurrence the
+/// pending row shows. Returns the two clients and op ids.
+fn queued_completion_then_amount(td: &TestDaemon) -> [(Client, String); 2] {
+    let (first, second) = (td.client(), td.client());
+    let done = submit(&first, Op::Complete { uid: "u1".into() }).unwrap();
+    assert_eq!(done.outcome, WriteOutcome::Queued);
+    let snap = snapshot_until(&second, "the completion is not shown pending", |s| {
+        task(s, "u1").task.occurrence.as_deref() != Some("first")
+    });
+    let stamp = task(&snap, "u1").task.occurrence.clone().unwrap();
+    let change = set_field("Amount", Some("230.00 PLN"), None, &stamp);
+    let amount = submit(&second, edit_field(change)).unwrap();
+    assert_eq!(amount.outcome, WriteOutcome::Queued);
+    [(first, done.op_id), (second, amount.op_id)]
+}
+
+fn assert_amount_landed(fx: &Fixture, c: &Client, ids: [&str; 2]) {
+    for id in ids {
+        let state = op_get(c, Some(id), None);
+        assert!(matches!(state, OpState::Applied { .. }), "{state:?}");
+    }
+    assert_line(&fx.read("inbox/u1.ics"), &format!("{AMOUNT}230.00 PLN"));
+    assert_line(&copy_of_u1(fx), &format!("{AMOUNT}214.50 PLN"));
+}
+
+#[test]
+fn an_edit_on_a_queued_completion_lands_only_with_it() {
+    let amount = format!("{AMOUNT}214.50 PLN");
+
+    let fx = bill(&[&amount]);
+    let td = TestDaemon::start(&fx);
+    let job = td.handle().hold_long(LongKind::Test);
+    let [(c, done), (_, edit)] = queued_completion_then_amount(&td);
+    drop(job);
+    assert_amount_landed(&fx, &c, [&done, &edit]);
+
+    // Left by a daemon that stopped before it could drain.
+    let fx = bill(&[&amount]);
+    let td = TestDaemon::start(&fx);
+    let job = td.handle().hold_long(LongKind::Test);
+    let [(_, done), (_, edit)] = queued_completion_then_amount(&td);
+    let lock = VdirLock::shared(&state_dir(&fx)).unwrap();
+    td.handle().shutdown();
+    drop(job);
+    drop(td);
+    assert_eq!(queue_len(&fx), 2);
+    drop(lock);
+    let td = TestDaemon::start(&fx);
+    assert_amount_landed(&fx, &td.client(), [&done, &edit]);
+
+    let fx = bill(&[&amount]);
+    let td = TestDaemon::start(&fx);
+    let job = td.handle().hold_long(LongKind::Test);
+    let before = fx.read("inbox/u1.ics");
+    let [(c, done), (_, edit)] = queued_completion_then_amount(&td);
+    assert_eq!(undo(&c).unwrap().op_id, done);
+    drop(job);
+    let state = op_get(&c, Some(&edit), None);
+    assert!(matches!(state, OpState::Refused { .. }), "{state:?}");
+    assert_eq!(fx.read("inbox/u1.ics"), before);
 }

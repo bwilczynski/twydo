@@ -86,7 +86,7 @@ fn read_line_rejects_invalid_utf8() {
 }
 
 #[test]
-fn the_daemon_refuses_generation_five_and_speaks_six() {
+fn the_daemon_refuses_an_older_generation_and_speaks_its_own() {
     let fx = Fixture::new(&[("inbox", "a", "Alpha", None)]);
     let td = TestDaemon::start(&fx);
     let params = HelloParams {
