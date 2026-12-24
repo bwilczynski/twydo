@@ -8,6 +8,7 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 
 use super::complete::{COPY_OF, open_only, write_start_day};
+use super::fields::{leaving, next_occurrence};
 use super::{
     START_DAY, drop_ignored_series_due, read_date, recur_err, series_dates, set_date_prop,
 };
@@ -16,7 +17,7 @@ use crate::edit::{EditError, the_todo, touch};
 use crate::ical::value::IcalDateTime;
 use crate::ical::{Calendar, Component, Param, Property};
 use crate::model::own::{SERIES_DUE, series_due};
-use crate::recur::{self, Dates, Step};
+use crate::recur::{self, Step};
 
 fn refuse<T>(why: &str) -> Result<T, EditError> {
     Err(EditError::Unsupported(why.into()))
@@ -67,7 +68,7 @@ pub fn complete_in_place(cal: &mut Calendar, now: DateTime<Utc>) -> Result<(), E
 /// A member when its parent repeats.
 #[derive(Debug, Clone)]
 pub struct Advanced {
-    /// The member moved on, or `None` when it stays as it is.
+    /// The member moved on, or `None` when its series ended and it stays as it is.
     pub live: Option<Calendar>,
     /// The completed copy that goes under the parent's copy.
     pub copy: Calendar,
@@ -77,14 +78,17 @@ pub struct Advanced {
 /// is copied, reopened and moved, and a completed one with a rule (its series ended) is copied
 /// and stays completed. Dates move by `step`, the parent's, each on the member's own
 /// remembered start day; its rule and `COUNT` are not touched, and an undated step does not
-/// move. A live member with a changed due returns to its series due before the step. The copy
-/// keeps the member's completion time if it had one, else takes `now`.
+/// move. Every member that moves on, dated or not, loses its "this time" values and gets its
+/// own new stamp, which takes in `parent_stamp`, the parent's new one. A live member with a changed due returns to its series due before the
+/// step. The copy keeps the member's completion time if it had one, else takes `now`.
+#[allow(clippy::too_many_arguments)]
 pub fn advance_member(
     cal: &Calendar,
     copy_uid: &str,
     parent_uid: &str,
     parent_copy_uid: &str,
     step: Step,
+    parent_stamp: Option<&str>,
     tz: Tz,
     now: DateTime<Utc>,
 ) -> Result<Advanced, EditError> {
@@ -139,25 +143,18 @@ pub fn advance_member(
     if ended {
         return Ok(Advanced { live: None, copy });
     }
+    let left = leaving(todo);
     if done {
         mark_open(todo);
     }
-    let current = Dates {
-        due: read_date(todo, "DUE")?,
-        start: read_date(todo, "DTSTART")?,
-        start_day: todo
-            .prop(START_DAY)
-            .and_then(|p| crate::model::own::parse_start_day(&p.value)),
-        after: None,
-    };
     let dates = series_dates(
-        current.due.clone(),
-        current.start.clone(),
-        current.start_day,
+        read_date(todo, "DUE")?,
+        read_date(todo, "DTSTART")?,
+        todo.prop(START_DAY)
+            .and_then(|p| crate::model::own::parse_start_day(&p.value)),
         series_due(todo),
         tz,
     )?;
-    let had_series = todo.prop(SERIES_DUE).is_some();
     let moved = recur::shift_member(&dates, step).map_err(recur_err)?;
     if let Some(v) = &moved.due {
         set_date_prop(todo, "DUE", v, &[]);
@@ -167,14 +164,12 @@ pub fn advance_member(
         write_start_day(todo, moved.start_day);
     }
     todo.remove_props(SERIES_DUE);
-    // Compared with what the file had: a return to the series is written even on a zero step.
-    let live = if done || had_series || moved != current {
-        touch(todo, now);
-        Some(live)
-    } else {
-        None
-    };
-    Ok(Advanced { live, copy })
+    next_occurrence(todo, &left, parent_stamp);
+    touch(todo, now);
+    Ok(Advanced {
+        live: Some(live),
+        copy,
+    })
 }
 
 /// A task moved to another list with the family it travels with (design section 9): its UID

@@ -5,6 +5,7 @@
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 
+use super::fields::{leaving, next_occurrence};
 use super::{
     START_DAY, drop_ignored_series_due, from_completion, read_date, recur_err, series_dates,
     set_date_prop, write_rule,
@@ -71,6 +72,7 @@ pub fn complete_repeating(
         return refuse("the copy needs a new UID");
     }
     open_only(todo)?;
+    let left = leaving(todo);
     let raw = match todo.props_named("RRULE").collect::<Vec<_>>().as_slice() {
         [p] => crate::model::own::rrule_text(p),
         [] => return refuse("task does not repeat"),
@@ -126,6 +128,7 @@ pub fn complete_repeating(
     write_start_day(todo, next.start_day);
     todo.remove_props(SERIES_DUE);
     write_rule(todo, &recur::decrement_count(&rule));
+    next_occurrence(todo, &left, None);
     touch(todo, now);
     Ok(Repeated::Advanced { live, copy })
 }

@@ -19,6 +19,7 @@ use super::plan::{Plan, Planner, create};
 use crate::admission::Blocked;
 use crate::edit::own as edit;
 use crate::edit::{Change, Op, new_uid};
+use crate::model::fields::stamp_of;
 use crate::own::{Effects, Head, Role, Slot, Subject, effects};
 use crate::views::Snapshot;
 
@@ -188,14 +189,23 @@ impl Work<'_> {
                 self.writes.push(create(&t.collection, &copy_uid, &copy)?);
                 self.uids.push(copy_uid.clone());
                 let step = edit::parent_step(&t.cal, &live)?;
+                let parent = live.root.children_named("VTODO").next().and_then(stamp_of);
                 let mut moved = Vec::new();
                 for (idx, _) in members {
                     let m_uid = self.snap.tasks[idx].uid.clone();
                     let m = self.planner.target(self.snap, &m_uid)?;
                     let m_copy = new_uid();
                     let tz = self.snap.tz();
-                    let adv =
-                        edit::advance_member(&m.cal, &m_copy, uid, &copy_uid, step, tz, self.now)?;
+                    let adv = edit::advance_member(
+                        &m.cal,
+                        &m_copy,
+                        uid,
+                        &copy_uid,
+                        step,
+                        parent.as_deref(),
+                        tz,
+                        self.now,
+                    )?;
                     self.writes.push(create(&t.collection, &m_copy, &adv.copy)?);
                     self.uids.push(m_copy.clone());
                     self.member_copies.push(m_copy);
