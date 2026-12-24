@@ -68,6 +68,8 @@ impl TaskBuilder {
             order: None,
             start_day: None,
             series_due: None,
+            fields: Vec::new(),
+            occurrence: None,
         })
     }
     fn title(mut self, s: &str) -> Self {

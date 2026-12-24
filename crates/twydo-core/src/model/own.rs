@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::alert::{AlertOffset, CustomAlert};
+use super::fields::{FIELD, read_fields, stamp_of};
 use super::task::{Task, Trigger, date_field, read_alarms, read_status, text_field};
 use crate::ical::value::{IcalDateTime, parse_date_time, parse_duration, unescape_text};
 use crate::ical::{Calendar, Component};
@@ -131,6 +132,8 @@ fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
         order,
         start_day,
         series_due: series_due(c),
+        fields: read_fields(c),
+        occurrence: stamp_of(c),
     }
 }
 
@@ -265,7 +268,7 @@ fn facts(cal: &Calendar) -> Option<Facts> {
             .props
             .iter()
             .map(|p| p.name.to_ascii_uppercase())
-            .filter(|n| n.starts_with("X-TWYDO-") && n != SERIES_DUE)
+            .filter(|n| n.starts_with("X-TWYDO-") && n != SERIES_DUE && n != FIELD)
             .find(|n| !seen.insert(n.clone()));
     }
     let master_uids: Vec<String> = master

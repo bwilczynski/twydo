@@ -220,6 +220,8 @@ fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
             order: None,
             start_day: None,
             series_due: None,
+            fields: Vec::new(),
+            occurrence: None,
         },
         meta,
         projected_json: None,

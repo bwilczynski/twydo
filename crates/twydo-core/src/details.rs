@@ -128,6 +128,8 @@ mod tests {
             order: None,
             start_day: None,
             series_due: None,
+            fields: Vec::new(),
+            occurrence: None,
         }
     }
 

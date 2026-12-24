@@ -729,6 +729,45 @@
           }
         ]
       },
+      "CustomField": {
+        "properties": {
+          "name": {
+            "description": "As written; empty when `X-NAME` is missing, repeated or a list.",
+            "type": "string"
+          },
+          "per": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Per"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unclear": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Unclear"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "value": {
+            "description": "Decoded; `None` exactly when the kind is unclear.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "DaemonInfo": {
         "properties": {
           "epoch": {
@@ -2893,6 +2932,14 @@
         ],
         "type": "object"
       },
+      "Per": {
+        "description": "What a value belongs to.",
+        "enum": [
+          "series",
+          "occurrence"
+        ],
+        "type": "string"
+      },
       "Placement": {
         "description": "A write operation on the task store.",
         "enum": [
@@ -4262,6 +4309,16 @@
           }
         ]
       },
+      "Unclear": {
+        "description": "Why a field from another program is not taken at its word, in the order they apply.",
+        "enum": [
+          "kind",
+          "name",
+          "duplicate",
+          "value"
+        ],
+        "type": "string"
+      },
       "Undid": {
         "properties": {
           "op_id": {
@@ -5120,6 +5177,13 @@
             ],
             "description": "What the file's own parent links say (see `Snapshot::family`)."
           },
+          "fields": {
+            "description": "Custom fields in file order (`X-TWYDO-FIELD`, new format only).",
+            "items": {
+              "$ref": "#/components/schemas/CustomField"
+            },
+            "type": "array"
+          },
           "from_completion": {
             "type": "boolean"
           },
@@ -5131,6 +5195,13 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "occurrence": {
+            "description": "The stamp of this occurrence; none before the task first advanced\n(`X-TWYDO-OCCURRENCE`, new format only).",
+            "type": [
+              "string",
+              "null"
             ]
           },
           "order": {
