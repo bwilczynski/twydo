@@ -10,6 +10,7 @@ use common::own::OwnEnv;
 use common::store::Store;
 use sha2::{Digest, Sha256};
 use twydo_core::config::StorageFormat;
+use twydo_core::conflicts::{FieldDiff, field_differences};
 use twydo_core::edit::own::{apply_changes, new_task};
 use twydo_core::edit::{Change, Due, NewField, NewTask, Op};
 use twydo_core::ical::{self, Calendar};
@@ -1320,4 +1321,122 @@ fn redo_after_another_completion_is_refused() {
     let before = all(&env);
     assert!(store.redo_last(at(4)).is_err());
     assert_eq!(all(&env), before);
+}
+
+/// One version of a task with these extra lines in its VTODO.
+fn version(lines: &[&str]) -> String {
+    ["BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VTODO", "UID:t"]
+        .iter()
+        .chain(lines)
+        .chain(&["END:VTODO", "END:VCALENDAR", ""])
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\r\n")
+}
+
+fn differences(local: &[&str], remote: &[&str]) -> Vec<FieldDiff> {
+    field_differences(&version(local), &version(remote))
+}
+
+fn diff(name: &str, local: Option<&str>, remote: Option<&str>) -> FieldDiff {
+    FieldDiff {
+        name: name.to_string(),
+        local: local.map(str::to_string),
+        remote: remote.map(str::to_string),
+        local_per: None,
+        remote_per: None,
+    }
+}
+
+#[test]
+fn versions_that_differ_only_in_an_amount_show_both_amounts() {
+    let local = [
+        "X-TWYDO-FIELD;X-NAME=Supplier;X-PER=SERIES:Water",
+        "X-TWYDO-FIELD;X-NAME=Amount;X-PER=OCCURRENCE:198.20 PLN",
+    ];
+    let remote = [
+        "X-TWYDO-FIELD;X-NAME=Supplier;X-PER=SERIES:Water",
+        "X-TWYDO-FIELD;X-NAME=amount;X-PER=OCCURRENCE:214.50 PLN",
+    ];
+    assert_eq!(
+        differences(&local, &remote),
+        [diff("Amount", Some("198.20 PLN"), Some("214.50 PLN"))]
+    );
+}
+
+#[test]
+fn fields_on_one_side_and_empty_values_are_differences() {
+    let local = [
+        "X-TWYDO-FIELD;X-NAME=Here;X-PER=SERIES:a",
+        "X-TWYDO-FIELD;X-NAME=Amount;X-PER=SERIES:",
+        "X-TWYDO-FIELD;X-NAME=Twice;X-PER=SERIES:one",
+        "X-TWYDO-FIELD;X-NAME=Twice;X-PER=SERIES:two",
+    ];
+    let remote = [
+        "X-TWYDO-FIELD;X-NAME=There;X-PER=SERIES:b",
+        "X-TWYDO-FIELD;X-NAME=Twice;X-PER=SERIES:one",
+        "X-TWYDO-FIELD;X-NAME=Twice;X-PER=SERIES:three",
+        "X-TWYDO-FIELD;X-NAME=Amount;X-PER=SERIES:3",
+    ];
+    assert_eq!(
+        differences(&local, &remote),
+        [
+            diff("Here", Some("a"), None),
+            diff("Amount", Some("—"), Some("3")),
+            diff("Twice", Some("two"), Some("three")),
+            diff("There", None, Some("b")),
+        ]
+    );
+}
+
+#[test]
+fn a_kind_change_is_a_difference() {
+    let local = ["X-TWYDO-FIELD;X-NAME=Amount;X-PER=OCCURRENCE:3"];
+    let remote = ["X-TWYDO-FIELD;X-NAME=Amount;X-PER=SERIES:3"];
+    assert_eq!(
+        differences(&local, &remote),
+        [FieldDiff {
+            local_per: Some(Per::Occurrence),
+            remote_per: Some(Per::Series),
+            ..diff("Amount", Some("3"), Some("3"))
+        }]
+    );
+    let unknown = ["X-TWYDO-FIELD;X-NAME=Amount;X-PER=MONTH:3"];
+    assert_eq!(
+        differences(&unknown, &remote),
+        [FieldDiff {
+            remote_per: Some(Per::Series),
+            ..diff("Amount", Some("kind unknown"), Some("3"))
+        }]
+    );
+}
+
+#[test]
+fn the_same_text_escaped_differently_is_no_difference() {
+    let local = [r"X-TWYDO-FIELD;X-NAME=Note;X-PER=SERIES:a\, b\; c"];
+    let remote = ["X-TWYDO-FIELD;X-PER=series;X-NAME=Note:a, b; c"];
+    assert_eq!(differences(&local, &remote), []);
+}
+
+#[test]
+fn unknown_kinds_that_differ_are_listed_without_their_values() {
+    let local = ["X-TWYDO-FIELD;X-NAME=Code;X-PER=MONTH:hidden-one"];
+    let remote = ["X-TWYDO-FIELD;X-NAME=Code:hidden-two"];
+    assert_eq!(
+        differences(&local, &remote),
+        [diff("Code", Some("kind unknown"), Some("kind unknown"))]
+    );
+    assert_eq!(differences(&local, &local), []);
+}
+
+#[test]
+fn an_unreadable_version_lists_no_differences() {
+    let readable = version(&["X-TWYDO-FIELD;X-NAME=Amount;X-PER=SERIES:3"]);
+    for unreadable in [
+        "not a calendar",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n",
+    ] {
+        assert_eq!(field_differences(unreadable, &readable), [], "{unreadable}");
+        assert_eq!(field_differences(&readable, unreadable), [], "{unreadable}");
+    }
 }

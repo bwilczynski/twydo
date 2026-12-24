@@ -5,9 +5,12 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use twydo_core::conflicts::FieldDiff;
+use twydo_core::model::Per;
 use twydo_daemon::protocol::admin::{ConflictView, WireConflictKind, WireConflictState};
+use unicode_width::UnicodeWidthStr;
 
-use super::{dim, list_name, overlay_rect, truncate};
+use super::{dim, flatten, list_name, overlay_rect, truncate};
 use crate::app::App;
 
 /// The task's title, or its file name when the task is gone from the vdir (deleted here).
@@ -32,10 +35,138 @@ pub fn kind_words(kind: WireConflictKind) -> &'static str {
     }
 }
 
+/// How a side without the field reads.
+pub(crate) const NOT_THERE: &str = "not there";
+
+/// A field without a usable `X-NAME` still needs something to be called by.
+pub(crate) fn field_name(f: &FieldDiff) -> &str {
+    if f.name.is_empty() {
+        "(no name)"
+    } else {
+        &f.name
+    }
+}
+
+/// What follows a value when the two sides differ in kind.
+pub(crate) fn kind_suffix(per: Option<Per>) -> String {
+    per.map_or_else(String::new, |per| format!(" ({})", per.words()))
+}
+
+/// `s` in `width` cells, cut so that where it differs from `other` stays in sight.
+fn cut(s: &str, other: &str, width: usize) -> String {
+    let (s, other) = (flatten(s), flatten(other));
+    if s.width() <= width {
+        return s;
+    }
+    if s == other {
+        return truncate(&s, width);
+    }
+    let same = s
+        .chars()
+        .zip(other.chars())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let at = s.char_indices().nth(same).map_or(s.len(), |(i, _)| i);
+    let end = at + s[at..].chars().next().map_or(0, char::len_utf8);
+    if s[..end].width() < width {
+        return truncate(&s, width);
+    }
+    // From the start of the differing word, or with a little before the difference when
+    // that word is too long.
+    let word = s[..at].rfind(' ').map_or(0, |i| i + 1);
+    let start = if s[word..end].width() + 2 <= width {
+        word
+    } else {
+        s[..end]
+            .char_indices()
+            .map(|(i, _)| i)
+            .find(|&i| s[i..end].width() <= width / 2)
+            .unwrap_or(at)
+    };
+    format!("…{}", truncate(&s[start..], width.saturating_sub(1)))
+}
+
+/// The cells a cut value needs to still show where it differs, and a shortened name to
+/// still be told from others.
+const LEAST: usize = 8;
+
+/// `    Name: local … · remote …`, or the name and then each side on a line of its own when
+/// one line has no room for both values.
+fn field_rows(f: &FieldDiff, width: usize) -> Vec<String> {
+    let sides = [
+        ("local ", &f.local, &f.remote, kind_suffix(f.local_per)),
+        ("remote ", &f.remote, &f.local, kind_suffix(f.remote_per)),
+    ];
+    // A side in `room` cells: the label and the kind stay whole, only the value is cut.
+    let side = |i: usize, room: usize| {
+        let (label, this, other, suffix) = &sides[i];
+        let room = room.saturating_sub(label.width() + suffix.width());
+        let value = match (this, other) {
+            (Some(this), Some(other)) => cut(this, other, room),
+            _ => truncate(this.as_deref().unwrap_or(NOT_THERE), room),
+        };
+        format!("{label}{value}{suffix}")
+    };
+    let least = sides.iter().map(|(label, this, _, suffix)| {
+        let value = flatten(this.as_deref().unwrap_or(NOT_THERE));
+        label.width() + value.width().min(LEAST) + suffix.width()
+    });
+    let least = least.max().unwrap_or_default();
+    let name = field_name(f);
+    // What two such sides leave of the line for the name.
+    let name_room = width.saturating_sub("    : ".width() + " · ".width() + 2 * least);
+    if name.width().min(LEAST) <= name_room {
+        let prefix = format!("    {}: ", truncate(name, name_room.min(width / 3)));
+        let half = width.saturating_sub(prefix.width() + " · ".width()) / 2;
+        let line = format!("{prefix}{} · {}", side(0, half), side(1, half));
+        return vec![truncate(&line, width)];
+    }
+    let own = |i| {
+        truncate(
+            &format!("      {}", side(i, width.saturating_sub(6))),
+            width,
+        )
+    };
+    let name = truncate(name, width.saturating_sub("    :".width()));
+    vec![format!("    {name}:"), own(0), own(1)]
+}
+
+/// The differing fields of the selected conflict, in at most `room` lines.
+fn field_lines(c: &ConflictView, width: usize, room: usize) -> Vec<Line<'static>> {
+    let fields: Vec<Vec<String>> = c.fields.iter().map(|f| field_rows(f, width)).collect();
+    // A line is kept for the count of those left out, when any are.
+    let room = if fields.iter().map(Vec::len).sum::<usize>() > room {
+        room.saturating_sub(1)
+    } else {
+        room
+    };
+    let mut lines: Vec<Line> = Vec::new();
+    let mut shown = 0;
+    for rows in fields {
+        if lines.len() + rows.len() > room {
+            break;
+        }
+        lines.extend(rows.into_iter().map(Line::raw));
+        shown += 1;
+    }
+    if shown < c.fields.len() {
+        let more = format!(
+            "    + {} more: tdo conflicts show {}",
+            c.fields.len() - shown,
+            c.id
+        );
+        lines.push(Line::styled(truncate(&more, width), dim()));
+    }
+    lines
+}
+
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let conflicts = app.conflicts();
-    let rect = overlay_rect(area, 100, (conflicts.len() * 2).max(1) as u16 + 4);
-    let w = rect.width.saturating_sub(2) as usize;
+    let w = overlay_rect(area, 100, 0).width.saturating_sub(2) as usize;
+    // Borders, the blank line and the key hints.
+    let room = area.height.saturating_sub(4) as usize;
+    // The lines of the selected conflict.
+    let mut selected = 0..0;
     let mut lines: Vec<Line> = Vec::new();
     if conflicts.is_empty() {
         lines.push(Line::styled("No unresolved conflicts", dim()));
@@ -52,6 +183,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
             title(app, c),
             c.format_label()
         );
+        let start = lines.len();
         lines.push(Line::from(Span::styled(truncate(&head, w), sel)));
         let mut spans = vec![Span::styled(
             format!("  {}", truncate(kind_words(c.kind), w.saturating_sub(2))),
@@ -61,7 +193,24 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
             spans.push(Span::styled("  waiting for sync", dim()));
         }
         lines.push(Line::from(spans));
+        if i == app.conflict_cursor {
+            // The head and the kind take two of the lines.
+            lines.extend(field_lines(c, w, room.saturating_sub(2)));
+            selected = start..lines.len();
+        } else if !c.fields.is_empty() {
+            let count = match c.fields.len() {
+                1 => "1 field differs".to_string(),
+                n => format!("{n} fields differ"),
+            };
+            lines.push(Line::styled(format!("  {count}"), dim()));
+        }
     }
+    let height = u16::try_from(lines.len() + 4).unwrap_or(u16::MAX);
+    let rect = overlay_rect(area, 100, height);
+    // Scroll so that the selected conflict is in sight; the key hints stay put.
+    let visible = rect.height.saturating_sub(4) as usize;
+    let skip = selected.end.saturating_sub(visible).min(selected.start);
+    let mut lines: Vec<Line> = lines.into_iter().skip(skip).take(visible).collect();
     lines.push(Line::raw(""));
     lines.push(Line::styled(
         "j/k move  l keep local  r keep remote  c keep current  Esc close",

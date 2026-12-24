@@ -6,7 +6,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use twydo_core::config::StorageFormat;
-use twydo_core::conflicts::{Conflict, ConflictKind, ConflictState, Side};
+use twydo_core::conflicts::{
+    Conflict, ConflictKind, ConflictState, FieldDiff, Side, field_differences,
+};
 use twydo_core::store::journal::{Entry, RecoveryReport, Stage};
 use twydo_core::sync::resolve::Resolution;
 
@@ -107,6 +109,9 @@ pub struct ConflictView {
     /// The storage format the conflict was detected under; omitted for the legacy format.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage: Option<StorageFormat>,
+    /// The custom fields the two versions differ in; empty when either version was deleted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<FieldDiff>,
 }
 
 /// Result of `conflicts.list`.
@@ -181,6 +186,10 @@ impl ConflictView {
             choice: c.choice.map(Into::into),
             detected: c.detected,
             storage: (!c.storage.is_legacy()).then_some(c.storage),
+            fields: match (&c.local, &c.remote) {
+                (Some(local), Some(remote)) => field_differences(local, remote),
+                _ => Vec::new(),
+            },
         }
     }
 }

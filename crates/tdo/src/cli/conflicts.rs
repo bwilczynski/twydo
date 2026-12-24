@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use clap::{Subcommand, ValueEnum};
-use twydo_core::conflicts::ConflictKind;
+use twydo_core::conflicts::{ConflictKind, FieldDiff};
 use twydo_core::sync::hook::{VDIR_ENV, conflict_hook};
 use twydo_daemon::protocol::admin::{
     ConflictDetail, ConflictList, ConflictView, ConflictsResolveParams, ConflictsShowParams,
@@ -14,6 +14,8 @@ use twydo_daemon::protocol::admin::{
 
 use super::{EXIT_ERROR, resolve_config};
 use crate::client::{self, CLI_TIMEOUT, Target};
+use crate::ui::conflicts::{NOT_THERE, field_name, kind_suffix};
+use crate::ui::flatten;
 
 /// Which version to keep.
 #[derive(Clone, Copy, ValueEnum)]
@@ -138,6 +140,20 @@ fn print_version(v: &VersionView) {
     }
 }
 
+/// One differing field; values from other programs may hold control characters.
+fn field_line(f: &FieldDiff) -> String {
+    let side = |v: &Option<String>, per| {
+        let value = flatten(v.as_deref().unwrap_or(NOT_THERE));
+        value + &kind_suffix(per)
+    };
+    format!(
+        "  {}: local {} · remote {}",
+        flatten(field_name(f)),
+        side(&f.local, f.local_per),
+        side(&f.remote, f.remote_per)
+    )
+}
+
 fn show(target: &Target, id: &str) -> i32 {
     let d: ConflictDetail = match ask(
         target,
@@ -158,6 +174,12 @@ fn show(target: &Target, id: &str) -> i32 {
                     println!("  file: {}", f.display());
                 }
             }
+        }
+    }
+    if !d.conflict.fields.is_empty() {
+        println!("fields that differ:");
+        for field in &d.conflict.fields {
+            println!("{}", field_line(field));
         }
     }
     println!("current:");
@@ -244,6 +266,7 @@ mod tests {
             choice: None,
             detected: Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).unwrap(),
             storage,
+            fields: Vec::new(),
         }
     }
 

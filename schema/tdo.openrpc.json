@@ -694,6 +694,13 @@
             "format": "date-time",
             "type": "string"
           },
+          "fields": {
+            "description": "The custom fields the two versions differ in; empty when either version was deleted.",
+            "items": {
+              "$ref": "#/components/schemas/FieldDiff"
+            },
+            "type": "array"
+          },
           "held": {
             "description": "True while vdirsyncer still keeps the two sides apart: only local or remote can be kept.",
             "type": "boolean"
@@ -1262,6 +1269,52 @@
           "notes"
         ],
         "type": "string"
+      },
+      "FieldDiff": {
+        "description": "A custom field two versions of a task do not agree on, each side in the words a person\nreads: never the value of a field whose kind is unknown.",
+        "properties": {
+          "local": {
+            "description": "`None`: not on that side.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "local_per": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Per"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The kind of each side, given when the kinds differ and that side's is known."
+          },
+          "name": {
+            "type": "string"
+          },
+          "remote": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remote_per": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Per"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
       },
       "FieldPreview": {
         "properties": {

@@ -18,9 +18,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::config::StorageFormat;
+use crate::model::fields::{CustomField, FIELD, Per, Unclear, read_fields, same_name};
+use crate::model::own::master_todo;
 use crate::store::fsio::{remove_durable, sync_dir, write_atomic};
 use crate::store::journal::{RequestRef, new_op_id};
 use crate::sync::resolve::Resolution;
@@ -162,6 +165,84 @@ impl Conflict {
     fn unresolved(&self) -> bool {
         matches!(self.state, ConflictState::Open | ConflictState::Chosen)
     }
+}
+
+/// A custom field two versions of a task do not agree on, each side in the words a person
+/// reads: never the value of a field whose kind is unknown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FieldDiff {
+    pub name: String,
+    /// `None`: not on that side.
+    pub local: Option<String>,
+    pub remote: Option<String>,
+    /// The kind of each side, given when the kinds differ and that side's is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_per: Option<Per>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_per: Option<Per>,
+}
+
+/// Each field of an `.ics` text with its value as written; `None` for an unreadable text.
+fn fields_of(text: &str) -> Option<Vec<(CustomField, String)>> {
+    let cal = crate::ical::parse(text.as_bytes()).ok()?;
+    let todo = master_todo(&cal)?;
+    let raw = todo.props_named(FIELD).map(|p| p.value.clone());
+    Some(read_fields(todo).into_iter().zip(raw).collect())
+}
+
+fn side_words(field: &CustomField) -> String {
+    match field.value.as_deref() {
+        None => Unclear::Kind.words(),
+        Some("") => "—",
+        Some(value) => value,
+    }
+    .to_string()
+}
+
+/// The custom fields that differ between two `.ics` versions of a task, in the order of
+/// `local`, then those only `remote` has. Names used more than once pair by position.
+/// None when either version cannot be read.
+pub fn field_differences(local: &str, remote: &str) -> Vec<FieldDiff> {
+    let (Some(local), Some(remote)) = (fields_of(local), fields_of(remote)) else {
+        return Vec::new();
+    };
+    let mut remote: Vec<_> = remote.into_iter().map(Some).collect();
+    let mut out = Vec::new();
+    for (l, l_raw) in local {
+        let pair = remote
+            .iter_mut()
+            .find(|r| r.as_ref().is_some_and(|(r, _)| same_name(&r.name, &l.name)))
+            .and_then(Option::take);
+        let Some((r, r_raw)) = pair else {
+            out.push(FieldDiff {
+                local: Some(side_words(&l)),
+                remote: None,
+                local_per: None,
+                remote_per: None,
+                name: l.name,
+            });
+            continue;
+        };
+        let kinds_differ = l.per != r.per;
+        // An unknown kind reads as no value, so only the text as written can tell two apart.
+        if kinds_differ || l.value != r.value || (l.per.is_none() && l_raw != r_raw) {
+            out.push(FieldDiff {
+                local: Some(side_words(&l)),
+                remote: Some(side_words(&r)),
+                local_per: l.per.filter(|_| kinds_differ),
+                remote_per: r.per.filter(|_| kinds_differ),
+                name: l.name,
+            });
+        }
+    }
+    out.extend(remote.into_iter().flatten().map(|(r, _)| FieldDiff {
+        local: None,
+        remote: Some(side_words(&r)),
+        local_per: None,
+        remote_per: None,
+        name: r.name,
+    }));
+    out
 }
 
 /// Exclusive advisory lock on `conflicts/.lock`, released on drop.
