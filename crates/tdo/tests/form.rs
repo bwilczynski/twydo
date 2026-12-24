@@ -5,10 +5,11 @@ use std::path::PathBuf;
 use chrono::{NaiveDate, NaiveTime, Weekday};
 use chrono_tz::Tz;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use tdo::form::{EditForm, Field, FormAction, NO_CHANGES, NewTarget, Rebased};
+use tdo::form::{EditForm, Field, FormAction, NO_CHANGES, NewTarget, Rebased, Spot};
 use twydo_core::edit::{Change, Due, NewTask, Op};
 use twydo_core::ical::value::IcalDateTime;
 use twydo_core::model::Task;
+use twydo_core::model::fields::{CustomField, Per};
 use twydo_core::repeatinput::{self, EXAMPLES};
 
 const NY: Tz = chrono_tz::America::New_York;
@@ -67,7 +68,7 @@ fn type_str(f: &mut EditForm, s: &str) {
 /// Move focus to `field` with Tab.
 fn focus(f: &mut EditForm, field: Field) {
     for _ in 0..12 {
-        if f.focus == field {
+        if f.focus() == Some(field) {
             return;
         }
         f.key(code(KeyCode::Tab));
@@ -292,7 +293,7 @@ fn open_fills_fields() {
     let mut t = task("Pay water bill");
     t.description = Some("line 1\nline 2".into());
     assert_eq!(EditForm::open(&t, false, NY).notes, "line 1\nline 2");
-    assert_eq!(f.focus, Field::Title);
+    assert_eq!(f.focus(), Some(Field::Title));
     assert_eq!(
         f.fields(),
         vec![
@@ -311,10 +312,10 @@ fn open_fills_fields() {
 #[test]
 fn tab_cycles_through_every_field() {
     let mut f = form("Buy stamps");
-    let mut seen = vec![f.focus];
+    let mut seen = vec![f.focus().unwrap()];
     for _ in 0..7 {
         f.key(code(KeyCode::Tab));
-        seen.push(f.focus);
+        seen.push(f.focus().unwrap());
     }
     assert_eq!(
         seen,
@@ -330,11 +331,11 @@ fn tab_cycles_through_every_field() {
         ]
     );
     f.key(code(KeyCode::BackTab));
-    assert_eq!(f.focus, Field::Notes);
+    assert_eq!(f.focus(), Some(Field::Notes));
     f.key(code(KeyCode::Up));
-    assert_eq!(f.focus, Field::Alert);
+    assert_eq!(f.focus(), Some(Field::Alert));
     f.key(code(KeyCode::Down));
-    assert_eq!(f.focus, Field::Notes);
+    assert_eq!(f.focus(), Some(Field::Notes));
 }
 
 #[test]
@@ -493,7 +494,7 @@ fn new_task_saves_as_create() {
     let mut f = EditForm::new_task(target, "Plan the garden".into(), NY);
     assert_eq!(f.uid, None);
     assert_eq!(f.due, "today");
-    assert_eq!(f.focus, Field::Title);
+    assert_eq!(f.focus(), Some(Field::Title));
     focus(&mut f, Field::Repeat);
     type_str(&mut f, "monthly");
     let repeat = repeatinput::parse("monthly", today(), &WD).unwrap();
@@ -629,7 +630,7 @@ fn keep_editing_keeps_fields() {
         assert_eq!(f.key(answer), FormAction::None);
         assert!(!f.discarding);
         assert!(f.title.ends_with('!'), "{}", f.title);
-        assert_eq!(f.focus, Field::Title);
+        assert_eq!(f.focus(), Some(Field::Title));
     }
 }
 
@@ -739,7 +740,7 @@ fn unchanged_alert_writes_nothing() {
     assert!(!f.is_dirty());
     // The same offset typed differently is no change either.
     let mut f = f;
-    f.focus = Field::Alert;
+    f.set_focus(Field::Alert);
     clear(&mut f);
     type_into(&mut f, "15min before");
     assert_eq!(changes(&f), Ok(vec![]));
@@ -749,12 +750,12 @@ fn unchanged_alert_writes_nothing() {
 fn alert_field_sets_and_clears() {
     let mut f = EditForm::open(&alert_task("phone-a-batch2", A2), false, NY);
     assert_eq!(f.alert, "");
-    f.focus = Field::Alert;
+    f.set_focus(Field::Alert);
     type_into(&mut f, "4h");
     assert_eq!(changes(&f), Ok(vec![alert(240)]));
     assert!(f.is_dirty());
     let mut f = EditForm::open(&alert_task("phone-a-batch1", A1), false, NY);
-    f.focus = Field::Alert;
+    f.set_focus(Field::Alert);
     clear(&mut f);
     type_into(&mut f, "none");
     assert_eq!(changes(&f), Ok(vec![Change::Alert(None)]));
@@ -767,10 +768,10 @@ fn alert_field_sets_and_clears() {
 #[test]
 fn alert_follows_a_due_change_in_one_save() {
     let mut f = EditForm::open(&alert_task("phone-a-batch2", A2), false, NY);
-    f.focus = Field::Due;
+    f.set_focus(Field::Due);
     clear(&mut f);
     type_into(&mut f, "2026-11-21 9am");
-    f.focus = Field::Alert;
+    f.set_focus(Field::Alert);
     type_into(&mut f, "1d");
     let c = changes(&f).unwrap();
     assert!(
@@ -799,7 +800,7 @@ fn unsupported_alert_is_read_only() {
     let mut t = alert_task("phone-a-batch1", A1);
     t.custom_alert = twydo_core::model::CustomAlert::Unsupported;
     let mut f = EditForm::open(&t, false, NY);
-    f.focus = Field::Alert;
+    f.set_focus(Field::Alert);
     type_into(&mut f, "4h");
     assert_eq!(f.alert, "");
     assert_eq!(
@@ -840,14 +841,14 @@ fn alert_preview() {
         f.preview(Field::Alert, today(), &WD).as_deref(),
         Some("→ 15 min before due")
     );
-    f.focus = Field::Alert;
+    f.set_focus(Field::Alert);
     clear(&mut f);
     assert_eq!(
         f.preview(Field::Alert, today(), &WD).as_deref(),
         Some("→ none (removes the alert)")
     );
     let mut f = EditForm::open(&alert_task("phone-a-batch2", A2), false, NY);
-    f.focus = Field::Alert;
+    f.set_focus(Field::Alert);
     assert_eq!(
         f.preview(Field::Alert, today(), &WD).as_deref(),
         Some(twydo_core::alertinput::EXAMPLES)
@@ -866,7 +867,7 @@ fn automatic_alert_shows_as_at_due_and_can_be_removed() {
         f.preview(Field::Alert, today(), &WD).as_deref(),
         Some("→ at the due time")
     );
-    f.focus = Field::Alert;
+    f.set_focus(Field::Alert);
     clear(&mut f);
     type_into(&mut f, "due");
     assert_eq!(changes(&f), Ok(vec![]), "the same alert typed differently");
@@ -876,7 +877,7 @@ fn automatic_alert_shows_as_at_due_and_can_be_removed() {
     assert_eq!(changes(&f), Ok(vec![alert(15)]));
     // `at due` can't add the automatic alert to a task without one.
     let mut f = EditForm::open(&alert_task("phone-a-batch2", A2), false, NY);
-    f.focus = Field::Alert;
+    f.set_focus(Field::Alert);
     type_into(&mut f, "at due");
     assert!(changes(&f).unwrap_err().contains("comes with a due time"));
 }
@@ -1019,10 +1020,10 @@ fn caret_resets_when_focus_is_set_directly() {
     f.key(ctrl('u'));
     type_str(&mut f, "abc");
     f.key(code(KeyCode::Home));
-    f.focus = Field::Due;
+    f.set_focus(Field::Due);
     type_str(&mut f, "x");
     assert!(f.due.ends_with('x'), "{}", f.due);
-    f.focus = Field::Title;
+    f.set_focus(Field::Title);
     type_str(&mut f, "z");
     assert_eq!(f.title, "abcz");
 }
@@ -1102,7 +1103,7 @@ fn esc_leaves_the_due_question_with_text_and_focus() {
     let due = f.due.clone();
     assert_eq!(f.key(esc()), FormAction::None);
     assert!(f.due_question.is_none() && !f.discarding);
-    assert_eq!((f.due.clone(), f.focus), (due, Field::Due));
+    assert_eq!((f.due.clone(), f.focus()), (due, Some(Field::Due)));
 }
 
 #[test]
@@ -1123,4 +1124,313 @@ fn a_rebased_card_drops_the_due_question() {
     let f = asking();
     let (rebased, _) = f.rebase(form("Pay water bill"));
     assert!(rebased.due_question.is_none());
+}
+
+fn field(name: &str, value: &str, per: Per) -> CustomField {
+    CustomField {
+        name: name.into(),
+        value: Some(value.into()),
+        per: Some(per),
+        unclear: None,
+    }
+}
+
+/// The card of a repeating task with a supplier for every time and an amount for this time.
+fn bill() -> EditForm {
+    let mut t = task("Pay rent");
+    t.fields = vec![
+        field("Supplier", "billing@supplier.example", Per::Series),
+        field("Amount", "198.20 PLN", Per::Occurrence),
+    ];
+    EditForm::open(&t, false, NY)
+}
+
+fn row_values(f: &EditForm) -> Vec<(&str, &str)> {
+    f.custom
+        .rows
+        .iter()
+        .map(|r| (r.name.as_str(), r.value.as_str()))
+        .collect()
+}
+
+#[test]
+fn tab_goes_through_fields_and_the_add_row() {
+    let mut f = bill();
+    let spots = f.spots();
+    let tail = [
+        Spot::Builtin(Field::Alert),
+        Spot::Row(0),
+        Spot::Row(1),
+        Spot::Add,
+        Spot::Builtin(Field::Notes),
+    ];
+    assert_eq!(spots[spots.len() - 5..], tail);
+    focus(&mut f, Field::Alert);
+    for want in &tail[1..] {
+        f.key(code(KeyCode::Tab));
+        assert_eq!(f.spot(), *want);
+    }
+    for want in tail.iter().rev().skip(1) {
+        f.key(code(KeyCode::BackTab));
+        assert_eq!(f.spot(), *want);
+    }
+    // Without fields there is neither.
+    let plain = form("Pay rent");
+    assert!(plain.spots().iter().all(|s| matches!(s, Spot::Builtin(_))));
+}
+
+#[test]
+fn open_fields_focuses_the_first_this_time_row_or_the_add_row() {
+    let mut f = bill();
+    f.open_fields();
+    assert_eq!(f.spot(), Spot::Row(1));
+    let mut plain = form("Pay rent");
+    plain.open_fields();
+    assert_eq!(plain.spot(), Spot::Add);
+    assert!(!plain.is_dirty());
+}
+
+#[test]
+fn enter_saves_from_a_value_and_moves_on_from_a_name() {
+    let mut f = bill();
+    f.set_spot(Spot::Row(1));
+    assert_eq!(f.key(code(KeyCode::Enter)), FormAction::Save);
+    f.set_spot(Spot::Add);
+    assert_eq!(f.key(code(KeyCode::Enter)), FormAction::Save);
+    type_str(&mut f, "Invoice");
+    assert_eq!(f.key(code(KeyCode::Enter)), FormAction::None);
+    assert_eq!(f.spot(), Spot::Row(2));
+    type_str(&mut f, "FV/1");
+    assert_eq!(row_values(&f)[2], ("Invoice", "FV/1"));
+    assert_eq!(f.key(code(KeyCode::Enter)), FormAction::Save);
+    // A name that is taken stays typed, and the card says why.
+    f.set_spot(Spot::Add);
+    type_str(&mut f, "amount");
+    assert_eq!(f.key(code(KeyCode::Enter)), FormAction::None);
+    assert_eq!((f.spot(), f.custom.adding.as_str()), (Spot::Add, "amount"));
+    assert!(f.error.as_deref().unwrap().contains("already"));
+}
+
+#[test]
+fn a_colon_moves_on_to_the_value() {
+    let mut f = bill();
+    f.set_spot(Spot::Add);
+    type_str(&mut f, "Ref: a:b?");
+    assert_eq!(f.spot(), Spot::Row(2));
+    assert_eq!(row_values(&f)[2], ("Ref", " a:b?"));
+}
+
+#[test]
+fn paste_never_saves() {
+    let mut f = bill();
+    f.key(code(KeyCode::Tab));
+    f.open_fields();
+    f.set_spot(Spot::Add);
+    f.paste("Amount:\t9");
+    // Taken: the old text stays.
+    assert_eq!((f.spot(), f.custom.adding.as_str()), (Spot::Add, ""));
+    assert!(f.error.as_deref().unwrap().contains("already"));
+    f.paste("Total:\t214.50\r\nPLN\r\n");
+    assert_eq!(f.spot(), Spot::Row(2));
+    assert_eq!(row_values(&f)[2], ("Total", "214.50 PLN"));
+    f.paste("\r\nmore\r\n");
+    assert_eq!(row_values(&f)[2], ("Total", "214.50 PLN more"));
+    // Without a colon it is more of the name, at the cursor.
+    f.set_spot(Spot::Add);
+    type_str(&mut f, "Nr");
+    f.key(code(KeyCode::Home));
+    f.paste("Ref-");
+    assert_eq!((f.spot(), f.custom.adding.as_str()), (Spot::Add, "Ref-Nr"));
+}
+
+#[test]
+fn kind_and_remove_keys_act_only_on_rows() {
+    let mut f = bill();
+    let before = f.custom.clone();
+    for field in [Field::Title, Field::Due] {
+        focus(&mut f, field);
+        f.key(ctrl('t'));
+        f.key(ctrl('x'));
+    }
+    f.set_spot(Spot::Add);
+    f.key(ctrl('t'));
+    f.key(ctrl('x'));
+    assert_eq!(f.custom, before);
+    assert!(!f.is_dirty());
+
+    f.set_spot(Spot::Row(0));
+    f.key(ctrl('t'));
+    assert_eq!(f.custom.rows[0].per, Some(Per::Occurrence));
+    f.key(ctrl('x'));
+    assert_eq!((f.spot(), row_values(&f).len()), (Spot::Row(0), 1));
+    assert_eq!(row_values(&f)[0].0, "Amount");
+    f.key(ctrl('x'));
+    assert_eq!(f.spot(), Spot::Add);
+}
+
+#[test]
+fn keys_on_a_row_or_the_add_row_leave_the_builtin_fields_alone() {
+    for spot in [Spot::Row(1), Spot::Add] {
+        let mut f = bill();
+        focus(&mut f, Field::Due);
+        f.key(code(KeyCode::Char('?')));
+        assert!(f.shown_help().is_some());
+        let values = f.values();
+        f.set_spot(spot);
+        assert!(f.shown_help().is_none(), "{spot:?}");
+        f.paste("x");
+        for k in [
+            key('y'),
+            key('?'),
+            code(KeyCode::Left),
+            code(KeyCode::Backspace),
+            code(KeyCode::Home),
+            code(KeyCode::Delete),
+            ctrl('u'),
+            ctrl('w'),
+            ctrl('k'),
+        ] {
+            f.key(k);
+        }
+        assert_eq!(f.values(), values, "{spot:?}");
+    }
+}
+
+#[test]
+fn the_cursor_of_a_row_starts_at_its_end_and_moves_within_it() {
+    let mut f = bill();
+    f.set_spot(Spot::Row(1));
+    f.key(code(KeyCode::Home));
+    f.key(key('~'));
+    assert_eq!(row_values(&f)[1].1, "~198.20 PLN");
+    f.key(code(KeyCode::Tab));
+    f.key(code(KeyCode::BackTab));
+    f.key(key('!'));
+    assert_eq!(row_values(&f)[1].1, "~198.20 PLN!");
+}
+
+#[test]
+fn typing_into_a_doubled_field_says_why_it_is_refused() {
+    let mut t = task("Pay rent");
+    t.fields = vec![
+        field("Amount", "1", Per::Occurrence),
+        field("Amount", "2", Per::Occurrence),
+    ];
+    let mut f = EditForm::open(&t, false, NY);
+    f.open_fields();
+    assert_eq!(f.spot(), Spot::Row(0), "not skipped");
+    f.key(key('9'));
+    assert!(f.error.as_deref().unwrap().contains("two fields"));
+    f.error = None;
+    f.paste("9");
+    assert!(f.error.as_deref().unwrap().contains("two fields"));
+    assert_eq!(row_values(&f), [("Amount", "1"), ("Amount", "2")]);
+}
+
+#[test]
+fn a_custom_spot_is_no_builtin_focus() {
+    let mut f = bill();
+    assert_eq!(f.focus(), Some(Field::Title));
+    f.set_spot(Spot::Row(0));
+    assert_eq!(f.focus(), None);
+    f.set_spot(Spot::Add);
+    assert_eq!(f.focus(), None);
+}
+
+#[test]
+fn what_a_rebuild_cannot_keep_stays_with_the_card() {
+    let mut f = bill();
+    f.set_spot(Spot::Row(1));
+    f.key(ctrl('u'));
+    type_str(&mut f, "214");
+    let mut t = task("Pay rent");
+    t.fields = vec![
+        field("Amount", "1", Per::Occurrence),
+        field("Amount", "2", Per::Occurrence),
+    ];
+    let (card, _) = f.rebase(EditForm::open(&t, false, NY));
+    assert_eq!(card.not_saved, ["your Amount 214 could not be kept"]);
+    let (card, _) = card.rebase(EditForm::open(&t, false, NY));
+    assert_eq!(card.not_saved, ["your Amount 214 could not be kept"]);
+}
+
+/// The card of a repeating task with these lines, as a saved version of it reads.
+fn saved_card(lines: &[&str]) -> EditForm {
+    let dir = tempfile::tempdir().unwrap();
+    let list = dir.path().join("work");
+    std::fs::create_dir(&list).unwrap();
+    let ics = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "BEGIN:VTODO",
+        "UID:t",
+        "SUMMARY:Synthetic bill",
+        "RRULE:FREQ=MONTHLY",
+    ]
+    .iter()
+    .chain(lines)
+    .chain(&["END:VTODO", "END:VCALENDAR", ""])
+    .copied()
+    .collect::<Vec<_>>()
+    .join("\r\n");
+    std::fs::write(list.join("t.ics"), ics).unwrap();
+    let new = twydo_core::config::StorageFormat::New;
+    let report = twydo_core::vdir::load_as(dir.path(), new, NY).unwrap();
+    EditForm::open(&report.tasks[0], false, NY)
+}
+
+const DUE_5: &str = "DUE;VALUE=DATE:20261105";
+
+fn amount(name: &str, value: &str) -> String {
+    format!("X-TWYDO-FIELD;X-NAME={name};X-PER=OCCURRENCE:{value}")
+}
+
+#[test]
+fn the_overwrite_warning_follows_a_field_renamed_by_case() {
+    let mut f = saved_card(&[DUE_5, &amount("Amount", "214")]);
+    *f.row_text_mut(0).unwrap() = "215".into();
+    let (f, _) = f.rebase(saved_card(&[DUE_5, &amount("amount", "219")]));
+    assert_eq!(
+        f.shown_error().as_deref(),
+        Some("saving replaces its amount")
+    );
+    // Only the case changes this time, so nothing new is reported.
+    let (f, _) = f.rebase(saved_card(&[DUE_5, &amount("AMOUNT", "219")]));
+    assert_eq!(
+        f.shown_error().as_deref(),
+        Some("saving replaces its AMOUNT")
+    );
+}
+
+#[test]
+fn the_overwrite_warning_of_a_removal_follows_a_field_renamed_by_case() {
+    let mut f = saved_card(&[DUE_5, &amount("Amount", "214")]);
+    f.remove_row(0).unwrap();
+    let (f, _) = f.rebase(saved_card(&[DUE_5, &amount("amount", "219")]));
+    assert_eq!(
+        f.shown_error().as_deref(),
+        Some("saving replaces its amount")
+    );
+    let (f, _) = f.rebase(saved_card(&[DUE_5, &amount("AMOUNT", "219")]));
+    assert_eq!(
+        f.shown_error().as_deref(),
+        Some("saving replaces its AMOUNT")
+    );
+}
+
+#[test]
+fn a_custom_field_named_like_a_built_in_one_is_warned_of_on_its_own() {
+    let mut f = saved_card(&[DUE_5, &amount("due", "214")]);
+    *f.row_text_mut(0).unwrap() = "215".into();
+    f.due = "2026-11-20".into();
+    let moved = "DUE;VALUE=DATE:20261107";
+    let (f, _) = f.rebase(saved_card(&[moved, &amount("due", "219")]));
+    assert_eq!(
+        f.shown_error().as_deref(),
+        Some("saving replaces its due, due")
+    );
+    // Doubled by another program: the typing for the custom one cannot be placed.
+    let twice = amount("due", "1");
+    let (f, _) = f.rebase(saved_card(&[moved, &amount("due", "219"), &twice]));
+    assert_eq!(f.shown_error().as_deref(), Some("saving replaces its due"));
 }

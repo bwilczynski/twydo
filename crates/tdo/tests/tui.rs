@@ -229,6 +229,143 @@ fn refusals_are_shown_once_and_acknowledged() {
     assert_eq!(app.message.as_deref(), Some("something else"));
 }
 
+/// The refusals the daemon still lists: the ones no client has acknowledged.
+fn unacknowledged(env: &TestEnv) -> usize {
+    let st: twydo_daemon::protocol::methods::StatusView = env
+        .connect(&env.socket())
+        .call("status.get", serde_json::json!({}))
+        .unwrap();
+    st.refusals.len()
+}
+
+/// Waits until `n` refusals are listed, and for the link to have passed them on.
+fn await_refusals(env: &TestEnv, n: usize) {
+    let end = Instant::now() + BOUND;
+    while unacknowledged(env) != n {
+        assert!(Instant::now() < end, "never {n} refusals");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+}
+
+#[test]
+fn refusals_wait_until_the_open_card_is_closed() {
+    let env = TestEnv::new("");
+    let file = |uid: &str| env.vdir().join(format!("inbox/{uid}.ics"));
+    for (uid, title) in [("a", "One"), ("b", "Two"), ("c", "Three")] {
+        fs::write(file(uid), task_ics(uid, title)).unwrap();
+    }
+    let daemon = env.in_process_daemon(None);
+    let (mut app, mut session) = open(&env);
+    app.view = twydo_core::views::View::All;
+
+    let job = daemon.hold_long(LongKind::Test);
+    for _ in 0..2 {
+        step(&mut app, &mut session, Some(key('x')), now());
+        let message = app.message.clone().unwrap_or_default();
+        assert!(message.contains("queued"), "{message}");
+        step(&mut app, &mut session, Some(key('j')), now());
+    }
+    step(&mut app, &mut session, Some(key('F')), now());
+    assert!(app.form.is_some());
+    let before = app.message.clone();
+    // Another device changes both tasks before the queue is written.
+    for (uid, title) in [("a", "One"), ("b", "Two"), ("c", "Three")] {
+        let done = fs::read_to_string(file(uid)).unwrap();
+        fs::write(file(uid), done.replace(title, &format!("{title} phone"))).unwrap();
+    }
+    drop(job);
+    await_refusals(&env, 2);
+    for _ in 0..20 {
+        step(&mut app, &mut session, None, now());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        app.message, before,
+        "nothing to read while the card is open"
+    );
+    assert_eq!(unacknowledged(&env), 2, "unseen, so not acknowledged");
+
+    step(&mut app, &mut session, Some(code(KeyCode::Esc)), now());
+    assert!(app.form.is_none());
+    let shown = app.message.clone().unwrap_or_default();
+    assert_eq!(shown.matches("Not saved: ").count(), 2, "{shown}");
+    await_refusals(&env, 0);
+}
+
+/// The last row of the screen as drawn at 80x24.
+fn bottom_row(app: &mut App) -> String {
+    use ratatui::{Terminal, backend::TestBackend};
+    app.resize(80, 24);
+    let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    term.draw(|f| tdo::ui::draw(f, app)).unwrap();
+    let buf = term.backend().buffer();
+    (0..80).map(|x| buf[(x, 23)].symbol()).collect()
+}
+
+#[test]
+fn refusals_wait_until_help_no_longer_covers_the_message_line() {
+    let env = TestEnv::new("");
+    let file = env.vdir().join("inbox/a.ics");
+    fs::write(&file, task_ics("uid-a", "Synthetic")).unwrap();
+    let daemon = env.in_process_daemon(None);
+    let (mut app, mut session) = open(&env);
+    app.view = twydo_core::views::View::All;
+    app.resize(80, 24);
+
+    let job = daemon.hold_long(LongKind::Test);
+    step(&mut app, &mut session, Some(key('x')), now());
+    step(&mut app, &mut session, Some(key('?')), now());
+    assert!(app.show_help);
+    fs::write(&file, task_ics("uid-a", "From phone")).unwrap();
+    drop(job);
+    await_refusals(&env, 1);
+    for _ in 0..20 {
+        step(&mut app, &mut session, None, now());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!bottom_row(&mut app).contains("Not saved"));
+    assert_eq!(unacknowledged(&env), 1, "covered, so not acknowledged");
+
+    step(&mut app, &mut session, Some(code(KeyCode::Esc)), now());
+    assert!(!app.show_help);
+    let row = bottom_row(&mut app);
+    assert!(row.contains("Not saved: \"Synthetic\""), "{row}");
+    await_refusals(&env, 0);
+}
+
+#[test]
+fn a_refusal_that_arrives_with_a_write_is_not_replaced_by_its_result() {
+    let env = TestEnv::new("");
+    let file = env.vdir().join("inbox/a.ics");
+    fs::write(&file, task_ics("uid-a", "Synthetic")).unwrap();
+    fs::write(
+        env.vdir().join("inbox/b.ics"),
+        task_ics("uid-b", "Untouched"),
+    )
+    .unwrap();
+    let daemon = env.in_process_daemon(None);
+    let (mut app, mut session) = open(&env);
+    app.view = twydo_core::views::View::All;
+
+    let job = daemon.hold_long(LongKind::Test);
+    step(&mut app, &mut session, Some(key('x')), now());
+    fs::write(&file, task_ics("uid-a", "From phone")).unwrap();
+    step(&mut app, &mut session, Some(key('j')), now());
+    drop(job);
+    await_refusals(&env, 1);
+
+    // The same turn takes the refusal and makes another write.
+    step(&mut app, &mut session, Some(key('x')), now());
+    let shown = app.message.clone().unwrap_or_default();
+    assert!(shown.starts_with("Not saved: "), "{shown}");
+    assert!(
+        shown.contains(" \u{b7} "),
+        "with the write's result: {shown}"
+    );
+    await_refusals(&env, 0);
+}
+
 #[test]
 fn tui_never_opens_the_config_file() {
     let env = TestEnv::new("");
@@ -332,7 +469,7 @@ fn card_on_the_last_day_task(env: &TestEnv, due: &str) -> (App, Session) {
     let (mut app, mut session) = open(env);
     step(&mut app, &mut session, Some(key('3')), now());
     step(&mut app, &mut session, Some(key('i')), now());
-    while app.form.as_ref().expect("card").focus != Field::Due {
+    while app.form.as_ref().expect("card").focus() != Some(Field::Due) {
         step(&mut app, &mut session, Some(code(KeyCode::Tab)), now());
     }
     step(&mut app, &mut session, Some(ctrl('u')), now());
@@ -429,7 +566,10 @@ fn a_card_left_open_past_the_kept_revisions_saves_on_the_second_try() {
     assert_eq!(fs::read_to_string(&file).unwrap(), before);
     let f = app.form.as_ref().expect("card stays open");
     assert!(f.error.is_some());
-    assert_eq!((f.due.as_str(), f.focus), ("2030-12-28", Field::Due));
+    assert_eq!(
+        (f.due.as_str(), f.focus()),
+        ("2030-12-28", Some(Field::Due))
+    );
     step(&mut app, &mut session, Some(ctrl('s')), now());
     step(&mut app, &mut session, Some(code(KeyCode::Enter)), now());
     assert!(app.form.is_none(), "{:?}", app.form);

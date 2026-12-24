@@ -10,7 +10,7 @@ use std::time::Instant;
 use chrono::{DateTime, TimeZone, Utc};
 
 use common::store::Store;
-use twydo_core::edit::{Change, NewTask, Op};
+use twydo_core::edit::{Change, NewField, NewTask, Op};
 use twydo_core::model::Status;
 use twydo_core::store::fsio::VdirLock;
 use twydo_core::store::journal::{Entry, FORMAT, Journal, Stage, Write};
@@ -19,6 +19,7 @@ use twydo_core::store::{DrainOutcome, Submitted, WriteError};
 use twydo_core::views::Snapshot;
 
 use common::Env;
+use common::own::OwnEnv;
 
 const A: &str = "0a04f22aeb294b719633c978fe1975e5";
 const E: &str = "44123b09407c4ea1adae8f2ecdb64d49";
@@ -840,4 +841,83 @@ fn undo_skips_a_refused_queued_step() {
         store.undo_last(later()),
         Err(WriteError::NothingToUndo)
     ));
+}
+
+#[test]
+fn a_refused_queued_edit_names_the_typed_values() {
+    let env = OwnEnv::from_files(&[(
+        "bills",
+        "bill",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:bill\r\n\
+         SUMMARY:Pay electricity\r\nX-TWYDO-FIELD;X-NAME=Amount;X-PER=OCCURRENCE:198.20\r\n\
+         END:VTODO\r\nEND:VCALENDAR\r\n",
+    )]);
+    let mut store = env.store();
+    let set = |name: &str, value: Option<&str>| Change::SetField {
+        name: name.into(),
+        value: value.map(str::to_string),
+        per: None,
+        occurrence: None,
+    };
+    let op = Op::Edit {
+        uid: "bill".into(),
+        changes: vec![
+            set("Amount", Some("214")),
+            set("Invoice", Some("")),
+            set("Note", None),
+        ],
+    };
+    let sync = VdirLock::exclusive(&env.state).unwrap();
+    let got = store
+        .submit(&env.snap(), &op, "Pay electricity", "op", now())
+        .unwrap();
+    assert!(matches!(got, Submitted::Queued(_)), "{got:?}");
+    let changed = env.file("bills/bill.ics").replace("198.20", "200.00");
+    fs::write(env.vdir.join("bills/bill.ics"), changed).unwrap();
+    drop(sync);
+    let drained = store.drain(later()).unwrap();
+    assert!(matches!(drained[0].outcome, DrainOutcome::Refused(_)));
+    let want = "Not saved: Amount 214, Invoice —; \"Pay electricity\" changed on another device";
+    // Read back from disk, as a daemon started later does.
+    let refused = Queue::open(&env.state).unwrap().unshown().unwrap();
+    assert_eq!(queue::refusal_message(&refused[0]), want);
+}
+
+#[test]
+fn a_refused_queued_new_task_names_its_fields() {
+    let env = OwnEnv::from_files(&[(
+        "bills",
+        "bill",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:bill\r\n\
+         SUMMARY:Pay electricity\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
+    )]);
+    let mut store = env.store();
+    let mut task = NewTask::plain("bills", "Meter reading");
+    task.parent = Some("bill".into());
+    let field = |name: &str, value: &str| NewField {
+        name: name.into(),
+        value: value.into(),
+        per: None,
+    };
+    task.fields = vec![field("Amount", "214"), field("Invoice", "")];
+    let sync = VdirLock::exclusive(&env.state).unwrap();
+    let got = store
+        .submit(
+            &env.snap(),
+            &Op::Create(task),
+            "Meter reading",
+            "add",
+            now(),
+        )
+        .unwrap();
+    assert!(matches!(got, Submitted::Queued(_)), "{got:?}");
+    // The parent is deleted elsewhere before the queue is written.
+    fs::remove_file(env.vdir.join("bills/bill.ics")).unwrap();
+    drop(sync);
+    let drained = store.drain(later()).unwrap();
+    assert!(matches!(drained[0].outcome, DrainOutcome::Refused(_)));
+    let refused = Queue::open(&env.state).unwrap().unshown().unwrap();
+    let message = queue::refusal_message(&refused[0]);
+    let want = "Not saved: Amount 214, Invoice —; \"Meter reading\"";
+    assert!(message.starts_with(want), "{message}");
 }

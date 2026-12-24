@@ -1016,14 +1016,23 @@ fn a_field_now_doubled_or_unclear_is_not_written() {
         let mut f = before(&once("Amount", "1"));
         type_in(&mut f, 0, "214");
         let (onto, r) = f.rebase(saved(&now));
-        assert_eq!(r, lost(&["Amount"]), "{now}");
+        assert_eq!(r, lost(&["your Amount 214 could not be kept"]), "{now}");
         assert_eq!(changes(&onto), []);
         let mut f = before(&once("Amount", "1"));
         f.remove_row(0).unwrap();
         let (onto, r) = f.rebase(saved(&now));
-        assert_eq!(r, lost(&["Amount"]), "{now}");
+        assert_eq!(r, lost(&["removing Amount could not be kept"]), "{now}");
         assert_eq!(changes(&onto), []);
     }
+}
+
+#[test]
+fn a_kind_change_that_cannot_be_kept_is_named_as_one() {
+    let mut f = before(&once("Amount", "1"));
+    f.toggle_kind(0).unwrap();
+    let doubled = format!("{}{}", once("Amount", "1"), once("Amount", "2"));
+    let (_, r) = f.rebase(saved(&doubled));
+    assert_eq!(r, lost(&["the kind of Amount could not be kept"]));
 }
 
 #[test]
@@ -1035,7 +1044,7 @@ fn a_removal_by_position_needs_the_same_file() {
     assert_eq!(r, Rebased::default());
     assert_eq!(changes(&onto), [remove_at(0, "r1")]);
     let (onto, r) = f.rebase(card("", &fields, "r2"));
-    assert_eq!(r, lost(&["Ref"]));
+    assert_eq!(r, lost(&["removing Ref could not be kept"]));
     assert_eq!(changes(&onto), []);
     // Across a completion it was that occurrence's.
     let (_, r) = f.rebase(card("X-TWYDO-OCCURRENCE:next\n", &fields, "r2"));

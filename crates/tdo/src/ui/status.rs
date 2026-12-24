@@ -12,13 +12,73 @@ use twydo_daemon::protocol::methods::WireCollState;
 
 use super::{dim, list_name, theme, truncate, view_name};
 use crate::app::{App, Mode, Pane};
-use crate::form::Field;
+use crate::form::{EditForm, Field, Spot};
 use crate::lineedit;
 
 const HINTS: &str = "j/k move  x done  t today  ] +1d  o new  / search  : cmd  ? help";
 /// The sidebar's keys: task keys do nothing there, and `o` makes a list.
 const SIDEBAR_HINTS: &str =
     "j/k move  l tasks  o new list  i edit list  m move list  : cmd  ? help";
+
+const PLAIN_HINTS: &str = "Tab next field  Enter save  Esc cancel";
+
+/// The keys of the card's focused spot.
+fn card_hints(form: &EditForm) -> &'static str {
+    match form.spot() {
+        Spot::Builtin(Field::Notes) => {
+            "Enter edit in $EDITOR  Tab next field  Ctrl-s save  Esc cancel"
+        }
+        Spot::Builtin(Field::List) => "Enter pick a list  Tab next field  Ctrl-s save  Esc cancel",
+        Spot::Builtin(f) if f.help().is_some() => {
+            "? format help  Tab next field  Enter save  Esc cancel"
+        }
+        Spot::Builtin(_) => PLAIN_HINTS,
+        // A field of unknown kind is given one with Ctrl-t on any task.
+        Spot::Row(i)
+            if form.shows_kind() || form.custom.rows.get(i).is_some_and(|r| r.per.is_none()) =>
+        {
+            "Enter save  Ctrl-t every/this  Ctrl-x remove  Tab next field  Esc cancel"
+        }
+        Spot::Row(_) => "Enter save  Ctrl-x remove  Tab next field  Esc cancel",
+        Spot::Add if form.custom.adding.trim().is_empty() => {
+            "type a field name  Tab next field  Enter save  Esc cancel"
+        }
+        Spot::Add => "Enter or : to the value  Tab next field  Esc cancel",
+    }
+}
+
+/// The cells a message needs to be worth showing.
+const LEAST_MESSAGE: usize = 12;
+
+/// Whether the line, on the terminal as last sized, shows `app.message` rather than a prompt
+/// and has room for it beside the warnings.
+pub(super) fn shows_message(app: &App) -> bool {
+    let (width, height) = app.size;
+    let before: usize = warnings(app).iter().map(|s| s.content.width()).sum();
+    app.mode == Mode::Normal
+        && app.list_move.is_none()
+        && height > 0
+        && usize::from(width) >= " NORMAL  ".len() + before + LEAST_MESSAGE
+}
+
+/// What stands between the mode badge and the message: unreadable files and the sync state.
+fn warnings(app: &App) -> Vec<Span<'static>> {
+    let mut out = Vec::new();
+    // Persistent while any file fails to load; `:errors` lists them.
+    if let Some(u) = unreadable(app) {
+        out.push(Span::styled(
+            u,
+            theme::warning().add_modifier(Modifier::BOLD),
+        ));
+        out.push(Span::raw("  "));
+    }
+    let sync = sync_segment(app);
+    if !sync.is_empty() {
+        out.extend(sync.into_iter().map(|(t, s)| Span::styled(t, s)));
+        out.push(Span::raw("  "));
+    }
+    out
+}
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let (label, prompt) = match app.mode {
@@ -60,16 +120,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
             Some("?/Esc hide help  Tab next field  Enter save".into()),
         ),
         Mode::Insert => {
-            let hint = match app.form.as_ref().map(|f| f.focus) {
-                Some(Field::Notes) => {
-                    "Enter edit in $EDITOR  Tab next field  Ctrl-s save  Esc cancel"
-                }
-                Some(Field::List) => "Enter pick a list  Tab next field  Ctrl-s save  Esc cancel",
-                Some(f) if f.help().is_some() => {
-                    "? format help  Tab next field  Enter save  Esc cancel"
-                }
-                _ => "Tab next field  Enter save  Esc cancel",
-            };
+            let hint = app.form.as_ref().map_or(PLAIN_HINTS, card_hints);
             ("INSERT", Some(hint.to_string()))
         }
     };
@@ -85,20 +136,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         Span::styled(format!(" {label} "), theme::badge()),
         Span::raw(" "),
     ];
-    let mut rest = Vec::new();
-    // Persistent while any file fails to load; `:errors` lists them.
-    if let Some(u) = unreadable(app) {
-        rest.push(Span::styled(
-            u,
-            theme::warning().add_modifier(Modifier::BOLD),
-        ));
-        rest.push(Span::raw("  "));
-    }
-    let sync = sync_segment(app);
-    if !sync.is_empty() {
-        rest.extend(sync.into_iter().map(|(t, s)| Span::styled(t, s)));
-        rest.push(Span::raw("  "));
-    }
+    let mut rest = warnings(app);
     // The `/` or `:` prompt gets the width the badge and warnings leave, with its cursor in
     // view; it goes before the focus label and the position.
     let width = |spans: &[Span]| spans.iter().map(|s| s.content.width()).sum::<usize>();

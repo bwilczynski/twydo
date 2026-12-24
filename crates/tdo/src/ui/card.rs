@@ -11,7 +11,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{bar_color, dim, list_name, overlay_rect, pad, theme, truncate};
 use crate::app::App;
-use crate::form::{EditForm, Field};
+use crate::form::{EditForm, Field, Spot};
 use crate::lineedit::{self, Caret};
 
 /// The narrowest Tasks pane (inside its border) that holds the card in place.
@@ -200,7 +200,7 @@ fn lines_with(app: &App, e: &EditForm, w: usize, room: HelpRoom) -> Option<Vec<L
     let today = app.now.date_naive();
     let work_days = &app.snapshot.config.work_days;
     let fields = e.fields();
-    let on = |f: Field| e.focus == f;
+    let on = |f: Field| e.spot() == Spot::Builtin(f);
     let caret = |f: Field| on(f).then(|| e.caret());
     let mut out = vec![Line::from(value(&e.title, caret(Field::Title), "", w))];
 
@@ -273,9 +273,9 @@ fn lines_with(app: &App, e: &EditForm, w: usize, room: HelpRoom) -> Option<Vec<L
     }
     out.push(Line::from(l));
 
-    if let Some(err) = &e.error {
+    if let Some(err) = e.shown_error() {
         out.extend(
-            wrap(err, w)
+            wrap(&err, w)
                 .into_iter()
                 .map(|l| Line::styled(l, theme::overdue())),
         );
@@ -299,7 +299,7 @@ fn block(e: &EditForm, width: u16) -> Block<'static> {
         Span::styled(DISCARD, theme::accent())
     } else if e.shown_help().is_some() {
         Span::styled(HIDE_HINTS, dim())
-    } else if e.focus.help().is_some() {
+    } else if e.spot_help().is_some() {
         Span::styled(HELP_HINTS, dim())
     } else {
         Span::styled(HINTS, dim())

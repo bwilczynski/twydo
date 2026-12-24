@@ -15,7 +15,7 @@ use super::existing_vdir_state;
 use super::fsio::{remove_durable, sync_dir, write_atomic};
 use super::journal::{Entry, FamilyGuard, Journal, RequestRef, Write};
 use crate::config::Config;
-use crate::edit::Op;
+use crate::edit::{Change, Op};
 use crate::vdir::LoadReport;
 use crate::views::Snapshot;
 
@@ -154,12 +154,49 @@ pub struct Cancellation {
     pub at: DateTime<Utc>,
 }
 
-/// The line that tells the user a queued edit was not saved.
+/// The line that tells the user a queued edit was not saved. The custom field values it held
+/// come first: their card has closed, and the end of a status line can be cut off.
 pub fn refusal_message(r: &Refusal) -> String {
+    let mut typed = typed_values(&r.item).join(", ");
+    if !typed.is_empty() {
+        typed.push_str("; ");
+    }
     if r.stale {
-        format!("Not saved: \"{}\" changed on another device", r.item.label)
+        format!(
+            "Not saved: {typed}\"{}\" changed on another device",
+            r.item.label
+        )
     } else {
-        format!("Not saved: \"{}\": {}", r.item.label, r.reason)
+        format!("Not saved: {typed}\"{}\": {}", r.item.label, r.reason)
+    }
+}
+
+fn typed_values(item: &Item) -> Vec<String> {
+    let Kind::Op { op, .. } = &item.kind else {
+        return Vec::new();
+    };
+    let said = |name: &str, value: &str| match value {
+        "" => format!("{name} —"),
+        v => format!("{name} {v}"),
+    };
+    match op {
+        Op::Create(task) | Op::CreateAt { task, .. } => task
+            .fields
+            .iter()
+            .map(|f| said(&f.name, &f.value))
+            .collect(),
+        Op::Edit { changes, .. } | Op::Save { changes, .. } => changes
+            .iter()
+            .filter_map(|c| match c {
+                Change::SetField {
+                    name,
+                    value: Some(v),
+                    ..
+                } => Some(said(name, v)),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
