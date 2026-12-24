@@ -4,6 +4,7 @@ use thiserror::Error;
 
 use crate::ical::value::{IcalDateTime, escape_text, format_date_time};
 use crate::ical::{Calendar, Component, Param, Property};
+use crate::model::Per;
 use crate::repeatinput::RepeatSpec;
 
 pub(crate) mod alert;
@@ -41,6 +42,40 @@ pub enum Change {
     /// Set, change or (`None`) remove the task's custom alert, in minutes before the due
     /// value. Needs a due date; tasks with alerts Twydo can't edit are refused.
     Alert(Option<crate::model::AlertOffset>),
+    /// Set or add the custom field of that name; what is not given stays. A new field is for
+    /// this time, with an empty value. `occurrence` is the stamp of the task the change was
+    /// made on, `None` if it had none.
+    SetField {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        per: Option<Per>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        occurrence: Option<String>,
+    },
+    RemoveField {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        occurrence: Option<String>,
+    },
+    /// Remove an unclear field by its position in the file of revision `rev`.
+    RemoveFieldAt {
+        index: u32,
+        rev: String,
+    },
+}
+
+/// A custom field of a new task.
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct NewField {
+    pub name: String,
+    pub value: String,
+    /// Absent means this time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per: Option<Per>,
 }
 
 /// A task to create in `collection`.
@@ -56,6 +91,8 @@ pub struct NewTask {
     pub parent: Option<String>,
     /// Recurrence anchored on the due date or start date.
     pub repeat: Option<RepeatSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<NewField>,
 }
 
 impl NewTask {
@@ -69,6 +106,7 @@ impl NewTask {
             start: None,
             parent: None,
             repeat: None,
+            fields: Vec::new(),
         }
     }
 }

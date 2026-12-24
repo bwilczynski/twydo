@@ -296,6 +296,102 @@
               "Alert"
             ],
             "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Set or add the custom field of that name; what is not given stays. A new field is for\nthis time, with an empty value. `occurrence` is the stamp of the task the change was\nmade on, `None` if it had none.",
+            "properties": {
+              "SetField": {
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "occurrence": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "per": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Per"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "value": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "SetField"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "RemoveField": {
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "occurrence": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "RemoveField"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Remove an unclear field by its position in the file of revision `rev`.",
+            "properties": {
+              "RemoveFieldAt": {
+                "properties": {
+                  "index": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "rev": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "index",
+                  "rev"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "RemoveFieldAt"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -2355,6 +2451,33 @@
         ],
         "type": "object"
       },
+      "NewField": {
+        "description": "A custom field of a new task.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "per": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Per"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent means this time."
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "type": "object"
+      },
       "NewTask": {
         "description": "A task to create in `collection`.",
         "properties": {
@@ -2376,6 +2499,12 @@
                 "type": "null"
               }
             ]
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/NewField"
+            },
+            "type": "array"
           },
           "parent": {
             "type": [
@@ -5359,7 +5488,7 @@
   },
   "info": {
     "title": "tdo",
-    "version": "7"
+    "version": "8"
   },
   "methods": [
     {
@@ -6314,5 +6443,5 @@
       }
     }
   },
-  "x-protocol": 7
+  "x-protocol": 8
 }

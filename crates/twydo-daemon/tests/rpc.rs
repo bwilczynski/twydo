@@ -90,7 +90,7 @@ fn the_daemon_refuses_generation_five_and_speaks_six() {
     let fx = Fixture::new(&[("inbox", "a", "Alpha", None)]);
     let td = TestDaemon::start(&fx);
     let params = HelloParams {
-        protocol: 5,
+        protocol: 7,
         ..td.hello_params()
     };
     let err = td
@@ -98,12 +98,12 @@ fn the_daemon_refuses_generation_five_and_speaks_six() {
         .call::<_, HelloResult>("hello", params)
         .unwrap_err();
     assert_eq!(kind(&err), ErrorKind::Protocol);
-    assert_eq!(err_data(&err).protocol, Some(7));
+    assert_eq!(err_data(&err).protocol, Some(8));
     let hello: HelloResult = td.raw().call("hello", td.hello_params()).unwrap();
-    assert_eq!(hello.protocol, 7);
+    assert_eq!(hello.protocol, 8);
     let c = td.client();
     let info: DaemonInfo = c.call("daemon.info", empty()).unwrap();
-    assert_eq!(info.protocol, 7);
+    assert_eq!(info.protocol, 8);
     let settings: SettingsGetResult = c.call("settings.get", empty()).unwrap();
-    assert_eq!(settings.protocol, 7);
+    assert_eq!(settings.protocol, 8);
 }

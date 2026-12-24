@@ -4,7 +4,7 @@ pub mod protocol;
 pub mod schema;
 
 /// The wire protocol version this build speaks.
-pub const PROTOCOL: u32 = 7;
+pub const PROTOCOL: u32 = 8;
 
 pub mod client;
 pub mod paths;

@@ -3,14 +3,17 @@
 mod common;
 
 use chrono::{TimeZone, Utc};
-use common::{FakeClock, Fixture, TestDaemon, empty, kind, submit_at};
+use common::{FakeClock, Fixture, TestDaemon, based, empty, kind, submit_at};
 use serde_json::json;
 use twydo_core::conflicts::{ConflictKind, ConflictStore, NewConflict, Side};
 use twydo_core::details;
-use twydo_core::edit::{Change, Op};
+use twydo_core::edit::{Change, NewTask, Op};
+use twydo_core::model::Per;
 use twydo_core::store::bind_vdir_state;
 use twydo_core::store::fsio::VdirLock;
-use twydo_daemon::protocol::methods::{BasedOn, DaemonInfo, WriteOutcome};
+use twydo_daemon::protocol::methods::{
+    BasedOn, CheckParams, CheckResult, DaemonInfo, WriteOutcome,
+};
 use twydo_daemon::protocol::rpc::ErrorKind;
 use twydo_daemon::protocol::tasks::{TasksFormResult, TasksGetResult};
 use twydo_daemon::protocol::wire::WireSnapshot;
@@ -738,4 +741,149 @@ fn a_form_that_moves_the_due_and_replaces_the_repeat_is_saved() {
         assert_eq!(written.contains("RRULE"), repeat == "daily", "{written}");
         assert!(!written.contains("X-TWYDO-SERIES-DUE"), "{written}");
     }
+}
+
+const FIELDS: &str = "X-TWYDO-FIELD;X-NAME=Supplier;X-PER=SERIES;X-FOO=bar:billing@supplier.example\r\n\
+    X-TWYDO-FIELD;X-NAME=Amount;X-PER=OCCURRENCE:214.50 PLN\r\n\
+    X-TWYDO-FIELD;X-NAME=Other:hidden\r\n";
+
+fn set_field(name: &str, value: Option<&str>, per: Option<Per>, stamp: Option<&str>) -> Change {
+    Change::SetField {
+        name: name.into(),
+        value: value.map(Into::into),
+        per,
+        occurrence: stamp.map(Into::into),
+    }
+}
+
+#[test]
+fn the_phone_form_keeps_fields() {
+    let (fx, td, g) = with_task(FIELDS);
+    let r = form_call(
+        &td,
+        json!({ "uid": "t", "initial": values_of(&g), "values": typed(&g, json!({"title": "Pay"})) }),
+    );
+    let c = td.client();
+    let based = BasedOn {
+        epoch: r.epoch.clone(),
+        revision: r.revision,
+    };
+    let w = submit_at(&c, based, &c.next_request_id(), r.op.unwrap()).unwrap();
+    assert_eq!(w.outcome, WriteOutcome::Applied);
+    let after = fx.read("inbox/t.ics");
+    assert!(after.contains("SUMMARY:Pay\r\n"), "{after}");
+    assert!(after.contains(FIELDS), "{after}");
+}
+
+#[test]
+fn an_old_stamp_is_refused_on_the_current_revision() {
+    let file = |stamp: &str| {
+        ics(
+            "t",
+            "Invoice",
+            &format!("{FIELDS}X-TWYDO-OCCURRENCE:{stamp}\r\n"),
+        )
+    };
+    let fx = Fixture::new(&[]);
+    fx.write("inbox/t.ics", &file("first"));
+    let td = start(&fx);
+    // Another device completed the occurrence; the client has seen that revision.
+    td.touch_outside("inbox/t.ics", &file("second"));
+    let c = td.client();
+    let guarded = |stamp: Option<&str>| {
+        [
+            set_field("Amount", Some("1"), None, stamp),
+            Change::RemoveField {
+                name: "Amount".into(),
+                occurrence: stamp.map(Into::into),
+            },
+            set_field("Amount", None, Some(Per::Series), stamp),
+            set_field("Supplier", None, Some(Per::Occurrence), stamp),
+            set_field("Invoice", Some("1"), None, stamp),
+            set_field("Other", None, Some(Per::Series), stamp),
+        ]
+    };
+    let edit = |change: Change| Op::Edit {
+        uid: "t".into(),
+        changes: vec![change],
+    };
+    let check = |op: Op| -> CheckResult {
+        c.call(
+            "op.check",
+            CheckParams {
+                based_on: based(&c),
+                op,
+            },
+        )
+        .unwrap()
+    };
+    for stale in [Some("first"), None] {
+        for change in guarded(stale) {
+            let r = check(edit(change.clone()));
+            assert!(!r.allowed, "{change:?}");
+            let reason = r.reason.unwrap();
+            assert!(
+                reason.contains("was for an occurrence that is now completed"),
+                "{reason}"
+            );
+            let err = submit_at(&c, based(&c), &c.next_request_id(), edit(change)).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("was for an occurrence that is now completed"),
+                "{err}"
+            );
+        }
+    }
+    assert_eq!(fx.read("inbox/t.ics"), file("second"));
+    for change in guarded(Some("second")) {
+        assert!(check(edit(change.clone())).allowed, "{change:?}");
+    }
+}
+
+#[test]
+fn field_changes_survive_the_socket() {
+    for value in [None, Some(""), Some("214.50 PLN")] {
+        let op = Op::Edit {
+            uid: "t".into(),
+            changes: vec![
+                set_field("Amount", value, Some(Per::Occurrence), Some("first")),
+                set_field("Supplier", value, None, None),
+                Change::RemoveField {
+                    name: "Old".into(),
+                    occurrence: Some("first".into()),
+                },
+                Change::RemoveField {
+                    name: "Older".into(),
+                    occurrence: None,
+                },
+                Change::RemoveFieldAt {
+                    index: 2,
+                    rev: "0123456789abcdef".into(),
+                },
+            ],
+        };
+        let json = serde_json::to_string(&op).unwrap();
+        assert_eq!(serde_json::from_str::<Op>(&json).unwrap(), op);
+        let set = &serde_json::to_value(&op).unwrap()["Edit"]["changes"][1]["SetField"];
+        assert_eq!(set.get("value").and_then(|v| v.as_str()), value);
+        assert!(set.get("per").is_none() && set.get("occurrence").is_none());
+    }
+    let old: NewTask = serde_json::from_value(json!({
+        "collection": "inbox", "summary": "Old client", "description": null,
+        "due": null, "start": null, "parent": null, "repeat": null
+    }))
+    .unwrap();
+    assert_eq!(old, NewTask::plain("inbox", "Old client"));
+
+    // An unclear field reaches a client without its value.
+    let (_fx, td, _) = with_task(FIELDS);
+    let s: serde_json::Value = td.client().call("snapshot.get", empty()).unwrap();
+    assert!(!s.to_string().contains("hidden"), "{s}");
+    let snap: WireSnapshot = serde_json::from_value(s).unwrap();
+    let t = snap.tasks.iter().find(|t| t.task.uid == "t").unwrap();
+    let other = &t.task.fields[2];
+    assert_eq!(
+        (other.name.as_str(), &other.value, other.per),
+        ("Other", &None, None)
+    );
 }

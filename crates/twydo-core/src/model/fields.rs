@@ -1,4 +1,5 @@
-//! Custom fields and the occurrence stamp (custom fields design, section 4). Read side only.
+//! Custom fields and the occurrence stamp (custom fields design, section 4). The model and the reader;
+//! `edit/own/fields.rs` writes them.
 
 use std::collections::HashMap;
 

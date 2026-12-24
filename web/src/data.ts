@@ -32,7 +32,7 @@ export const viewKey = (ref: ViewRef): string =>
 /** `updated`: the server is newer than this page, which can only be reloaded. */
 export type Connection = "connecting" | "open" | "closed" | "unpaired" | "updated";
 /** The protocol generation this page speaks; a newer daemon closes an older page. */
-export const PAGE_GENERATION = 7;
+export const PAGE_GENERATION = 8;
 
 const sameTarget = (a: Visible, b: Visible): boolean => {
   if (isTask(a) || isTask(b)) return isTask(a) && isTask(b) && a.task === b.task;

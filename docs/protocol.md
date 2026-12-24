@@ -3,7 +3,7 @@
 `tdo daemon` serves the TUI and the CLI over a Unix socket. You can write your own client
 against the same protocol. This page is the short version; the design has the detail
 ([§6](superpowers/specs/2026-11-09-daemon-design.md#6-the-protocol), with later generations in the current schema), and the schema files below
-are the reference. The protocol is generation 7, as declared by the daemon. The generated schema is the reference for client integrations. Read the schema before building an independent client; method results evolve with the generation.
+are the reference. The protocol is generation 8, as declared by the daemon. The generated schema is the reference for client integrations. Read the schema before building an independent client; method results evolve with the generation.
 
 ## The socket
 
@@ -37,7 +37,7 @@ The first call. It names the client and the instance it means:
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"hello","params":{"client":"my-client","version":"0.1.0",
- "protocol":7,"session":null,
+ "protocol":8,"session":null,
  "instance":{"config":"/home/user/.config/twydo/config.toml","vdir":null}}}
 ```
 
