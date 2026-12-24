@@ -725,7 +725,7 @@ describe("all views", () => {
   it("opens the socket with the page generation", async () => {
     setup();
     await opened();
-    expect(FakeWebSocket.last.url).toBe("ws://x/ws?generation=7");
+    expect(FakeWebSocket.last.url).toBe("ws://x/ws?generation=8");
   });
 
   it("close code 4006 is a terminal updated state without a reconnect", async () => {

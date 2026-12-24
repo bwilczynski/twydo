@@ -176,7 +176,7 @@ fn end_to_end_pair_and_views_get() {
     let devices = gw(&env, &state).arg("devices").output().unwrap();
     assert!(String::from_utf8_lossy(&devices.stdout).contains("Pixel"));
 
-    let mut req = format!("ws://{addr}/ws?generation=7")
+    let mut req = format!("ws://{addr}/ws?generation=8")
         .into_client_request()
         .unwrap();
     req.headers_mut()

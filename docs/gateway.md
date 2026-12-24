@@ -178,7 +178,7 @@ The daemon applies the same structural checks to phone and desktop writes.
 
 The display device reads `views.get` with `{"view": "dashboard"}` (see
 [the protocol](protocol.md)). The gateway, its embedded page and the daemon use
-protocol generation 7. A page left open through an upgrade gets WebSocket close code
+protocol generation 8. A page left open through an upgrade gets WebSocket close code
 4006 before it sends task requests. Use **Reload** when the page says Twydo was
 updated. Existing pairing and push subscriptions remain available when the gateway's
 origin and state directory stay the same.

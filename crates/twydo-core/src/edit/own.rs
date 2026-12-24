@@ -15,6 +15,7 @@ use crate::ical::value::{IcalDateTime, escape_text, format_date_time, parse_date
 use crate::ical::{Calendar, Component, Param, Property, new_calendar};
 use crate::model::AlertOffset;
 use crate::model::alert::CustomAlert;
+use crate::model::fields::{CustomField, read_fields};
 use crate::model::own::{
     SERIES_DUE, custom_alert, instant_in, repeat_problem, series_due, until_fits,
 };
@@ -23,6 +24,7 @@ use crate::recur::{self, DayEdit};
 
 mod complete;
 mod family;
+mod fields;
 
 pub use complete::{Repeated, complete, complete_repeating, reopen, reopen_ended};
 pub use family::{
@@ -80,6 +82,9 @@ pub fn apply_changes(
     let mut work = cal.clone();
     let todo = the_todo(&mut work)?;
     check_due_changes(changes)?;
+    // Field names mean what they did before this operation.
+    let before = read_fields(todo);
+    fields::remove_at(todo, cal, changes)?;
     let mut notes = Vec::new();
     let mut ordered: Vec<&Change> = changes.iter().collect();
     // A start cleared with a one-off due goes first: the due is checked against the start left.
@@ -94,7 +99,7 @@ pub fn apply_changes(
         ordered.sort_by_key(|c| matches!(c, Change::Repeat(_)));
     }
     for c in ordered {
-        apply_one(todo, c, replaced, tz, &mut notes)?;
+        apply_one(todo, c, &before, replaced, tz, &mut notes)?;
     }
     touch(todo, now);
     *cal = work;
@@ -234,6 +239,7 @@ pub fn new_task(
     if let Some(o) = order {
         todo.insert_prop(prop("X-TWYDO-ORDER", &o.to_string()), None);
     }
+    fields::add_new(&mut todo, &t.fields)?;
     let mut root = Component::new("VCALENDAR");
     root.insert_prop(prop("VERSION", "2.0"), None);
     root.insert_prop(prop("PRODID", PRODID), None);
@@ -261,6 +267,7 @@ fn unsupported(msg: impl Into<String>) -> EditError {
 fn apply_one(
     todo: &mut Component,
     change: &Change,
+    before: &[CustomField],
     replaced: bool,
     tz: Tz,
     notes: &mut Vec<Notice>,
@@ -296,6 +303,24 @@ fn apply_one(
             set_repeat(todo, spec.as_ref(), notes)
         }
         Change::Alert(a) => set_alert(todo, *a),
+        Change::SetField {
+            name,
+            value,
+            per,
+            occurrence,
+        } => fields::set(
+            todo,
+            before,
+            name,
+            value.as_deref(),
+            *per,
+            occurrence.as_deref(),
+        ),
+        Change::RemoveField { name, occurrence } => {
+            fields::remove(todo, before, name, occurrence.as_deref())
+        }
+        // Applied first: see `fields::remove_at`.
+        Change::RemoveFieldAt { .. } => Ok(()),
     }
 }
 

@@ -772,7 +772,7 @@ fn settings_without_sync() {
     let s = settings(&td);
     let info: DaemonInfo = td.client().call("daemon.info", json!({})).unwrap();
     assert_eq!(s.version, info.version);
-    assert_eq!(s.protocol, 7);
+    assert_eq!(s.protocol, 8);
     assert_eq!(s.server, None);
     assert_eq!(s.sync, None);
     assert_eq!(s.reminders, None);

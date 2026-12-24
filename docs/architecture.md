@@ -102,7 +102,7 @@ reconnects when it is back and says `daemon restarted`.
 The daemon speaks JSON-RPC over the socket, one message per line; see
 [protocol.md](protocol.md) for people writing their own client.
 
-The current protocol generation is 6. Its protocol is described by `schema/tdo.openrpc.json`, generated from the Rust types; a test
+The current protocol generation is 8. Its protocol is described by `schema/tdo.openrpc.json`, generated from the Rust types; a test
 compares it with `schema/released.openrpc.json` and fails on a change that would break a
 released client. The release PR refreshes `released.openrpc.json`. The protocol's own enums that
 clients receive (outcomes, operation states,

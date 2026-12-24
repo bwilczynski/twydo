@@ -10,6 +10,7 @@ use common::{
     Fixture, TestDaemon, count_titled, edit_title, empty, kind, queue_op, snapshot, submit, task,
     todo_ics, undo,
 };
+use twydo_core::edit::{Change, Op};
 use twydo_core::store::bind_vdir_state;
 use twydo_core::store::fsio::VdirLock;
 use twydo_core::store::journal::RequestRef;
@@ -784,4 +785,42 @@ fn a_last_day_repeat_is_applied_by_the_sync_runners_drain() {
     let (_, state) = op_finished(&c, &a.op_id);
     assert!(matches!(state, OpState::Applied { .. }), "{state:?}");
     assert_eq!(count_titled(&td, "Monthly end"), 1);
+}
+
+#[test]
+fn a_queued_field_edit_keeps_to_its_occurrence() {
+    let fx = fx();
+    let with_stamp =
+        todo_ics("u1", "One", None).replace("END:VTODO", "X-TWYDO-OCCURRENCE:second\r\nEND:VTODO");
+    fx.write("inbox/u1.ics", &with_stamp);
+    let td = TestDaemon::start(&fx);
+    let c = td.client();
+    let _: serde_json::Value = c.call("events.subscribe", empty()).unwrap();
+    let job = td.handle().hold_long(LongKind::Test);
+    let amount = |stamp: &str| Op::Edit {
+        uid: "u1".into(),
+        changes: vec![Change::SetField {
+            name: "Amount".into(),
+            value: Some("214.50 PLN".into()),
+            per: None,
+            occurrence: Some(stamp.into()),
+        }],
+    };
+    let err = submit(&c, amount("first")).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("was for an occurrence that is now completed"),
+        "{err}"
+    );
+    assert_eq!(queue_len(&fx), 0);
+    let r = submit(&c, amount("second")).unwrap();
+    assert_eq!(r.outcome, WriteOutcome::Queued);
+    drop(job);
+    let (_, state) = op_finished(&c, &r.op_id);
+    assert!(matches!(state, OpState::Applied { .. }), "{state:?}");
+    let after = fx.read("inbox/u1.ics");
+    assert!(
+        after.contains("X-TWYDO-FIELD;X-NAME=Amount;X-PER=OCCURRENCE:214.50 PLN"),
+        "{after}"
+    );
 }

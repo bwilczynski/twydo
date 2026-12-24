@@ -170,6 +170,19 @@ impl Component {
                 .iter()
                 .position(|q| q.name.eq_ignore_ascii_case(n))
         });
+        self.insert_at(p, after_idx);
+    }
+
+    /// As [`Component::insert_prop`], but after the last property named `after`.
+    pub fn insert_prop_after_last(&mut self, p: Property, after: &str) {
+        let after_idx = self
+            .props
+            .iter()
+            .rposition(|q| q.name.eq_ignore_ascii_case(after));
+        self.insert_at(p, after_idx);
+    }
+
+    fn insert_at(&mut self, p: Property, after_idx: Option<usize>) {
         let after_idx = after_idx.or_else(|| self.props.len().checked_sub(1));
         let slot_pos = match after_idx {
             Some(i) => {
