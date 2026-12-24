@@ -119,6 +119,13 @@ pub struct Task {
     /// (`X-TWYDO-SERIES-DUE`, new format only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub series_due: Option<IcalDateTime>,
+    /// Custom fields in file order (`X-TWYDO-FIELD`, new format only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<super::fields::CustomField>,
+    /// The stamp of this occurrence; none before the task first advanced
+    /// (`X-TWYDO-OCCURRENCE`, new format only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrence: Option<String>,
 }
 
 /// Whether a relative alert was counted from the date it names.
