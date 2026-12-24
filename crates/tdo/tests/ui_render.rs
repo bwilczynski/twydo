@@ -13,7 +13,7 @@ use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Color, Modifier};
 use tdo::app::{App, Mode, Pane};
-use tdo::form::Field;
+use tdo::form::{Field, Spot};
 use tdo::ui::draw;
 use twydo_core::config::{Config, ListPrefs, Sort, SortField};
 use twydo_core::views::{NEXT_7_DAYS, Snapshot, View, counts};
@@ -2626,7 +2626,8 @@ fn a_focused_custom_field_leaves_no_cursor_on_a_builtin_one() {
         let shown = marked_text(&render(&mut a, 120, 30));
         // The status line's mode chip is reversed too.
         let panes = shown.rsplit_once('\n').unwrap().0;
-        assert!(!panes.contains('['), "{shown}");
+        assert_eq!(panes.matches('[').count(), 1, "{shown}");
+        assert!(row_with(panes, "[").contains("│ Ref "), "{shown}");
     }
 }
 
@@ -2686,4 +2687,540 @@ fn a_typed_value_of_a_task_that_is_gone_is_on_the_status_line() {
     a.write_finished(Err(format!("\"{title}\" no longer exists")));
     let status = status_of(&mut a, 80);
     assert!(status.contains("not saved: Amount 214; "), "{status}");
+}
+
+/// A `X-TWYDO-FIELD` line; `per` is as written (`SERIES`, `OCCURRENCE`, or anything else).
+fn field_line(name: &str, per: &str, value: &str) -> String {
+    format!("X-TWYDO-FIELD;X-NAME=\"{name}\";X-PER={per}:{value}\r\n")
+}
+
+const MONTHLY: &str = "DUE;VALUE=DATE:20261128\r\nRRULE:FREQ=MONTHLY;BYMONTHDAY=28\r\n";
+
+/// One task, "Pay electricity", with `extra` lines, under the cursor. The directory keeps it.
+fn bill_app(extra: &str) -> (tempfile::TempDir, App) {
+    let dir = vdir_with(&[("bill.ics", &todo("bill", "Pay electricity", extra))]);
+    let mut a = App::new(snapshot_at(dir.path()), now());
+    a.view = View::All;
+    (dir, a)
+}
+
+fn supplier_and_amount() -> String {
+    field_line("Supplier", "SERIES", "billing@supplier.example")
+        + &field_line("Amount", "OCCURRENCE", "214.50 PLN")
+}
+
+/// The Details pane's text lines: without borders, padding and trailing spaces.
+fn details_body(a: &mut App, w: u16) -> Vec<String> {
+    details_lines(&render(a, w, 30))
+        .iter()
+        .filter_map(|l| l.strip_prefix("│ "))
+        .map(|l| l.trim_end_matches('│').trim_end().to_string())
+        .collect()
+}
+
+fn type_keys(a: &mut App, keys: &str) {
+    for c in keys.chars() {
+        press(a, c);
+    }
+}
+
+#[test]
+fn details_list_fields_after_the_dates() {
+    let fields = supplier_and_amount()
+        + &field_line("Invoice", "OCCURRENCE", "FV/12/2026")
+        + &field_line("Empty", "SERIES", "");
+    let (_dir, mut a) = bill_app(&format!(
+        "{MONTHLY}DTSTART;VALUE=DATE:20261120\r\n{fields}DESCRIPTION:Synthetic note\r\n"
+    ));
+    let body = details_body(&mut a, 110);
+    assert_eq!(
+        &body[..12],
+        [
+            "Pay electricity",
+            "",
+            "List      synthetic",
+            "Due       28 Nov",
+            "Repeat    Monthly on the 28th",
+            "Start     20 Nov",
+            "Supplier  billing@supplier.exam…",
+            "Amount    214.50 PLN · this time",
+            "Invoice   FV/12/2026 · this time",
+            "Empty     —",
+            "",
+            "── Notes ──",
+        ],
+        "{body:#?}"
+    );
+    let wide = details_body(&mut a, 150);
+    assert!(
+        wide.contains(&"Supplier  billing@supplier.example".to_string()),
+        "{wide:#?}"
+    );
+}
+
+#[test]
+fn details_of_a_task_that_does_not_repeat_name_no_kind() {
+    let (_dir, mut a) = bill_app(&supplier_and_amount());
+    let body = details_body(&mut a, 110);
+    assert!(
+        body.contains(&"Amount    214.50 PLN".to_string()),
+        "{body:#?}"
+    );
+}
+
+#[test]
+fn details_never_wrap_a_field() {
+    let long = "9".repeat(500);
+    let fields = field_line("Long", "OCCURRENCE", &long)
+        + &field_line("Emoji", "OCCURRENCE", &"🧾✔️".repeat(40))
+        + &field_line("請求書番号請求書番号", "OCCURRENCE", &"電気料金".repeat(30))
+        + &field_line("Twice named one", "OCCURRENCE", &long)
+        + &field_line("Twice named one", "OCCURRENCE", "")
+        + &field_line("Last", "SERIES", "end");
+    let (_dir, mut a) = bill_app(&format!("{MONTHLY}{fields}"));
+    let body = details_body(&mut a, 110);
+    let at = body.iter().position(|l| l.starts_with("Long")).unwrap();
+    let rows = &body[at..];
+    assert!(rows.len() >= 6, "{body:#?}");
+    assert!(rows[0].ends_with("9… · this time"), "{body:#?}");
+    assert!(rows[1].starts_with("Emoji"), "{body:#?}");
+    assert!(rows[1].ends_with("… · this time"), "{body:#?}");
+    assert!(rows[2].starts_with('請'), "{body:#?}");
+    assert!(rows[2].contains('…'), "{body:#?}");
+    // Twelve cells of name leave no room for both notes: the flaw stays, whole.
+    assert!(rows[3].starts_with("Twice named…"), "{body:#?}");
+    assert!(rows[3].ends_with("· name used twice"), "{body:#?}");
+    assert!(rows[4].ends_with("· name used twice"), "{body:#?}");
+    assert!(rows[5].starts_with("Last "), "{body:#?}");
+    // A filled field never looks empty: the label gives up a cell for the value.
+    assert_eq!(rows[3], "Twice named… … · name used twice", "{body:#?}");
+}
+
+#[test]
+fn an_unknown_kind_never_shows_its_value() {
+    let (_dir, mut a) = bill_app(&format!(
+        "{MONTHLY}{}",
+        field_line("Secret", "SOMETIMES", "raw-value-7731")
+    ));
+    let pane = text(&render(&mut a, 120, 30));
+    assert!(
+        details_body(&mut a, 120).contains(&"Secret  kind unknown".to_string()),
+        "{pane}"
+    );
+    assert!(!pane.contains("raw-value"), "{pane}");
+    a.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+    for (w, h) in [(120, 30), (44, 30), (26, 30)] {
+        let card = text(&render(&mut a, w, h));
+        assert!(!card.contains("raw-value"), "{card}");
+    }
+    let card = text(&render(&mut a, 120, 30));
+    assert!(card.contains("kind unknown │"), "{card}");
+    // With no room for the mark beside it, the value column says it instead.
+    let narrow = text(&render(&mut a, 26, 30));
+    assert!(narrow.contains("Secret  kind unk"), "{narrow}");
+}
+
+/// The card's row holding `needle`.
+fn row_with(screen: &str, needle: &str) -> String {
+    screen
+        .lines()
+        .find(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("{needle:?} not on:\n{screen}"))
+        .to_string()
+}
+
+#[test]
+fn the_card_shows_kinds_only_when_the_task_repeats() {
+    let fields = supplier_and_amount();
+    let (_dir, mut a) = bill_app(&format!("{MONTHLY}{fields}"));
+    a.handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::NONE));
+    let card = marked_text(&render(&mut a, 120, 30));
+    // Between Alert and Notes, then "+ field".
+    let at = |s: &str| card.find(s).unwrap_or_else(|| panic!("{s}:\n{card}"));
+    assert!(at("│ │ Alert ") < at("│ │ Supplier  billing"), "{card}");
+    assert!(
+        at("│ │ Amount    214.50 PLN[ ]") < at("│ │ + field "),
+        "{card}"
+    );
+    assert!(at("│ │ + field ") < at("│ │ Notes "), "{card}");
+    assert!(
+        row_with(&card, "│ │ Supplier").contains("every time │"),
+        "{card}"
+    );
+    assert!(
+        row_with(&card, "│ │ Amount").contains("this time │"),
+        "{card}"
+    );
+    assert!(
+        card.contains(" Ctrl-s save · Ctrl-t every/this · Ctrl-x remove "),
+        "{card}"
+    );
+    press_key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
+    let card = text(&render(&mut a, 120, 30));
+    assert!(
+        card.contains(" Enter save · Ctrl-s save · Esc cancel "),
+        "{card}"
+    );
+    press(&mut a, 'R');
+    let card = text(&render(&mut a, 120, 30));
+    assert!(
+        card.contains(" Enter value · Ctrl-s save · Esc cancel "),
+        "{card}"
+    );
+    press_key(&mut a, KeyCode::Backspace, KeyModifiers::NONE);
+
+    // A subtask of a repeating parent.
+    let parent = todo("p", "Synthetic parent", MONTHLY);
+    let child = todo("c", "Pay electricity", &format!("RELATED-TO:p\r\n{fields}"));
+    let dir = vdir_with(&[("p.ics", &parent), ("c.ics", &child)]);
+    let mut a = App::new(snapshot_at(dir.path()), now());
+    a.view = View::All;
+    press_key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    press(&mut a, 'j');
+    assert_eq!(select(&mut a, "Pay electricity"), "c");
+    let pane = details_body(&mut a, 150);
+    assert!(
+        pane.iter().any(|l| l.ends_with("PLN · this time")),
+        "{pane:#?}"
+    );
+    press(&mut a, 'F');
+    let card = text(&render(&mut a, 120, 30));
+    assert!(
+        row_with(&card, "│ │ Amount").contains("this time │"),
+        "{card}"
+    );
+
+    // No rule anywhere: no kinds, until Repeat has text.
+    let (_dir, mut a) = bill_app(&fields);
+    press(&mut a, 'F');
+    let card = text(&render(&mut a, 120, 30));
+    assert!(!card.contains("this time"), "{card}");
+    assert!(!card.contains("every time"), "{card}");
+    assert!(card.contains(" Ctrl-s save · Ctrl-x remove "), "{card}");
+    assert!(!card.contains("Ctrl-t"), "{card}");
+    tab_back_to(&mut a, Field::Repeat);
+    type_keys(&mut a, "monthly");
+    let card = text(&render(&mut a, 120, 30));
+    assert!(
+        row_with(&card, "│ │ Amount").contains("this time │"),
+        "{card}"
+    );
+}
+
+fn tab_back_to(a: &mut App, f: Field) {
+    for _ in 0..30 {
+        if a.form.as_ref().unwrap().focus() == Some(f) {
+            return;
+        }
+        press_key(a, KeyCode::BackTab, KeyModifiers::NONE);
+    }
+    panic!("{f:?} not reached by Shift-Tab");
+}
+
+#[test]
+fn a_narrow_card_keeps_the_value() {
+    let name = "Abcdefghij Klmnopqrst Uvwxyz12";
+    assert_eq!(name.chars().count(), 30);
+    let fields = field_line(name, "OCCURRENCE", "214.50")
+        + &field_line("Ref", "SERIES", "FV/12/2026")
+        + &field_line("Twice", "SERIES", "1234567")
+        + &field_line("Twice", "SERIES", "7654321");
+    let (_dir, mut a) = bill_app(&format!("{MONTHLY}{fields}"));
+    press(&mut a, 'i');
+    let card = marked_text(&render(&mut a, 40, 30));
+    // Unfocused, the name is cut to the column, 14 cells at most.
+    let row = row_with(&card, "Abcdefghij");
+    assert!(row.contains("Abcdefghij …  214.50"), "{card}");
+    assert!(row.contains("this time │"), "{card}");
+    assert!(row_with(&card, "FV/12/2…").contains("every time"), "{card}");
+    // The mark of a doubled name is longer: the value has its room first.
+    assert!(card.contains("1234567"), "{card}");
+    assert!(!card.contains("name used twice"), "{card}");
+
+    while !matches!(a.form.as_ref().unwrap().spot(), Spot::Row(0)) {
+        press_key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
+    }
+    let card = marked_text(&render(&mut a, 40, 30));
+    let at = |s: &str| card.find(s).unwrap_or_else(|| panic!("{s}:\n{card}"));
+    assert!(at(&format!("│ {name}")) < at("214.50[ ]"), "{card}");
+}
+
+#[test]
+fn twenty_fields_scroll_with_the_focus_and_the_error_in_sight() {
+    let fields: String = (1..=20)
+        .map(|i| {
+            field_line(
+                &format!("Field {i:02}"),
+                "OCCURRENCE",
+                &format!("value {i:02}"),
+            )
+        })
+        .collect();
+    let (_dir, mut a) = bill_app(&format!("{MONTHLY}{fields}DESCRIPTION:Synthetic note\r\n"));
+    press(&mut a, 'i');
+    let form = a.form.as_mut().unwrap();
+    form.error = Some("Synthetic refusal; Field 01 9 was for 28 Nov, now completed".into());
+    let spots = form.spots();
+    assert_eq!(spots.len(), 28, "{spots:?}");
+    // Down through every spot and back up.
+    let back = spots.iter().rev().skip(1).map(|s| (KeyCode::BackTab, *s));
+    let steps = spots.iter().skip(1).map(|s| (KeyCode::Tab, *s));
+    let first = std::iter::once((KeyCode::Null, spots[0]));
+    for (key, spot) in first.chain(steps).chain(back) {
+        press_key(&mut a, key, KeyModifiers::NONE);
+        assert_eq!(a.form.as_ref().unwrap().spot(), spot);
+        let screen = marked_text(&render(&mut a, 120, 24));
+        let want = match spot {
+            Spot::Row(i) => format!("Field {:02}  value {:02}[ ]", i + 1, i + 1),
+            Spot::Add => "+ field   [ ]".into(),
+            Spot::Builtin(Field::Title) => "Pay electricity[ ]".into(),
+            Spot::Builtin(Field::List) => "▌synthetic ▸".into(),
+            Spot::Builtin(Field::Due) => "Due       2026-11-28[ ]".into(),
+            Spot::Builtin(Field::Start) => "Start     [ ]".into(),
+            Spot::Builtin(Field::Repeat) => "Repeat    [ ]".into(),
+            Spot::Builtin(Field::Alert) => "Alert     [ ]".into(),
+            Spot::Builtin(Field::Notes) => "Notes     Synthetic note".into(),
+        };
+        assert!(screen.contains(&want), "{spot:?}: {want}\n{screen}");
+        assert!(screen.contains("now completed"), "{spot:?}\n{screen}");
+    }
+    // The format help comes with its field on a card that scrolls.
+    tab_to_spot(&mut a, Spot::Builtin(Field::Due));
+    press(&mut a, '?');
+    let screen = marked_text(&render(&mut a, 120, 24));
+    assert!(screen.contains("2026-11-28[ ]"), "{screen}");
+    assert!(screen.contains(Field::Due.help().unwrap()[0].0), "{screen}");
+}
+
+/// What is inside the edit card's overlay, without its borders.
+fn card_text(screen: &str) -> String {
+    let title = row_with(screen, " Edit task ");
+    let chars = |s: &str| s.chars().count();
+    let before = title.split(" Edit task ").next().unwrap();
+    let left = chars(before) - 1;
+    let width = 2 + chars(title[before.len()..].split('╮').next().unwrap());
+    screen
+        .lines()
+        .map(|l| l.chars().skip(left + 2).take(width - 4).collect::<String>())
+        .map(|l| l.trim_end().to_string() + " ")
+        .collect()
+}
+
+fn tab_to_spot(a: &mut App, spot: Spot) {
+    for _ in 0..40 {
+        if a.form.as_ref().unwrap().spot() == spot {
+            return;
+        }
+        press_key(a, KeyCode::Tab, KeyModifiers::NONE);
+    }
+    panic!("{spot:?} not reached by Tab");
+}
+
+/// A refusal as long as they get in ordinary use: the saved version and two expired edits.
+const LONG_REFUSAL: &str = "the task changed meanwhile; the form now shows the saved version \
+    with your changes (saving replaces its due); Amount 214.50 PLN was for 28 Nov, now \
+    completed; Invoice FV/12/2026 was for 28 Nov, now completed";
+
+#[test]
+fn a_long_refusal_on_a_short_card_shows_the_typed_values() {
+    let (_dir, mut a) = bill_app(&format!("{MONTHLY}{}", supplier_and_amount()));
+    press(&mut a, 'F');
+    a.form.as_mut().unwrap().error = Some(LONG_REFUSAL.into());
+    for (w, h) in [(120, 12), (59, 16), (44, 20)] {
+        let screen = marked_text(&render(&mut a, w, h));
+        assert!(screen.contains("214.50 PLN[ ]"), "{w}x{h}\n{screen}");
+        let card = card_text(&screen);
+        let words = card.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            words.contains("Amount 214.50 PLN was for 28 Nov"),
+            "{w}x{h}\n{screen}"
+        );
+        assert!(
+            words.contains("Invoice FV/12/2026 was for 28 Nov, now completed"),
+            "{w}x{h}\n{screen}"
+        );
+    }
+}
+
+#[test]
+fn names_and_values_with_control_characters_stay_on_one_line() {
+    let fields = field_line("Tab\there", "OCCURRENCE", "plain")
+        + &field_line("Note", "OCCURRENCE", "one\\ntwo\tthree")
+        + &field_line("Next", "OCCURRENCE", "after");
+    let (_dir, mut a) = bill_app(&format!("{MONTHLY}{fields}"));
+    let body = details_body(&mut a, 200);
+    let at = body
+        .iter()
+        .position(|l| l.starts_with("Tab here  "))
+        .unwrap();
+    assert!(body[at].ends_with("· name not valid"), "{body:#?}");
+    assert!(
+        body[at + 1].starts_with("Note      one two three · "),
+        "{body:#?}"
+    );
+    assert!(body[at + 2].starts_with("Next "), "{body:#?}");
+    press(&mut a, 'F');
+    let card = text(&render(&mut a, 100, 30));
+    assert!(row_with(&card, "│ Tab here").contains("plain"), "{card}");
+    assert!(
+        row_with(&card, "│ Note ").contains("one two three"),
+        "{card}"
+    );
+}
+
+#[test]
+fn a_wide_name_and_a_long_unbroken_error_can_be_read() {
+    let name = "請".repeat(30);
+    let (_dir, mut a) = bill_app(&format!(
+        "{MONTHLY}{}",
+        field_line(&name, "OCCURRENCE", "7")
+    ));
+    press(&mut a, 'F');
+    // Narrower than the Details pane, so only the card shows the name.
+    for w in [44, 100] {
+        let screen = marked_text(&render(&mut a, w, 30));
+        // A wide character takes two cells; the second reads as a space.
+        assert_eq!(screen.matches('請').count(), 30, "{screen}");
+        assert!(screen.contains("7[ ]"), "{screen}");
+    }
+    let typed = "x".repeat(495) + "-tail";
+    a.form.as_mut().unwrap().error = Some(format!("Amount {typed} was for 28 Nov"));
+    let screen = text(&render(&mut a, 60, 60));
+    let card = card_text(&screen);
+    let (_, error) = card.split_once("Amount ").unwrap();
+    let (value, _) = error.split_once("was for").unwrap();
+    assert_eq!(value.matches('x').count(), 495, "{screen}");
+    assert!(screen.contains("-tail"), "{screen}");
+    // Too long for half the card: it ends in an ellipsis and the field stays in sight.
+    let screen = marked_text(&render(&mut a, 60, 12));
+    assert!(screen.contains("7[ ]"), "{screen}");
+    assert!(row_with(&screen, "xxxx").contains('x'), "{screen}");
+    assert!(screen.contains("x… │"), "{screen}");
+    for (w, h) in [
+        (120, 8),
+        (44, 5),
+        (20, 5),
+        (16, 3),
+        (6, 3),
+        (3, 2),
+        (1, 1),
+        (0, 0),
+    ] {
+        render(&mut a, w, h);
+    }
+}
+
+#[test]
+fn a_narrow_card_keeps_the_remove_key_in_its_footer() {
+    for (extra, keys) in [
+        (MONTHLY, " Ctrl-s · Ctrl-t · Ctrl-x remove "),
+        ("", " Ctrl-s save · Ctrl-x remove "),
+    ] {
+        let (_dir, mut a) = bill_app(&format!("{extra}{}", supplier_and_amount()));
+        press(&mut a, 'F');
+        tab_to_spot(&mut a, Spot::Row(0));
+        for w in [40, 44] {
+            let screen = text(&render(&mut a, w, 30));
+            assert!(screen.contains(keys), "{w}\n{screen}");
+        }
+        let screen = text(&render(&mut a, 26, 30));
+        assert!(screen.contains(" Ctrl-x remove "), "{screen}");
+    }
+}
+
+/// Error lines of one word each, as wide as the card's text on a 59-column screen.
+fn error_of(lines: usize) -> String {
+    (1..=lines)
+        .map(|i| format!("e{i:02}{}", "x".repeat(50)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn a_card_error_takes_the_rows_the_fields_leave() {
+    // (task lines, screen height, error lines, shown): the card has 7 field lines without
+    // custom fields and 10 with two, in a room 2 rows less than the screen.
+    for (extra, h, lines, shown) in [
+        (String::new(), 22, 15, 13),
+        (supplier_and_amount(), 32, 25, 20),
+    ] {
+        let (_dir, mut a) = bill_app(&extra);
+        press(&mut a, 'i');
+        a.form.as_mut().unwrap().error = Some(error_of(lines));
+        let screen = marked_text(&render(&mut a, 59, h));
+        assert!(screen.contains("Pay electricity[ ]"), "{screen}");
+        assert!(screen.contains("Notes "), "{screen}");
+        assert!(screen.contains(&format!("e{shown:02}x")), "{screen}");
+        assert!(!screen.contains(&format!("e{:02}x", shown + 1)), "{screen}");
+        assert!(screen.contains("x… │"), "{screen}");
+    }
+}
+
+#[test]
+fn a_cut_card_error_keeps_the_typed_values() {
+    let fields = supplier_and_amount();
+    let (dir, mut a) = bill_app(&format!("{MONTHLY}{fields}"));
+    let path = dir.path().join("synthetic/bill.ics");
+    let snapshot = || {
+        let rev = twydo_core::views::rev_of(&fs::read(&path).unwrap());
+        snapshot_at(dir.path()).with_revs([("bill".to_string(), rev)].into())
+    };
+    a.reload(snapshot());
+    press(&mut a, 'F');
+    press_key(&mut a, KeyCode::Char('u'), KeyModifiers::CONTROL);
+    type_keys(&mut a, "198.20 PLN");
+    // Completed elsewhere meanwhile.
+    let next = format!("X-TWYDO-OCCURRENCE:next\r\n{MONTHLY}{fields}");
+    fs::write(&path, todo("bill", "Pay electricity", &next)).unwrap();
+    a.reload(snapshot());
+    a.write_finished(Err("synthetic reason ".repeat(60)));
+    let screen = marked_text(&render(&mut a, 59, 14));
+    let card = card_text(&screen);
+    assert!(
+        card.contains("Amount 198.20 PLN was for 28 Nov"),
+        "{screen}"
+    );
+    assert!(screen.contains("… "), "{screen}");
+}
+
+/// The rows of the edit card's overlay, borders included.
+fn card_rows(screen: &str) -> Vec<String> {
+    let title = row_with(screen, " Edit task ");
+    let before = title.split(" Edit task ").next().unwrap();
+    let left = before.chars().count() - 1;
+    let mut out = Vec::new();
+    for l in screen.lines().skip_while(|l| !l.contains(" Edit task ")) {
+        let row: String = l.chars().skip(left).collect();
+        let row = row.split_inclusive(['╮', '╯']).next().unwrap_or(&row);
+        let row = match row.strip_prefix('│') {
+            Some(inside) => inside.split('│').next().unwrap().to_string(),
+            None => row.to_string(),
+        };
+        let last = row.starts_with('╰');
+        out.push(row);
+        if last {
+            break;
+        }
+    }
+    out
+}
+
+#[test]
+fn a_card_without_fields_scrolls_only_when_too_tall() {
+    let (_dir, mut a) = bill_app(&format!("{MONTHLY}DESCRIPTION:Synthetic note\r\n"));
+    press(&mut a, 'i');
+    let tall = text(&render(&mut a, 59, 30));
+    let rows = card_rows(&tall).len() as u16;
+    // It fits: the same card at every height.
+    for h in rows..30 {
+        let screen = text(&render(&mut a, 59, h));
+        assert_eq!(card_rows(&screen), card_rows(&tall), "{h}\n{screen}");
+    }
+    let screen = marked_text(&render(&mut a, 59, 7));
+    assert!(screen.contains("Pay electricity[ ]"), "{screen}");
+    assert!(!screen.contains("Synthetic note"), "{screen}");
+    tab_to_spot(&mut a, Spot::Builtin(Field::Notes));
+    let screen = text(&render(&mut a, 59, 7));
+    assert!(screen.contains("Notes   Synthetic note"), "{screen}");
+    assert!(!screen.contains("Due "), "{screen}");
 }

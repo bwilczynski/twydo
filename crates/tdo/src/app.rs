@@ -275,9 +275,10 @@ fn no_snapshot() -> BasedOn {
     }
 }
 
-/// `message`, then each text of what the card could not save.
+/// Each text of what the card could not save, then `message`: a short card cuts its end.
 fn with_not_saved(message: String, not_saved: &[String]) -> String {
-    not_saved.iter().fold(message, |m, t| format!("{m}; {t}"))
+    let parts = not_saved.iter().chain([&message]);
+    parts.map(String::as_str).collect::<Vec<_>>().join("; ")
 }
 
 /// Terminal width at which the Details pane becomes visible.

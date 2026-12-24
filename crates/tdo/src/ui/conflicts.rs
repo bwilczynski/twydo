@@ -40,11 +40,12 @@ pub(crate) const NOT_THERE: &str = "not there";
 
 /// A field without a usable `X-NAME` still needs something to be called by.
 pub(crate) fn field_name(f: &FieldDiff) -> &str {
-    if f.name.is_empty() {
-        "(no name)"
-    } else {
-        &f.name
-    }
+    shown_name(&f.name)
+}
+
+/// [`field_name`] of a name alone.
+pub(crate) fn shown_name(name: &str) -> &str {
+    if name.is_empty() { "(no name)" } else { name }
 }
 
 /// What follows a value when the two sides differ in kind.

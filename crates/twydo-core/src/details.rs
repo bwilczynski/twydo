@@ -25,6 +25,12 @@ pub fn subtask_count(snap: &Snapshot, idx: usize) -> Option<(usize, usize)> {
     (total > 0).then_some((done, total))
 }
 
+/// Whether the task comes round again: by its own rule, or its parent's.
+pub fn repeats(snap: &Snapshot, idx: usize) -> bool {
+    let has_rule = |i: usize| snap.tasks[i].rrule.is_some();
+    has_rule(idx) || snap.parent(idx).is_some_and(has_rule)
+}
+
 /// The repeat rule in words; `None` without a rule, `"unsupported rule"` when it does not parse.
 pub fn repeat_text(t: &Task, tz: Tz) -> Option<String> {
     let raw = t.rrule.as_ref()?;
