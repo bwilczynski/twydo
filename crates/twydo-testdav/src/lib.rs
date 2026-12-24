@@ -21,7 +21,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -287,6 +287,25 @@ exit 0
 // The server
 // ---------------------------------------------------------------------------------------
 
+/// Listens on a local port this process has not used before. The system hands a closed port out
+/// again at once, so with port 0 a client of a stopped server could reach the server of another
+/// test. These ports are below the ranges Linux and macOS assign from, and start at a different
+/// place in each process.
+fn listen() -> TcpListener {
+    const FIRST: u32 = 20_000;
+    const COUNT: u32 = 12_000;
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let start = std::process::id() % COUNT * 64;
+    loop {
+        let offset = NEXT.fetch_add(1, Ordering::SeqCst);
+        assert!(offset < COUNT, "every port for fake servers was used");
+        let port = FIRST + (start + offset) % COUNT;
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port as u16)) {
+            return listener;
+        }
+    }
+}
+
 /// The fake server. Dropping it stops it.
 pub struct FakeDav {
     port: u16,
@@ -301,7 +320,7 @@ impl FakeDav {
         if !root.join("server.json").exists() {
             write_state(root, &json!({"collections": {}}));
         }
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let listener = listen();
         let port = listener.local_addr().expect("local addr").port();
         let stop = Arc::new(AtomicBool::new(false));
         let server = Server {
@@ -309,7 +328,6 @@ impl FakeDav {
             stop: stop.clone(),
             inventories: Arc::default(),
             port,
-            closed: Arc::default(),
         };
         let handle = thread::spawn(move || server.run(listener));
         FakeDav {
@@ -374,8 +392,6 @@ struct Server {
     /// fault alters the listing from the second one on.
     inventories: Arc<Mutex<HashMap<String, u32>>>,
     port: u16,
-    /// Set once the listener is closed, so later connections are refused.
-    closed: Arc<AtomicBool>,
 }
 
 impl Server {
@@ -389,17 +405,24 @@ impl Server {
             let mut server = self.clone();
             thread::spawn(move || server.serve(stream));
         }
-        drop(listener);
-        self.closed.store(true, Ordering::SeqCst);
     }
 
-    /// The `gone_after_write` fault: closes the listener before answering a write, so the
-    /// write is applied and every later connection is refused.
+    /// The `gone_after_write` fault: stops listening before answering a write, so the write is
+    /// applied and every later connection is refused. Closing the listener is not enough: a
+    /// process another test is spawning holds a copy of it until it execs, and a connection
+    /// made meanwhile is accepted and then reset. So this waits until one is refused.
     fn go_away(&self) {
         self.stop.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect(("127.0.0.1", self.port));
         let until = std::time::Instant::now() + Duration::from_secs(5);
-        while !self.closed.load(Ordering::SeqCst) && std::time::Instant::now() < until {
+        // The first connection also wakes the accept loop, which then closes the listener.
+        while !matches!(
+            TcpStream::connect(("127.0.0.1", self.port)),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused
+        ) {
+            assert!(
+                std::time::Instant::now() < until,
+                "the fake server's port still accepts connections"
+            );
             thread::sleep(Duration::from_millis(5));
         }
     }
@@ -1120,4 +1143,45 @@ fn collection_props(collection: &Value, vevent_only: bool, lower: bool) -> Strin
          </c:supported-calendar-component-set>"
     ));
     props
+}
+
+#[cfg(test)]
+mod port_tests {
+    use super::*;
+
+    /// A process spawned by another test holds a copy of the listener until it execs, which
+    /// keeps the port open after the server closed its own.
+    #[test]
+    fn go_away_waits_for_every_copy_of_the_listener() {
+        let root = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let copy = listener.try_clone().unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = Server {
+            root: root.path().to_path_buf(),
+            stop: Arc::default(),
+            inventories: Arc::default(),
+            port,
+        };
+        let running = server.clone();
+        let accepting = thread::spawn(move || running.run(listener));
+        let holder = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            drop(copy);
+        });
+        server.go_away();
+        let after = TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.kind());
+        holder.join().unwrap();
+        accepting.join().unwrap();
+        assert_eq!(after.err(), Some(std::io::ErrorKind::ConnectionRefused));
+    }
+
+    /// A client of a stopped server must not reach another test's server on the same port.
+    #[test]
+    fn a_stopped_servers_port_is_not_used_again() {
+        let root = tempfile::tempdir().unwrap();
+        let ports: std::collections::BTreeSet<u16> =
+            (0..200).map(|_| FakeDav::start(root.path()).port).collect();
+        assert_eq!(ports.len(), 200);
+    }
 }
