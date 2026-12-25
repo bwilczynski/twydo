@@ -1,10 +1,10 @@
 # Tags on tasks
 
-Date: 2026-12-25. Status: approved by the user on 2026-12-25; not built yet.
+Date: 2026-12-25. Status: approved by the user on 2026-12-25; built.
 
 Decided by the user: standard `CATEGORIES` as storage, existing categories shown as tags, tags shown
 in the task list, and tag search in the language of the
-search design (`2026-12-25-search-design.md`), which is built on its own branch and lands first.
+[search design](2026-12-25-search-design.md), which was built first.
 Points marked *(my call)* are proposals. The plan was reviewed by Codex before the build.
 
 ## 1. Goals, non-goals, anti-goals
@@ -67,7 +67,8 @@ How other CalDAV programs show or rewrite these lines has not been tested.
 
 - **Card:** a Tags row between Alert and the custom fields, with the names separated by commas. It is
   there when the task has tags, on the card of a new task, and after `#`. A leading `#` typed before a
-  name is dropped.
+  name is dropped, and after it the quotes and escapes of the list's form (§7): `#"pay later"` is
+  `pay later`. A comma separates names, quoted or not.
 - A tag that the row cannot give back unchanged, such as one with a comma, is shown dim after the text
   and is never written. The CLI can remove it.
 - **`#`** in Tasks or Details opens the card on that row. It acts only on a row that was seen selected,
@@ -84,11 +85,13 @@ How other CalDAV programs show or rewrite these lines has not been tested.
 ## 6. CLI, daemon, phone
 
 - `tdo op add --tag NAME`, `tdo op edit --tag NAME --remove-tag NAME`, each repeatable, one name per
-  option. For `--remove-tag` a name that matches as typed wins over the one without its `#`. An edit
-  without effect prints `no changes` and exits 0.
+  option. One leading `#` is dropped, and after it the quotes of the list's form, as on the card. This
+  does not depend on the task's tags, so a repeated command never takes another tag; `##due` is the tag
+  `#due`. An edit without effect prints `no changes` and exits 0.
 - The operation gains the changes `AddTag {name}` and `RemoveTag {name}`, and `NewTask` gains `tags`, empty
   when missing. Snapshot, `tasks.get`, `export-json` and `tdo query` gain `tags`; in the last three it is
   always there. The schema numbers of the two JSON outputs stay.
+- `conflicts.list` and `conflicts.show` gain `tags`: what only one side has, and all of each version.
 - Protocol generation 8 is not released yet and stays, if both ship together. Otherwise this is 9.
 - The phone shows tags and cannot edit them. `tasks.form` does not know them, so an edit on the phone
   leaves them alone. The gateway does not check for them *(my call)*: a phone may already write
@@ -105,7 +108,7 @@ How other CalDAV programs show or rewrite these lines has not been tested.
 
 - Case is ignored, and a capital in a tag does not make the query case-sensitive. `not` works as before
   any term.
-- Brackets at either end of an unquoted name stay reserved. `#a:b` is one tag.
+- An unquoted name that starts with `(` or ends with `)` stays reserved. `#a:b` is one tag.
 - An unknown tag gives a notice, `no task has a tag named "x"`, not an error.
 - Plain words and `/` do not look at tags, and `has:tag` still means a custom field, so that queries kept
   in scripts mean the same. When no task has such a field, the notice points to `not tag:none`.

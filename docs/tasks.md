@@ -40,7 +40,8 @@ relative alert.
 
 ## Editing titles and notes
 
-The edit form can change title, notes, list, due, start, repeat and alert. Unknown iCalendar
+The edit form can change title, notes, list, due, start, repeat, alert, [tags](#tags) and
+[custom fields](#custom-fields). Unknown iCalendar
 properties and components survive edits byte for byte. Unsupported or malformed structure is
 reported and can make a task read-only; unfamiliar properties alone do not.
 
@@ -205,6 +206,39 @@ task's `fields` has `name`, `value`, `per` (`series` or `occurrence`) and, for a
 [unclear](data-model.md#custom-fields) one, `unclear`; `value` and `per` are `null` when the kind is
 unknown.
 
+## Tags
+
+A task may have tags, such as `#invoice`, to find tasks that belong together across lists. They are
+edited on the [edit card](tui.md#tags), where `#` goes straight to them, shown in the task list and
+Details, and [searched](#search) with `#invoice`. The phone shows them and cannot change them.
+
+- Case and surrounding space do not make two tags: `Invoice` and `invoice` are one, shown as first
+  spelled. Accents count. To respell a tag, remove it and save, then add it.
+- A new tag has at most 30 characters, no comma and does not start with `#`; a task gets at most 20.
+  Tags written by other programs are shown whatever they look like, and can be removed.
+- Completing a repeating task keeps the tags on the copy and on the next occurrence. Changing them
+  later changes only that task. Reopening, moving, reparenting and undo keep or restore them.
+- A new subtask gets no tags from its parent.
+
+### Tags from a script
+
+```sh
+tdo op add --list <list-id> --title "Pay electricity" --tag invoice --tag "pay later"
+tdo op edit <uid> --tag paid --remove-tag "pay later"
+```
+
+`--tag` and `--remove-tag` (`edit` only) can each be repeated, with one name per option. A `#`
+before a name is dropped, and after it a name may be quoted as the list shows it: `'#"pay later"'`
+is `pay later`. A name that itself
+starts with `#`, from another program, needs a second one: `--remove-tag '##due'`. Naming one
+tag in both is refused. One command is one write and removes before it adds. Adding a tag that is
+there or removing one that is not does nothing: when nothing else would change, `tdo` prints
+`no changes`, writes nothing and exits 0. Tags need no `--occurrence`.
+
+In `tdo export-json` and [`tdo query`](#tdo-query), each task has `tags`, a list of the names as
+stored, empty when it has none. They have no `#` of the list's form; a `#` that another program
+stored stays. [data-model.md](data-model.md#tags) has the storage.
+
 ## Views and date groups
 
 | View | Shows |
@@ -239,6 +273,8 @@ amount yet: `has:"invoices from" not has:amount`.
 |---|---|
 | `electricity` | with the text in the title, the notes or a field value |
 | `"pay rent"` | the same, for text with spaces or text that would otherwise be read as something else |
+| `#invoice`, `#"pay later"`, `tag:invoice`, `tag:"pay later"` | with this whole [tag](#tags) |
+| `tag:none` | without tags |
 | `supplier: Company1` | whose [field](#custom-fields) `Supplier` contains the text |
 | `"invoices from": billing@` | the same, for a field name with spaces |
 | `has:amount`, `has:"invoices from"` | that have the field, with a value |
@@ -250,7 +286,8 @@ amount yet: `has:"invoices from" not has:amount`.
 | `field.due: x`, `field."start date": x` | by a custom field, whatever its name |
 | `not` before a term | that do not match that term |
 
-Values may be parts (`supplier: comp` finds `Company1`); field names and list names must be whole.
+Values may be parts (`supplier: comp` finds `Company1`); tags, field names and list names must be
+whole. Plain words do not look at tags. `#none` and `tag:"none"` find the tag called `none`.
 Dates are written as in the [date fields](tui.md#the-edit-card) (`today`, `tom`, `fri`, `7d`, `2w`,
 `15th`, `2026-12-01`), without times and in the configured time zone. `due:<7d` covers the same days
 as Next 7 Days. A task without a due date matches no comparison. A due
@@ -264,7 +301,8 @@ either can match. A value of only spaces is no value.
 
 - **A capital makes the whole query case-sensitive.** With all words and values in lowercase, case
   does not matter. One capital in any of them and all must match in case: `Company1 pay` does not
-  find "Pay". Field names, list names and filter words always ignore case. Accents always count.
+  find "Pay". Tags, field names, list names and filter words always ignore case, and a capital in them
+  does not count. Accents always count.
 - **`not` takes one term.** `not pay rent` means without "pay" and with "rent"; for the phrase,
   write `not "pay rent"`. A task without the field matches `not supplier: x`.
 - **A space may follow a field's colon**, and then only the next word or quoted text is the value:
@@ -279,17 +317,20 @@ either can match. A value of only spaces is no value.
 
 A query that cannot be answered gives a message that says what to write instead, such as
 `write due:<7d` for `due<7d`. A field name that no task has is not an error: the result comes with a
-notice, `no task has a field named "suplier"`.
+notice, `no task has a field named "suplier"`. The same goes for a tag:
+`no task has a tag named "invioce"`.
+
+`has:tag` asks for a custom field called `tag`, not for tags. When no task has that field, the
+notice adds `write not tag:none for tasks with tags`.
 
 **Reserved for later.** These are errors now, so that a query that works today keeps its meaning:
 
 | Unquoted | Kept for |
 |---|---|
-| a word starting with `#` | tags |
 | `or`, `and` | alternatives |
 | a word or value starting with `(` or ending with `)` | grouping |
 | a field value starting with `<`, `>` or `=`, as in `amount:>100` | comparing fields; only `due` can be compared now |
-| `title:`, `notes:`, `start:`, `completed:`, `created:`, `repeat:`, `parent:`, `tag:` | more filters |
+| `title:`, `notes:`, `start:`, `completed:`, `created:`, `repeat:`, `parent:` | more filters |
 
 A field's value may hold `#`: `invoice: #12` works. `or` and `and` are a value only right after the
 colon, as in `supplier:or`, or in quotes.
@@ -318,6 +359,7 @@ It takes exactly one argument, so quote the whole query for the shell. It prints
      "due": "2026-12-28", "series_due": null,
      "repeat": "FREQ=MONTHLY;BYMONTHDAY=28", "after_done": false,
      "fields": [{"name": "Amount", "value": "", "per": "occurrence"}],
+     "tags": ["invoice"],
      "occurrence": null, "copy_of": null, "parent": null, "subtasks": [],
      "pending": false, "conflict": false, "blocked": null}
   ]

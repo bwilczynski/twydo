@@ -123,7 +123,7 @@ time. If that list is deleted, the phone returns to the Views list and says "Tha
 gone". A saved Next 3 Days view, from before that view was replaced, reopens as Next 7 Days. A
 phone page left open through the upgrade needs a reload before Next 7 Days opens.
 
-Tapping a task opens its screen with its subtasks; subtasks can be ticked and unticked there, with the same Undo banner. A done task or item shows a grey
+Tapping a task opens its screen with its [tags](tasks.md#tags) and subtasks; subtasks can be ticked and unticked there, with the same Undo banner. A done task or item shows a grey
 tick in an unfilled circle and a grey, struck-through title.
 
 ## Settings
@@ -159,6 +159,9 @@ Saving a changed due on a repeating task first opens a sheet, **Move the due dat
 written. It does not appear where the answer makes no difference; when the rule cannot take the
 new day, only this occurrence moves and a notice says so. The task's screen then shows the series
 date beside the due. See [tasks.md](tasks.md#moving-one-occurrence).
+
+The task's screen shows tags, but they cannot be edited on the phone; an edit there leaves them as
+they are.
 
 Not on the phone, by design: reordering, indent and outdent, list management, resolving a
 sync conflict, journal recovery, sync control, natural-language input and swipe gestures.

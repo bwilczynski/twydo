@@ -48,6 +48,7 @@ be used occasionally against the same data.
 - Tags, priorities and stars, locations, attachments and audio, sections,
   durations, user-defined smart lists, global quick-entry hotkey (planned later), multiple sync
   providers, sharing, a mobile app of our own, Dropbox or iCloud sync.
+  Tags are no longer a non-goal: the [tags design](2026-12-25-tags-design.md) replaced that.
 
 **Anti-goals (failure even if it "works")**
 - Missing a reminder: a recurring task silently not appearing in Today or not notifying.

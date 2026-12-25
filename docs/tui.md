@@ -32,8 +32,8 @@
   status: `○` open, `✓` done, `✗` cancelled, `↺` repeating (with its rule on the right). A
   A parent shows its live subtask count, for example `[2/3]`. The bar on the left is
   the list's colour. Overdue rows are red. Completed titles are struck through, including
-  selected rows, parents and their completed subtasks.
-- **Details** (right): the selected task's list, dates, repeat, alerts, [custom fields](#custom-fields), warnings, its subtasks and notes. It appears when the terminal is at least 110 columns wide, and is empty while the sidebar has focus.
+  selected rows, parents and their completed subtasks. A task's [tags](#tags) follow its title, dim.
+- **Details** (right): the selected task's list, dates, repeat, alerts, [tags](#tags), [custom fields](#custom-fields), warnings, its subtasks and notes. It appears when the terminal is at least 110 columns wide, and is empty while the sidebar has focus.
 - **Status line**: the mode (`NORMAL`, `INSERT`, `COMMAND`), the focused pane, key hints or the
   last message, and the open view with the task cursor's position in it (only the
   view's name while the sidebar has focus). An indicator appears when files could not be read
@@ -111,6 +111,7 @@ These act when the Tasks or Details pane has focus.
 | `r` | edit card, on the Repeat field |
 | `A` | edit card, on the Alert field |
 | `F` | edit card, on the first "this time" [custom field](#custom-fields), else on `+ field` |
+| `#` | edit card, on the [Tags](#tags) row |
 
 On a parent, family operations act on its subtasks; see
 [tasks.md](tasks.md#completing-reopening-moving-deleting).
@@ -167,7 +168,7 @@ terminal to use Option as Meta.
 | `:sync on` / `:sync off` | switch automatic sync on or off ([sync.md](sync.md#when-edits-sync)); on starts a sync when edits are unsynced; any other argument shows the usage |
 | `:sync! <list>` | sync and accept that a list was emptied on purpose ([sync.md](sync.md)) |
 | `:discover` | find lists created on another device (local folders only), then sync, and reload the lists ([sync.md](sync.md#new-lists-from-other-devices)); any argument shows the usage |
-| `:conflicts` | show sync conflicts, with the [custom fields](sync.md#conflicts) that differ; `l` keeps the local version, `r` the remote one |
+| `:conflicts` | show sync conflicts, with the [tags and custom fields](sync.md#conflicts) that differ; `l` keeps the local version, `r` the remote one |
 | `:errors` | show unreadable files and sync errors; j/k scroll |
 | `:lists` | manage all lists, including hidden and archived lists, or resume a pending list save |
 | `:list-backups` | browse completed raw collection backups |
@@ -270,7 +271,7 @@ rows. Reopening a completed child expands its ancestors so the reopened task sta
 ## Search
 
 `f` opens the Search view with the cursor in its query line. It finds tasks in all lists, by text,
-field, status, list or due date; [tasks.md](tasks.md#search) has the query language. `⌕ Search` in
+tag, field, status, list or due date; [tasks.md](tasks.md#search) has the query language. `⌕ Search` in
 the sidebar opens the same view: moving onto it shows it, and `Enter` or `l` goes to the query line if
 it is empty or wrong, else to the results.
 
@@ -363,9 +364,10 @@ Fields, in `Tab` order:
 | Due, Start | a date (below) |
 | Repeat | a typed rule (below); `none` when the task does not repeat |
 | Alert | how long before the due date or time to remind (below); `none` for no alert. Not shown on the blank new-task card |
+| Tags | names separated by commas ([Tags](#tags)). Not on every card |
 | Notes | `Enter` opens `$VISUAL` or `$EDITOR` (else `vi`); save and quit to bring the text back |
 
-A task's [custom fields](#custom-fields) are rows between Alert and Notes.
+A task's [custom fields](#custom-fields) are rows before Notes, after Tags.
 
 A subtask has no List field because it lives in its parent's list. It otherwise has the same task fields.
 
@@ -465,9 +467,36 @@ and saving it unchanged writes nothing. On a task with alerts Twydo can't write 
 read-only ([tasks.md](tasks.md#alerts)).
 
 Tasks use one task form; the Type field is gone. The form has Title, List, Due, Start, Repeat,
-Alert and Notes, and rows for [custom fields](#custom-fields). On a subtask, List is inherited. A parent has **+ Add subtask**. Date, repeat and
+Alert and Notes, the [Tags](#tags) row, and rows for [custom fields](#custom-fields). On a subtask, List is inherited. A parent has **+ Add subtask**. Date, repeat and
 alert input is parsed and previewed before saving. Invalid data or a structural read-only reason
 leaves the form open with the typed values.
+
+## Tags
+
+The card has a **Tags** row between Alert and the custom fields when the task has
+[tags](tasks.md#tags), on the card of a new task, and after `#` in the Tasks or Details pane.
+
+```
+│ │ Alert     none                                │ │
+│ │ Tags      invoice, pay later█                 │ │
+│ │ Notes     —                                   │ │
+```
+
+- Type the names separated by commas, also inside quotes. A `#` before a name is dropped, and after
+  it a name may be quoted as the list shows it: `#"pay later"` is `pay later`. A `#` in a title
+  means nothing.
+- A tag the row could not give back as it is, such as one with a comma or one that starts with `#`,
+  is shown dim after the text, with `…` when not all of them fit, and is never written.
+  [`tdo op`](tasks.md#tags-from-a-script) can remove it.
+- The tags are saved with the rest of the card, in one write and one undo step.
+- **When the task changed meanwhile** and a save is refused, the card takes the saved tags, without
+  those you removed and with those you added. If the task is gone, the message names what you typed,
+  as in `not saved: −#open, +#paid; …`.
+
+In the task list, tags follow the title as the search reads them: `#invoice`, `#"pay later"`. Only
+whole tags that fit in otherwise free cells are shown: they never shorten a title, `(queued)` or a
+parent's name, and are the first to go on a narrow pane. The Details pane has a Tags line with all of
+them, above the custom fields.
 
 ## Custom fields
 

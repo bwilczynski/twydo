@@ -21,7 +21,8 @@ same questions answered as JSON.
 filters without any setup; tags, `or` and brackets can be added later without changing what a working
 query means today.
 
-**Non-goals for this version:** tags; saved searches; `or` and brackets; comparing amounts or other
+**Non-goals for this version:** tags (they came with the [tags design](2026-12-25-tags-design.md),
+which added their terms to §4); saved searches; `or` and brackets; comparing amounts or other
 field values as numbers; fuzzy search; the phone; the `--if-rev` edit guard, which belongs to the
 bills work.
 
@@ -62,13 +63,15 @@ A query is a list of terms separated by spaces. A task is found when **all** of 
 | `electricity` | the text in the title, the notes or any field value |
 | `"pay rent"` | the same, for text with spaces, or text that would otherwise be a filter |
 | `supplier: Company1` | the `Supplier` field contains the text |
+| `#invoice`, `#"pay later"`, `tag:invoice`, `tag:"pay later"` | a task with this whole tag ([tags design](2026-12-25-tags-design.md)) |
+| `tag:none` | a task without tags; `#none` and `tag:"none"` are the tag called none |
 | `"invoices from": billing@` | the same, for a field name with spaces |
 | `has:amount`, `has:"invoices from"` | the field exists and has a value |
 | `is:open`, `is:done`, `is:cancelled`, `is:repeating` | the status, or a task with a repeat |
 | `list:bills`, `list:"Home bills"` | the list with this whole id or name |
 | `due:<7d`, `due:<=fri`, `due:>today`, `due:>=2026-12-01`, `due:tomorrow` | the due day, compared with a date |
 | `due:none` | no due date |
-| `field.due: x`, `field."start date": x` | always the custom field; needed when its name is also a filter (`is`, `list`, `has`, `due`) or reserved ([§4.4](#44-room-to-grow)) |
+| `field.due: x`, `field."start date": x` | always the custom field; needed when its name is also a filter (`is`, `list`, `has`, `due`, `tag`) or reserved ([§4.4](#44-room-to-grow)) |
 | `not` before any term | the opposite of that one term |
 
 Invoices without an amount: `has:"invoices from" not has:amount`.
@@ -77,9 +80,9 @@ Invoices without an amount: `has:"invoices from" not has:amount`.
 
 - **Capital letters.** If all searched text in the query is lowercase, case does not matter. One
   capital anywhere in it makes the whole query case-sensitive: `Company1 pay` does not find "Pay".
-  Searched text means words and field values. Field names, list names and filter words always ignore
-  case, and a capital in them does not count *(my call: field names are already unique ignoring case)*.
-  Accents always count, as with `/`.
+  Searched text means words and field values. Field names, list names, tags and filter words always
+  ignore case, and a capital in them does not count *(my call: field names are already unique ignoring
+  case)*. Accents always count, as with `/`.
 - **`not`** applies to the next term only: `not pay rent` means without "pay", and with "rent". It
   must be followed by a term. `"not"` in quotes is the word.
 - **A task without the field** does not match `supplier: x`, so it does match `not supplier: x`.
@@ -114,7 +117,7 @@ An **error** means that the query cannot be answered. The message says what to w
 
 | Query | Message |
 |---|---|
-| `#invoice`, `or`, `(`, `amount:>100`, `start:` | reserved for later: see [§4.4](#44-room-to-grow) |
+| `or`, `(`, `amount:>100`, `start:` | reserved for later: see [§4.4](#44-room-to-grow) |
 | `due:<banana` | `can't read date "banana"` |
 | `due<7d` | `write due:<7d` |
 | `-is:done`, `-paid` | `write not is:done`, or quote the text; a `-` alone is a word |
@@ -122,7 +125,8 @@ An **error** means that the query cannot be answered. The message says what to w
 | `is:late` | `unknown is:late; use open, done, cancelled or repeating` |
 | `list:nope` | `unknown list: nope` |
 | `list:bills`, when two lists have that name | `several lists are named bills; use the id` |
-| `""`, `has:""` | `nothing between the quotes` |
+| `#` with no name | `# needs a tag name` |
+| `""`, `has:""`, `#""` | `nothing between the quotes` |
 | `not not x` | `write a single not` |
 | `supplier:` | `supplier: needs a value; use has:supplier for any value` |
 | `supplier: is:open`, `supplier: not …`, `supplier: 10:30` | the same, and `quote the value if you mean it`: after a space, `not`, `or`, `and` and any word with a `:` in it are not taken as the value |
@@ -130,7 +134,9 @@ An **error** means that the query cannot be answered. The message says what to w
 
 A **notice** goes with a normal result: `no task has a field named "suplier"`. It is not an error,
 because `not has:amount` is a fair question before the first amount exists. So `10:30` typed as text
-gives no tasks and this notice, which also suggests `"10:30"`.
+gives no tasks and this notice, which also suggests `"10:30"`. A tag that no task has gives
+`no task has a tag named "x"`. When `has:tag` finds no field called `tag`, the notice adds
+`write not tag:none for tasks with tags`.
 
 ### 4.4 Room to grow
 
@@ -139,12 +145,11 @@ may come later is an error now, and quotes always give the plain text:
 
 | Reserved when unquoted | For | Today's message |
 |---|---|---|
-| a word starting with `#` | tags | `tags are not supported yet; use "#invoice" to search the text` |
 | `or`, `and` | alternatives | `"or" is not supported yet; quote it to search for the word` |
 | a word, or a built-in filter's value as in `has:x)`, starting with `(` or ending with `)` | grouping | `brackets are not supported yet; quote the text` |
 | a field's value starting with `(` or ending with `)` | grouping, as in `supplier:(a or b)` | the same |
 | a field's value starting with `<`, `>` or `=` | comparing fields, as in `amount:>100` | `only due can be compared; quote the value to search for the text` |
-| `title:`, `notes:`, `start:`, `completed:`, `created:`, `repeat:`, `parent:`, `tag:` | more filters | `start: is reserved; use field.start: for a custom field` |
+| `title:`, `notes:`, `start:`, `completed:`, `created:`, `repeat:`, `parent:` | more filters | `start: is reserved; use field.start: for a custom field` |
 
 - Apart from comparisons and brackets, these rules are for terms, not for the value after a field's colon:
   `invoice: #12` works.
@@ -164,7 +169,8 @@ From left to right, one term at a time. The first row that fits decides:
 | `"…"` followed directly by `:` | a custom field with that name, then its value |
 | `"…"` | text; whatever follows the closing quote is a new term |
 | `field.` with a `:` later in the word, or `field."…":` | a custom field; the name ends at the first `:`, so `field.field.x: y` is the field `field.x` |
-| `#`, `(`, or `-` and more | an error ([§4.3](#43-mistakes), [§4.4](#44-room-to-grow)) |
+| `#` | a tag: the quoted text or the word after it |
+| `(`, or `-` and more | an error ([§4.3](#43-mistakes), [§4.4](#44-room-to-grow)) |
 | the whole word `not`, `or`, `and`, in any case | the operator, or an error |
 | `due` and `<`, `>` or `=` | an error that shows the right form |
 | a word with a `:` after its first character | split at the first `:`: a built-in filter, a reserved name, or a custom field |
@@ -184,8 +190,8 @@ A quote is special only where a term, name or value starts, so `5"pipe` is text.
   Whatever follows a closing quote is a new term, after a value too: `supplier:"a"or` ends in the word `or`.
 - `field.`, filter names, reserved names and `due<` ignore case. A quoted name is always a custom field, so
   `"due": x` and `field.due: x` are the same.
-- A filter's quoted value means the same as the unquoted one, except for brackets. `due:` takes one day;
-  in `due:today 5pm`, `5pm` is text.
+- A filter's quoted value means the same as the unquoted one, except for brackets and `tag:"none"`.
+  `due:` takes one day; in `due:today 5pm`, `5pm` is text.
 
 Operators added later are read only where a term can start. So `a(b`, `pay#rent` and `a)or(b` stay text.
 
@@ -257,6 +263,7 @@ search. It prints JSON, and nothing else on stdout:
      "due": "2026-12-28", "series_due": null,
      "repeat": "FREQ=MONTHLY;BYMONTHDAY=28", "after_done": false,
      "fields": [{"name": "Amount", "value": "", "per": "occurrence"}],
+     "tags": ["invoice"],
      "occurrence": null, "copy_of": null, "parent": null, "subtasks": [],
      "pending": false, "conflict": false, "blocked": null}
   ]
