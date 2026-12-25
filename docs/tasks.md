@@ -227,6 +227,132 @@ within their expanded parent in All and list views, and on the parent's task scr
 `X-TWYDO-ORDER` controls sibling order; list sorting does not change subtask order.
 
 
+## Search
+
+One query finds tasks across all lists: in the TUI's [Search view](tui.md#search) and in
+[`tdo query`](#tdo-query). The same text finds the same tasks in both.
+
+A query is terms separated by spaces, and a task must match **all** of them. Invoices that have no
+amount yet: `has:"invoices from" not has:amount`.
+
+| Term | Finds tasks |
+|---|---|
+| `electricity` | with the text in the title, the notes or a field value |
+| `"pay rent"` | the same, for text with spaces or text that would otherwise be read as something else |
+| `supplier: Company1` | whose [field](#custom-fields) `Supplier` contains the text |
+| `"invoices from": billing@` | the same, for a field name with spaces |
+| `has:amount`, `has:"invoices from"` | that have the field, with a value |
+| `is:open`, `is:done`, `is:cancelled` | with that status |
+| `is:repeating` | with a repeat rule, also one Twydo cannot edit |
+| `list:bills`, `list:"Home bills"` | in the list with this whole name or id |
+| `due:tomorrow`, `due:<7d`, `due:<=fri`, `due:>today`, `due:>=2026-12-01` | by the due day |
+| `due:none` | without a due date |
+| `field.due: x`, `field."start date": x` | by a custom field, whatever its name |
+| `not` before a term | that do not match that term |
+
+Values may be parts (`supplier: comp` finds `Company1`); field names and list names must be whole.
+Dates are written as in the [date fields](tui.md#the-edit-card) (`today`, `tom`, `fri`, `7d`, `2w`,
+`15th`, `2026-12-01`), without times and in the configured time zone. `due:<7d` covers the same days
+as Next 7 Days. A task without a due date matches no comparison. A due
+[moved for one occurrence](#moving-one-occurrence) counts as moved.
+
+A field of [unknown kind](data-model.md#custom-fields) has no value to search, but `has:` counts it,
+so `not has:amount` does not offer a task whose amount cannot be read. With two fields of one name,
+either can match. A value of only spaces is no value.
+
+### What may surprise you
+
+- **A capital makes the whole query case-sensitive.** With all words and values in lowercase, case
+  does not matter. One capital in any of them and all must match in case: `Company1 pay` does not
+  find "Pay". Field names, list names and filter words always ignore case. Accents always count.
+- **`not` takes one term.** `not pay rent` means without "pay" and with "rent"; for the phrase,
+  write `not "pay rent"`. A task without the field matches `not supplier: x`.
+- **A space may follow a field's colon**, and then only the next word or quoted text is the value:
+  `supplier: Company 1` looks for `Company` in the field and `1` anywhere. After a space, `not`,
+  `or`, `and` and a word with a `:` are not taken as the value. Filters such as `is:` and `due:`
+  take no space.
+- **Some text needs quotes:** the words `not`, `or` and `and`, text with a `:` such as `"10:30"`,
+  and text that starts with `#`, `-` or `(` or ends with `)`. Inside quotes, `\"` is a quote and
+  `\\` a backslash.
+- **Everything is searched**, also completed and cancelled tasks of any age, and hidden and archived
+  lists. Narrow a query with `is:open` or `not list:old`.
+
+A query that cannot be answered gives a message that says what to write instead, such as
+`write due:<7d` for `due<7d`. A field name that no task has is not an error: the result comes with a
+notice, `no task has a field named "suplier"`.
+
+**Reserved for later.** These are errors now, so that a query that works today keeps its meaning:
+
+| Unquoted | Kept for |
+|---|---|
+| a word starting with `#` | tags |
+| `or`, `and` | alternatives |
+| a word or value starting with `(` or ending with `)` | grouping |
+| a field value starting with `<`, `>` or `=`, as in `amount:>100` | comparing fields; only `due` can be compared now |
+| `title:`, `notes:`, `start:`, `completed:`, `created:`, `repeat:`, `parent:`, `tag:` | more filters |
+
+A field's value may hold `#`: `invoice: #12` works. `or` and `and` are a value only right after the
+colon, as in `supplier:or`, or in quotes.
+
+**In scripts**, write custom fields as `field.name:` and lists as `list:<id>`. A later filter could
+take a bare field name, and an id always means its own list, while names can repeat or change. If the
+list with that id is deleted and another list has it as its name, the query means that one.
+
+### `tdo query`
+
+```sh
+tdo query 'has:"invoices from" is:open is:repeating'
+```
+
+It takes exactly one argument, so quote the whole query for the shell. It prints JSON:
+
+```json
+{
+  "schema": 1,
+  "healthy": true, "problems": [],
+  "pending": 0, "conflicts": 0,
+  "notices": [],
+  "tasks": [
+    {"uid": "…", "rev": "…", "title": "Pay electricity",
+     "list": "bills", "list_name": "Bills", "status": "open", "completed": null,
+     "due": "2026-12-28", "series_due": null,
+     "repeat": "FREQ=MONTHLY;BYMONTHDAY=28", "after_done": false,
+     "fields": [{"name": "Amount", "value": "", "per": "occurrence"}],
+     "occurrence": null, "copy_of": null, "parent": null, "subtasks": [],
+     "pending": false, "conflict": false, "blocked": null}
+  ]
+}
+```
+
+- `tasks` are in the order of the Search view. Notes are left out.
+- `status` is `open`, `completed` or `cancelled`. `repeat` is the raw rule. `fields`, dates and
+  `occurrence` are written as in `tdo export-json`. `parent` is a UID and `subtasks` a list of UIDs.
+- `blocked` says why a task is read-only. It and `problems` are text for people: do not match on it.
+- `pending` and `conflicts` count the task ids with a queued edit (deletes too) or an unresolved
+  conflict, **found by the query or not**. A moved task has two ids. Each task's `pending` and
+  `conflict` say whether it is one of them.
+
+**A script must not act on an answer unless `healthy` is `true`.** A healthy answer is complete: it
+shows the tasks as every edit confirmed before the query left them. An edit still waiting in the
+[write queue](sync.md#the-write-queue) is included and counted in `pending`; one that was refused or
+undone is gone. Otherwise `problems` says why, for instance:
+
+- the last sync or list discovery failed, or an emptied list is held back;
+- a sync or a list change is running, or the task folder cannot be locked;
+- a write or a list change is unfinished;
+- a task file or one of Twydo's own records cannot be read, or task ids are missing or repeated;
+- a conflict or a queued edit cannot be matched to its task;
+- the configuration has an error, is being applied or waits for a restart.
+
+`tdo status` has the detail, though it can look fine when a sync was cut off before it saved its
+status; the next successful sync clears the problem. Pending edits, conflicts, automatic sync being off and having no sync set
+up do not make an answer unhealthy. After you resolve a conflict, the answer can stay unhealthy until
+the next sync.
+
+**Exit codes:** `0` when the query was answered, also with no tasks or with `healthy: false`; `2` for
+a wrong or empty query, or when the daemon cannot be reached, with a message on stderr and nothing on
+stdout. `tdo query` starts the daemon when none runs.
+
 ## Alerts
 
 Alerts may be absolute or relative. Newly edited relative alerts count back from the due date

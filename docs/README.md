@@ -6,7 +6,7 @@
 |---|---|
 | [install.md](install.md) | Installing or building `tdo`, trying it on made-up data, pointing it at your tasks |
 | [tui.md](tui.md) | The screen, every key, the edit card, and what a refused write means |
-| [tasks.md](tasks.md) | How tasks behave: tasks and subtasks, repeats, views and date groups, alerts |
+| [tasks.md](tasks.md) | How tasks behave: tasks and subtasks, repeats, views and date groups, search and `tdo query`, alerts |
 | [sync.md](sync.md) | Setting up vdirsyncer and `tdo sync`, conflicts, recovery and known limits |
 | [import.md](import.md) | One-time migration from a frozen old account into a fresh Twydo account |
 | [compatibility.md](compatibility.md) | History of the retired 2Do compatibility implementation |
