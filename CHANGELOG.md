@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0](https://github.com/bwilczynski/twydo/compare/v0.9.0...v0.10.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* **core:** protocol generation 8. Let queued changes finish, then update tdo on every machine before you add a field to any task. An older tdo cannot edit or complete a task with two or more fields, and when it completes a repeating task with one field, it leaves the old value on the next occurrence.
+
+### Added
+
+* **cli:** add tdo query to search tasks from scripts ([0d694af](https://github.com/bwilczynski/twydo/commit/0d694af84643964204e472155d59c42cf894df5c))
+* **cli:** set and remove custom fields ([bc17f8b](https://github.com/bwilczynski/twydo/commit/bc17f8b887e2c372b72af5fd1c7b9e156d8e55a5))
+* **cli:** set and remove tags with tdo op ([93dbae5](https://github.com/bwilczynski/twydo/commit/93dbae5921d40be204674b54244594d2595670c7))
+* **core:** add a query language for searching tasks ([1240e4b](https://github.com/bwilczynski/twydo/commit/1240e4b2f8e5be9542db7fefe9039cc81f97e75b))
+* **core:** carry custom fields through the edit form ([7bcd280](https://github.com/bwilczynski/twydo/commit/7bcd28017dc07ffc73d3376f42b13b0f0254dead))
+* **core:** edit custom fields on tasks ([f7416c7](https://github.com/bwilczynski/twydo/commit/f7416c70e8c768fd957d8661d566ae46109044ee))
+* **core:** empty this-time fields when a repeating task advances ([de33807](https://github.com/bwilczynski/twydo/commit/de338071a87fe84920c466139a1615dacbdba902))
+* **core:** keep tags on tasks ([258ce73](https://github.com/bwilczynski/twydo/commit/258ce73b0e18077968de2e47c8853f412e9f6ffa))
+* **core:** read custom fields and the occurrence stamp ([b74cb0e](https://github.com/bwilczynski/twydo/commit/b74cb0e48f5c078cb54135f9b3766fe60d7e793c))
+* **core:** search by tag ([b2a3980](https://github.com/bwilczynski/twydo/commit/b2a398047d5b11da7638d6c90e7419479315c523))
+* **tools:** add mise run try for the current build ([b9fba85](https://github.com/bwilczynski/twydo/commit/b9fba8521d517b4500b58bef74abe51071988e04))
+* **tui:** add a search view across all lists ([0681390](https://github.com/bwilczynski/twydo/commit/06813909429ff555eb91ca5cdb9ab1c3bea1e8cf))
+* **tui:** edit tags on the card ([129e0e2](https://github.com/bwilczynski/twydo/commit/129e0e2da867981c29643f29b0b274daa413176f))
+* **tui:** fill in custom fields on the edit card ([66f6574](https://github.com/bwilczynski/twydo/commit/66f65744beee9bf6ef56ac4ac432d3519d3a3f4c))
+* **tui:** show custom fields in the details pane and on the card ([1c22c6d](https://github.com/bwilczynski/twydo/commit/1c22c6d669b23d5128fd5c2a9355f09abb73d900))
+* **tui:** show tags in the list and in details ([614e82c](https://github.com/bwilczynski/twydo/commit/614e82cf4208f98676b94e499fb1a43add7808e0))
+* **tui:** show tags that differ in a conflict ([d0af49b](https://github.com/bwilczynski/twydo/commit/d0af49bb0b49f15e6016fc5f6a59346252fabebc))
+* **tui:** show the fields that differ in a conflict ([401d17a](https://github.com/bwilczynski/twydo/commit/401d17a4fc81000bf3bf9e5ec76dd8c6f740b04e))
+
+
+### Fixed
+
+* **tui:** ignore a task key when the selected row changed unseen ([8cb06dc](https://github.com/bwilczynski/twydo/commit/8cb06dcfb7cfe659ba57885363cfc31d6577a6e9))
+
 ## [0.9.0](https://github.com/bwilczynski/twydo/compare/v0.8.5...v0.9.0) - 2026-12-23
 
 ### Added
