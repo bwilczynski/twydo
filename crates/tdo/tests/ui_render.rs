@@ -16,6 +16,7 @@ use tdo::app::{App, Mode, Pane};
 use tdo::form::{Field, Spot};
 use tdo::ui::draw;
 use twydo_core::config::{Config, ListPrefs, Sort, SortField};
+use twydo_core::model::Status;
 use twydo_core::views::{NEXT_7_DAYS, Snapshot, View, counts};
 
 const NY: Tz = chrono_tz::America::New_York;
@@ -495,7 +496,10 @@ fn sidebar_renders_in_navigation_order() {
         };
         let y = lines
             .iter()
-            .position(|l| l.trim_start_matches(['▌', '◷', ' ']).starts_with(&name))
+            .position(|l| {
+                l.trim_start_matches(['▌', '◷', '⌕', ' '])
+                    .starts_with(&name)
+            })
             .unwrap_or_else(|| panic!("{name} not in sidebar:\n{}", text(&buf)));
         assert!(
             last.is_none_or(|p| y > p),
@@ -2595,9 +2599,9 @@ fn a_task_without_fields_looks_as_before() {
         "│  Next 7 Days         ││ ›▌↺ Synthetic bill                      monthly 28 Nov ││                                    │",
         "│◷ All                1││                                                        ││ List    synthetic                  │",
         "│  Done                ││                                                        ││ Due     28 Nov                     │",
-        "│─ Lists ──────────────││                                                        ││ Repeat  Monthly on the 28th        │",
-        "│▌ synthetic          1││                                                        ││ Alert   1 d before due             │",
-        "│                      ││                                                        ││                                    │",
+        "│⌕ Search              ││                                                        ││ Repeat  Monthly on the 28th        │",
+        "│─ Lists ──────────────││                                                        ││ Alert   1 d before due             │",
+        "│▌ synthetic          1││                                                        ││                                    │",
         "│                      ││                                                        ││ ── Notes ──                        │",
         "│                      ││                                                        ││ Synthetic note                     │",
         "│                      ││                                                        ││                                    │",
@@ -2623,9 +2627,9 @@ fn a_task_without_fields_looks_as_before() {
         "│  Next 7 Days         ││ ╭────────────────────────────────────────────────────╮ ││                                    │",
         "│◷ All                1││ │ Synthetic bill                                     │ ││ List    synthetic                  │",
         "│  Done                ││ │ ▌synthetic ▸                                       │ ││ Due     28 Nov                     │",
-        "│─ Lists ──────────────││ │ Due     2026-11-28  → Sat 28 Nov                   │ ││ Repeat  Monthly on the 28th        │",
-        "│▌ synthetic          1││ │ Start   —                                          │ ││ Alert   1 d before due             │",
-        "│                      ││ │ Repeat  —                                          │ ││                                    │",
+        "│⌕ Search              ││ │ Due     2026-11-28  → Sat 28 Nov                   │ ││ Repeat  Monthly on the 28th        │",
+        "│─ Lists ──────────────││ │ Start   —                                          │ ││ Alert   1 d before due             │",
+        "│▌ synthetic          1││ │ Repeat  —                                          │ ││                                    │",
         "│                      ││ │         → Monthly on the 28th · from due date      │ ││ ── Notes ──                        │",
         "│                      ││ │         (kept)                                     │ ││ Synthetic note                     │",
         "│                      ││ │ Alert   1d  → 1 d before due                       │ ││                                    │",
@@ -3258,4 +3262,413 @@ fn a_card_without_fields_scrolls_only_when_too_tall() {
     let screen = text(&render(&mut a, 59, 7));
     assert!(screen.contains("Notes   Synthetic note"), "{screen}");
     assert!(!screen.contains("Due "), "{screen}");
+}
+
+fn hit(a: &mut App, c: KeyCode) {
+    a.handle_key(KeyEvent::new(c, KeyModifiers::NONE));
+}
+
+/// `f`, then `query` typed into the line, which keeps the keys.
+fn typing(a: &mut App, query: &str) {
+    hit(a, KeyCode::Char('f'));
+    a.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    for c in query.chars() {
+        hit(a, KeyCode::Char(c));
+    }
+}
+
+/// [`typing`], then on to the results.
+fn found(a: &mut App, query: &str) {
+    typing(a, query);
+    hit(a, KeyCode::Enter);
+    assert_eq!(a.mode, Mode::Normal, "{query}: {:?}", a.query.error);
+}
+
+/// The inside of the Tasks pane, one string per row, without trailing blanks.
+fn tasks_rows(buf: &Buffer) -> Vec<String> {
+    let corners: Vec<u16> = (0..buf.area.width)
+        .filter(|&x| buf[(x, 0)].symbol() == "╭")
+        .collect();
+    let (start, end) = (corners[1], *corners.get(2).unwrap_or(&buf.area.width));
+    (1..buf.area.height.saturating_sub(2))
+        .map(|y| {
+            let row: String = (start + 2..end - 2).map(|x| buf[(x, y)].symbol()).collect();
+            row.trim_end().to_string()
+        })
+        .collect()
+}
+
+fn line_with<'a>(rows: &'a [String], needle: &str) -> &'a str {
+    rows.iter()
+        .find(|r| r.contains(needle))
+        .unwrap_or_else(|| panic!("no {needle:?} in {rows:#?}"))
+}
+
+#[test]
+fn search_line_error_and_rows() {
+    let mut a = app();
+    found(&mut a, "pay");
+    let buf = render(&mut a, 140, 20);
+    let rows = tasks_rows(&buf);
+    assert_eq!(rows[0], "› pay");
+    assert_eq!(rows[1], "");
+    assert!(line(&buf, 0).contains(" Search "), "{}", line(&buf, 0));
+    let bill = line_with(&rows, "Pay electricity bill");
+    assert!(bill.starts_with('›'), "{bill}");
+    assert!(bill.contains("Inbox"), "{bill}");
+    assert!(line_with(&rows, "Pay rent").contains("Bills"), "{rows:#?}");
+    let status = line(&buf, 19);
+    assert!(status.starts_with(" NORMAL "), "{status}");
+    assert!(status.contains("f query"), "{status}");
+    assert!(status.ends_with("Search·1/3"), "{status}");
+
+    // While the line has the keys, it has the cursor.
+    hit(&mut a, KeyCode::Char('f'));
+    let buf = render(&mut a, 140, 20);
+    find_in_tasks(&buf, "› pay[ ]");
+    let status = line(&buf, 19);
+    assert!(status.starts_with(" SEARCH "), "{status}");
+    assert!(status.contains("Enter results  Esc back"), "{status}");
+
+    // A notice goes under the line, not to the message area.
+    found(&mut a, "suplier: x");
+    let buf = render(&mut a, 140, 20);
+    let notice = a.query.notices[0].clone();
+    assert!(tasks_rows(&buf)[1].starts_with(&notice[..10]), "{notice}");
+    assert!(!line(&buf, 19).contains(&notice[..10]));
+    line_with(&tasks_rows(&buf), "No tasks found");
+}
+
+#[test]
+fn wrong_query_dims_rows() {
+    let mut a = app();
+    typing(&mut a, "pay (");
+    let error = a.query.error.clone().unwrap();
+    let buf = render(&mut a, 140, 20);
+    let rows = tasks_rows(&buf);
+    assert!(rows[0].starts_with("› pay ("), "{rows:#?}");
+    assert!(rows[1].starts_with(&error), "{error}: {rows:#?}");
+    let (x, y) = find_in_tasks(&buf, "Pay rent");
+    assert!(buf[(x, y)].modifier.contains(Modifier::DIM));
+    let (x, y) = find_in_tasks(&buf, "TOMORROW");
+    assert!(buf[(x, y)].modifier.contains(Modifier::DIM));
+    assert!(!buf[(x, y)].modifier.contains(Modifier::BOLD));
+    assert!(
+        rows.iter().all(|r| !r.starts_with('›') || r == &rows[0]),
+        "{rows:#?}"
+    );
+    let all = text(&buf);
+    assert!(all.contains("No task selected"), "{all}");
+    let status = line(&buf, 19);
+    assert!(status.ends_with(" Search"), "{status}");
+
+    // The right query is bright again.
+    hit(&mut a, KeyCode::Backspace);
+    let buf = render(&mut a, 140, 20);
+    let (x, y) = find_in_tasks(&buf, "Pay rent");
+    assert!(!buf[(x, y)].modifier.contains(Modifier::DIM));
+    let (x, y) = find_in_tasks(&buf, "TOMORROW");
+    assert!(buf[(x, y)].modifier.contains(Modifier::BOLD));
+}
+
+#[test]
+fn empty_query_shows_examples() {
+    let mut a = app();
+    hit(&mut a, KeyCode::Char('f'));
+    for mode in [Mode::Query, Mode::Normal] {
+        a.mode = mode;
+        let buf = render(&mut a, 140, 20);
+        let rows = tasks_rows(&buf);
+        assert_eq!(
+            rows[2..5],
+            [
+                "supplier: Company1",
+                "has:\"invoices from\" not has:amount",
+                "is:open due:<7d",
+            ],
+            "{rows:#?}"
+        );
+        assert!(!text(&buf).contains("No tasks"), "{}", text(&buf));
+    }
+}
+
+#[test]
+fn a_wrong_query_without_rows_shows_only_its_error() {
+    // The last good query is empty, has no hits, or has them all filtered away.
+    for (query, filter) in [
+        ("(", None),
+        ("nothingmatches (", None),
+        ("pay (", Some("zzz")),
+    ] {
+        let mut a = app();
+        typing(&mut a, query);
+        a.search = filter.map(String::from);
+        let error = a.query.error.clone().unwrap();
+        let rows = tasks_rows(&render(&mut a, 140, 20));
+        assert!(rows[1].starts_with(&error), "{query}: {rows:#?}");
+        assert!(rows[2..].iter().all(String::is_empty), "{query}: {rows:#?}");
+    }
+}
+
+#[test]
+fn a_query_without_matches_says_so() {
+    let mut a = app();
+    found(&mut a, "nothingmatches");
+    let rows = tasks_rows(&render(&mut a, 140, 20));
+    line_with(&rows, "No tasks found");
+    // A `/` filter that hides every result is a filter, as elsewhere.
+    found(&mut a, "pay");
+    a.search = Some("zzz".into());
+    let rows = tasks_rows(&render(&mut a, 140, 20));
+    assert!(rows.iter().any(|r| r == "No tasks"), "{rows:#?}");
+}
+
+#[test]
+fn narrow_pane_drops_the_list_first() {
+    let mut a = app();
+    found(&mut a, "pay");
+    // Without Details the pane is the terminal less the sidebar. At 82 wide the title column
+    // beside the list, the repeat hint and the date has 24 cells.
+    let rows = tasks_rows(&render(&mut a, 82, 20));
+    assert!(
+        line_with(&rows, "Pay rent").contains("Bills monthly"),
+        "{rows:#?}"
+    );
+    let rows = tasks_rows(&render(&mut a, 81, 20));
+    let rent = line_with(&rows, "Pay rent");
+    assert!(!rent.contains("Bills"), "{rows:#?}");
+    assert!(rent.contains("monthly"), "the hint stays: {rows:#?}");
+
+    // A long title is cut beside the column, as in other views.
+    let bill = a
+        .snapshot
+        .tasks
+        .iter_mut()
+        .find(|t| t.summary == "Pay electricity bill");
+    bill.unwrap().summary = format!("Pay {}", "electricity ".repeat(20));
+    let rows = tasks_rows(&render(&mut a, 140, 20));
+    let bill = line_with(&rows, "Pay electricity");
+    assert!(bill.contains('…') && bill.contains("Inbox"), "{bill}");
+}
+
+#[test]
+fn a_long_list_name_is_cut_in_the_column() {
+    let mut a = app();
+    let inbox = a.snapshot.collections.iter_mut().find(|c| c.id == "inbox");
+    inbox.unwrap().display_name = Some("A very long list name indeed".into());
+    found(&mut a, "pay");
+    let rows = tasks_rows(&render(&mut a, 160, 20));
+    let bill = line_with(&rows, "Pay electricity bill");
+    assert!(bill.contains("A very long lis…"), "{bill}");
+}
+
+#[test]
+fn other_views_have_no_list_column() {
+    let mut a = app();
+    for view in [View::Today, View::All, View::Done] {
+        a.view = view.clone();
+        let rows = tasks_rows(&render(&mut a, 160, 30));
+        assert!(
+            rows.iter()
+                .all(|r| !r.contains("Inbox") && !r.contains("Bills")),
+            "{view:?}: {rows:#?}"
+        );
+    }
+}
+
+#[test]
+fn done_cancelled_and_subtasks_in_results() {
+    let mut a = app();
+    let rent = a
+        .snapshot
+        .tasks
+        .iter()
+        .position(|t| t.summary == "Pay rent");
+    a.snapshot.tasks[rent.unwrap()].status = Status::Cancelled;
+    found(&mut a, "is:done");
+    let rows = tasks_rows(&render(&mut a, 160, 30));
+    assert!(rows[2].starts_with("DONE"), "{rows:#?}");
+    assert!(rows[3].contains("✓ "), "{rows:#?}");
+    // Cancelled tasks follow under the same heading, with their own glyph.
+    found(&mut a, "rent");
+    let rows = tasks_rows(&render(&mut a, 160, 30));
+    assert!(rows[2].starts_with("DONE"), "{rows:#?}");
+    assert!(line_with(&rows, "Pay rent").contains('✗'), "{rows:#?}");
+    // A subtask on its own row names its parent.
+    found(&mut a, "passport");
+    let rows = tasks_rows(&render(&mut a, 160, 30));
+    assert!(line_with(&rows, "Passport").contains('↳'), "{rows:#?}");
+}
+
+#[test]
+fn short_pane_keeps_the_selected_row_visible() {
+    let mut a = app();
+    found(&mut a, "pay");
+    hit(&mut a, KeyCode::Char('G'));
+    // Four rows inside keep both lines; two or three lose the second.
+    let rows = tasks_rows(&render(&mut a, 140, 7));
+    assert_eq!((rows[0].as_str(), rows[1].as_str()), ("› pay", ""));
+    line_with(&rows, "Pay rent");
+    for h in [6, 5] {
+        let rows = tasks_rows(&render(&mut a, 140, h));
+        assert_eq!(rows[0], "› pay", "height {h}");
+        assert_ne!(rows[1], "", "height {h}: {rows:#?}");
+        line_with(&rows, "Pay rent");
+    }
+    // One row, and no line being typed: the selected task.
+    let rows = tasks_rows(&render(&mut a, 140, 4));
+    assert!(rows[0].contains("Pay rent"), "{rows:#?}");
+}
+
+#[test]
+fn a_short_pane_puts_the_error_in_the_status_line() {
+    let mut a = app();
+    typing(&mut a, "pay (");
+    let error = a.query.error.clone().unwrap();
+    let buf = render(&mut a, 140, 6);
+    assert!(!tasks_rows(&buf).iter().any(|r| r.starts_with(&error)));
+    let status = line(&buf, 5);
+    assert!(status.contains(&error), "{status}");
+    // A notice too, until a message has something newer to say.
+    found(&mut a, "suplier: x");
+    let notice = a.query.notices[0].clone();
+    let status = line(&render(&mut a, 140, 6), 5);
+    assert!(status.contains(&notice[..10]), "{status}");
+    a.message = Some("sync done".into());
+    let status = line(&render(&mut a, 140, 6), 5);
+    assert!(status.contains("sync done"), "{status}");
+}
+
+#[test]
+fn a_short_pane_cuts_warnings_before_the_error() {
+    let mut a = app();
+    a.snapshot
+        .errors
+        .push((PathBuf::from("broken.ics"), "unreadable".into()));
+    typing(&mut a, "pay (");
+    for mode in [Mode::Query, Mode::Normal] {
+        a.mode = mode;
+        let status = line(&render(&mut a, 30, 6), 5);
+        assert!(
+            status.contains("! 1") && status.contains("bracket"),
+            "{status}"
+        );
+    }
+}
+
+#[test]
+fn one_row_shows_the_query_while_typing() {
+    let mut a = app();
+    typing(&mut a, "pay");
+    let buf = render(&mut a, 140, 4);
+    assert_eq!(tasks_rows(&buf), ["› pay"]);
+    find_in_tasks(&buf, "› pay[ ]");
+    hit(&mut a, KeyCode::Enter);
+    let rows = tasks_rows(&render(&mut a, 140, 4));
+    assert!(rows[0].contains("Pay electricity bill"), "{rows:#?}");
+}
+
+#[test]
+fn no_rows_means_no_task_keys() {
+    for search in [true, false] {
+        let mut a = app();
+        if search {
+            found(&mut a, "pay");
+        }
+        render(&mut a, 140, 3);
+        assert_eq!(a.selected(), None, "search {search}");
+        for k in [
+            KeyCode::Char('x'),
+            KeyCode::Char('t'),
+            KeyCode::Enter,
+            KeyCode::Char('o'),
+            KeyCode::Char('O'),
+            KeyCode::Char('a'),
+        ] {
+            let drawn = a.drawn();
+            let key = KeyEvent::new(k, KeyModifiers::NONE);
+            let out = a.key_drawn(key, a.now, &drawn);
+            assert_eq!(out, tdo::app::Outcome::Continue, "{k:?}");
+            assert!(a.form.is_none(), "{k:?}");
+            assert!(a.new_row.is_none(), "{k:?}");
+        }
+        render(&mut a, 140, 20);
+        assert!(a.selected().is_some(), "rows are back");
+    }
+}
+
+#[test]
+fn card_fits_below_the_query_line() {
+    let mut a = app();
+    found(&mut a, "pay");
+    hit(&mut a, KeyCode::Char('i'));
+    assert!(a.form.is_some());
+    let buf = render(&mut a, 140, 30);
+    let rows = tasks_rows(&buf);
+    assert_eq!((rows[0].as_str(), rows[1].as_str()), ("› pay", ""));
+    // The card stands in its task's place, under the group's heading.
+    assert!(rows[2].starts_with("TOMORROW"), "{rows:#?}");
+    assert!(rows[3].contains('╭'), "{rows:#?}");
+    // Too short for the card under the two lines: it is drawn over the panes.
+    let buf = render(&mut a, 100, 10);
+    assert!(!tasks_rows(&buf).iter().any(|r| r.contains('╭')));
+    assert!(text(&buf).contains("Edit task"), "{}", text(&buf));
+    for h in 1..24 {
+        render(&mut a, 140, h);
+    }
+}
+
+#[test]
+fn wide_characters_keep_the_cursor_in_view() {
+    let mut a = app();
+    let query = format!("{}end", "漢字".repeat(30));
+    typing(&mut a, &query);
+    for w in [40, 41, 80, 140] {
+        let buf = render(&mut a, w, 20);
+        find_in_tasks(&buf, "end[ ]");
+    }
+    hit(&mut a, KeyCode::Home);
+    let buf = render(&mut a, 80, 20);
+    find_in_tasks(&buf, "› [漢");
+}
+
+#[test]
+fn search_draws_at_any_size() {
+    let mut a = app();
+    for query in ["pay", "pay (", "", "suplier: x"] {
+        typing(&mut a, query);
+        for w in [1, 2, 8, 12, 20, 40, 59, 110] {
+            for h in [1, 2, 3, 4, 5, 6, 7, 12] {
+                render(&mut a, w, h);
+            }
+        }
+        hit(&mut a, KeyCode::Esc);
+    }
+}
+
+#[test]
+fn sidebar_shows_search_after_done() {
+    let mut a = app();
+    for searching in [false, true] {
+        if searching {
+            found(&mut a, "pay");
+        }
+        let buf = render(&mut a, 140, 30);
+        let t = text(&buf);
+        let side: Vec<String> = t.lines().map(|l| l.chars().take(28).collect()).collect();
+        let done = side.iter().position(|l| l.contains("Done")).unwrap();
+        assert_eq!(
+            side[done + 1].trim_matches(['│', ' ']),
+            "⌕ Search",
+            "{side:#?}"
+        );
+    }
+}
+
+#[test]
+fn help_names_the_search_key() {
+    let mut a = app();
+    a.show_help = true;
+    let t = text(&render(&mut a, 140, 50));
+    assert!(t.contains("search all tasks"), "{t}");
 }

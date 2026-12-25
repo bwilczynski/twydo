@@ -8,9 +8,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
+use twydo_core::views::View;
 use twydo_daemon::protocol::methods::WireCollState;
 
-use super::{dim, list_name, theme, truncate, view_name};
+use super::{dim, list_name, tasks, theme, truncate, view_name};
 use crate::app::{App, Mode, Pane};
 use crate::form::{EditForm, Field, Spot};
 use crate::lineedit;
@@ -19,6 +20,7 @@ const HINTS: &str = "j/k move  x done  t today  ] +1d  o new  / search  : cmd  ?
 /// The sidebar's keys: task keys do nothing there, and `o` makes a list.
 const SIDEBAR_HINTS: &str =
     "j/k move  l tasks  o new list  i edit list  m move list  : cmd  ? help";
+const SEARCH_HINTS: &str = "j/k move  x done  o new  f query  / filter  : cmd  ? help";
 
 const PLAIN_HINTS: &str = "Tab next field  Enter save  Esc cancel";
 
@@ -53,6 +55,10 @@ const LEAST_MESSAGE: usize = 12;
 /// Whether the line, on the terminal as last sized, shows `app.message` rather than a prompt
 /// and has room for it beside the warnings.
 pub(super) fn shows_message(app: &App) -> bool {
+    // The pane is as tall as the screen but for this line and its two borders.
+    if error_first(app, app.size.1.saturating_sub(3)) {
+        return false;
+    }
     let (width, height) = app.size;
     let before: usize = warnings(app).iter().map(|s| s.content.width()).sum();
     app.mode == Mode::Normal
@@ -80,7 +86,20 @@ fn warnings(app: &App) -> Vec<Span<'static>> {
     out
 }
 
-pub fn render(f: &mut Frame, area: Rect, app: &App) {
+/// Whether a wrong query's error takes the message's place: the pane has no room for it, and
+/// it says why the keys on the rows do nothing.
+fn error_first(app: &App, task_rows: u16) -> bool {
+    app.mode == Mode::Normal
+        && app.list_move.is_none()
+        && app.query_wrong()
+        && !tasks::under_query_fits(task_rows)
+}
+
+pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
+    // A short pane has no line under the query: what it would say is said here.
+    let under = (app.view == View::Search && !tasks::under_query_fits(task_rows))
+        .then(|| tasks::under_query(app))
+        .flatten();
     let (label, prompt) = match app.mode {
         Mode::Normal if let Some(m) = &app.list_move => (
             "NORMAL",
@@ -94,6 +113,14 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         // Drawn below, once the width left for them is known.
         Mode::Search => ("SEARCH", None),
         Mode::Command => ("COMMAND", None),
+        Mode::Query => {
+            // Enter does nothing on a wrong query.
+            let hint = match app.query.error {
+                Some(_) => "Esc last good query",
+                None => "Enter results  Esc back",
+            };
+            ("SEARCH", Some(hint.to_string()))
+        }
         Mode::Insert if let Some(row) = &app.new_row => {
             let list = list_name(&app.snapshot, &row.target.collection);
             let hint = match &row.error {
@@ -125,8 +152,9 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         }
     };
     let mut pos = view_name(&app.snapshot, &app.view);
-    // The task cursor is not the active one while the sidebar has focus.
-    if app.focus != Pane::Sidebar {
+    // The task cursor is not the active one while the sidebar has focus, and a wrong query
+    // has none.
+    if app.focus != Pane::Sidebar && !app.query_wrong() {
         let rows = app.visible_rows().len();
         let at = if rows == 0 { 0 } else { app.cursor + 1 };
         pos.push_str(&format!("·{at}/{rows}"));
@@ -146,17 +174,28 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         _ => None,
     };
     let mut input: Option<Vec<Span<'static>>> = None;
+    // Warnings give way to the prompt, or to a short pane's query error, when both do not fit:
+    // that keeps what it needs, up to half the line after the badge (at least 12 cells on a
+    // narrow one), and the warnings are cut to what remains.
+    let avail = (area.width as usize).saturating_sub(width(&badge));
+    let error_first = app.mode == Mode::Query || error_first(app, task_rows);
+    let under_shown = error_first
+        || (app.mode == Mode::Normal && app.list_move.is_none() && app.message.is_none());
+    let needs = match prefix {
+        Some(_) => Some(2 + app.input.width()),
+        None => under
+            .as_ref()
+            .filter(|_| under_shown)
+            .map(|(text, _)| text.width()),
+    };
+    if let Some(needs) = needs {
+        let reserve = needs.min((avail / 2).max(avail.min(12)));
+        if width(&rest) + reserve > avail {
+            rest = cut(rest, avail - reserve);
+        }
+    }
     let prompt = match prefix {
         Some(c) => {
-            // Warnings give way to the prompt when both do not fit: the prompt keeps what it
-            // needs, up to half the line after the badge (at least 12 cells on a narrow one),
-            // and the warnings are cut to what remains.
-            let avail = (area.width as usize).saturating_sub(width(&badge));
-            let needs = 2 + app.input.width();
-            let reserve = needs.min((avail / 2).max(avail.min(12)));
-            if width(&rest) + reserve > avail {
-                rest = cut(rest, avail - reserve);
-            }
             let left = avail.saturating_sub(width(&rest));
             let mut spans = vec![Span::raw(c.to_string())];
             spans.extend(
@@ -172,13 +211,18 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         rest.extend(spans);
     } else {
         rest.push(match (prompt, &app.message) {
+            _ if error_first && let Some((text, style)) = under.clone() => {
+                Span::styled(text, style)
+            }
             // A refused new row's reason.
             (Some(p), _) if app.new_row.as_ref().is_some_and(|r| r.error.is_some()) => {
                 Span::styled(p, theme::warning())
             }
             (Some(p), _) => Span::raw(p),
             (None, Some(m)) => Span::styled(m.clone(), theme::warning()),
+            (None, None) if let Some((text, style)) = under => Span::styled(text, style),
             (None, None) if app.focus == Pane::Sidebar => Span::styled(SIDEBAR_HINTS, dim()),
+            (None, None) if app.view == View::Search => Span::styled(SEARCH_HINTS, dim()),
             (None, None) => Span::styled(HINTS, dim()),
         });
     }

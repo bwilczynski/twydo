@@ -32,6 +32,8 @@ enum Owner {
     NewRow,
     /// The recovery or collection backups panel.
     Panel,
+    /// The query line of the Search view.
+    QueryLine,
     /// The `/` or `:` line.
     Prompt,
     ListMove,
@@ -184,6 +186,8 @@ impl App {
             Owner::Form
         } else if self.new_row.is_some() {
             Owner::NewRow
+        } else if self.mode == Mode::Query {
+            Owner::QueryLine
         } else if self.mode != Mode::Normal {
             Owner::Prompt
         } else if self.recovery.is_some() || self.collection_backups.is_some() {
@@ -203,7 +207,7 @@ impl App {
     pub fn drawn(&self) -> Drawn {
         let rows = self.visible_rows();
         let uid_at = |r: &Row| self.snapshot.tasks[r.task].uid.clone();
-        let row = rows.get(self.cursor).map(|r| {
+        let row = self.selected_row().map(|r| {
             let task = &self.snapshot.tasks[r.task];
             DrawnRow {
                 uid: task.uid.clone(),

@@ -61,7 +61,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     if details_w > 0 {
         details::render(f, right, app);
     }
-    status::render(f, bottom, app);
+    status::render(f, bottom, app, tasks::rows_inside(mid));
     for overlay in overlays(app) {
         match overlay {
             Overlay::Help => render_help(f, area, &app.snapshot),
@@ -323,6 +323,7 @@ const HELP: &[(&str, &str, bool)] = &[
         "change type: task / project / checklist",
         false,
     ),
+    ("f", "search all tasks (Enter results, Esc back)", false),
     ("/  n  N", "search in view", false),
     ("0-5", "", false),
     (":list <name>  :q", "open list / quit", false),

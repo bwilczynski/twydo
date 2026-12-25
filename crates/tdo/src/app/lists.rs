@@ -320,6 +320,9 @@ impl App {
         {
             self.snapshot.collections.retain(|c| &c.id != collection);
             self.snapshot.config.lists.remove(collection);
+            // No new snapshot yet: a query naming the list is wrong from here on.
+            self.run_query();
+            self.cursor = self.cursor.min(self.visible_rows().len().saturating_sub(1));
             if self.view == View::List(collection.clone()) {
                 self.open(View::Today);
             }
