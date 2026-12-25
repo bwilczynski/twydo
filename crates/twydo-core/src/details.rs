@@ -136,6 +136,7 @@ mod tests {
             series_due: None,
             fields: Vec::new(),
             occurrence: None,
+            tags: Vec::new(),
         }
     }
 

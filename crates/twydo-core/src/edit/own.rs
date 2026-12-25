@@ -25,12 +25,14 @@ use crate::recur::{self, DayEdit};
 mod complete;
 mod family;
 mod fields;
+mod tags;
 
 pub use complete::{Repeated, complete, complete_repeating, reopen, reopen_ended};
 pub use family::{
     advance_member, complete_in_place, moved, moved_alone, parent_step, remap_references,
     reparented,
 };
+pub use tags::has_effect;
 
 /// A written value that differs from what the user typed; shown to them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +87,7 @@ pub fn apply_changes(
     // Field names mean what they did before this operation.
     let before = read_fields(todo);
     fields::remove_at(todo, cal, changes)?;
+    tags::apply(todo, changes)?;
     let mut notes = Vec::new();
     let mut ordered: Vec<&Change> = changes.iter().collect();
     // A start cleared with a one-off due goes first: the due is checked against the start left.
@@ -240,6 +243,12 @@ pub fn new_task(
         todo.insert_prop(prop("X-TWYDO-ORDER", &o.to_string()), None);
     }
     fields::add_new(&mut todo, &t.fields)?;
+    let added: Vec<Change> = t
+        .tags
+        .iter()
+        .map(|name| Change::AddTag { name: name.clone() })
+        .collect();
+    tags::apply(&mut todo, &added)?;
     let mut root = Component::new("VCALENDAR");
     root.insert_prop(prop("VERSION", "2.0"), None);
     root.insert_prop(prop("PRODID", PRODID), None);
@@ -319,8 +328,8 @@ fn apply_one(
         Change::RemoveField { name, occurrence } => {
             fields::remove(todo, before, name, occurrence.as_deref())
         }
-        // Applied first: see `fields::remove_at`.
-        Change::RemoveFieldAt { .. } => Ok(()),
+        // Applied first: see `fields::remove_at` and `tags::apply`.
+        Change::RemoveFieldAt { .. } | Change::AddTag { .. } | Change::RemoveTag { .. } => Ok(()),
     }
 }
 

@@ -100,6 +100,7 @@ fn task(start: Option<IcalDateTime>) -> Task {
         series_due: None,
         fields: Vec::new(),
         occurrence: None,
+        tags: Vec::new(),
     }
 }
 

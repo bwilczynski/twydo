@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::alert::{AlertOffset, CustomAlert};
 use super::fields::{FIELD, read_fields, stamp_of};
+use super::tags::read_tags;
 use super::task::{Task, Trigger, date_field, read_alarms, read_status, text_field};
 use crate::ical::value::{IcalDateTime, parse_date_time, parse_duration, unescape_text};
 use crate::ical::{Calendar, Component};
@@ -134,6 +135,7 @@ fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
         series_due: series_due(c),
         fields: read_fields(c),
         occurrence: stamp_of(c),
+        tags: read_tags(c),
     }
 }
 

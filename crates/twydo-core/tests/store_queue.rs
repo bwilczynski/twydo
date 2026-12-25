@@ -1133,3 +1133,93 @@ fn an_edit_the_gate_will_refuse_is_unplaced() {
     let got = assert_last_is_refused(&env, &mut store);
     assert_eq!(got.pending, [A].map(String::from).into());
 }
+
+/// A vdir with one task, `bill`, tagged `open`.
+fn tagged_bill() -> OwnEnv {
+    OwnEnv::from_files(&[(
+        "bills",
+        "bill",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:bill\r\n\
+         SUMMARY:Pay electricity\r\nCATEGORIES:open\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
+    )])
+}
+
+fn retag() -> Op {
+    Op::Edit {
+        uid: "bill".into(),
+        changes: vec![
+            Change::AddTag {
+                name: "paid".into(),
+            },
+            Change::RemoveTag {
+                name: "open".into(),
+            },
+        ],
+    }
+}
+
+#[test]
+fn queued_tag_edit_survives_a_restart() {
+    let env = tagged_bill();
+    let mut store = env.store();
+    let sync = VdirLock::exclusive(&env.state).unwrap();
+    let got = store
+        .submit(&env.snap(), &retag(), "Pay electricity", "op", now())
+        .unwrap();
+    assert!(matches!(got, Submitted::Queued(_)), "{got:?}");
+    drop(sync);
+    drop(store);
+    let drained = env.store().drain(later()).unwrap();
+    assert!(matches!(drained[0].outcome, DrainOutcome::Applied(_)));
+    assert_eq!(env.task("bill").tags, ["paid"]);
+}
+
+#[test]
+fn a_refused_queued_edit_names_its_tags() {
+    let env = tagged_bill();
+    let mut store = env.store();
+    let sync = VdirLock::exclusive(&env.state).unwrap();
+    store
+        .submit(&env.snap(), &retag(), "Pay electricity", "op", now())
+        .unwrap();
+    let changed = env.file("bills/bill.ics").replace("electricity", "power");
+    fs::write(env.vdir.join("bills/bill.ics"), changed).unwrap();
+    drop(sync);
+    let drained = store.drain(later()).unwrap();
+    assert!(matches!(drained[0].outcome, DrainOutcome::Refused(_)));
+    let refused = Queue::open(&env.state).unwrap().unshown().unwrap();
+    assert_eq!(
+        queue::refusal_message(&refused[0]),
+        "Not saved: +#paid −#open; \"Pay electricity\" changed on another device"
+    );
+}
+
+#[test]
+fn a_refusal_writes_tag_names_trimmed() {
+    let env = tagged_bill();
+    let mut store = env.store();
+    let sync = VdirLock::exclusive(&env.state).unwrap();
+    let op = Op::Edit {
+        uid: "bill".into(),
+        changes: vec![
+            Change::AddTag {
+                name: "  paid ".into(),
+            },
+            Change::RemoveTag {
+                name: " open  ".into(),
+            },
+        ],
+    };
+    store
+        .submit(&env.snap(), &op, "Pay electricity", "op", now())
+        .unwrap();
+    let changed = env.file("bills/bill.ics").replace("electricity", "power");
+    fs::write(env.vdir.join("bills/bill.ics"), changed).unwrap();
+    drop(sync);
+    store.drain(later()).unwrap();
+    let refused = Queue::open(&env.state).unwrap().unshown().unwrap();
+    assert_eq!(
+        queue::refusal_message(&refused[0]),
+        "Not saved: +#paid \u{2212}#open; \"Pay electricity\" changed on another device"
+    );
+}
