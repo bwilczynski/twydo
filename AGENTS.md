@@ -36,6 +36,10 @@ Tests must isolate `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `TWYDO_SOCKET`. Stop 
 with `tdo daemon stop`. A new-format config must explicitly use `[storage] format = "new"` and
 must point to its own fresh account and vdir.
 
+When a feature is finished, run `mise run try --prepare`, add synthetic tasks that show it with
+`mise run try op add …`, and offer to open `mise run try tui` in a pane beside the user. It runs the
+current build and its own daemon in `target/try/` ([testing](docs/testing.md#trying-a-build-by-hand)).
+
 ## Device and data boundaries
 
 The [§13 server check](docs/superpowers/specs/2026-12-09-own-data-model-design.md#13-server-check-needs-the-users-approval)

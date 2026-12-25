@@ -9,6 +9,29 @@ loopback CalDAV fixture is `crates/twydo-testdav`. Tests that exercise real
 vdirsyncer require it on PATH and need permission to bind a loopback socket. A
 skipped run leaves that integration unverified.
 
+## Trying a build by hand
+
+`mise run try` builds `tdo` and opens it on made-up tasks, with its own daemon. It never touches your
+own configuration, tasks, daemon or notifications.
+
+| Command | Effect |
+|---|---|
+| `mise run try` | Build, replace the test daemon, open the TUI |
+| `mise run try --reset` | The same, on fresh sample data |
+| `mise run try --prepare` | The same as `try`, without opening the TUI; combines with `--reset` |
+| `mise run try op add --title "Buy tea" --list inbox` | Run a command against the test daemon, without building |
+
+The commands that run this way are `op`, `export-json`, `status`, `tui` and `daemon ping`, `daemon
+status` or `daemon stop`. Others are refused, as are `--vdir`, `--socket` and `--config`, because they
+could leave the test setup. Sync and the phone app are not covered.
+
+Everything is in `target/try/`, so each worktree has its own. The tasks are dated around the day they
+were made and stay until `--reset`.
+
+- Quit and reopen a TUI that was open during a rebuild. Quit it before `--reset`.
+- Run `mise run try daemon stop` before `cargo clean` or removing the worktree.
+- An editor or browser opened from this TUI does not see your own settings.
+
 ## Coverage by layer
 
 | Tests | Contract |
