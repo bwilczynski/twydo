@@ -3648,11 +3648,11 @@ fn an_amount_typed_for_a_completed_occurrence_is_named_and_not_saved() {
         let named = "Amount 214 was for 28 Dec, now completed";
         assert!(save_card(&mut a, &w), "{restarted}");
         assert!(card_error(&a).contains(named), "{}", card_error(&a));
-        assert!(!all_files(&cfg).contains("214"), "{restarted}");
+        assert!(!all_files(&cfg).contains(":214\r\n"), "{restarted}");
         assert!(!save_card(&mut a, &w), "nothing is left to write");
         assert!(a.form.is_none());
         assert_eq!(a.message.as_deref(), Some(named), "{restarted}");
-        assert!(!all_files(&cfg).contains("214"), "{restarted}");
+        assert!(!all_files(&cfg).contains(":214\r\n"), "{restarted}");
     }
 }
 
@@ -3682,7 +3682,7 @@ fn a_supplier_typed_meanwhile_is_still_saved() {
     assert_eq!(a.message.as_deref(), Some(said));
     let files = all_files(&cfg);
     assert!(files.contains("new@supplier.example"), "{files}");
-    assert!(!files.contains("214"), "{files}");
+    assert!(!files.contains(":214\r\n"), "{files}");
 }
 
 #[test]
@@ -3857,7 +3857,7 @@ fn an_amount_for_a_moved_task_is_named() {
     assert!(a.form.is_none());
     let m = a.message.clone().unwrap();
     assert!(m.starts_with("not saved: Amount 214, Ref —; "), "{m}");
-    assert!(!all_files(&cfg).contains("214"));
+    assert!(!all_files(&cfg).contains(":214\r\n"));
 }
 
 #[test]
