@@ -4,8 +4,10 @@
 //! `tasks.form`.
 
 mod fields;
+mod tags;
 
 pub use fields::{CustomFields, FieldRow};
+pub use tags::TagDraft;
 
 use crate::alertinput;
 use crate::dateinput::{self, input_text, local_parts};
@@ -145,6 +147,7 @@ pub struct Form {
     pub alert: String,
     pub notes: String,
     pub custom: CustomFields,
+    pub tags: TagDraft,
     /// Whether this task stays in its parent's list.
     pub is_subtask: bool,
     /// A new task's parent UID.
@@ -212,6 +215,7 @@ impl Form {
         f.stored_series_due = task.series_due.clone();
         f.stored_start = task.start.clone();
         f.custom = CustomFields::open(task);
+        f.tags = TagDraft::open(task);
         f
     }
 
@@ -233,6 +237,7 @@ impl Form {
         };
         let mut f = Form::with(None, target.parent, values, None, tz);
         f.is_subtask = f.parent.is_some();
+        f.tags.show = true;
         f
     }
 
@@ -253,6 +258,7 @@ impl Form {
             alert: v.alert.clone(),
             notes: v.notes.clone(),
             custom: CustomFields::default(),
+            tags: TagDraft::default(),
             insertion: None,
             is_subtask: false,
             parent,
@@ -300,7 +306,7 @@ impl Form {
         if self.uid.is_none() && !self.title.trim().is_empty() {
             return true;
         }
-        self.values() != self.initial || self.custom.is_dirty()
+        self.values() != self.initial || self.custom.is_dirty() || self.tags.is_dirty()
     }
 
     /// The field values as they stand now.
@@ -369,6 +375,8 @@ impl Form {
         carry!(Field::Repeat, repeat);
         carry!(Field::Alert, alert);
         carry!(Field::Notes, notes);
+        // Tags belong to no occurrence, so a completion does not expire them.
+        self.tags.rebase(&mut onto.tags);
         let due = self.stored_due.as_ref();
         let day = due.map(|d| local_parts(d, self.tz).0.format("%-d %b").to_string());
         self.custom
@@ -615,7 +623,8 @@ impl Form {
     }
 
     /// The changes for the fields whose text differs from when the card opened, in field
-    /// order, then those for the custom fields. A changed due date comes before the repeat.
+    /// order, then those for the tags and the custom fields. A changed due date comes before
+    /// the repeat.
     pub fn changes(&self, today: NaiveDate, work_days: &[Weekday]) -> Result<Vec<Change>, String> {
         let i = &self.initial;
         let mut out = Vec::new();
@@ -643,6 +652,7 @@ impl Form {
                 (!self.notes.is_empty()).then(|| self.notes.clone()),
             ));
         }
+        out.extend(self.tags.changes()?);
         out.extend(self.custom.changes()?);
         Ok(out)
     }
@@ -693,6 +703,11 @@ impl Form {
                 .map_err(|e| format!("repeat: {e}"))?,
             false => None,
         };
+        // Nothing to remove from: a new card's changes are all additions.
+        let tags = self.tags.changes()?.into_iter().filter_map(|c| match c {
+            Change::AddTag { name } => Some(name),
+            _ => None,
+        });
         Ok(NewTask {
             collection: self.list.clone(),
             summary,
@@ -702,7 +717,7 @@ impl Form {
             parent: self.parent.clone(),
             repeat,
             fields: Vec::new(),
-            tags: Vec::new(),
+            tags: tags.collect(),
         })
     }
 

@@ -1,5 +1,7 @@
 //! Tags from `CATEGORIES` (tags design, section 3). Reading, and the rules a new tag follows.
 
+use std::borrow::Cow;
+
 use crate::ical::Component;
 use crate::ical::value::unescape_text;
 
@@ -73,6 +75,27 @@ pub fn check_tag(name: &str) -> Result<String, String> {
         return Err("a tag cannot start with #".to_string());
     }
     Ok(name.to_string())
+}
+
+/// The name in what was typed for a tag: without one leading `#`, and after a `#` also without
+/// the quotes and escapes that [`shown`] writes.
+pub fn typed_name(typed: &str) -> Cow<'_, str> {
+    let typed = typed.trim();
+    let Some(name) = typed.strip_prefix('#') else {
+        return Cow::Borrowed(typed);
+    };
+    let name = name.trim();
+    let Some(inside) = name.strip_prefix('"').and_then(|n| n.strip_suffix('"')) else {
+        return Cow::Borrowed(name);
+    };
+    // Any other backslash is an ordinary character, as in the search.
+    let mut out = String::new();
+    let mut chars = inside.chars().peekable();
+    while let Some(c) = chars.next() {
+        let escaped = (c == '\\').then(|| chars.next_if(|&n| n == '"' || n == '\\'));
+        out.push(escaped.flatten().unwrap_or(c));
+    }
+    Cow::Owned(out.trim().to_string())
 }
 
 /// The tag as the search reads it: `#invoice`, or `#"pay later"` when the bare form would be

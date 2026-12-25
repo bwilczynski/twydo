@@ -1286,3 +1286,230 @@ fn a_kind_and_value_given_to_an_unknown_field_expire_after_a_completion() {
     assert_eq!(r, expired(&["Ref 7 was for 28 Dec, now completed"]));
     assert_eq!(changes(&onto), []);
 }
+
+fn open_tagged(body: &str) -> Form {
+    open(&snap_of(&[("t", body)]), "t", false, StorageFormat::New)
+}
+
+fn env_of(body: &str) -> OwnEnv {
+    let text = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:t\r\nSUMMARY:t\r\n{}\r\n\
+         END:VTODO\r\nEND:VCALENDAR\r\n",
+        body.replace('\n', "\r\n")
+    );
+    OwnEnv::from_files(&[("work", "t", &text)])
+}
+
+fn live_card(env: &OwnEnv) -> Form {
+    Form::open(&env.task("t"), false, WARSAW)
+}
+
+fn write(env: &OwnEnv, op: &Op) {
+    env.store().apply(&env.snap(), op, now()).unwrap();
+}
+
+/// Change the tags of `t` as another client would.
+fn elsewhere(env: &OwnEnv, add: &[&str], remove: &[&str]) {
+    let added = add.iter().map(|n| Change::AddTag { name: (*n).into() });
+    let removed = remove
+        .iter()
+        .map(|n| Change::RemoveTag { name: (*n).into() });
+    write(env, &save(removed.chain(added).collect(), None));
+}
+
+fn tag_add(name: &str) -> Change {
+    Change::AddTag { name: name.into() }
+}
+
+fn tag_remove(name: &str) -> Change {
+    Change::RemoveTag { name: name.into() }
+}
+
+#[test]
+fn untouched_draft_writes_nothing() {
+    let mut f = open_tagged("CATEGORIES:Home,pay later\n");
+    assert_eq!(f.tags.text, "Home, pay later");
+    assert!(f.tags.show);
+    assert!(f.tags.kept().is_empty());
+    assert!(!f.tags.is_dirty() && !f.is_dirty());
+    assert_eq!(f.tags.typed(), Vec::<String>::new());
+    assert_eq!(f.save(today(), &[]), Err(NO_CHANGES.into()));
+
+    // Spacing, order, a repeat and a changed capital are no change.
+    f.tags.text = " PAY LATER ,home,, Home,".into();
+    assert!(!f.is_dirty());
+    assert_eq!(f.tags.changes(), Ok(vec![]));
+
+    let bare = open_tagged("");
+    assert_eq!((bare.tags.text.as_str(), bare.tags.show), ("", false));
+}
+
+#[test]
+fn title_edit_keeps_unusual_tags() {
+    let lines = [
+        r"CATEGORIES;LANGUAGE=en:home\,work,#urgent",
+        r"CATEGORIES:two\nlines,a tag that is far longer than thirty characters",
+    ];
+    let env = env_of(&lines.join("\n"));
+    let mut f = live_card(&env);
+    assert_eq!(
+        f.tags.text,
+        "a tag that is far longer than thirty characters"
+    );
+    f.title = "Renamed".into();
+    assert_eq!(
+        f.changes(today(), &[]),
+        Ok(vec![Change::Summary("Renamed".into())])
+    );
+    write(&env, &f.save(today(), &[]).unwrap());
+    let saved = env.file("work/t.ics").replace("\r\n ", "");
+    for line in lines {
+        assert!(saved.contains(&format!("\r\n{line}\r\n")), "{saved}");
+    }
+}
+
+#[test]
+fn comma_tag_is_kept_apart() {
+    let mut f = open_tagged("CATEGORIES:home\\,work,#urgent,two\\nlines,plain\n");
+    assert_eq!(f.tags.text, "plain");
+    assert_eq!(f.tags.kept(), ["home,work", "#urgent", "two\nlines"]);
+    assert!(f.tags.show && !f.is_dirty());
+
+    // Clearing the text removes what the row holds, not the kept ones.
+    f.tags.text.clear();
+    assert_eq!(f.tags.changes(), Ok(vec![tag_remove("plain")]));
+
+    let only_kept = open_tagged("CATEGORIES:home\\,work\n");
+    assert_eq!(only_kept.tags.text, "");
+    assert!(only_kept.tags.show);
+}
+
+#[test]
+fn leading_hash_is_dropped() {
+    let mut f = open_tagged("CATEGORIES:open,#urgent\n");
+    f.tags.text = "#open, #paid, # due".into();
+    assert_eq!(f.tags.changes(), Ok(vec![tag_add("paid"), tag_add("due")]));
+    assert_eq!(f.tags.typed(), ["+#paid", "+#due"]);
+
+    // A name equal to a kept tag is no change.
+    f.tags.text = "open, ##urgent".into();
+    assert_eq!(f.tags.changes(), Ok(vec![]));
+    assert!(!f.is_dirty());
+}
+
+#[test]
+fn only_new_names_are_checked() {
+    let long = "a tag that is far longer than thirty characters";
+    let mut f = open_tagged(&format!("CATEGORIES:{long},open\n"));
+    f.tags.text = format!("{long}, paid");
+    assert_eq!(
+        f.tags.changes(),
+        Ok(vec![tag_remove("open"), tag_add("paid")])
+    );
+    assert_eq!(f.tags.typed(), ["\u{2212}#open", "+#paid"]);
+    assert_eq!(
+        f.changes(today(), &[]),
+        Ok(vec![tag_remove("open"), tag_add("paid")])
+    );
+
+    let bad = "b".repeat(31);
+    f.tags.text = format!("{long}, open, {bad}");
+    let why = "tags: a tag has at most 30 characters";
+    assert_eq!(f.tags.changes(), Err(why.into()));
+    assert_eq!(f.save(today(), &[]), Err(why.into()));
+    assert!(f.is_dirty());
+    assert_eq!(f.tags.typed(), [format!("+#{bad}")]);
+}
+
+#[test]
+fn rebase_merges_both_sides() {
+    let mut mine = open_tagged("CATEGORIES:a,b\n");
+    mine.tags.text = "b, c".into();
+    let (card, r) = mine.rebase(open_tagged("CATEGORIES:d,C\n"));
+    assert_eq!(card.tags.text, "d, C");
+    assert_eq!(r, Rebased::default());
+    assert!(!card.tags.is_dirty());
+
+    let (card, _) = mine.rebase(open_tagged("CATEGORIES:d,a,x\\,y\n"));
+    assert_eq!(card.tags.text, "d, c");
+    assert_eq!(card.tags.kept(), ["x,y"]);
+    assert_eq!(card.tags.changes(), Ok(vec![tag_remove("a"), tag_add("c")]));
+
+    // Text left alone takes the saved tags as they are.
+    let untouched = open_tagged("CATEGORIES:a\n");
+    let (card, _) = untouched.rebase(open_tagged(""));
+    assert_eq!(card.tags.text, "");
+    assert!(card.tags.show && !card.is_dirty());
+}
+
+#[test]
+fn rebase_keeps_invalid_text() {
+    let bad = "b".repeat(31);
+    let mut mine = open_tagged("CATEGORIES:a\n");
+    mine.tags.text = format!("a, ##x, {bad}");
+    let (card, _) = mine.rebase(open_tagged("CATEGORIES:a,d\n"));
+    assert_eq!(card.tags.text, format!("a, d, ##x, {bad}"));
+    assert_eq!(
+        card.tags.changes(),
+        Err("tags: a tag cannot start with #".into())
+    );
+}
+
+#[test]
+fn second_save_after_rebase() {
+    let env = env_of("CATEGORIES:a,b");
+    let mut mine = live_card(&env);
+    mine.tags.text = "b, c".into();
+    elsewhere(&env, &["d", "c"], &[]);
+    let (mine, _) = mine.rebase(live_card(&env));
+    assert_eq!(mine.tags.text, "b, d, c");
+    assert_eq!(mine.tags.changes(), Ok(vec![tag_remove("a")]));
+
+    // The task changes again before the second save.
+    elsewhere(&env, &["e"], &["b"]);
+    let (mine, _) = mine.rebase(live_card(&env));
+    assert_eq!(mine.tags.text, "d, c, e");
+    write(&env, &mine.save(today(), &[]).unwrap());
+    assert_eq!(env.task("t").tags, ["d", "c", "e"]);
+}
+
+#[test]
+fn expired_amount_does_not_drop_tags() {
+    let env = env_of(
+        "DUE;VALUE=DATE:20261228\nRRULE:FREQ=DAILY\nCATEGORIES:a\n\
+         X-TWYDO-FIELD;X-NAME=Amount;X-PER=OCCURRENCE:214",
+    );
+    let mut mine = live_card(&env);
+    mine.row_text_mut(0).unwrap().push('5');
+    mine.tags.text = "a, paid".into();
+    write(&env, &Op::Complete { uid: "t".into() });
+    let (mine, r) = mine.rebase(live_card(&env));
+    assert_eq!(r.expired.len(), 1, "{r:?}");
+    assert_eq!(mine.tags.text, "a, paid");
+    assert_eq!(mine.changes(today(), &[]), Ok(vec![tag_add("paid")]));
+}
+
+#[test]
+fn new_task_gets_tags() {
+    let mut f = new_form(None, StorageFormat::New);
+    assert!(f.tags.show);
+    f.tags.text = "#paid, Paid, pay later".into();
+    assert_eq!(created(&f).tags, ["paid", "pay later"]);
+
+    f.tags.text = "#, ,".into();
+    assert_eq!(created(&f).tags, Vec::<String>::new());
+    f.tags.text = "b".repeat(31);
+    assert!(f.save(today(), &[]).unwrap_err().starts_with("tags: "));
+
+    // The core refuses more than the limit, and writes nothing.
+    let env = env_of("");
+    let many: Vec<String> = (0..21).map(|n| format!("t{n}")).collect();
+    f.tags.text = many.join(", ");
+    let files = env.files();
+    let refused = env
+        .store()
+        .apply(&env.snap(), &f.save(today(), &[]).unwrap(), now());
+    let why = format!("{:?}", refused.unwrap_err());
+    assert!(why.contains("at most 20 tags"), "{why}");
+    assert_eq!(env.files(), files);
+}
