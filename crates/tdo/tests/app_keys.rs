@@ -3909,3 +3909,169 @@ fn a_subtask_of_a_repeating_parent_can_switch_the_kind() {
     assert_eq!(card_error(&a), "");
     assert!(a.form.as_ref().unwrap().is_dirty());
 }
+
+#[test]
+fn conflict_choice_needs_the_drawn_conflict() {
+    let mut a = app();
+    with_conflicts(&mut a, vec![conflict("a", "u1"), conflict("b", "u2")]);
+    run_cmd(&mut a, ":conflicts");
+    let drawn = a.drawn();
+    // "a" was resolved elsewhere: "b" is under the cursor now, not yet drawn.
+    with_conflicts(&mut a, vec![conflict("b", "u2")]);
+    for c in ['l', 'r', 'c'] {
+        a.message = None;
+        assert_eq!(a.key_drawn(key(c), a.now, &drawn), Outcome::Continue);
+        assert_eq!(
+            a.message.as_deref(),
+            Some("the view changed; check the selection and try again")
+        );
+    }
+    assert!(matches!(a.key_at(key('l'), a.now), Outcome::Resolve { id, .. } if id == "b"));
+}
+
+/// The app's snapshot again with `uid` at `rev`, pending or not.
+fn row_as(a: &App, uid: &str, rev: &str, pending: bool) -> Snapshot {
+    let pending = pending.then(|| uid.to_string()).into_iter().collect();
+    a.snapshot
+        .clone()
+        .with_revs([(uid.to_string(), rev.to_string())].into())
+        .with_pending(pending)
+}
+
+#[test]
+fn a_refused_queued_write_exempts_no_later_change() {
+    let mut a = app();
+    let uid = a.snapshot.tasks[a.selected().unwrap()].uid.clone();
+    a.reload(row_as(&a, &uid, "r0", false));
+    let target = a
+        .write_target(&Request::Apply(Op::Complete { uid: uid.clone() }))
+        .unwrap();
+    a.write_queued(target);
+    // Refused: the queue is empty again and the row is as it was.
+    a.reload(row_as(&a, &uid, "r0", false));
+    let drawn = a.drawn();
+    // Someone else's queued edit of the same task.
+    a.reload(row_as(&a, &uid, "r1", true));
+    assert_eq!(a.key_drawn(key('x'), a.now, &drawn), Outcome::Continue);
+    assert_eq!(
+        a.message.as_deref(),
+        Some("the view changed; check the selection and try again")
+    );
+}
+
+#[test]
+fn a_closed_picker_says_why_the_key_was_dropped() {
+    let mut a = app();
+    a.handle_key(key('m'));
+    assert!(a.picker.is_some());
+    a.message = Some("an older message".into());
+    let drawn = a.drawn();
+    a.picker = None;
+    assert_eq!(
+        a.key_drawn(code(KeyCode::Enter), a.now, &drawn),
+        Outcome::Continue
+    );
+    assert_eq!(
+        a.message.as_deref(),
+        Some("the view changed; check the selection and try again")
+    );
+}
+
+/// The app's snapshot with the task `uid` edited by `edit`, its row pending at `rev`.
+fn arrived(a: &App, uid: &str, rev: &str, edit: impl Fn(&mut twydo_core::model::Task)) -> Snapshot {
+    let mut s = row_as(a, uid, rev, true);
+    let i = s.find(uid).unwrap();
+    edit(&mut s.tasks[i]);
+    s
+}
+
+/// The app on "All", a due change of the selected task queued and not yet shown.
+fn queued_due(card: bool) -> (App, String, tdo::app::Drawn) {
+    let due = |uid| Op::Edit {
+        uid,
+        changes: vec![Change::Due(None)],
+    };
+    queued(due, card)
+}
+
+/// [`queued_due`] for any write of the selected task, from the card or from a key.
+fn queued(write: impl Fn(String) -> Op, card: bool) -> (App, String, tdo::app::Drawn) {
+    let mut a = app();
+    a.handle_key(key('3'));
+    let uid = a.snapshot.tasks[a.selected().unwrap()].uid.clone();
+    a.reload(row_as(&a, &uid, "r0", false));
+    let op = write(uid.clone());
+    if card {
+        a.handle_key(key('i'));
+    }
+    let target = a.write_target(&Request::Apply(op)).unwrap();
+    if card {
+        a.handle_key(code(KeyCode::Esc));
+    }
+    a.write_queued(target);
+    let drawn = a.drawn();
+    (a, uid, drawn)
+}
+
+#[test]
+fn a_queued_due_change_does_not_hide_a_rename_that_arrives_with_it() {
+    let (mut a, uid, drawn) = queued_due(false);
+    a.reload(arrived(&a, &uid, "r1", |t| {
+        t.due = None;
+        t.summary = "Renamed elsewhere".into();
+    }));
+    assert_eq!(a.key_drawn(key('x'), a.now, &drawn), Outcome::Continue);
+    assert_eq!(
+        a.message.as_deref(),
+        Some("the view changed; check the selection and try again")
+    );
+
+    let (mut a, uid, drawn) = queued_due(false);
+    a.reload(arrived(&a, &uid, "r1", |t| t.due = None));
+    let out = a.key_drawn(key('x'), a.now, &drawn);
+    assert!(matches!(out, Outcome::Write(_)), "{out:?}");
+}
+
+#[test]
+fn a_queued_due_change_does_not_hide_an_alert_edit_that_arrives_with_it() {
+    let (mut a, uid, drawn) = queued_due(false);
+    a.reload(arrived(&a, &uid, "r1", |t| {
+        t.due = None;
+        t.custom_alert = twydo_core::model::CustomAlert::AtDue;
+    }));
+    assert_eq!(a.key_drawn(key('x'), a.now, &drawn), Outcome::Continue);
+}
+
+#[test]
+fn a_queued_indent_does_not_hide_a_due_change_that_arrives_with_it() {
+    let indent = |uid| Op::Reparent {
+        uid,
+        collection: "inbox".into(),
+        parent: Some("synthetic-parent".into()),
+    };
+    let linked = |t: &mut twydo_core::model::Task| {
+        t.parent = Some("synthetic-parent".into());
+        t.order = Some(100);
+    };
+    let (mut a, uid, drawn) = queued(indent, false);
+    a.reload(arrived(&a, &uid, "r1", |t| {
+        linked(t);
+        t.due = None;
+    }));
+    assert_eq!(a.key_drawn(key('x'), a.now, &drawn), Outcome::Continue);
+
+    let (mut a, uid, drawn) = queued(indent, false);
+    a.reload(arrived(&a, &uid, "r1", linked));
+    let out = a.key_drawn(key('x'), a.now, &drawn);
+    assert!(matches!(out, Outcome::Write(_)), "{out:?}");
+}
+
+#[test]
+fn a_queued_card_save_may_change_anything_on_its_row() {
+    let (mut a, uid, drawn) = queued_due(true);
+    a.reload(arrived(&a, &uid, "r1", |t| {
+        t.summary = "From the card".into()
+    }));
+    let out = a.key_drawn(key('x'), a.now, &drawn);
+    assert!(matches!(out, Outcome::Write(_)), "{out:?}");
+}

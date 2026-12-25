@@ -59,7 +59,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
             "j/k move · Enter preview · r choose destination · Esc close".into()
         }
     });
-    let footer_height = if app.confirmation.is_some() { 5 } else { 3 };
+    // On a short pane the selected list comes before the hints; a question keeps its room.
+    let footer_height = match app.confirmation {
+        Some(_) => 5,
+        None => inner.height.saturating_sub(1).min(3),
+    };
     let [content, bottom] =
         Layout::vertical([Constraint::Min(0), Constraint::Length(footer_height)]).areas(inner);
     let mut lines = Vec::new();
@@ -121,12 +125,18 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
                     dim(),
                 ));
             }
-            let row = panel.cursor.saturating_mul(2);
+            // In rows as wrapped, so the selected list stays in sight on a narrow pane.
+            let above = lines[..(panel.cursor * 2).min(lines.len())].to_vec();
+            let row = Paragraph::new(above)
+                .wrap(Wrap { trim: false })
+                .line_count(content.width);
             scroll = row
                 .saturating_sub(content.height.saturating_sub(2) as usize)
                 .min(u16::MAX as usize) as u16;
         }
     }
+    app.backup_hidden
+        .set(content.width == 0 || content.height == 0);
     f.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })

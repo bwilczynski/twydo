@@ -1,6 +1,7 @@
 //! TUI application state and vim-style keys. No terminal here: the renderer reads the public
 //! fields and the terminal loop feeds `handle_key` / `tick`.
 
+mod drawn;
 mod list_move;
 mod lists;
 mod lookup;
@@ -9,6 +10,7 @@ mod recovery;
 mod structure;
 mod sync_activity;
 mod sync_state;
+pub use drawn::{Drawn, WriteTarget};
 pub use lookup::{DaemonLookup, FileLookup, Lookup};
 pub use recovery::{Confirmation, RecoveryPanel};
 pub use sync_activity::SyncActivity;
@@ -20,6 +22,7 @@ pub use newrow::NewRow;
 pub use twydo_core::views::{SidebarEntry, default_list, inbox_list, sidebar};
 
 use std::cell::Cell;
+use std::collections::HashMap;
 
 use chrono::DateTime;
 use chrono_tz::Tz;
@@ -265,6 +268,12 @@ pub struct App {
     completing: Option<String>,
     /// Said once the write in flight succeeds.
     once_note: Option<OnceNote>,
+    /// By UID, the row as it was when a write of it was queued, until it shows anything else.
+    own_queued: HashMap<String, drawn::Queued>,
+    /// The last frame of the conflicts panel had no room for the selected conflict.
+    pub(crate) conflict_hidden: Cell<bool>,
+    /// The same for the selected list of the preserved lists panel.
+    pub(crate) backup_hidden: Cell<bool>,
 }
 
 /// The `based_on` of an app that has not seen a snapshot.
@@ -293,6 +302,8 @@ const CONFIRM_D: &str = "? d to confirm";
 const NO_TYPES: &str = "the new format has no task types";
 /// The message a sync that went well leaves.
 pub const SYNC_DONE: &str = "sync done";
+/// The keys that write or edit, ignored while an overlay hides the task list.
+const BEHIND_OVERLAY: &str = "xtT[]{}duimroOac JK<>";
 /// How long a success message stays.
 const MESSAGE_SECS: i64 = 5;
 
@@ -341,6 +352,9 @@ impl App {
             details_uid: None,
             completing: None,
             once_note: None,
+            own_queued: HashMap::new(),
+            conflict_hidden: Cell::new(false),
+            backup_hidden: Cell::new(false),
             details_max: Cell::new(0),
         };
         // The Inbox may come before Today in the sidebar.
@@ -494,6 +508,7 @@ impl App {
             .filter(|u| completing.as_ref() != Some(u));
         let side = self.sidebar_items().get(self.sidebar_cursor).cloned();
         self.snapshot = s;
+        self.follow_queued();
         // The row under a pending `d`, `g` or `x` may have changed: the second key starts afresh.
         self.drop_pending();
         if self
@@ -552,6 +567,7 @@ impl App {
     /// The daemon restarted: its revisions start again, so an open move picker's revision no
     /// longer tells whether its rows still mean what they meant. Close it; then announce.
     pub fn daemon_restarted(&mut self) {
+        self.own_queued.clear();
         if self
             .picker
             .as_ref()
@@ -628,7 +644,9 @@ impl App {
                     'r' => Keep::Remote,
                     _ => Keep::Current,
                 };
-                if let Some(c) = self.conflicts().get(self.conflict_cursor) {
+                if !self.conflict_hidden.get()
+                    && let Some(c) = self.conflicts().get(self.conflict_cursor)
+                {
                     return Some(Outcome::Resolve {
                         id: c.id.clone(),
                         keep,
@@ -686,26 +704,10 @@ impl App {
         }
     }
 
-    /// [`App::handle_key`] with the clock brought up to `now` first, so a date key never
-    /// uses a day the minute tick has not caught up with. When that moves the selection to
-    /// another task (the selected one left the view) and the key acts on the selected task,
-    /// it is dropped: it was meant for a task that is no longer under the cursor, and the new
-    /// one has not been drawn yet. Forms and the picker keep their own task, and command,
-    /// search, overlay and sidebar keys do not use it, so their input always goes through.
+    /// [`App::key_drawn`] for a key pressed on the screen as it is now.
     pub fn key_at(&mut self, k: KeyEvent, now: DateTime<Tz>) -> Outcome {
-        let uses_task_cursor = self.mode == Mode::Normal
-            && self.form.is_none()
-            && self.new_row.is_none()
-            && self.picker.is_none()
-            && !self.overlay_open()
-            && self.focus != Pane::Sidebar;
-        let before = self.selected_uid();
-        self.tick(now);
-        if uses_task_cursor && self.selected_uid() != before {
-            self.message = Some("the view changed; check the selection and try again".into());
-            return Outcome::Continue;
-        }
-        self.handle_key(k)
+        let drawn = self.drawn();
+        self.key_drawn(k, now, &drawn)
     }
 
     /// Lines to scroll the Details pane down: 0 once another task is selected.
@@ -865,7 +867,7 @@ impl App {
             return Outcome::Continue;
         }
         // An overlay hides the task list: keys that write or edit must not reach it.
-        if self.overlay_open() && "xtT[]{}duimroOac JK<>".contains(c) {
+        if self.overlay_open() && BEHIND_OVERLAY.contains(c) {
             return Outcome::Continue;
         }
         if self.focus == Pane::Sidebar

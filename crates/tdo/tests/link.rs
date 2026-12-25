@@ -209,7 +209,7 @@ fn a_write_through_the_link_is_answered_and_refetched() {
             snapshot = Some((s.tasks[0].summary.clone(), cause));
             None
         }
-        Update::Written { seq, result } => Some((seq, result)),
+        Update::Written { seq, result, .. } => Some((seq, result)),
         _ => None,
     });
     assert_eq!(seq, 7);
@@ -241,7 +241,7 @@ fn a_write_resent_after_a_reconnect_applies_once() {
     });
     // The first answer is lost with the connection; the link reconnects and asks again.
     let (seq, result) = until(&link, |u| match u {
-        Update::Written { seq, result } => Some((seq, result)),
+        Update::Written { seq, result, .. } => Some((seq, result)),
         _ => None,
     });
     assert_eq!(seq, 1);
@@ -362,7 +362,7 @@ fn a_mid_commit_refusal_is_retried_not_reported() {
         },
     });
     let (seq, result) = until(&link, |u| match u {
-        Update::Written { seq, result } => Some((seq, result)),
+        Update::Written { seq, result, .. } => Some((seq, result)),
         _ => None,
     });
     assert_eq!(seq, 1);
