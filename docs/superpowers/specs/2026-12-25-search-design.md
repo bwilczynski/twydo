@@ -141,7 +141,7 @@ may come later is an error now, and quotes always give the plain text:
 |---|---|---|
 | a word starting with `#` | tags | `tags are not supported yet; use "#invoice" to search the text` |
 | `or`, `and` | alternatives | `"or" is not supported yet; quote it to search for the word` |
-| a word starting with `(` or ending with `)` | grouping | `brackets are not supported yet; quote the text` |
+| a word, or a built-in filter's value as in `has:x)`, starting with `(` or ending with `)` | grouping | `brackets are not supported yet; quote the text` |
 | a field's value starting with `(` or ending with `)` | grouping, as in `supplier:(a or b)` | the same |
 | a field's value starting with `<`, `>` or `=` | comparing fields, as in `amount:>100` | `only due can be compared; quote the value to search for the text` |
 | `title:`, `notes:`, `start:`, `completed:`, `created:`, `repeat:`, `parent:`, `tag:` | more filters | `start: is reserved; use field.start: for a custom field` |

@@ -19,6 +19,7 @@ use crate::config::{Config, ListPrefs, Sort, SortField, StorageFormat};
 use crate::ical::value::{IcalDateTime, Resolved};
 use crate::model::own::parent_links;
 use crate::model::{Status, Task};
+use crate::search::Hits;
 use crate::vdir::{Collection, LoadReport};
 
 const BROKEN_PARENT: &str = "broken parent link";
@@ -350,6 +351,9 @@ pub enum View {
     NextDays(u32),
     /// One collection, by id.
     List(String),
+    /// The results of a query. Its tasks come from [`Hits`], so only [`build_search`] and
+    /// [`search_nested_count`] show any; the sidebar of this module never lists it.
+    Search,
 }
 
 /// The Next N Days view the sidebar shows.
@@ -538,6 +542,7 @@ pub fn view_name(snap: &Snapshot, view: &View) -> String {
         View::NextDays(1) => "Next 1 Day".into(),
         View::NextDays(n) => format!("Next {n} Days"),
         View::List(id) => list_name(snap, id),
+        View::Search => "Search".into(),
     }
 }
 
@@ -629,6 +634,11 @@ impl When {
     }
 }
 
+/// The calendar day of `v` in `tz`, as the views count it.
+pub(crate) fn local_day(v: &IcalDateTime, tz: Tz) -> NaiveDate {
+    When::of(v, tz).date()
+}
+
 struct Clock {
     now: DateTime<Tz>,
     tz: Tz,
@@ -702,6 +712,7 @@ fn eligible(s: &Snapshot, idx: usize, v: &View, c: &Clock) -> bool {
                 && c.when(t.due.as_ref())
                     .is_some_and(|w| (w.date() - c.today).num_days() < i64::from(*n))
         }
+        View::Search => false,
     }
 }
 
@@ -868,6 +879,7 @@ fn plan(s: &Snapshot, v: &View) -> Plan {
     match v {
         View::Today => flat(Key::Field(SortField::Due), true),
         View::Done => flat(Key::Completed, false),
+        View::Search => flat(Key::Field(SortField::Due), false),
         View::All | View::NextDays(_) => Plan {
             key: Key::Field(Sort::default().field),
             descending: Sort::default().descending,
@@ -946,11 +958,12 @@ impl Expansion {
 }
 
 /// Whether child `k` of an open parent belongs beneath it in flat view `v`, when it is not a
-/// row of its own: completed children in Done, open ones elsewhere (in Today only those
-/// already started).
+/// row of its own: any child in Search, completed children in Done, open ones elsewhere (in
+/// Today only those already started).
 fn flat_child(s: &Snapshot, v: &View, c: &Clock, k: usize) -> bool {
     let t = &s.tasks[k];
     match v {
+        View::Search => true,
         View::Done => t.status == Status::Completed,
         _ => t.status == Status::Open && !c.future_start(t),
     }
@@ -967,6 +980,7 @@ fn group_of(s: &Snapshot, v: &View, plan: &Plan, c: &Clock, idx: usize) -> DateG
         (_, Key::Field(SortField::Title | SortField::Creation) | Key::Completed) => {
             DateGroup::Ungrouped
         }
+        (View::Search, _) if s.tasks[idx].status != Status::Open => DateGroup::Done,
         (_, Key::Field(f)) => group_by(s, idx, c, *v == View::Today, f),
     }
 }
@@ -1036,6 +1050,54 @@ impl<'a> Layout<'a> {
         kids
     }
 
+    /// The view's rows under their date groups, in display order.
+    fn groups(&self, expansion: &Expansion) -> Vec<(DateGroup, Vec<Row>)> {
+        let (s, c, plan) = (self.s, &self.c, &self.plan);
+        let mut top: Vec<usize> = (0..s.tasks.len()).filter(|&i| self.is_root(i)).collect();
+        top.sort_by(|&a, &b| {
+            if *self.v == View::Search {
+                search_order(s, c, a, b)
+            } else if plan.tree {
+                let a_done = s.tasks[a].status == Status::Completed;
+                let b_done = s.tasks[b].status == Status::Completed;
+                a_done.cmp(&b_done).then_with(|| {
+                    if a_done {
+                        compare(s, c, Key::Completed, false, a, b)
+                    } else {
+                        compare(s, c, plan.key, plan.descending, a, b)
+                    }
+                })
+            } else {
+                compare(s, c, plan.key, plan.descending, a, b)
+            }
+        });
+
+        let mut groups: Vec<(DateGroup, Vec<Row>)> = Vec::new();
+        for idx in top {
+            let g = group_of(s, self.v, plan, c, idx);
+            let rows = match groups.iter_mut().find(|(k, _)| *k == g) {
+                Some((_, rows)) => rows,
+                None => {
+                    groups.push((g, Vec::new()));
+                    &mut groups.last_mut().expect("just pushed").1
+                }
+            };
+            self.push_family(expansion, idx, 0, rows);
+        }
+        groups.sort_by(|a, b| {
+            if plan.tree {
+                match (a.0, b.0) {
+                    (DateGroup::Ungrouped, DateGroup::Ungrouped) => return Ordering::Equal,
+                    (DateGroup::Ungrouped, _) => return Ordering::Less,
+                    (_, DateGroup::Ungrouped) => return Ordering::Greater,
+                    _ => {}
+                }
+            }
+            group_order(&a.0, &b.0)
+        });
+        groups
+    }
+
     /// Append `idx` and, when it is open, its nested descendants.
     fn push_family(&self, expansion: &Expansion, idx: usize, depth: u8, out: &mut Vec<Row>) {
         out.push(Row {
@@ -1052,6 +1114,17 @@ impl<'a> Layout<'a> {
     }
 }
 
+/// The order of search results: open by due, completed newest first, cancelled by title.
+fn search_order(s: &Snapshot, c: &Clock, a: usize, b: usize) -> Ordering {
+    let rank = |i: usize| match s.tasks[i].status {
+        Status::Open => (0, Key::Field(SortField::Due)),
+        Status::Completed => (1, Key::Completed),
+        Status::Cancelled => (2, Key::Field(SortField::Title)),
+    };
+    let ((ra, key), (rb, _)) = (rank(a), rank(b));
+    ra.cmp(&rb).then_with(|| compare(s, c, key, false, a, b))
+}
+
 /// How many of parent `idx`'s children appear beneath it in view `v` when it is open. Zero
 /// when they are all rows of their own, or none belongs in the view.
 pub fn nested_count(s: &Snapshot, v: &View, now: DateTime<Tz>, idx: usize) -> usize {
@@ -1062,50 +1135,44 @@ pub fn nested_count(s: &Snapshot, v: &View, now: DateTime<Tz>, idx: usize) -> us
 /// show their children. The result is deterministic.
 pub fn build_view(s: &Snapshot, v: &View, now: DateTime<Tz>, expansion: &Expansion) -> ViewResult {
     let layout = Layout::new(s, v, now);
-    let (c, plan) = (&layout.c, &layout.plan);
-    let mut top: Vec<usize> = (0..s.tasks.len()).filter(|&i| layout.is_root(i)).collect();
-    top.sort_by(|&a, &b| {
-        if plan.tree {
-            let a_done = s.tasks[a].status == Status::Completed;
-            let b_done = s.tasks[b].status == Status::Completed;
-            a_done.cmp(&b_done).then_with(|| {
-                if a_done {
-                    compare(s, c, Key::Completed, false, a, b)
-                } else {
-                    compare(s, c, plan.key, plan.descending, a, b)
-                }
-            })
-        } else {
-            compare(s, c, plan.key, plan.descending, a, b)
-        }
-    });
-
-    let mut groups: Vec<(DateGroup, Vec<Row>)> = Vec::new();
-    for idx in top {
-        let g = group_of(s, v, plan, c, idx);
-        let rows = match groups.iter_mut().find(|(k, _)| *k == g) {
-            Some((_, rows)) => rows,
-            None => {
-                groups.push((g, Vec::new()));
-                &mut groups.last_mut().expect("just pushed").1
-            }
-        };
-        layout.push_family(expansion, idx, 0, rows);
-    }
-    groups.sort_by(|a, b| {
-        if plan.tree {
-            match (a.0, b.0) {
-                (DateGroup::Ungrouped, DateGroup::Ungrouped) => return Ordering::Equal,
-                (DateGroup::Ungrouped, _) => return Ordering::Less,
-                (_, DateGroup::Ungrouped) => return Ordering::Greater,
-                _ => {}
-            }
-        }
-        group_order(&a.0, &b.0)
-    });
-
     ViewResult {
-        groups,
-        counts: counts_with(s, v, c),
+        groups: layout.groups(expansion),
+        counts: counts_with(s, v, &layout.c),
     }
+}
+
+/// The layout of the Search view: the hits are its tasks, wherever they are and whatever their
+/// status. No visibility setting of a list applies.
+fn search_layout<'a>(s: &'a Snapshot, hits: &Hits, now: DateTime<Tz>) -> Layout<'a> {
+    let mut layout = Layout::new(s, &View::Search, now);
+    layout.in_view = (0..s.tasks.len()).map(|i| hits.contains(i)).collect();
+    layout
+}
+
+/// The Search view over `hits`, which must come from `s`. Every hit is a row of its own; an open
+/// parent adds its other children. The caller gives Search an expansion of its own, so that a
+/// parent starts collapsed. The counts are of the open hits.
+pub fn build_search(
+    s: &Snapshot,
+    hits: &Hits,
+    now: DateTime<Tz>,
+    expansion: &Expansion,
+) -> ViewResult {
+    let layout = search_layout(s, hits, now);
+    let mut counts = Counts::default();
+    for (i, t) in s.tasks.iter().enumerate() {
+        if hits.contains(i) && t.status == Status::Open {
+            counts.total += 1;
+            counts.due_or_overdue += usize::from(layout.c.due_or_overdue(t));
+        }
+    }
+    ViewResult {
+        groups: layout.groups(expansion),
+        counts,
+    }
+}
+
+/// [`nested_count`] for the Search view over `hits`.
+pub fn search_nested_count(s: &Snapshot, hits: &Hits, now: DateTime<Tz>, idx: usize) -> usize {
+    search_layout(s, hits, now).nested(idx).len()
 }
