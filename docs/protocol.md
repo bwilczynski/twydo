@@ -134,6 +134,23 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   future", and those inside it "Only this one". Without `once`, submit `op` as it is.
   `tasks.get` returns `series_due` (`31 Dec`, with the time when it differs from the due's) on a
   moved occurrence.
+- [Custom fields](tasks.md#custom-fields). Tasks in `snapshot.get`, `tasks.get` and `export` have
+  `fields` (`{name, value, per, unclear?}`, in file order) and `occurrence`, the stamp of the
+  occurrence ([data-model.md](data-model.md#custom-fields)). `snapshot.get` leaves both out when
+  empty; in `tasks.get` and `export` they are always there. `per` is `series` or `occurrence`;
+  `value` and `per` are `null` when the kind is unknown. In a `save` or `edit` op:
+  `{"SetField": {name, value?, per?, occurrence?}}` sets or adds a field and leaves what is not
+  given (a new field is empty and for this time);
+  `{"RemoveField": {name, occurrence?}}` removes one; `{"RemoveFieldAt": {index, rev}}` removes an
+  unclear one by its position in the task's `fields`, counted from 0, `rev` being the task's `rev`
+  from `snapshot.get`, and is refused if the file changed. `RemoveFieldAt` is applied before every
+  other change; the others are applied in the order given, so removals go first: they make room
+  under the limit, and a removed name can then be added again. `occurrence` is the stamp the client
+  saw, left out if the task had none; `""` is not the same as left out and matches no task. It must
+  match when the change sets or removes a "this time" field, sets a field of unknown kind, adds a
+  "this time" field or changes a kind; a client that leaves it out on a task that has repeated is
+  refused. A new task takes `fields` (`{name, value, per?}`). `tasks.form`
+  takes no field input: the `op` it returns leaves fields as they are.
 - `snapshot.get` returns the whole loaded vdir with a `revision`; `status.get` returns sync,
   conflict, journal and refusal state with a `status_rev`.
 - `events.subscribe` starts notifications: `event` (with a rising `seq`: `data.changed`,
@@ -148,9 +165,12 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
 - Read-only reports: `op.check` checks a proposed operation against a snapshot. It takes `based_on` and `op`, and
   returns `{allowed, reason?}`; it does not write.
   `export` returns `{skipped, document}`, the schema 2 document of `tdo export-json`.
-  `conflicts.list` and `conflicts.show {id}` return conflicts and the detail of one (fields and
-  file paths of the local, remote and current copies). `status.get` also carries the journal
-  entries still unfinished.
+  `conflicts.list` and `conflicts.show {id}` return conflicts and the detail of one (properties and
+  file paths of the local, remote and current copies). A conflict's `fields` lists the custom fields
+  its two versions differ in (`{name, local, remote, local_per?, remote_per?}`; a `null` side has no
+  such field, and the kinds are given when they differ). `local` and `remote` are words to show,
+  not stored values: an empty value is `—` and an unknown kind `kind unknown`. `status.get` also
+  carries the journal entries still unfinished.
 - `notify.test` (no parameters) sends one fixed notification through the sink the daemon uses
   (the configured `[notifications] command`, else the platform command), even when reminders are
   disabled, and records nothing. It returns `{}`, or an `invalid` refusal whose message is the

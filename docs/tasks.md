@@ -142,6 +142,69 @@ Upgrade Twydo on every device before moving a single occurrence. An older Twydo 
 series date: changing the due there changes the rule, and completing there can give a second
 occurrence in the same period.
 
+## Custom fields
+
+A task may have fields with a name and a value, such as `Amount: 214.50 PLN`, apart from its notes.
+On a repeating task, or a subtask of a repeating parent, a field is one of two kinds:
+
+- **every time**: the same for the whole series, such as a supplier's address;
+- **this time**: belongs to one occurrence, such as an amount. New fields are of this kind.
+
+Completing keeps all fields on the completed copy. The next occurrence keeps the "every time" values
+and has the "this time" fields with no value, shown as `—`.
+
+| Action | Fields |
+|---|---|
+| Complete a repeating task | The copy keeps all. The live task keeps the names and the "every time" values; "this time" values are emptied |
+| Complete a repeating parent | The same for each subtask that moves on, also one without its own repeat or date |
+| Complete a task without a repeat, or the last of a series | Unchanged |
+| Reopen a completed copy | Unchanged |
+| Undo | Restored with the rest of the file |
+| Move only this occurrence | Unchanged: it is still the same occurrence |
+| Add or remove the repeat | Unchanged; the kind is kept |
+| Move to another list, reparent | Unchanged |
+
+Because of this, completing a repeating parent writes every subtask that moves on, undated ones too.
+
+**An edit stays with its occurrence.** A change to a "this time" field, or of a field's kind, says
+which occurrence it was made on. If the task has advanced since, it is refused, also when it waited
+in the [queue](sync.md#the-write-queue), and it is not carried onto the next occurrence. A one-time
+task, or the last of a series, does not advance when completed. The stamp does not hold back changes
+to "every time" values, but the queue still refuses any queued edit whose file changed.
+
+Fields are edited on the [edit card](tui.md#custom-fields), where `F` goes straight to the first
+"this time" field. The phone leaves them as they are and does not show them.
+[data-model.md](data-model.md#custom-fields) has the limits, the storage, and why every machine must
+be updated before any field is added.
+
+### From a script
+
+```sh
+tdo op add --list <list-id> --due 2026-12-28 --repeat monthly \
+  --every-time "Supplier=billing@supplier.example" --this-time "Amount=" --title "Pay electricity"
+tdo op edit <uid> --this-time "Amount=214.50 PLN" --remove-field Old
+```
+
+`--this-time`, `--every-time` and `--remove-field` (`edit` only) can each be repeated, and one
+command is one write. `NAME=VALUE` is split at the first `=`, a name is used once per command, and an
+empty value empties the field. Setting an existing field with the other option changes its kind.
+
+Once a task has repeated, a change to a "this time" field or of a kind also needs
+`--occurrence <stamp>`: the `occurrence` of the task in `tdo export-json`, read when the script
+looked at the task. `tdo` never fills it in by itself, so a value meant for one month cannot land on
+the next. Without it, or with an old one, the command writes nothing and exits 1. A task that has
+never repeated has no stamp; leave the option out or pass `""`:
+
+```sh
+stamp=$(tdo export-json | jq -r '.tasks[] | select(.uid == "<uid>") | .occurrence // ""')
+tdo op edit <uid> --this-time "Amount=214.50 PLN" --occurrence "$stamp"
+```
+
+A plain `.occurrence` prints `null` for such a task, which is refused. In the export, each of a
+task's `fields` has `name`, `value`, `per` (`series` or `occurrence`) and, for an
+[unclear](data-model.md#custom-fields) one, `unclear`; `value` and `per` are `null` when the kind is
+unknown.
+
 ## Views and date groups
 
 | View | Shows |
