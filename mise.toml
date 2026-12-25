@@ -19,3 +19,5 @@ web-build = "cd web && npm ci && npm run build"
 web-check = "cd web && npm ci && npm run check"
 web-e2e = "cargo build -p tdo && cd web && npm ci && npm run build && npm run e2e"
 demo = "docs/demo/render.sh"
+# The current build and its own daemon on made-up tasks in target/try (docs/testing.md).
+try = { run = "tools/try.sh", raw = true }
