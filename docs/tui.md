@@ -350,6 +350,8 @@ Details pane stay in view. The view scrolls so the whole card shows.
 │ │ Due     2026-11-04 15:00  → Wed 4 Nov 15:00   │ │
 │ │ Start   —                                     │ │
 │ │ Repeat  none                                  │ │
+│ │ Alert   none                                  │ │
+│ │ Tags    (none)                                │ │
 │ │ Notes   —                                     │ │
 │ ╰ Ctrl-s save · Tab next · Esc cancel ──────────╯ │
 │ TODAY                                           1 │
@@ -364,7 +366,7 @@ Fields, in `Tab` order:
 | Due, Start | a date (below) |
 | Repeat | a typed rule (below); `none` when the task does not repeat |
 | Alert | how long before the due date or time to remind (below); `none` for no alert. Not shown on the blank new-task card |
-| Tags | names separated by commas ([Tags](#tags)). Not on every card |
+| Tags | names separated by commas ([Tags](#tags)) |
 | Notes | `Enter` opens `$VISUAL` or `$EDITOR` (else `vi`); save and quit to bring the text back |
 
 A task's [custom fields](#custom-fields) are rows before Notes, after Tags.
@@ -473,8 +475,8 @@ leaves the form open with the typed values.
 
 ## Tags
 
-The card has a **Tags** row between Alert and the custom fields when the task has
-[tags](tasks.md#tags), on the card of a new task, and after `#` in the Tasks or Details pane.
+The card has a **Tags** row for the task's [tags](tasks.md#tags), between Alert and the custom
+fields. `#` in the Tasks or Details pane opens the card on it.
 
 ```
 │ │ Alert     none                                │ │

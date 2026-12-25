@@ -66,9 +66,9 @@ How other CalDAV programs show or rewrite these lines has not been tested.
 ## 5. TUI
 
 - **Card:** a Tags row between Alert and the custom fields, with the names separated by commas. It is
-  there when the task has tags, on the card of a new task, and after `#`. A leading `#` typed before a
-  name is dropped, and after it the quotes and escapes of the list's form (§7): `#"pay later"` is
-  `pay later`. A comma separates names, quoted or not.
+  on every card, also when the task has no tags. A leading `#` typed before a name is dropped, and
+  after it the quotes and escapes of the list's form (§7): `#"pay later"` is `pay later`. A comma
+  separates names, quoted or not.
 - A tag that the row cannot give back unchanged, such as one with a comma, is shown dim after the text
   and is never written. The CLI can remove it.
 - **`#`** in Tasks or Details opens the card on that row. It acts only on a row that was seen selected,

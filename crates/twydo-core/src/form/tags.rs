@@ -12,8 +12,6 @@ use crate::model::tags::{check_tag, same_tag, shown, typed_name};
 pub struct TagDraft {
     /// The names, separated by commas, as typed.
     pub text: String,
-    /// Whether the card has the row.
-    pub show: bool,
     /// Stored tags the text cannot give back: shown, never written.
     kept: Vec<String>,
     /// The text of the saved version.
@@ -63,7 +61,6 @@ impl TagDraft {
         TagDraft {
             opened: text.clone(),
             text,
-            show: !task.tags.is_empty(),
             kept: kept.into_iter().cloned().collect(),
         }
     }
@@ -121,7 +118,6 @@ impl TagDraft {
     /// Carry what was changed here onto `onto`, the tags of the saved version. A name that
     /// cannot be added stays as typed, and the whole text when the saved tags did not change.
     pub fn rebase(&self, onto: &mut TagDraft) {
-        onto.show |= self.show;
         if self.text == self.opened {
             return;
         }
