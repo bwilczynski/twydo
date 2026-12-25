@@ -998,7 +998,8 @@ fn bills() -> (Fixture, Held) {
              X-TWYDO-SERIES-DUE;VALUE=DATE;X-TWYDO-FOR=20261228:20261226\r\n\
              X-TWYDO-OCCURRENCE:second\r\n\
              X-TWYDO-FIELD;X-NAME=Amount;X-PER=OCCURRENCE:\r\n\
-             X-TWYDO-FIELD;X-NAME=Ref:A-1\r\n",
+             X-TWYDO-FIELD;X-NAME=Ref:A-1\r\n\
+             CATEGORIES:home,pay later\r\n",
         ),
     );
     fx.write(
@@ -1061,6 +1062,7 @@ fn answers_with_exactly_the_documented_json() {
                      {"name": "Amount", "value": "", "per": "occurrence"},
                      {"name": "Ref", "value": null, "per": null, "unclear": "kind"},
                  ],
+                 "tags": ["home", "pay later"],
                  "occurrence": "second", "copy_of": null, "parent": null,
                  "subtasks": ["meter"],
                  "pending": false, "conflict": true, "blocked": null},
@@ -1068,7 +1070,7 @@ fn answers_with_exactly_the_documented_json() {
                  "list": "bills", "list_name": "Bills", "status": "open", "completed": null,
                  "due": "2026-12-29T09:00:00+00:00", "series_due": null,
                  "repeat": null, "after_done": false,
-                 "fields": [], "occurrence": null, "copy_of": null, "parent": null,
+                 "fields": [], "tags": [], "occurrence": null, "copy_of": null, "parent": null,
                  "subtasks": [],
                  "pending": false, "conflict": false,
                  "blocked": "status in progress is not supported"},
@@ -1093,6 +1095,19 @@ fn context_rows_are_not_results() {
     assert_eq!(meter["due"], "2026-12-27T18:00:00Z");
     assert_eq!(meter["copy_of"], "old-meter");
     assert_eq!(found(&query(&td, "electricity").unwrap()), ["power"]);
+}
+
+#[test]
+fn a_tag_term_finds_by_tag() {
+    let (_fx, td) = bills();
+    assert_eq!(found(&query(&td, "#\"Pay later\"").unwrap()), ["power"]);
+    assert_eq!(found(&query(&td, "tag:none is:open").unwrap()), ["water"]);
+    let answer = query(&td, "tag:pay").unwrap();
+    assert!(found(&answer).is_empty());
+    assert_eq!(
+        answer["notices"],
+        json!(["no task has a tag named \"pay\""])
+    );
 }
 
 #[test]

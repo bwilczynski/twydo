@@ -6,6 +6,7 @@ use chrono_tz::Tz;
 
 use crate::dateinput::parse_day;
 use crate::model::fields::{CustomField, same_name};
+use crate::model::tags::same_tag;
 use crate::model::{Status, Task};
 use crate::views::{Expansion, Snapshot, build_search, list_name, local_day};
 
@@ -14,7 +15,7 @@ const COMPARE: &str = "only due can be compared; quote the value to search for t
 const EMPTY_QUOTES: &str = "nothing between the quotes";
 const IS_VALUES: &str = "open, done, cancelled or repeating";
 /// Filter names kept for later versions.
-const RESERVED: [&str; 8] = [
+const RESERVED: [&str; 7] = [
     "title",
     "notes",
     "start",
@@ -22,7 +23,6 @@ const RESERVED: [&str; 8] = [
     "created",
     "repeat",
     "parent",
-    "tag",
 ];
 /// The longest a word of the query is quoted back in a message, in characters.
 const QUOTED_BACK: usize = 40;
@@ -51,6 +51,9 @@ enum Test {
         value: String,
     },
     Has(String),
+    Tag(String),
+    /// No tags at all.
+    Untagged,
     Status(Status),
     Repeating,
     /// A list id.
@@ -175,6 +178,8 @@ impl Query {
             Test::Has(name) => {
                 fields_named(task, name).any(|f| f.value.is_none() || value_of(f).is_some())
             }
+            Test::Tag(name) => has_tag(task, name),
+            Test::Untagged => task.tags.is_empty(),
             Test::Status(status) => task.status == *status,
             Test::Repeating => task.rrule.is_some(),
             Test::List(id) => task.collection == *id,
@@ -205,9 +210,19 @@ fn fields_named<'a>(task: &'a Task, name: &'a str) -> impl Iterator<Item = &'a C
         .filter(move |f| !name.trim().is_empty() && same_name(&f.name, name))
 }
 
-/// A field name a term asked for, and the whole word when it may have been meant as text.
+/// Whether `task` has the whole tag `name`. A control character counts as a space, as the tag
+/// is shown.
+fn has_tag(task: &Task, name: &str) -> bool {
+    let plain = |tag: &str| tag.replace(char::is_control, " ");
+    let name = plain(name);
+    task.tags.iter().any(|t| same_tag(&plain(t), &name))
+}
+
+/// A field or tag name a term asked for.
 struct Asked {
     name: String,
+    tag: bool,
+    /// The whole word, when a field term may have been meant as text.
     word: Option<String>,
 }
 
@@ -262,11 +277,8 @@ impl<'a> Parser<'a> {
         if let Some(test) = self.prefixed_field(word)? {
             return Ok(test);
         }
-        if word.starts_with('#') {
-            let text = quote(&short(word));
-            return Err(format!(
-                "tags are not supported yet; use {text} to search the text"
-            ));
+        if let Some(after) = start.strip_prefix('#') {
+            return self.hashed(after);
         }
         if word.starts_with('(') {
             return Err(BRACKETS.to_string());
@@ -274,10 +286,12 @@ impl<'a> Parser<'a> {
         if let Some(after) = word.strip_prefix('-').filter(|a| !a.is_empty()) {
             let meant = after.trim_start_matches('-');
             let mut meant = if meant.is_empty() { after } else { meant };
-            // `-"pay rent"` is quoted back whole, not up to its first space.
-            if meant.starts_with('"') {
+            // `-"pay rent"`, `-#"a b"` and `-tag:"a b"` are quoted back whole, not up to
+            // the first space.
+            let opens = |q: &usize| matches!(&meant[..*q], "" | "#") || meant[..*q].ends_with(':');
+            if let Some(q) = meant.find('"').filter(opens) {
                 let from = &start[word.len() - meant.len()..];
-                self.rest = from;
+                self.rest = &from[q..];
                 self.quoted()?;
                 meant = &from[..from.len() - self.rest.len()];
             }
@@ -306,6 +320,37 @@ impl<'a> Parser<'a> {
         }
         self.rest = &start[word.len()..];
         Ok(Test::Text(word.to_string()))
+    }
+
+    /// The term `#…`, with `after` the text behind the `#`.
+    fn hashed(&mut self, after: &'a str) -> Result<Test, String> {
+        self.rest = after;
+        let name = if after.starts_with('"') {
+            self.quoted()?
+        } else {
+            let name = first_word(after);
+            if name.is_empty() {
+                return Err("# needs a tag name".to_string());
+            }
+            if bracketed(name) {
+                return Err(BRACKETS.to_string());
+            }
+            self.rest = &after[name.len()..];
+            name.to_string()
+        };
+        self.tag(name)
+    }
+
+    fn tag(&mut self, name: String) -> Result<Test, String> {
+        if name.trim().is_empty() {
+            return Err(EMPTY_QUOTES.to_string());
+        }
+        self.asked.push(Asked {
+            name: name.clone(),
+            tag: true,
+            word: None,
+        });
+        Ok(Test::Tag(name))
     }
 
     /// `field.name:` and `field."name":`, and the text that only looks like the second.
@@ -367,9 +412,20 @@ impl<'a> Parser<'a> {
                 }
                 self.asked.push(Asked {
                     name: field.clone(),
+                    tag: false,
                     word: None,
                 });
                 Ok(Test::Has(field))
+            }
+            "tag" => {
+                let quoted = self.rest.starts_with('"');
+                let needs = "a tag name or none right after the colon";
+                let value = self.filter_value(name, needs)?;
+                if !quoted && value.eq_ignore_ascii_case("none") {
+                    Ok(Test::Untagged)
+                } else {
+                    self.tag(value)
+                }
             }
             "list" => {
                 let needs = "a list name or id right after the colon";
@@ -462,6 +518,7 @@ impl<'a> Parser<'a> {
         };
         self.asked.push(Asked {
             name: name.clone(),
+            tag: false,
             word: None,
         });
         Ok(Test::Field { name, value })
@@ -543,29 +600,46 @@ impl<'a> Parser<'a> {
             .ok_or_else(|| format!("can't read date \"{}\"", short(day)))
     }
 
-    /// One notice for each field name that no task has.
+    /// One notice for each tag and field name that no task has, in the order asked.
     fn notices(&self) -> Vec<String> {
-        let mut seen: Vec<&str> = Vec::new();
+        let mut seen: Vec<&Asked> = Vec::new();
         let mut out = Vec::new();
         for asked in &self.asked {
-            if seen.iter().any(|s| same_name(s, &asked.name)) {
+            let same = |s: &&Asked| {
+                s.tag == asked.tag
+                    && if asked.tag {
+                        same_tag(&s.name, &asked.name)
+                    } else {
+                        same_name(&s.name, &asked.name)
+                    }
+            };
+            if seen.iter().any(same) {
                 continue;
             }
-            seen.push(&asked.name);
-            let known = self
-                .snap
-                .tasks
-                .iter()
-                .any(|t| fields_named(t, &asked.name).next().is_some());
+            seen.push(asked);
+            let known = self.snap.tasks.iter().any(|t| {
+                if asked.tag {
+                    has_tag(t, &asked.name)
+                } else {
+                    fields_named(t, &asked.name).next().is_some()
+                }
+            });
             if known {
                 continue;
             }
-            let mut notice = format!("no task has a field named {}", quote(&short(&asked.name)));
+            let kind = if asked.tag { "tag" } else { "field" };
+            let name = quote(&short(&asked.name));
+            let mut notice = format!("no task has a {kind} named {name}");
             if let Some(word) = &asked.word {
                 notice.push_str(&format!(
                     "; write {} to search for the text",
                     quote(&short(word))
                 ));
+            }
+            // `has:tag` asks for a custom field, but may have been meant for tags.
+            let asks_has_tag = |t: &Term| matches!(&t.test, Test::Has(n) if same_name(n, "tag"));
+            if !asked.tag && same_name(&asked.name, "tag") && self.terms.iter().any(asks_has_tag) {
+                notice.push_str("; write not tag:none for tasks with tags");
             }
             out.push(notice);
         }

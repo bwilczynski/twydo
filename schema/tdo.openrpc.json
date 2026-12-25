@@ -3276,6 +3276,12 @@
             },
             "type": "array"
           },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "title": {
             "type": "string"
           },
@@ -3292,6 +3298,7 @@
           "status",
           "after_done",
           "fields",
+          "tags",
           "subtasks",
           "pending",
           "conflict"

@@ -54,6 +54,7 @@ fn row(settled: &Settled, i: usize) -> QueryTask {
         repeat: t.rrule.clone(),
         after_done: t.from_completion,
         fields: t.fields.clone(),
+        tags: t.tags.clone(),
         occurrence: t.occurrence.clone(),
         copy_of: t.copy_of.clone(),
         parent: snap.parent(i).map(uid),

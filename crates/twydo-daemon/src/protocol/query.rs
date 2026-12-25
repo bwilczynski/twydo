@@ -43,6 +43,7 @@ pub struct QueryTask {
     pub repeat: Option<String>,
     pub after_done: bool,
     pub fields: Vec<CustomField>,
+    pub tags: Vec<String>,
     pub occurrence: Option<String>,
     pub copy_of: Option<String>,
     pub parent: Option<String>,

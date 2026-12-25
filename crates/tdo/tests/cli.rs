@@ -889,6 +889,18 @@ mod query {
     }
 
     #[test]
+    fn query_prints_tags_and_finds_by_them() {
+        let env = env();
+        add(&env, "u2", "Pay rent", "CATEGORIES:invoice,pay later\r\n");
+        let v = answer(&run(&env, &["#invoice"]));
+        assert_eq!(found(&v), ["u2"]);
+        assert_eq!(v["tasks"][0]["tags"], json!(["invoice", "pay later"]));
+        let v = answer(&run(&env, &["tag:none"]));
+        assert_eq!(found(&v), ["u1"]);
+        assert_eq!(v["tasks"][0]["tags"], json!([]));
+    }
+
+    #[test]
     fn a_closed_stdout_ends_quietly() {
         let env = env();
         // A pipe whose reader left, as after `| head -c1`.

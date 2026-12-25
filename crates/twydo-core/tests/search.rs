@@ -8,6 +8,7 @@ use chrono_tz::Tz;
 
 use twydo_core::config::{Config, ListPrefs};
 use twydo_core::ical::value::IcalDateTime;
+use twydo_core::model::tags::shown as shown_tag;
 use twydo_core::model::{CustomField, Per, Status, Task, Unclear};
 use twydo_core::search::{self, Query};
 use twydo_core::vdir::{Collection, LoadReport};
@@ -562,6 +563,22 @@ fn mistakes_say_what_to_write() {
             "write not \"pay rent\", or quote the text".into(),
         ),
         (
+            "-#\"pay later\"",
+            "write not #\"pay later\", or quote the text".into(),
+        ),
+        (
+            "-tag:\"a b\"",
+            "write not tag:\"a b\", or quote the text".into(),
+        ),
+        (
+            "-field:\"a b\"",
+            "write not field:\"a b\", or quote the text".into(),
+        ),
+        (
+            "-field.due:\"a b\"",
+            "write not field.due:\"a b\", or quote the text".into(),
+        ),
+        (
             "is:late",
             "unknown is:late; use open, done, cancelled or repeating".into(),
         ),
@@ -583,10 +600,6 @@ fn mistakes_say_what_to_write() {
         ("supplier: \"open", "missing closing \"".into()),
         ("field.\"open: x", "missing closing \"".into()),
         // §4.4
-        (
-            "#invoice",
-            "tags are not supported yet; use \"#invoice\" to search the text".into(),
-        ),
         (
             "or",
             "\"or\" is not supported yet; quote it to search for the word".into(),
@@ -630,10 +643,6 @@ fn mistakes_say_what_to_write() {
         (
             "parent:x",
             "parent: is reserved; use field.parent: for a custom field".into(),
-        ),
-        (
-            "Tag: x",
-            "Tag: is reserved; use field.Tag: for a custom field".into(),
         ),
         // The same patterns for the other words.
         ("due>=fri", "write due:>=fri".into()),
@@ -816,10 +825,6 @@ fn terms_are_read_as_documented() {
         ("amount: >100", compare),
         ("supplier:(a", brackets),
         ("supplier:a)", brackets),
-        (
-            "#tag:x",
-            "tags are not supported yet; use \"#tag:x\" to search the text",
-        ),
         // Whatever follows a closing quote is a new term.
         ("supplier:\"a\"or", or),
         ("\"a\"or", or),
@@ -839,6 +844,7 @@ fn odd_input_never_panics() {
         "supplier: Company1 due:<=fri list:\"Home bills\"",
         "field.\"a:b\": \"c \\\" d\\\\\" NOT due:>=2026-12-01",
         "due<7d -is:done no:amount #tag (a or b)",
+        "#\"a b\" not tag:none tag:\"c\" #İ #a,b",
         "łódź 💸: 💸 é\u{301}: e\u{301} \u{0}: \u{7}\u{1b}[31m",
         "due:99999999999999999999d due:4294967295m due:4294967295y due:4294967295w",
         "due:4294967295d due:+262143-12-31 due:0th due:<é due:5é",
@@ -849,8 +855,8 @@ fn odd_input_never_panics() {
     .collect();
     for one in [
         "\"", "\"\"", ":", "::", ":\"", "\"\":", "\\", "\"\\", "\"\\\"", "-", "--", "(", ")", "#",
-        "<", "=", "not", "field.", "field.\"", "field.:", "due:", "due<", "is:\"", "💸", "\u{301}",
-        "\u{a0}", "\u{2028}", "İ:İ",
+        "#\"", "#\"\"", "tag:", "tag:\"", "<", "=", "not", "field.", "field.\"", "field.:", "due:",
+        "due<", "is:\"", "💸", "\u{301}", "\u{a0}", "\u{2028}", "İ:İ",
     ] {
         for prefix in [
             "",
@@ -881,6 +887,226 @@ fn thousands_of_tasks_and_a_long_query() {
     let s = snap((0..3000).map(|i| task(&format!("t{i}"))).collect());
     let text = "t1 ".repeat(20);
     assert_eq!(found(&s, &text).len(), 1111);
+}
+
+// ---------- tags ----------
+
+fn tagged(uid: &str, tags: &[&str]) -> Task {
+    Task {
+        tags: tags.iter().map(|t| t.to_string()).collect(),
+        ..task(uid)
+    }
+}
+
+#[test]
+fn tag_terms_match_whole_names() {
+    let s = snap(vec![
+        tagged("one", &["invoice"]),
+        tagged("two", &["Pay later", "invoice"]),
+        tagged("longer", &["invoices"]),
+        tagged("odd", &["a:b", "tag:x", "a,b", "#x", "none"]),
+        titled("text", "invoice"),
+    ]);
+    for (text, want) in [
+        ("#invoice", &["one", "two"][..]),
+        ("tag:invoice", &["one", "two"]),
+        ("TAG:INVOICE", &["one", "two"]),
+        ("#\"pay later\"", &["two"]),
+        ("tag:\"pay later\"", &["two"]),
+        ("#invoice #\"pay later\"", &["two"]),
+        // Whatever follows a closing quote is a new term.
+        ("#\"pay later\"#invoice", &["two"]),
+        ("tag:\"pay later\"#invoice", &["two"]),
+        ("#invoic", &[]),
+        ("#a:b", &["odd"]),
+        ("#tag:x", &["odd"]),
+        ("#a,b", &["odd"]),
+        ("##x", &["odd"]),
+        ("tag:#x", &["odd"]),
+        ("#x", &[]),
+        // Plain words do not look at tags.
+        ("later", &[]),
+        ("invoice", &["text"]),
+    ] {
+        assert_eq!(found(&s, text), want, "{text}");
+    }
+}
+
+#[test]
+fn quoted_none_is_a_name() {
+    let s = snap(vec![
+        tagged("none", &["None"]),
+        tagged("other", &["x"]),
+        task("bare"),
+    ]);
+    assert_eq!(found(&s, "tag:none"), ["bare"]);
+    assert_eq!(found(&s, "Tag:NONE"), ["bare"]);
+    assert_eq!(found(&s, "#none"), ["none"]);
+    assert_eq!(found(&s, "tag:\"none\""), ["none"]);
+    assert_eq!(found(&s, "not tag:none"), ["none", "other"]);
+    assert!(parsed(&s, "tag:none").notices().is_empty());
+    assert!(parsed(&snap(vec![]), "tag:none").notices().is_empty());
+}
+
+#[test]
+fn capital_in_a_tag_does_not_count() {
+    let mut a = titled("a", "pay Rent");
+    a.tags = vec!["pay".to_string(), "Łódź".to_string()];
+    let s = snap(vec![a]);
+    for text in [
+        "#PAY rent",
+        "tag:Pay rent",
+        "#\"PAY\" rent",
+        "#łódź",
+        "#ŁÓDŹ rent",
+    ] {
+        assert_eq!(found(&s, text), ["a"], "{text}");
+    }
+    assert_eq!(found(&s, "#pay RENT"), Vec::<String>::new());
+    // Accents count.
+    assert_eq!(found(&s, "#lodz"), Vec::<String>::new());
+}
+
+#[test]
+fn not_before_tag_terms() {
+    let s = snap(vec![tagged("a", &["x y"]), tagged("b", &["z"]), task("c")]);
+    assert_eq!(found(&s, "not #z"), ["a", "c"]);
+    assert_eq!(found(&s, "not tag:z"), ["a", "c"]);
+    assert_eq!(found(&s, "not #\"x y\""), ["b", "c"]);
+    assert_eq!(found(&s, "not #z not tag:none"), ["a"]);
+}
+
+#[test]
+fn unknown_tag_is_a_notice() {
+    let s = snap(vec![tagged("a", &["Home"])]);
+    let notices = |text: &str| parsed(&s, text).notices().to_vec();
+    assert!(notices("#HOME tag:home").is_empty());
+    assert_eq!(
+        notices("#Vat suplier: x not tag:vat #\"a \\\"b\" has:vat"),
+        [
+            "no task has a tag named \"Vat\"",
+            "no task has a field named \"suplier\"",
+            "no task has a tag named \"a \\\"b\"",
+            "no task has a field named \"vat\"",
+        ]
+    );
+    let long = format!("#{}", "é".repeat(500));
+    assert_eq!(
+        notices(&long),
+        [format!("no task has a tag named \"{}…\"", "é".repeat(39))]
+    );
+    assert_eq!(
+        notices("not has:Tag"),
+        ["no task has a field named \"Tag\"; write not tag:none for tasks with tags"]
+    );
+    assert_eq!(
+        notices("field.tag:x has:tag"),
+        ["no task has a field named \"tag\"; write not tag:none for tasks with tags"]
+    );
+    assert_eq!(
+        notices("field.tag:x"),
+        ["no task has a field named \"tag\""]
+    );
+    let with_field = snap(vec![with_fields("f", vec![field("tag", "x")])]);
+    assert!(parsed(&with_field, "has:tag").notices().is_empty());
+}
+
+#[test]
+fn tag_mistakes_say_what_to_write() {
+    let s = snap(vec![]);
+    let brackets = "brackets are not supported yet; quote the text";
+    let needs = "tag: needs a tag name or none right after the colon";
+    let empty = "nothing between the quotes";
+    for (text, message) in [
+        ("#", "# needs a tag name"),
+        ("# invoice", "# needs a tag name"),
+        ("not #", "# needs a tag name"),
+        ("tag:", needs),
+        ("tag: x", needs),
+        (
+            "Tag: x",
+            "Tag: needs a tag name or none right after the colon",
+        ),
+        ("#\"\"", empty),
+        ("#\"  \"", empty),
+        ("tag:\"\"", empty),
+        ("tag:\"  \"", empty),
+        ("#\"open", "missing closing \""),
+        ("#(a", brackets),
+        ("#a)", brackets),
+        ("tag:(a", brackets),
+        ("tag:a)", brackets),
+    ] {
+        assert_eq!(error(&s, text), message, "{text}");
+    }
+}
+
+#[test]
+fn shown_tag_finds_its_task() {
+    let tags = [
+        "invoice",
+        "pay later",
+        "a\"b",
+        "\"quoted\"",
+        r"back\slash",
+        "a \\ \"b",
+        "(a",
+        "a)",
+        ")",
+        "a(",
+        "a(b",
+        "#lead",
+        "a:b",
+        "a,b",
+        "none",
+        "Łódź",
+        "tab\there",
+        "bell\u{7}",
+        "\u{1}start",
+        "line\nbreak",
+        "no\u{a0}break",
+    ];
+    let s = snap(tags.iter().map(|t| tagged(t, &[t])).collect());
+    for tag in tags {
+        let text = shown_tag(tag);
+        assert_eq!(found(&s, &text), [tag], "{text:?}");
+        assert!(parsed(&s, &text).notices().is_empty(), "{text:?}");
+    }
+    // The name as the JSON gives it finds the task too.
+    for tag in ["tab\there", "line\nbreak"] {
+        assert_eq!(found(&s, &format!("tag:\"{tag}\"")), [tag], "{tag:?}");
+    }
+}
+
+#[test]
+fn queries_without_tags_are_unchanged() {
+    let mut home = titled("text", "pay#rent #invoice");
+    home.tags = vec!["12".to_string()];
+    let mut listed = tagged("listed", &["work"]);
+    listed.collection = "w".to_string();
+    let s = snap_of(
+        vec![
+            with_fields("hash", vec![field("supplier", "#12")]),
+            with_fields("hashname", vec![field("#tag", "x")]),
+            with_fields("tagname", vec![field("tag", "x")]),
+            home,
+            listed,
+        ],
+        vec![list("home", None), list("w", Some("#work"))],
+    );
+    for (text, want) in [
+        ("supplier:#12", "hash"),
+        ("supplier: #12", "hash"),
+        ("field.#tag:x", "hashname"),
+        ("field.tag:x", "tagname"),
+        ("\"tag\":x", "tagname"),
+        ("pay#rent", "text"),
+        ("\"#invoice\"", "text"),
+        ("has:tag", "tagname"),
+        ("list:#work", "listed"),
+    ] {
+        assert_eq!(found(&s, text), [want], "{text}");
+    }
 }
 
 // ---------- order and groups ----------
