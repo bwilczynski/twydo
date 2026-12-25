@@ -11,9 +11,12 @@ use common::store::Store;
 use twydo_core::config::StorageFormat;
 use twydo_core::edit::own::{apply_changes, new_task};
 use twydo_core::edit::{Change, NewTask, Op, has_effect};
+use twydo_core::form::Form;
 use twydo_core::ical::{self, Calendar};
 use twydo_core::model::Task;
-use twydo_core::model::tags::{MAX_TAG, MAX_TAGS, check_tag, read_tags, same_tag, segments, shown};
+use twydo_core::model::tags::{
+    MAX_TAG, MAX_TAGS, check_tag, read_tags, same_tag, segments, shown, typed_name,
+};
 use twydo_core::store::WriteError;
 use twydo_core::store::fsio::VdirLock;
 use twydo_core::store::journal::Journal;
@@ -126,6 +129,19 @@ fn shown_quotes_when_needed() {
     // Inside quotes the search reads `\"` as a quote and `\\` as a backslash.
     assert_eq!(shown("\"best\""), r#"#"\"best\"""#);
     assert_eq!(shown(r"a \ b"), r#"#"a \\ b""#);
+}
+
+#[test]
+fn a_typed_name_may_be_as_the_list_shows_it() {
+    for tag in ["invoice", "pay later", "\"best\"", r"a \ b", "(maybe"] {
+        assert_eq!(typed_name(&shown(tag)), tag);
+    }
+    assert_eq!(typed_name(" #invoice "), "invoice");
+    assert_eq!(typed_name("#\" pay later \""), "pay later");
+    // Without the `#`, quotes are part of the name, and so is one quote alone.
+    assert_eq!(typed_name("\"pay later\""), "\"pay later\"");
+    assert_eq!(typed_name("#\""), "\"");
+    assert_eq!(typed_name("#\"pay"), "\"pay");
 }
 
 #[test]
@@ -525,6 +541,17 @@ fn no_effect_leaves_journal_queue_and_undo_alone() {
 }
 
 #[test]
+fn a_save_with_a_move_and_a_bad_tag_changes_nothing() {
+    let env = env(&[("t", &["CATEGORIES:paid"])]);
+    let mut store = env.store();
+    let was = all(&env);
+    let op = save("t", vec![add("a,b")], Some("home"));
+    let why = store.apply(&env.snap(), &op, at(1)).unwrap_err();
+    assert!(why.to_string().contains("comma"), "{why}");
+    assert_eq!(all(&env), was);
+}
+
+#[test]
 fn move_with_a_tag_already_there_still_moves() {
     let env = env(&[("t", &["CATEGORIES:paid"])]);
     let mut store = env.store();
@@ -631,4 +658,20 @@ fn reopen_undo_and_move_keep_tags() {
         .find(|(_, text)| text.contains("SUMMARY:t\r\n"))
         .unwrap();
     assert!(moved.0.starts_with("home/") && moved.1.contains(line));
+}
+
+#[test]
+fn the_card_reads_a_quoted_tag() {
+    let task = load(&["CATEGORIES:pay later"]);
+    let mut card = Form::open(&task, false, Tz::Europe__Warsaw);
+    let changes = |card: &Form| card.tags.changes().unwrap();
+    card.tags.text = r##"#"pay later""##.into();
+    assert_eq!(changes(&card), []);
+    card.tags.text = r##"#"a \"b\"", #"pay later""##.into();
+    assert_eq!(changes(&card), [add(r#"a "b""#)]);
+    card.tags.text = String::new();
+    assert_eq!(changes(&card), [remove("pay later")]);
+    // A comma separates names, quoted or not.
+    card.tags.text = r##"pay later, #"c,d""##.into();
+    assert_eq!(changes(&card), [add("\"c"), add("d\"")]);
 }
