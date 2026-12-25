@@ -58,8 +58,8 @@ daemon, so the feature under test may not be running at all.
   around today. It stays between runs until `--reset`, which replaces the vdir, state and configuration
   together, and only once the new sample is complete. `cargo clean` deletes it too, so run
   `mise run try daemon stop` first.
-- **Allowed commands** *(my call)*: `op`, `export-json`, `status`, `tui`, and `daemon` followed by exactly
-  `ping`, `status` or `stop`. Everything else is refused, and so are `--vdir`, `--socket` and `--config`: they could
+- **Allowed commands** *(my call)*: `op`, `export-json`, `query`, `status`, `tui`, and `daemon` followed
+  by exactly `ping`, `status` or `stop`. Everything else is refused, and so are `--vdir`, `--socket` and `--config`: they could
   reach the user's own tasks, login services or phone. Commands before the first build fail and name
   `mise run try`.
 

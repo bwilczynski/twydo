@@ -367,15 +367,7 @@ impl Locked<'_> {
         for write in &e.writes {
             w.check_holds(&write.path, write.after.as_deref())?;
         }
-        // Call 13: on the new format a family head's member set is guarded only when the
-        // original op changed that membership; a sibling another device added meanwhile does
-        // not block undoing an edit, a reorder or a plain completion.
-        let (family, families) =
-            if e.storage == crate::config::StorageFormat::New && !changes_membership(&e) {
-                (None, Vec::new())
-            } else {
-                (e.family.clone(), e.families.clone())
-            };
+        let (family, families) = revert_guards(&e);
         for family in family.iter().chain(&families) {
             w.check_family(family)?;
         }
@@ -657,6 +649,22 @@ impl Locked<'_> {
             .map(|(id, why)| format!("{id} ({why})"))
             .collect();
         Err(WriteError::Stuck(list.join("; ")))
+    }
+}
+
+/// The family guards a revert of `e` checks. Call 13: on the new format a family head's member
+/// set is guarded only when the original op changed that membership; a sibling another device
+/// added meanwhile does not block undoing an edit, a reorder or a plain completion.
+pub(super) fn revert_guards(
+    e: &Entry,
+) -> (
+    Option<super::journal::FamilyGuard>,
+    Vec<super::journal::FamilyGuard>,
+) {
+    if e.storage == crate::config::StorageFormat::New && !changes_membership(e) {
+        (None, Vec::new())
+    } else {
+        (e.family.clone(), e.families.clone())
     }
 }
 

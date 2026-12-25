@@ -133,6 +133,11 @@ impl Publisher {
         self.state.lock().unwrap().config_status = status;
     }
 
+    /// What [`Publisher::set_config_status`] last said.
+    pub fn config_status(&self) -> ConfigStatus {
+        self.state.lock().unwrap().config_status.clone()
+    }
+
     /// Ids of the journal entries recovery left stuck.
     pub fn set_stuck(&self, ids: Vec<String>) {
         self.state.lock().unwrap().stuck = ids;

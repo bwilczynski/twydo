@@ -27,7 +27,7 @@ use twydo_core::sync::run::{HeldEmptied, HeldReason, RunOptions, Skip};
 use twydo_core::sync::running::{
     Reaped, Running, StopResult, clear_stop, process_start, reap_orphan, request_stop, running,
 };
-use twydo_core::sync::status::{CollState, SyncStatus, backoff, coll_states};
+use twydo_core::sync::status::{CollState, SyncStatus, backoff, coll_states, unfinished};
 use twydo_core::sync::vdirsyncer::{self, LOCAL_STORAGE, PAIR};
 use twydo_core::views::Snapshot;
 
@@ -2795,6 +2795,63 @@ fn a_held_run_waiting_for_the_vdir_lock_in_recovery_writes_nothing() {
     );
     assert!(!state.join("sync/status.json").exists(), "status written");
     assert_eq!(SyncStatus::load(&state).unwrap(), SyncStatus::default());
+    assert!(!unfinished(&state).unwrap(), "a run that did nothing");
+}
+
+// ---- the unfinished marker ----
+
+#[test]
+fn failed_run_leaves_the_marker() {
+    let fx = Fx::fresh("exit 0");
+    let state = fx.state();
+    // The generated config cannot be written: the run fails before it has any status.
+    fs::create_dir_all(state.join("vdirsyncer/config")).unwrap();
+    assert!(run(&fx.cfg, &manual(), now()).is_err());
+    assert!(unfinished(&state).unwrap());
+    assert!(!state.join("sync/status.json").exists());
+}
+
+#[test]
+fn skipped_run_keeps_the_marker_as_it_was() {
+    let fx = Fx::new("echo 'error: offline' >&2; exit 1");
+    let state = fx.state();
+    run(&fx.cfg, &manual(), now()).unwrap();
+    assert!(
+        !unfinished(&state).unwrap(),
+        "the status tells this failure"
+    );
+    let background = RunOptions {
+        background: true,
+        ..RunOptions::default()
+    };
+    let skipped = run(&fx.cfg, &background, now()).unwrap();
+    assert!(matches!(skipped.skipped, Some(Skip::Backoff { .. })));
+    assert!(!unfinished(&state).unwrap());
+    fs::write(state.join("sync/unfinished"), "").unwrap();
+    run(&fx.cfg, &background, now()).unwrap();
+    assert!(unfinished(&state).unwrap());
+}
+
+#[test]
+fn successful_run_removes_the_marker() {
+    let fx = Fx::new(
+        r#"
+        dir=$(dirname "$TWYDO_SYNC_HOOKLOG")
+        [ -f "$dir/unfinished" ] && : > "$dir/marked"
+        echo 'Syncing twydo/c1' >&2
+        exit 0
+    "#,
+    );
+    let state = fx.state();
+    fs::create_dir_all(state.join("sync")).unwrap();
+    // As an earlier run that died left it.
+    fs::write(state.join("sync/unfinished"), "").unwrap();
+    run(&fx.cfg, &manual(), now()).unwrap();
+    assert!(
+        state.join("sync/marked").exists(),
+        "not marked while it ran"
+    );
+    assert!(!unfinished(&state).unwrap());
 }
 
 // ---- discovery inside the run ----
@@ -3258,4 +3315,52 @@ fn a_timed_out_discovery_is_retried_once_then_the_marker_is_spent() {
     assert!(!marker.exists(), "second timeout spends the marker");
     run(&fx.cfg, &manual(), now()).unwrap();
     assert_eq!(fx.discoveries(), 2, "no third discovery");
+}
+
+#[test]
+fn a_rerun_that_fails_early_leaves_the_run_unfinished() {
+    // The first pass asks for a rerun; in the second the hook log cannot be read back.
+    let fx = Fx::new(
+        r#"
+        dir=$(dirname "$TWYDO_SYNC_HOOKLOG")
+        if [ -f "$dir/first" ]; then
+            rm -f "$TWYDO_SYNC_HOOKLOG" && mkdir "$TWYDO_SYNC_HOOKLOG"
+        else
+            touch "$dir/first" "$dir/requested"
+        fi
+    "#,
+    );
+    let state = fx.state();
+    assert!(run(&fx.cfg, &manual(), now()).is_err());
+    let status = SyncStatus::load(&state).unwrap();
+    assert_eq!(status.last_success, Some(now()), "the first pass was saved");
+    assert!(status.last_error.is_none(), "{:?}", status.last_error);
+    assert!(unfinished(&state).unwrap());
+}
+
+#[test]
+fn an_unhooked_conflict_is_kept_with_its_item_until_a_run_no_longer_reports_it() {
+    let fx = Fx::new(
+        r#"
+        dir=$(dirname "$TWYDO_SYNC_HOOKLOG")
+        echo 'Syncing twydo/c1' >&2
+        [ -f "$dir/clean" ] && exit 0
+        echo 'error: twydo/c1: One item changed on both sides. Resolve this conflict manually.' >&2
+        echo 'error: See also the manual' >&2
+        [ -f "$dir/nameless" ] || echo 'error: Item ID: u1' >&2
+        exit 1
+    "#,
+    );
+    let state = fx.state();
+    fs::create_dir_all(state.join("sync")).unwrap();
+    let saved = || SyncStatus::load(&state).unwrap().unhooked;
+    run(&fx.cfg, &manual(), now()).unwrap();
+    assert_eq!(saved()["c1"], ["u1"]);
+    // A conflict line without its item matches no record.
+    fs::write(state.join("sync/nameless"), "").unwrap();
+    run(&fx.cfg, &manual(), now()).unwrap();
+    assert_eq!(saved()["c1"], [""]);
+    fs::write(state.join("sync/clean"), "").unwrap();
+    run(&fx.cfg, &manual(), now()).unwrap();
+    assert!(saved().is_empty());
 }

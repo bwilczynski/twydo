@@ -23,6 +23,7 @@ use crate::protocol::lists::{
     ListUpdateParams, PendingListOp,
 };
 use crate::protocol::methods::*;
+use crate::protocol::query::{TasksQueryParams, TasksQueryResult};
 use crate::protocol::reports::ExportResult;
 use crate::protocol::rpc::ErrorKind;
 use crate::protocol::sync::{SyncRunParams, SyncSetAutoParams, SyncSetAutoResult, SyncStopResult};
@@ -98,6 +99,12 @@ pub const METHODS: &[MethodSpec] = &[
         false,
         of::<TasksFormParams>,
         of::<TasksFormResult>,
+    ),
+    m(
+        "tasks.query",
+        false,
+        of::<TasksQueryParams>,
+        of::<TasksQueryResult>,
     ),
     m("status.get", false, of::<Empty>, of::<StatusView>),
     m("op.submit", false, of::<SubmitParams>, of::<WriteResult>),

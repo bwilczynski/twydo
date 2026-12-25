@@ -1,7 +1,7 @@
 //! The on-disk write queue: `<state>/queue/<id>.json` items waiting for the vdir lock.
 //! See the write-queue design (`docs/superpowers/specs/2026-11-06-write-queue-design.md`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -13,9 +13,12 @@ use serde::{Deserialize, Serialize};
 
 use super::existing_vdir_state;
 use super::fsio::{remove_durable, sync_dir, write_atomic};
-use super::journal::{Entry, FamilyGuard, Journal, RequestRef, Write};
+use super::journal::{Entry, FamilyGuard, Journal, RequestRef, Stage, Write, newly_joined};
+use super::writer::revert_guards;
+use crate::admission;
 use crate::config::Config;
 use crate::edit::{Change, Op};
+use crate::ical::{self, Calendar};
 use crate::vdir::LoadReport;
 use crate::views::Snapshot;
 
@@ -216,18 +219,96 @@ fn base_matches(item: &Item, report: &LoadReport, vdir: &Path) -> bool {
             .all(|(rel, bytes)| source(rel) == Some(bytes.as_bytes()))
 }
 
+/// Each loaded file is parsed at most once for the family guards of one [`lay_over`].
+#[derive(Default)]
+struct Parsed(HashMap<PathBuf, Option<Calendar>>);
+
+impl Parsed {
+    /// The drain's family check over the loaded files, earlier queued writes among them.
+    fn family_holds(&mut self, report: &LoadReport, vdir: &Path, f: &FamilyGuard) -> bool {
+        if f.parent_uid.is_empty() || !report.collections.iter().any(|c| c.id == f.collection) {
+            return false;
+        }
+        let errors = report.errors.iter().map(|(path, _)| path);
+        !report
+            .sources
+            .keys()
+            .chain(errors)
+            .filter(|path| path.extension().is_some_and(|x| x == "ics"))
+            .any(|path| {
+                let rel = path.strip_prefix(vdir).unwrap_or(path).to_string_lossy();
+                let cache = &mut self.0;
+                newly_joined(f, &rel, move || {
+                    cache
+                        .entry(path.clone())
+                        .or_insert_with(|| ical::parse(report.sources.get(path)?).ok())
+                        .as_ref()
+                })
+            })
+    }
+}
+
+/// Whether the drain would take `item` on these files, as far as it can be told without the
+/// gate: the files it read, its family guards and, for a revert, those of the reverted entry.
+fn drain_takes(
+    item: &Item,
+    reverted: Option<&Entry>,
+    report: &LoadReport,
+    vdir: &Path,
+    parsed: &mut Parsed,
+) -> bool {
+    if !base_matches(item, report, vdir) {
+        return false;
+    }
+    let mut family = |f: &FamilyGuard| parsed.family_holds(report, vdir, f);
+    match &item.kind {
+        Kind::Op { prepared, .. } => prepared.family.iter().chain(&prepared.families).all(family),
+        Kind::Revert { .. } => reverted.is_none_or(|e| {
+            e.storage == report.format
+                && e.stage == Stage::Applied
+                && e.holds.iter().all(|(rel, bytes)| {
+                    report.sources.get(&vdir.join(rel)).map(Vec::as_slice) == Some(bytes.as_bytes())
+                })
+                && {
+                    let (one, more) = revert_guards(e);
+                    one.iter().chain(&more).all(&mut family)
+                }
+        }),
+    }
+}
+
+/// Whether the gate the drain runs allows `op`. It needs a snapshot of its own, so it runs only
+/// when a task the edit touches is already read-only.
+fn gate_allows(op: &Op, prepared: &Prepared, report: &LoadReport, cfg: &Config) -> bool {
+    let parent = match op {
+        Op::Create(task) => task.parent.as_deref(),
+        _ => None,
+    };
+    let suspect = report.tasks.iter().any(|t| {
+        t.blocked.is_some()
+            && (prepared.entry.uids.contains(&t.uid) || parent == Some(t.uid.as_str()))
+    });
+    !suspect
+        || admission::check(
+            &Snapshot::new(report.clone(), cfg.clone()),
+            op,
+            prepared.entry.created,
+        )
+        .is_ok()
+}
+
 /// The snapshot of `report` with the queued items laid over it, so a queued edit shows as if
-/// applied (spec §6.5), and the tasks they touch marked pending. An item is laid over only
-/// while every file it was planned against is as it expected: otherwise the drain will refuse
-/// it and the row shows the file. Without state or a readable queue this is a plain
-/// [`Snapshot::new`]. A reverted entry whose journal record cannot be read is not marked.
-pub fn view(mut report: LoadReport, cfg: Config) -> Snapshot {
+/// applied (spec §6.5), and the tasks they touch marked pending; see [`lay_over`]. Without
+/// state or a readable queue this is a plain [`Snapshot::new`]. An item that a journal entry
+/// names, or that a drain refused, is left out. A reverted entry whose journal record cannot
+/// be read is not marked.
+pub fn view(report: LoadReport, cfg: Config) -> Snapshot {
     let format = cfg.storage.format;
     let layers = (|| -> Option<(Vec<Item>, Vec<Entry>)> {
         let state = existing_vdir_state(&cfg.state_dir(), &cfg.vdir).ok()??;
         // Items made under the other format are held, not shown as if saved.
         let queue = Queue::existing(&state)?;
-        let items: Vec<Item> = queue
+        let mut items: Vec<Item> = queue
             .list()
             .ok()?
             .into_iter()
@@ -246,50 +327,100 @@ pub fn view(mut report: LoadReport, cfg: Config) -> Snapshot {
         } else {
             Vec::new()
         };
+        // Named by an entry: applied but not yet removed (a drain is between its commit and
+        // `done`), or about to be recovered.
+        let drained: HashSet<&str> = entries
+            .iter()
+            .filter_map(|e| e.from_queue.as_ref().map(|q| q.id.as_str()))
+            .collect();
+        items.retain(|i| !drained.contains(i.id.as_str()));
         Some((items, entries))
     })();
     let Some((items, entries)) = layers else {
         return Snapshot::new(report, cfg);
     };
-    let drained: HashSet<&str> = entries
+    lay_over(report, cfg, items, &entries).snap
+}
+
+/// What [`lay_over`] made of the queued items.
+#[derive(Debug)]
+pub struct Laid {
+    /// The files with the items laid over them.
+    pub snap: Snapshot,
+    /// Every task the laid items touch, deleted ones too.
+    pub pending: HashSet<String>,
+    /// Items that do not fit: a file changed since they were planned, they were made under
+    /// the other storage format, or the journal entry they revert is missing.
+    pub unplaced: usize,
+    /// Some id is in more than one file, with the queued writes laid over.
+    pub duplicates: bool,
+}
+
+/// Lays the queued `items`, in order, over `report`. An item is laid over only while every
+/// file it was planned against is as it expected: otherwise the drain will refuse it and the
+/// row shows the file. An item that an applied entry of `entries` names is done and skipped.
+/// The caller leaves refused items out.
+pub fn lay_over(mut report: LoadReport, cfg: Config, items: Vec<Item>, entries: &[Entry]) -> Laid {
+    let format = cfg.storage.format;
+    let applied: HashSet<&str> = entries
         .iter()
+        .filter(|e| e.stage == Stage::Applied)
         .filter_map(|e| e.from_queue.as_ref().map(|q| q.id.as_str()))
         .collect();
     let mut pending = HashSet::new();
+    let mut laid = HashSet::new();
     let mut completing = HashSet::new();
+    let mut unplaced = 0;
+    let mut parsed = Parsed::default();
     for item in items {
-        // Applied but not yet removed (a drain is between its commit and `done`).
-        if drained.contains(item.id.as_str()) {
+        if applied.contains(item.id.as_str()) {
             continue;
         }
-        if !base_matches(&item, &report, &cfg.vdir) {
+        let reverted = match &item.kind {
+            Kind::Revert { entry, .. } => entries.iter().find(|e| e.id == *entry),
+            Kind::Op { .. } => None,
+        };
+        let uids: &[String] = match &item.kind {
+            Kind::Op { prepared, .. } => &prepared.entry.uids,
+            Kind::Revert { .. } => reverted.map_or(&[], |e| &e.uids),
+        };
+        pending.extend(uids.iter().cloned());
+        let placed = item.of_format(format)
+            && drain_takes(&item, reverted, &report, &cfg.vdir, &mut parsed)
+            && match &item.kind {
+                Kind::Op { op, prepared } => gate_allows(op, prepared, &report, &cfg),
+                Kind::Revert { .. } => true,
+            };
+        if !placed {
+            unplaced += 1;
             continue;
         }
-        if let Kind::Revert { entry, .. } = &item.kind
-            && entries
-                .iter()
-                .any(|e| e.id == *entry && e.storage != format)
-        {
-            continue;
+        for w in item.writes() {
+            parsed.0.remove(&cfg.vdir.join(&w.path));
         }
         report.overlay_writes(&cfg.vdir, item.writes());
+        laid.extend(uids.iter().cloned());
         match &item.kind {
-            Kind::Op { op, prepared } => {
-                pending.extend(prepared.entry.uids.iter().cloned());
-                if matches!(op, Op::Complete { .. }) {
-                    completing.extend(prepared.entry.uids.iter().cloned());
-                }
+            Kind::Op {
+                op: Op::Complete { .. },
+                ..
+            } => {
+                completing.extend(uids.iter().cloned());
             }
-            Kind::Revert { entry, .. } => {
-                if let Some(e) = entries.iter().find(|e| e.id == *entry) {
-                    pending.extend(e.uids.iter().cloned());
-                }
-            }
+            Kind::Revert { .. } if reverted.is_none() => unplaced += 1,
+            _ => {}
         }
     }
-    Snapshot::new(report, cfg)
-        .with_pending(pending)
-        .with_completing(completing)
+    let duplicates = !report.duplicates.is_empty();
+    let snap = Snapshot::new(report, cfg)
+        .with_pending(laid)
+        .with_completing(completing);
+    Laid {
+        snap,
+        pending,
+        unplaced,
+        duplicates,
+    }
 }
 
 /// A queue id: `<%Y%m%dT%H%M%S%6fZ>-<seq:08>-<pid:010>`. Fixed widths, so string order is
@@ -304,6 +435,9 @@ pub fn new_id(now: DateTime<Utc>) -> String {
         std::process::id()
     )
 }
+
+/// How often [`Queue::list_strict`] starts over while the queue changes under it.
+const LIST_TRIES: usize = 10;
 
 /// The queue directory, `<state>/queue/`.
 #[derive(Debug, Clone)]
@@ -395,15 +529,60 @@ impl Queue {
 
     /// Queued and claimed items, sorted by id. Unreadable files are skipped.
     pub fn list(&self) -> io::Result<Vec<Item>> {
-        self.list_impl(false)
+        self.list_impl()
     }
 
-    /// Collection mutation cannot ignore an unreadable task edit whose target is unknown.
-    pub(crate) fn list_strict(&self) -> io::Result<Vec<Item>> {
-        self.list_impl(true)
+    /// [`Queue::list`], failing on an item that cannot be read: its target is unknown, so
+    /// neither a list change nor a settled read can go on past it. The items returned were all
+    /// there at one moment: the ids are listed before and after they are read, and an id
+    /// never comes back once gone. A queue that keeps changing is an error.
+    pub fn list_strict(&self) -> io::Result<Vec<Item>> {
+        self.list_strict_with(&mut |_| {})
     }
 
-    fn list_impl(&self, strict: bool) -> io::Result<Vec<Item>> {
+    /// [`Queue::list_strict`], calling `after_read` with each item as it is read; for tests.
+    fn list_strict_with(&self, after_read: &mut dyn FnMut(&Item)) -> io::Result<Vec<Item>> {
+        'again: for _ in 0..LIST_TRIES {
+            let ids = self.listed()?;
+            let mut out = Vec::new();
+            for name in ids.values() {
+                // Gone: withdrawn or finished since the listing.
+                let Some(item) = self.read_listed(name)? else {
+                    continue 'again;
+                };
+                after_read(&item);
+                out.push(item);
+            }
+            if self.listed()?.keys().eq(ids.keys()) {
+                out.sort_by(|a, b| a.id.cmp(&b.id));
+                return Ok(out);
+            }
+        }
+        Err(io::Error::other(
+            "queued task operations keep changing; try again",
+        ))
+    }
+
+    /// The queued and claimed ids, each with its file name; the pending one if both are there.
+    fn listed(&self) -> io::Result<std::collections::BTreeMap<String, String>> {
+        let mut ids = std::collections::BTreeMap::new();
+        for dent in fs::read_dir(&self.dir)? {
+            let name = dent?.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if name.starts_with('.') {
+                continue;
+            }
+            if let Some(id) = name.strip_suffix(".json") {
+                ids.insert(id.to_string(), name.to_string());
+            } else if let Some(id) = name.strip_suffix(".claim") {
+                ids.entry(id.to_string())
+                    .or_insert_with(|| name.to_string());
+            }
+        }
+        Ok(ids)
+    }
+
+    fn list_impl(&self) -> io::Result<Vec<Item>> {
         let mut out = Vec::new();
         for dent in fs::read_dir(&self.dir)? {
             let dent = dent?;
@@ -412,23 +591,30 @@ impl Queue {
             if name.starts_with('.') || !(name.ends_with(".json") || name.ends_with(".claim")) {
                 continue;
             }
-            if let Some(item) = read_json::<Item>(&dent.path()) {
-                if strict && item.format != FORMAT {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "unsupported queued task operation; reconcile it before managing lists",
-                    ));
-                }
-                out.push(item);
-            } else if strict {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "unreadable queued task operation; reconcile it before managing lists",
-                ));
-            }
+            out.extend(read_json::<Item>(&dent.path()));
         }
         out.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(out)
+    }
+
+    /// The listed file `name`, read strictly. `None` if it is gone: withdrawn, or finished.
+    fn read_listed(&self, name: &str) -> io::Result<Option<Item>> {
+        let unreadable = |what: &str| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{what} queued task operation; reconcile it before managing lists"),
+            )
+        };
+        let mut found = read_item(&self.dir.join(name));
+        // A drain may have claimed a pending file since it was listed.
+        if let (Ok(None), Some(id)) = (&found, name.strip_suffix(".json")) {
+            found = read_item(&self.claimed(id)?);
+        }
+        match found {
+            Ok(Some(item)) if item.format != FORMAT => Err(unreadable("unsupported")),
+            Ok(item) => Ok(item),
+            Err(_) => Err(unreadable("unreadable")),
+        }
     }
 
     /// The pending and claimed item files that do not parse. [`Queue::list`] skips them and
@@ -643,7 +829,7 @@ impl Queue {
     /// Whether a refusal of item `id` is recorded.
     pub fn is_refused(&self, id: &str) -> io::Result<bool> {
         valid_id(id)?;
-        Ok(self.refused().join(format!("{id}.json")).exists())
+        self.refused().join(format!("{id}.json")).try_exists()
     }
 
     /// Records why `item` was refused, then removes its claim.
@@ -730,6 +916,64 @@ impl Queue {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn a_file_gone_since_the_listing_is_withdrawn_and_a_broken_one_is_unreadable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let q = Queue::open(tmp.path()).unwrap();
+        assert!(q.read_listed("gone.json").unwrap().is_none());
+        fs::write(tmp.path().join("queue/broken.json"), "{").unwrap();
+        assert!(q.read_listed("broken.json").is_err());
+        assert!(q.list_strict().is_err());
+    }
+
+    fn plain_item(id: &str) -> Item {
+        Item {
+            format: FORMAT,
+            id: id.into(),
+            created: Utc::now(),
+            origin: origin("op"),
+            label: "x".into(),
+            request: None,
+            storage: Default::default(),
+            kind: Kind::Revert {
+                entry: "e".into(),
+                writes: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn items_withdrawn_between_two_reads_are_not_listed_together_with_those_left() {
+        let tmp = tempfile::tempdir().unwrap();
+        let q = Queue::open(tmp.path()).unwrap();
+        q.push(&plain_item("a")).unwrap();
+        q.push(&plain_item("b")).unwrap();
+        // Undone newest first while the queue is read: both, then `a` alone, then neither.
+        let mut undone = false;
+        let got = q
+            .list_strict_with(&mut |_| {
+                if !std::mem::replace(&mut undone, true) {
+                    assert!(q.cancel("b").unwrap());
+                    assert!(q.cancel("a").unwrap());
+                }
+            })
+            .unwrap();
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    #[test]
+    fn a_queue_that_keeps_changing_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let q = Queue::open(tmp.path()).unwrap();
+        q.push(&plain_item("item-0")).unwrap();
+        let mut n = 0;
+        let got = q.list_strict_with(&mut |_| {
+            n += 1;
+            q.push(&plain_item(&format!("item-{n}"))).unwrap();
+        });
+        assert!(got.is_err(), "{got:?}");
+    }
 
     #[test]
     fn a_pending_file_claimed_after_listing_is_still_found() {

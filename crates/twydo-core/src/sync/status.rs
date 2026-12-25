@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::hook::HookRecord;
 use super::output::SyncOutput;
-use crate::store::fsio::write_atomic;
+use crate::store::fsio::{remove_durable, write_atomic};
 
 /// The last reported result for a collection. Failed rediscovery can retain an earlier
 /// Not Found report until an ordinary sync updates it or the local list is retired.
@@ -39,6 +39,10 @@ pub struct SyncStatus {
     /// runs that do not discover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_error: Option<String>,
+    /// The conflicts vdirsyncer reported without asking the hook, by list: the item ids, an
+    /// empty one for a report that named none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unhooked: BTreeMap<String, Vec<String>>,
 }
 
 pub(super) fn status_path(state: &Path) -> PathBuf {
@@ -71,6 +75,29 @@ impl SyncStatus {
     }
 }
 
+fn unfinished_path(state: &Path) -> PathBuf {
+    state.join("sync").join("unfinished")
+}
+
+/// Whether `<state>/sync/unfinished` exists: a run began and has not saved a status since,
+/// because it is still running, failed early or died. The status on disk is from before it.
+pub fn unfinished(state: &Path) -> io::Result<bool> {
+    unfinished_path(state).try_exists()
+}
+
+/// Creates the marker durably; true if it was not there.
+pub(super) fn mark_unfinished(state: &Path) -> io::Result<bool> {
+    if unfinished(state)? {
+        return Ok(false);
+    }
+    write_atomic(&unfinished_path(state), b"")?;
+    Ok(true)
+}
+
+pub(super) fn clear_unfinished(state: &Path) -> io::Result<()> {
+    remove_durable(&unfinished_path(state))
+}
+
 /// Delay before the next background attempt after `failures` transient failures in a row:
 /// none for 0, else 60 s · 2^(failures − 1), capped at `max`.
 pub fn backoff(failures: u32, max: Duration) -> Duration {
@@ -92,6 +119,18 @@ fn explained(line: &str) -> bool {
 
 fn is_conflict_line(line: &str) -> bool {
     line.starts_with("One item changed on both sides")
+}
+
+/// [`SyncStatus::unhooked`] of `out`.
+pub(super) fn unhooked(out: &SyncOutput) -> BTreeMap<String, Vec<String>> {
+    let mut found = out.unhooked.clone();
+    for (list, lines) in &out.errors {
+        let reported = lines.iter().filter(|l| is_conflict_line(l)).count();
+        if reported > found.get(list).map_or(0, Vec::len) {
+            found.entry(list.clone()).or_default().push(String::new());
+        }
+    }
+    found
 }
 
 /// Classifies every collection seen in `out` or `hook`:

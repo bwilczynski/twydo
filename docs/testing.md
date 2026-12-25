@@ -21,8 +21,8 @@ own configuration, tasks, daemon or notifications.
 | `mise run try --prepare` | The same as `try`, without opening the TUI; combines with `--reset` |
 | `mise run try op add --title "Buy tea" --list inbox` | Run a command against the test daemon, without building |
 
-The commands that run this way are `op`, `export-json`, `status`, `tui` and `daemon ping`, `daemon
-status` or `daemon stop`. Others are refused, as are `--vdir`, `--socket` and `--config`, because they
+The commands that run this way are `op`, `export-json`, `query`, `status`, `tui` and `daemon ping`,
+`daemon status` or `daemon stop`. Others are refused, as are `--vdir`, `--socket` and `--config`, because they
 could leave the test setup. Sync and the phone app are not covered.
 
 Everything is in `target/try/`, so each worktree has its own. The tasks are dated around the day they

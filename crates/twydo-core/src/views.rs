@@ -235,6 +235,11 @@ impl Snapshot {
         self.revs.get(&self.tasks[idx].uid).map(String::as_str)
     }
 
+    /// Every UID marked pending, those of deleted tasks too.
+    pub fn pending_uids(&self) -> &HashSet<String> {
+        &self.pending
+    }
+
     /// Marks the tasks with these UIDs as having a queued, not yet applied, edit.
     pub fn with_pending(mut self, uids: HashSet<String>) -> Snapshot {
         self.pending = uids;

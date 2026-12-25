@@ -33,6 +33,17 @@ enum Command {
     Tui,
     /// Export all tasks as JSON (schema v2)
     ExportJson,
+    /// Search all tasks and print them as JSON
+    // A query may start with `-`, also `-has:`: no `-h`, so that the parser can answer.
+    #[command(disable_help_flag = true)]
+    Query {
+        /// The search query, quoted as one argument
+        #[arg(allow_hyphen_values = true)]
+        query: String,
+        /// Print help
+        #[arg(long, action = clap::ArgAction::Help)]
+        help: Option<bool>,
+    },
     /// Write operations on tasks (scriptable)
     Op {
         #[command(subcommand)]
@@ -233,6 +244,11 @@ fn main() {
             accept_quarantine,
             dry_run,
         )),
+        Command::Query { query, .. } => {
+            let target =
+                tdo::client::Target::from_flags(cli.vdir.as_deref(), cli.socket.as_deref());
+            std::process::exit(cli::query::run(&target, query))
+        }
         Command::ExportJson => {
             let target =
                 tdo::client::Target::from_flags(cli.vdir.as_deref(), cli.socket.as_deref());

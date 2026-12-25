@@ -8,6 +8,7 @@ pub mod gateway;
 pub mod import;
 pub mod notify;
 pub mod op;
+pub mod query;
 pub mod service;
 pub mod sync;
 

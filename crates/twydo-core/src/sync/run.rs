@@ -25,7 +25,9 @@ use super::manifest::Manifest;
 use super::output::{SyncOutput, parse};
 use super::reconcile::reconcile;
 use super::running::{self, Running, running_path, stop_requested};
-use super::status::{CollState, SyncStatus, backoff, coll_states};
+use super::status::{
+    CollState, SyncStatus, backoff, clear_unfinished, coll_states, mark_unfinished,
+};
 use super::vdirsyncer::{self, Control, LOCAL_STORAGE, Outcome, PAIR, Ran, Vdirsyncer};
 use crate::config::{Config, SyncConfig};
 use crate::conflicts::{ConflictKind, ConflictStore, NewConflict, Side};
@@ -181,6 +183,8 @@ fn skipped(s: Skip) -> RunReport {
 ///    run, timed out, exited non-zero without explanation, printed unattributed errors, or
 ///    left a collection in `Error`, is a transient failure and backs off.
 /// 7. Repeats from 3, at most twice, while `sync/requested` exists.
+///
+/// `sync/unfinished` marks a run, or a rerun, that has not saved its status.
 pub fn run_with(
     cfg: &Config,
     writer: &Writer,
@@ -216,6 +220,11 @@ pub fn run_with(
         });
     }
 
+    // Until a status is saved, this run counts as failed (see [`super::status::unfinished`]):
+    // marked first, so an early error, a panic or a crash leaves it. A run that then does
+    // nothing takes back only a marker of its own.
+    let mut marked = mark_unfinished(&state)?;
+
     // Only under the run lock: a run that is discovering must not lose the rediscover marker
     // that a changed config leaves. After the hold_queue return, so a stopping caller writes
     // nothing.
@@ -226,6 +235,9 @@ pub fn run_with(
     if opts.background
         && let Some(until) = status.next_attempt.filter(|t| *t > now)
     {
+        if marked {
+            clear_unfinished(&state)?;
+        }
         return Ok(skipped(Skip::Backoff { until }));
     }
 
@@ -235,6 +247,9 @@ pub fn run_with(
     };
     let mut force = opts.force_delete.clone();
     for pass in 0..=MAX_RERUNS {
+        if pass > 0 {
+            marked = mark_unfinished(&state)?;
+        }
         let ran = match one_pass(
             pass == MAX_RERUNS,
             pass == 0,
@@ -260,6 +275,9 @@ pub fn run_with(
             Err(e) => return Err(e),
         };
         if !ran {
+            if marked {
+                clear_unfinished(&state)?;
+            }
             break;
         }
         force.clear();
@@ -596,6 +614,7 @@ fn one_pass(
     }
     status.last_attempt = Some(now);
     status.collections = collections.clone();
+    status.unhooked = super::status::unhooked(&out);
     status.metasync_error = report.metasync_error.clone();
     match &transient {
         Some(msg) => record_failure(status, sync, msg, now),
@@ -607,6 +626,7 @@ fn one_pass(
         }
     }
     status.save(state)?;
+    clear_unfinished(state)?;
     report.collections = collections;
     report.transient = transient;
     Ok(true)

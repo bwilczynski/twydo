@@ -238,7 +238,7 @@ class TryTest(unittest.TestCase):
         self.run_try(*args)
         self.run_try(*args, code=3, TDO_EXIT="3")
         self.assertEqual([(e["cmd"], e["args"], e["build"]) for e in self.entries()], [("tdo", args, 1)] * 2)
-        for args in (["status"], ["tui"], ["daemon", "ping"], ["daemon", "status"], ["daemon", "stop"]):
+        for args in (["status"], ["query", "is:open"], ["tui"], ["daemon", "ping"], ["daemon", "status"], ["daemon", "stop"]):
             self.run_try(*args)
             self.assertEqual(self.entries()[-1]["args"], args)
 
@@ -265,6 +265,9 @@ class TryTest(unittest.TestCase):
             "--vdir /x",
             "status --freeze-check --config /x",
             "status --freeze-check --config=/x",
+            "query --vdir /x",
+            "query --socket=/x",
+            "query --config /x",
             "--reset op",
             "nonsense",
         ):

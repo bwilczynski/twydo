@@ -413,11 +413,13 @@ fn unknown_zone_warning(v: &IcalDateTime) -> Option<String> {
 /// Identity exclusion (a duplicate or multiple `UID` is nobody's parent) and the structural
 /// fixes to `parent` apply regardless of the reason shown, so the tree stays displayable.
 /// Earlier results are discarded first, so this can run again after a change.
+///
+/// Returns the parent links of each file and the UIDs found in more than one.
 pub fn classify(
     tasks: &mut [Task],
     sources: &HashMap<PathBuf, Vec<u8>>,
     tz: Tz,
-) -> HashMap<PathBuf, Vec<String>> {
+) -> (HashMap<PathBuf, Vec<String>>, HashSet<String>) {
     classify_with(tasks, sources, tz, false)
 }
 
@@ -437,7 +439,7 @@ fn classify_with(
     sources: &HashMap<PathBuf, Vec<u8>>,
     tz: Tz,
     ignore_cancelled: bool,
-) -> HashMap<PathBuf, Vec<String>> {
+) -> (HashMap<PathBuf, Vec<String>>, HashSet<String>) {
     let mut reasons: Vec<Option<String>> = vec![None; tasks.len()];
     let mut paths_of: HashMap<String, HashSet<PathBuf>> = HashMap::new();
     let mut multi_uid: HashSet<String> = HashSet::new();
@@ -632,8 +634,9 @@ fn classify_with(
     for (t, reason) in tasks.iter_mut().zip(reasons) {
         t.blocked = reason;
     }
-    resource_facts
+    let links = resource_facts
         .into_iter()
         .map(|(path, f)| (path, f.parent_links))
-        .collect()
+        .collect();
+    (links, duplicated)
 }

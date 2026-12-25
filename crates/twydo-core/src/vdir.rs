@@ -1,6 +1,6 @@
 //! Read-only loader for a vdirsyncer-style vdir: one directory per collection, one `.ics` per task.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -32,6 +32,8 @@ pub struct LoadReport {
     /// The bytes of every `.ics` file that was read, keyed by its path, so a writer can
     /// check that a file has not changed since it was loaded.
     pub sources: HashMap<PathBuf, Vec<u8>>,
+    /// UIDs found in more than one file, in any `VTODO` of it.
+    pub duplicates: HashSet<String>,
     /// Original parent links for each parseable master task.
     pub parent_links: HashMap<PathBuf, Vec<String>>,
     /// The storage format the tasks were read as.
@@ -48,6 +50,7 @@ impl Default for LoadReport {
             errors: Vec::new(),
             sources: HashMap::new(),
             parent_links: HashMap::new(),
+            duplicates: HashSet::new(),
             format: StorageFormat::default(),
             tz: Tz::UTC,
         }
@@ -169,7 +172,8 @@ pub fn load_as(root: &Path, format: StorageFormat, tz: Tz) -> io::Result<LoadRep
 
 /// Cross-file structural checks on the standard resources.
 pub(crate) fn classify(report: &mut LoadReport) {
-    report.parent_links = own::classify(&mut report.tasks, &report.sources, report.tz);
+    (report.parent_links, report.duplicates) =
+        own::classify(&mut report.tasks, &report.sources, report.tz);
 }
 
 impl LoadReport {
