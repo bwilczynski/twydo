@@ -296,6 +296,144 @@
               "Alert"
             ],
             "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Set or add the custom field of that name; what is not given stays. A new field is for\nthis time, with an empty value. `occurrence` is the stamp of the task the change was\nmade on, `None` if it had none.",
+            "properties": {
+              "SetField": {
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "occurrence": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "per": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Per"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "value": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "SetField"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "RemoveField": {
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "occurrence": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "RemoveField"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Remove an unclear field by its position in the file of revision `rev`.",
+            "properties": {
+              "RemoveFieldAt": {
+                "properties": {
+                  "index": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "rev": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "index",
+                  "rev"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "RemoveFieldAt"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Put a tag on the task; one that is there stays as it is spelled.",
+            "properties": {
+              "AddTag": {
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "AddTag"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Take every spelling of the tag off the task.",
+            "properties": {
+              "RemoveTag": {
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "RemoveTag"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -598,6 +736,13 @@
             "format": "date-time",
             "type": "string"
           },
+          "fields": {
+            "description": "The custom fields the two versions differ in; empty when either version was deleted.",
+            "items": {
+              "$ref": "#/components/schemas/FieldDiff"
+            },
+            "type": "array"
+          },
           "held": {
             "description": "True while vdirsyncer still keeps the two sides apart: only local or remote can be kept.",
             "type": "boolean"
@@ -625,6 +770,17 @@
               }
             ],
             "description": "The storage format the conflict was detected under; omitted for the legacy format."
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TagDiff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tags only one of the two versions has; absent when they have the same ones or\neither version was deleted."
           },
           "title": {
             "description": "The task's `SUMMARY` from either version (local first); absent when neither has one.",
@@ -728,6 +884,45 @@
             "type": "string"
           }
         ]
+      },
+      "CustomField": {
+        "properties": {
+          "name": {
+            "description": "As written; empty when `X-NAME` is missing, repeated or a list.",
+            "type": "string"
+          },
+          "per": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Per"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unclear": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Unclear"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "value": {
+            "description": "Decoded; `None` exactly when the kind is unclear.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
       },
       "DaemonInfo": {
         "properties": {
@@ -1127,6 +1322,52 @@
           "notes"
         ],
         "type": "string"
+      },
+      "FieldDiff": {
+        "description": "A custom field two versions of a task do not agree on, each side in the words a person\nreads: never the value of a field whose kind is unknown.",
+        "properties": {
+          "local": {
+            "description": "`None`: not on that side.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "local_per": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Per"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The kind of each side, given when the kinds differ and that side's is known."
+          },
+          "name": {
+            "type": "string"
+          },
+          "remote": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remote_per": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Per"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
       },
       "FieldPreview": {
         "properties": {
@@ -2316,6 +2557,33 @@
         ],
         "type": "object"
       },
+      "NewField": {
+        "description": "A custom field of a new task.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "per": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Per"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent means this time."
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "type": "object"
+      },
       "NewTask": {
         "description": "A task to create in `collection`.",
         "properties": {
@@ -2337,6 +2605,12 @@
                 "type": "null"
               }
             ]
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/NewField"
+            },
+            "type": "array"
           },
           "parent": {
             "type": [
@@ -2367,6 +2641,12 @@
           },
           "summary": {
             "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -2893,6 +3173,14 @@
         ],
         "type": "object"
       },
+      "Per": {
+        "description": "What a value belongs to.",
+        "enum": [
+          "series",
+          "occurrence"
+        ],
+        "type": "string"
+      },
       "Placement": {
         "description": "A write operation on the task store.",
         "enum": [
@@ -2900,6 +3188,122 @@
           "After"
         ],
         "type": "string"
+      },
+      "QueryTask": {
+        "description": "One task found. A script reads these names, so an empty value is `null`, never left out.\nDates, fields and the occurrence are written as in `export`.",
+        "properties": {
+          "after_done": {
+            "type": "boolean"
+          },
+          "blocked": {
+            "description": "Why the task is read-only.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "completed": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "conflict": {
+            "type": "boolean"
+          },
+          "copy_of": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "due": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/CustomField"
+            },
+            "type": "array"
+          },
+          "list": {
+            "type": "string"
+          },
+          "list_name": {
+            "type": "string"
+          },
+          "occurrence": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pending": {
+            "type": "boolean"
+          },
+          "repeat": {
+            "description": "The raw repeat rule.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rev": {
+            "type": "string"
+          },
+          "series_due": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "`open`, `completed` or `cancelled`.",
+            "type": "string"
+          },
+          "subtasks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "uid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "uid",
+          "rev",
+          "title",
+          "list",
+          "list_name",
+          "status",
+          "after_done",
+          "fields",
+          "tags",
+          "subtasks",
+          "pending",
+          "conflict"
+        ],
+        "type": "object"
       },
       "RRule": {
         "properties": {
@@ -3880,6 +4284,28 @@
         ],
         "type": "object"
       },
+      "TagDiff": {
+        "description": "The tags only one of two versions of a task has, as spelled there, in file order.",
+        "properties": {
+          "local": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "remote": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "local",
+          "remote"
+        ],
+        "type": "object"
+      },
       "TaskDetail": {
         "properties": {
           "alerts": {
@@ -3925,10 +4351,26 @@
             ],
             "description": "what the file's own parent links say."
           },
+          "fields": {
+            "default": [],
+            "description": "Custom fields in file order.",
+            "items": {
+              "$ref": "#/components/schemas/CustomField"
+            },
+            "type": "array"
+          },
           "list": {
             "$ref": "#/components/schemas/RowList"
           },
           "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "occurrence": {
+            "default": null,
+            "description": "The stamp of this occurrence; none before the task first advanced.",
             "type": [
               "string",
               "null"
@@ -3982,6 +4424,14 @@
               }
             ],
             "description": "subtasks done, of all that count."
+          },
+          "tags": {
+            "default": [],
+            "description": "Each tag once, as first spelled.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "title": {
             "type": "string"
@@ -4219,6 +4669,66 @@
         ],
         "type": "object"
       },
+      "TasksQueryParams": {
+        "properties": {
+          "query": {
+            "description": "The search query, as typed.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "TasksQueryResult": {
+        "description": "The tasks a query found, in the order of the Search view. It is complete only when\n`healthy`.",
+        "properties": {
+          "conflicts": {
+            "description": "How many tasks have an unresolved conflict, found or not.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "healthy": {
+            "type": "boolean"
+          },
+          "notices": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pending": {
+            "description": "How many task ids have a queued edit, found or not; a moved task has two.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "problems": {
+            "description": "Why not, in fixed sentences.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/QueryTask"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "healthy",
+          "problems",
+          "pending",
+          "conflicts",
+          "notices",
+          "tasks"
+        ],
+        "type": "object"
+      },
       "Trigger": {
         "oneOf": [
           {
@@ -4261,6 +4771,16 @@
             "type": "object"
           }
         ]
+      },
+      "Unclear": {
+        "description": "Why a field from another program is not taken at its word, in the order they apply.",
+        "enum": [
+          "kind",
+          "name",
+          "duplicate",
+          "value"
+        ],
+        "type": "string"
       },
       "Undid": {
         "properties": {
@@ -4328,6 +4848,14 @@
               "string",
               "null"
             ]
+          },
+          "tags": {
+            "default": [],
+            "description": "All tags of this version; empty when it has none or cannot be read.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -5120,6 +5648,13 @@
             ],
             "description": "What the file's own parent links say (see `Snapshot::family`)."
           },
+          "fields": {
+            "description": "Custom fields in file order (`X-TWYDO-FIELD`, new format only).",
+            "items": {
+              "$ref": "#/components/schemas/CustomField"
+            },
+            "type": "array"
+          },
           "from_completion": {
             "type": "boolean"
           },
@@ -5131,6 +5666,13 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "occurrence": {
+            "description": "The stamp of this occurrence; none before the task first advanced\n(`X-TWYDO-OCCURRENCE`, new format only).",
+            "type": [
+              "string",
+              "null"
             ]
           },
           "order": {
@@ -5198,6 +5740,13 @@
           },
           "summary": {
             "type": "string"
+          },
+          "tags": {
+            "description": "The `CATEGORIES` of the task, each once ([`super::tags`]).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "uid": {
             "type": "string"
@@ -5288,7 +5837,7 @@
   },
   "info": {
     "title": "tdo",
-    "version": "7"
+    "version": "8"
   },
   "methods": [
     {
@@ -5515,6 +6064,25 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/TasksFormResult"
+        }
+      },
+      "x-lifecycle": false
+    },
+    {
+      "name": "tasks.query",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/TasksQueryParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/TasksQueryResult"
         }
       },
       "x-lifecycle": false
@@ -6243,5 +6811,5 @@
       }
     }
   },
-  "x-protocol": 7
+  "x-protocol": 8
 }
