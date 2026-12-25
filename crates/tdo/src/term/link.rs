@@ -30,7 +30,7 @@ use twydo_daemon::protocol::lists::{
     PendingListOp, WireListState, color_hex,
 };
 use twydo_daemon::protocol::methods::{
-    AckParams, BasedOn, HelloResult, StatusView, SubscribeResult,
+    AckParams, BasedOn, HelloResult, StatusView, SubscribeResult, WriteOutcome,
 };
 use twydo_daemon::protocol::rpc::ErrorKind as RpcKind;
 use twydo_daemon::protocol::sync::{
@@ -122,6 +122,8 @@ pub enum Update {
     Written {
         seq: u64,
         result: Result<String, String>,
+        /// The write waits behind a running sync; its pending row comes later.
+        queued: bool,
     },
     /// A sync ended ([`sync_message`]), or the answer to `SetAuto` or `Resolve`.
     SyncDone(String),
@@ -368,6 +370,7 @@ impl Thread {
                 } else {
                     why
                 }),
+                queued: false,
             }),
             Command::Sync { .. } | Command::SetAuto(_) | Command::Resolve { .. } => {
                 self.send(Update::SyncDone(why))
@@ -480,13 +483,16 @@ impl Thread {
             epoch: held.epoch.clone(),
             revision,
         };
-        *self.based_on.lock().unwrap() = Some(based_on.clone());
+        // Held over the send: whoever reads the new revision also finds its update.
+        let mut noted = self.based_on.lock().unwrap();
+        *noted = Some(based_on.clone());
         self.send(Update::Snapshot {
             based_on,
             snapshot,
             cause,
             uids,
         });
+        drop(noted);
         Ok(())
     }
 
@@ -731,6 +737,7 @@ impl Thread {
                 self.send(Update::Written {
                     seq,
                     result: Ok(crate::write::result_text(&r)),
+                    queued: r.outcome == WriteOutcome::Queued,
                 });
                 fetched.map_err(Lost::Failed)
             }
@@ -758,6 +765,7 @@ impl Thread {
                 self.send(Update::Written {
                     seq: i.seq,
                     result: Err(write::refusal_text(&e, |uid| held.titles.get(uid).cloned())),
+                    queued: false,
                 });
                 Ok(())
             }
@@ -765,6 +773,7 @@ impl Thread {
                 self.send(Update::Written {
                     seq: i.seq,
                     result: Err(m),
+                    queued: false,
                 });
                 Ok(())
             }
@@ -778,6 +787,7 @@ impl Thread {
                         self.send(Update::Written {
                             seq,
                             result: Err(NO_ANSWER.to_string()),
+                            queued: false,
                         });
                         NO_ANSWER.to_string()
                     }
@@ -878,6 +888,7 @@ impl Thread {
             Job::Recover(seq) => self.send(Update::Written {
                 seq,
                 result: write::recover_outcome(state),
+                queued: false,
             }),
             Job::List(action) => {
                 let reorder = matches!(action, ListAction::Reorder { .. });

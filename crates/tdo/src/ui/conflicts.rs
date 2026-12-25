@@ -208,11 +208,17 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     }
     let height = u16::try_from(lines.len() + 4).unwrap_or(u16::MAX);
     let rect = overlay_rect(area, 100, height);
-    // Scroll so that the selected conflict is in sight; the key hints stay put.
-    let visible = rect.height.saturating_sub(4) as usize;
+    // Scroll so that the selected conflict is in sight; the key hints stay put. On a short
+    // pane its head line comes before the blank line and the hints.
+    let inner = rect.height.saturating_sub(2) as usize;
+    let visible = inner.saturating_sub(2).max(inner.min(1));
     let skip = selected.end.saturating_sub(visible).min(selected.start);
+    let drawn = rect.width > 2 && selected.start < skip + visible;
+    app.conflict_hidden.set(!selected.is_empty() && !drawn);
     let mut lines: Vec<Line> = lines.into_iter().skip(skip).take(visible).collect();
-    lines.push(Line::raw(""));
+    if lines.len() + 2 <= inner {
+        lines.push(Line::raw(""));
+    }
     lines.push(Line::styled(
         "j/k move  l keep local  r keep remote  c keep current  Esc close",
         dim(),

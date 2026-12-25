@@ -1,0 +1,344 @@
+//! A key acts only on what the last frame showed. The loop takes [`App::drawn`] before it
+//! applies the daemon's updates; a key that would reach something else by then is dropped.
+
+use chrono::DateTime;
+use chrono_tz::Tz;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use twydo_core::edit::{Change, Op};
+use twydo_core::ical::value::IcalDateTime;
+use twydo_core::model::{Status, Task};
+use twydo_core::views::{Row, Snapshot};
+
+use super::{App, BEHIND_OVERLAY, Mode, Outcome, Pane};
+use crate::write::Request;
+
+const VIEW_CHANGED: &str = "the view changed; check the selection and try again";
+/// The keys that write, edit or open the selected task, besides Enter.
+const ROW_KEYS: &str = "x tT[]{}dm><airAFoOJK";
+/// The keys whose effect also depends on the rows next to the selected one.
+const NEIGHBOUR_KEYS: &str = "JK><";
+/// The conflicts panel's choices for the conflict under its cursor.
+const CHOICE_KEYS: &str = "lrc";
+
+/// Who gets the next key, in the order [`App::handle_key`] asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    /// A yes-or-no question, the card's due question included.
+    Question,
+    Picker,
+    ListForm,
+    Form,
+    NewRow,
+    /// The recovery or collection backups panel.
+    Panel,
+    /// The `/` or `:` line.
+    Prompt,
+    ListMove,
+    Conflicts,
+    Sidebar,
+    /// The task rows, or the Details of the selected one.
+    Rows,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct DrawnRow {
+    uid: String,
+    status: Status,
+    occurrence: Option<String>,
+    rev: Option<String>,
+    /// Its `path` tells apart tasks whose UID is empty or shared, which also share a `rev`.
+    task: Task,
+    before: Option<String>,
+    after: Option<String>,
+    pending: bool,
+    /// A queued write of this session is not yet shown on the row.
+    awaiting_own: Option<OwnWrite>,
+}
+
+impl DrawnRow {
+    fn changed(&self, now: &DrawnRow, neighbours: bool) -> bool {
+        // What our own queued write changes on its row is no news to the user.
+        let content = match &self.awaiting_own {
+            Some(own) if now.pending => {
+                own.hide(&self.task, &self.task) != own.hide(&self.task, &now.task)
+            }
+            _ => self.rev != now.rev || self.task.path != now.task.path,
+        };
+        self.uid != now.uid
+            || self.status != now.status
+            || self.occurrence != now.occurrence
+            || content
+            || (neighbours && (self.before != now.before || self.after != now.after))
+    }
+}
+
+/// What the last frame showed, as far as a key's effect depends on it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Drawn {
+    owner: Owner,
+    row: Option<DrawnRow>,
+    conflict: Option<String>,
+    message: Option<String>,
+}
+
+/// What a queued write is expected to change on its task's row.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct RowState {
+    rev: Option<String>,
+    pending: bool,
+}
+
+impl RowState {
+    fn of(snapshot: &Snapshot, i: usize) -> RowState {
+        RowState {
+            rev: snapshot.rev(i).map(str::to_string),
+            pending: snapshot.is_pending(i),
+        }
+    }
+}
+
+/// What a write of this session may change on its task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OwnWrite {
+    Op(Box<Op>),
+    /// A card's save: anything.
+    Card,
+}
+
+impl OwnWrite {
+    /// `task` without what the write may change from `before`, to compare the rest.
+    fn hide(&self, before: &Task, task: &Task) -> Option<Task> {
+        let OwnWrite::Op(op) = self else { return None };
+        let mut t = task.clone();
+        t.last_modified = None;
+        match op.as_ref() {
+            Op::Edit { changes, .. } => {
+                // A key edits nothing but the due.
+                let due = |c: &Change| matches!(c, Change::Due(_) | Change::DueOnce(_));
+                if changes.iter().any(due) {
+                    hide_due(&mut t, before);
+                }
+            }
+            Op::Complete { .. } | Op::Reopen { .. } => t.completed = None,
+            Op::Reorder { .. } => t.order = None,
+            Op::Reparent { .. } => (t.parent, t.order) = (None, None),
+            // A moved task gets a new UID, and a deleted one goes: neither row is compared.
+            Op::Move { .. } | Op::Delete { .. } => {}
+            Op::Save { .. } | Op::Create(_) | Op::CreateAt { .. } => return None,
+        }
+        Some(t)
+    }
+}
+
+/// What a new due changes: itself, the series due kept beside it, and a start written in
+/// another form, which is rewritten to take the due's. Never the rule or the alerts.
+fn hide_due(t: &mut Task, before: &Task) {
+    (t.due, t.series_due) = (None, None);
+    let due = before.due.as_ref();
+    if before
+        .start
+        .as_ref()
+        .is_some_and(|s| !due.is_some_and(|d| same_form(s, d)))
+    {
+        (t.start, t.start_day) = (None, None);
+    }
+}
+
+fn same_form(a: &IcalDateTime, b: &IcalDateTime) -> bool {
+    use IcalDateTime::{Date, Floating, Utc, Zoned};
+    match (a, b) {
+        (Date(_), Date(_)) | (Floating(_), Floating(_)) | (Utc(_), Utc(_)) => true,
+        (Zoned { tzid: a, .. }, Zoned { tzid: b, .. }) => a == b,
+        _ => false,
+    }
+}
+
+/// The task a write is about to change, as the app held it then.
+#[derive(Debug)]
+pub struct WriteTarget {
+    uid: String,
+    row: RowState,
+    write: OwnWrite,
+}
+
+/// A queued write whose row has not shown it yet.
+#[derive(Debug)]
+pub(super) struct Queued {
+    row: RowState,
+    write: OwnWrite,
+}
+
+impl App {
+    fn key_owner(&self) -> Owner {
+        let due_question = self.form.as_ref().is_some_and(|f| f.due_question.is_some());
+        if self.confirmation.is_some() {
+            Owner::Question
+        } else if self.picker.is_some() {
+            Owner::Picker
+        } else if self.list_form.is_some() {
+            Owner::ListForm
+        } else if due_question {
+            Owner::Question
+        } else if self.form.is_some() {
+            Owner::Form
+        } else if self.new_row.is_some() {
+            Owner::NewRow
+        } else if self.mode != Mode::Normal {
+            Owner::Prompt
+        } else if self.recovery.is_some() || self.collection_backups.is_some() {
+            Owner::Panel
+        } else if self.list_move.is_some() {
+            Owner::ListMove
+        } else if self.show_conflicts {
+            Owner::Conflicts
+        } else if self.focus == Pane::Sidebar {
+            Owner::Sidebar
+        } else {
+            Owner::Rows
+        }
+    }
+
+    /// What the screen shows now; see [`App::key_drawn`].
+    pub fn drawn(&self) -> Drawn {
+        let rows = self.visible_rows();
+        let uid_at = |r: &Row| self.snapshot.tasks[r.task].uid.clone();
+        let row = rows.get(self.cursor).map(|r| {
+            let task = &self.snapshot.tasks[r.task];
+            DrawnRow {
+                uid: task.uid.clone(),
+                status: task.status,
+                occurrence: task.occurrence.clone(),
+                rev: self.snapshot.rev(r.task).map(str::to_string),
+                task: task.clone(),
+                before: self
+                    .cursor
+                    .checked_sub(1)
+                    .and_then(|i| rows.get(i))
+                    .map(uid_at),
+                after: rows.get(self.cursor + 1).map(uid_at),
+                pending: self.snapshot.is_pending(r.task),
+                awaiting_own: self.own_queued.get(&task.uid).map(|q| q.write.clone()),
+            }
+        });
+        Drawn {
+            owner: self.key_owner(),
+            row,
+            conflict: self
+                .conflicts()
+                .get(self.conflict_cursor)
+                .map(|c| c.id.clone()),
+            message: self.message.clone(),
+        }
+    }
+
+    /// [`App::handle_key`] for a key pressed while `drawn` was on screen, with the clock
+    /// brought up to `now` first, so a date key never uses a day the minute tick has not
+    /// caught up with. A sync or the clock may have changed things since the frame: a key for
+    /// a card, picker or question that has closed is dropped, and so is one that would act on
+    /// a task or conflict the user has not seen selected.
+    pub fn key_drawn(&mut self, k: KeyEvent, now: DateTime<Tz>, drawn: &Drawn) -> Outcome {
+        self.tick(now);
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && k.code == KeyCode::Char('c') {
+            return self.handle_key(k);
+        }
+        let current = self.drawn();
+        if current.owner != drawn.owner {
+            // What closed it may have said why since the frame was drawn.
+            if self.message.is_none() || self.message == drawn.message {
+                self.message = Some(VIEW_CHANGED.into());
+            }
+            return Outcome::Continue;
+        }
+        // Keys the conflicts panel does not take still reach the task behind it.
+        let task_focus = self.focus != Pane::Sidebar;
+        let unseen = !ctrl
+            && match (drawn.owner, k.code) {
+                (Owner::Rows, KeyCode::Enter) => row_changed(drawn, &current, false),
+                (Owner::Rows, KeyCode::Char(c)) if ROW_KEYS.contains(c) => {
+                    row_changed(drawn, &current, NEIGHBOUR_KEYS.contains(c))
+                }
+                (Owner::Conflicts, KeyCode::Char(c)) if CHOICE_KEYS.contains(c) => {
+                    drawn.conflict != current.conflict
+                }
+                (Owner::Conflicts, KeyCode::Enter) if task_focus => {
+                    row_changed(drawn, &current, false)
+                }
+                (Owner::Conflicts, KeyCode::Char(c))
+                    if task_focus && ROW_KEYS.contains(c) && !BEHIND_OVERLAY.contains(c) =>
+                {
+                    row_changed(drawn, &current, false)
+                }
+                _ => false,
+            };
+        if unseen {
+            self.drop_pending();
+            self.message = Some(VIEW_CHANGED.into());
+            return Outcome::Continue;
+        }
+        self.handle_key(k)
+    }
+
+    /// The task `req` changes, to tell [`App::write_queued`] about once the write is queued.
+    pub fn write_target(&self, req: &Request) -> Option<WriteTarget> {
+        let Request::Apply(op) = req else { return None };
+        let uid = match op {
+            Op::Create(_) | Op::CreateAt { .. } => return None,
+            Op::Reorder { uid, .. }
+            | Op::Edit { uid, .. }
+            | Op::Complete { uid }
+            | Op::Reopen { uid }
+            | Op::Move { uid, .. }
+            | Op::Delete { uid }
+            | Op::Reparent { uid, .. }
+            | Op::Save { uid, .. } => uid,
+        };
+        let i = self.snapshot.find(uid)?;
+        Some(WriteTarget {
+            uid: uid.clone(),
+            row: RowState::of(&self.snapshot, i),
+            write: match self.form {
+                Some(_) => OwnWrite::Card,
+                None => OwnWrite::Op(Box::new(op.clone())),
+            },
+        })
+    }
+
+    /// The write of `target` was queued behind a sync: the pending row that shows it arrives
+    /// later (unless it already has), and what it changes must not drop the next key.
+    pub fn write_queued(&mut self, target: WriteTarget) {
+        let Some(i) = self.snapshot.find(&target.uid) else {
+            return;
+        };
+        let now = RowState::of(&self.snapshot, i);
+        if now.pending && now != target.row {
+            return;
+        }
+        let queued = Queued {
+            row: target.row,
+            write: target.write,
+        };
+        self.own_queued.insert(target.uid, queued);
+    }
+
+    /// Ends the exemption of each queued write a new snapshot answers: with its pending row,
+    /// or with nothing pending (refused, or already written). One write exempts one change.
+    pub(super) fn follow_queued(&mut self) {
+        let snapshot = &self.snapshot;
+        let any_pending = (0..snapshot.tasks.len()).any(|i| snapshot.is_pending(i));
+        self.own_queued.retain(|uid, queued| {
+            any_pending
+                && snapshot
+                    .find(uid)
+                    .is_some_and(|i| RowState::of(snapshot, i) == queued.row)
+        });
+    }
+}
+
+fn row_changed(drawn: &Drawn, now: &Drawn, neighbours: bool) -> bool {
+    match (&drawn.row, &now.row) {
+        (Some(a), Some(b)) => a.changed(b, neighbours),
+        (a, b) => a.is_some() != b.is_some(),
+    }
+}

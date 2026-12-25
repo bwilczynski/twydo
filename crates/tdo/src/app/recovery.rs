@@ -239,8 +239,11 @@ impl App {
             self.open_prompt(Mode::Command);
             return Outcome::Continue;
         }
+        // A list the last frame had no room for is not one to choose.
+        let hidden = self.backup_hidden.get();
         let panel = self.recovery.as_mut().expect("recovery panel");
         match k.code {
+            KeyCode::Enter | KeyCode::Char('r') if hidden => {}
             KeyCode::Esc if panel.preview.is_some() => {
                 panel.preview = None;
                 panel.scroll = 0;

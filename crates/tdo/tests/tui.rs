@@ -17,7 +17,7 @@ use tdo::term::link::{Connector, Link};
 use tdo::term::{Flow, Session, first_app, step, unit_notice};
 use twydo_daemon::client::Client;
 use twydo_daemon::protocol::events::Cause;
-use twydo_daemon::protocol::methods::{HelloParams, Instance};
+use twydo_daemon::protocol::methods::{BasedOn, HelloParams, Instance};
 use twydo_daemon::server::DaemonHandle;
 use twydo_daemon::server::lane::LongKind;
 
@@ -660,4 +660,330 @@ fn a_due_question_about_a_task_gone_after_a_restart_says_so() {
     });
     assert!(app.form.is_none(), "{:?}", app.form);
     assert_eq!(app.message.as_deref(), Some("the task no longer exists"));
+}
+
+const CHANGED: &str = "the view changed; check the selection and try again";
+
+/// A task with extra property lines.
+fn task_with(uid: &str, summary: &str, extra: &str) -> String {
+    task_ics(uid, summary).replace("END:VTODO", &format!("{extra}END:VTODO"))
+}
+
+/// An app on the "All" view of an environment holding `files` (name, content) in `inbox`.
+fn on_all(files: &[(&str, String)]) -> (TestEnv, DaemonHandle, App, Session) {
+    let env = TestEnv::new("");
+    for (name, text) in files {
+        fs::write(env.vdir().join(format!("inbox/{name}.ics")), text).unwrap();
+    }
+    let daemon = env.in_process_daemon(None);
+    let (mut app, session) = open(&env);
+    app.view = twydo_core::views::View::All;
+    (env, daemon, app, session)
+}
+
+/// Waits, without stepping the app, until its link holds a snapshot `arrived` accepts, so the
+/// next step applies it together with its key.
+fn await_link(session: &Session, what: &str, arrived: impl Fn(&BasedOn) -> bool) {
+    let end = Instant::now() + BOUND;
+    while !session.link().based_on().is_some_and(|b| arrived(&b)) {
+        assert!(Instant::now() < end, "never: {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Waits until the daemon publishes a change `done` accepts, seen by a second client, and for
+/// the first app's link to have it too.
+fn published_unseen(env: &TestEnv, session: &Session, done: impl Fn(&App) -> bool) {
+    let (mut other, mut second) = open(env);
+    pump(&mut other, &mut second, "the change", done);
+    let revision = other.snapshot_based_on.revision;
+    await_link(session, "the change", |b| b.revision >= revision);
+}
+
+fn titles(app: &App) -> Vec<String> {
+    app.visible_rows()
+        .iter()
+        .map(|r| app.snapshot.tasks[r.task].summary.clone())
+        .collect()
+}
+
+fn selected_title(app: &App) -> Option<String> {
+    app.selected()
+        .map(|i| app.snapshot.tasks[i].summary.clone())
+}
+
+fn two_tasks() -> [(&'static str, String); 2] {
+    [
+        (
+            "a",
+            task_with("uid-a", "One", "DUE;VALUE=DATE:20300101\r\n"),
+        ),
+        (
+            "b",
+            task_with("uid-b", "Two", "DUE;VALUE=DATE:20300102\r\n"),
+        ),
+    ]
+}
+
+fn file_of(env: &TestEnv, name: &str) -> String {
+    fs::read_to_string(env.vdir().join(format!("inbox/{name}.ics"))).unwrap()
+}
+
+#[test]
+fn x_is_dropped_when_a_sync_removed_the_selected_task() {
+    let (env, _daemon, mut app, mut session) = on_all(&two_tasks());
+    assert_eq!(selected_title(&app).as_deref(), Some("One"));
+    fs::remove_file(env.vdir().join("inbox/a.ics")).unwrap();
+    published_unseen(&env, &session, |a| a.snapshot.tasks.len() == 1);
+
+    step(&mut app, &mut session, Some(key('x')), now());
+    assert_eq!(app.message.as_deref(), Some(CHANGED));
+    assert!(!file_of(&env, "b").contains("STATUS:COMPLETED"));
+}
+
+#[test]
+fn x_is_dropped_when_a_sync_completed_it() {
+    let (env, _daemon, mut app, mut session) = on_all(&two_tasks());
+    let done = task_with("uid-a", "One", "STATUS:COMPLETED\r\n");
+    fs::write(env.vdir().join("inbox/a.ics"), &done).unwrap();
+    published_unseen(&env, &session, |a| {
+        a.snapshot
+            .tasks
+            .iter()
+            .any(|t| t.status == twydo_core::model::Status::Completed)
+    });
+
+    step(&mut app, &mut session, Some(key('x')), now());
+    assert_eq!(app.message.as_deref(), Some(CHANGED));
+    assert_eq!(file_of(&env, "a"), done, "not reopened");
+}
+
+#[test]
+fn x_is_dropped_when_the_repeat_moved_on() {
+    let weekly = |due: &str, extra: &str| {
+        task_with(
+            "uid-a",
+            "Weekly",
+            &format!("DUE;VALUE=DATE:{due}\r\nRRULE:FREQ=WEEKLY\r\n{extra}"),
+        )
+    };
+    let (env, _daemon, mut app, mut session) = on_all(&[("a", weekly("20300101", ""))]);
+    let next = weekly("20300108", "X-TWYDO-OCCURRENCE:20300108\r\n");
+    fs::write(env.vdir().join("inbox/a.ics"), &next).unwrap();
+    published_unseen(&env, &session, |a| a.snapshot.tasks[0].occurrence.is_some());
+
+    step(&mut app, &mut session, Some(key('x')), now());
+    assert_eq!(app.message.as_deref(), Some(CHANGED));
+    assert_eq!(file_of(&env, "a"), next);
+}
+
+#[test]
+fn x_still_works_when_tasks_only_reorder() {
+    let (env, _daemon, mut app, mut session) = on_all(&two_tasks());
+    let earlier = task_with("uid-b", "Two", "DUE;VALUE=DATE:20290101\r\n");
+    fs::write(env.vdir().join("inbox/b.ics"), earlier).unwrap();
+    published_unseen(&env, &session, |a| {
+        a.snapshot.tasks.iter().any(|t| {
+            t.due
+                .as_ref()
+                .is_some_and(|d| format!("{d:?}").contains("2029"))
+        })
+    });
+
+    step(&mut app, &mut session, Some(key('x')), now());
+    assert_eq!(titles(&app)[0], "Two", "the rows reordered in that step");
+    assert!(file_of(&env, "a").contains("STATUS:COMPLETED"));
+    assert!(!file_of(&env, "b").contains("STATUS:COMPLETED"));
+}
+
+#[test]
+fn reorder_is_dropped_when_the_neighbour_changed() {
+    let sub = |uid: &str, title: &str, order: u32| {
+        task_with(
+            uid,
+            title,
+            &format!("RELATED-TO:uid-p\r\nX-TWYDO-ORDER:{order}\r\n"),
+        )
+    };
+    let (env, _daemon, mut app, mut session) = on_all(&[
+        ("p", task_ics("uid-p", "Parent")),
+        ("a", sub("uid-a", "First", 100)),
+        ("b", sub("uid-b", "Second", 200)),
+        ("c", sub("uid-c", "Third", 300)),
+    ]);
+    step(&mut app, &mut session, Some(code(KeyCode::Enter)), now());
+    step(&mut app, &mut session, Some(key('j')), now());
+    assert_eq!(titles(&app), ["Parent", "First", "Second", "Third"]);
+    assert_eq!(selected_title(&app).as_deref(), Some("First"));
+    let third = sub("uid-c", "Third", 150);
+    fs::write(env.vdir().join("inbox/c.ics"), third).unwrap();
+    published_unseen(&env, &session, |a| {
+        a.snapshot.tasks.iter().any(|t| t.order == Some(150))
+    });
+    let before = file_of(&env, "a");
+
+    step(&mut app, &mut session, Some(key('J')), now());
+    assert_eq!(app.message.as_deref(), Some(CHANGED));
+    assert_eq!(file_of(&env, "a"), before);
+}
+
+#[test]
+fn j_ctrl_d_and_redo_go_through_after_a_change() {
+    let (env, _daemon, mut app, mut session) = on_all(&two_tasks());
+    // Something to redo: complete "Two" and undo it.
+    for event in [key('j'), key('x'), key('u')] {
+        step(&mut app, &mut session, Some(event), now());
+    }
+    assert!(!file_of(&env, "b").contains("STATUS:COMPLETED"));
+    for (round, event) in [key('j'), ctrl('d'), ctrl('r')].into_iter().enumerate() {
+        app.cursor = 0;
+        app.message = None;
+        let title = format!("Renamed {round}");
+        let text = task_with("uid-a", &title, "DUE;VALUE=DATE:20300101\r\n");
+        fs::write(env.vdir().join("inbox/a.ics"), text).unwrap();
+        published_unseen(&env, &session, |a| {
+            a.snapshot.tasks.iter().any(|t| t.summary == title)
+        });
+
+        step(&mut app, &mut session, Some(event), now());
+        assert_ne!(app.message.as_deref(), Some(CHANGED), "round {round}");
+        if round < 2 {
+            assert_eq!(app.cursor, 1, "round {round}");
+        } else {
+            let message = app.message.clone().unwrap_or_default();
+            assert!(message.starts_with("redone"), "{message}");
+            assert!(file_of(&env, "b").contains("STATUS:COMPLETED"));
+        }
+    }
+}
+
+#[test]
+fn sidebar_enter_goes_through() {
+    let (env, _daemon, mut app, mut session) = on_all(&two_tasks());
+    app.focus = Pane::Sidebar;
+    fs::remove_file(env.vdir().join("inbox/a.ics")).unwrap();
+    published_unseen(&env, &session, |a| a.snapshot.tasks.len() == 1);
+
+    step(&mut app, &mut session, Some(code(KeyCode::Enter)), now());
+    assert_eq!(app.focus, Pane::Tasks);
+    assert_ne!(app.message.as_deref(), Some(CHANGED));
+}
+
+#[test]
+fn enter_is_dropped_when_the_picker_closed() {
+    let env = TestEnv::new("");
+    fs::create_dir_all(env.vdir().join("other")).unwrap();
+    fs::write(
+        env.vdir().join("inbox/a.ics"),
+        task_ics("uid-a", "Synthetic"),
+    )
+    .unwrap();
+    let daemon = env.in_process_daemon(None);
+    let (mut app, mut session) = open(&env);
+    app.view = twydo_core::views::View::List("inbox".into());
+    step(&mut app, &mut session, Some(key('m')), now());
+    assert!(app.picker.is_some());
+    // A restarted daemon closes the move picker.
+    daemon.shutdown();
+    let _again = env.in_process_daemon(None);
+    let old = app.snapshot_based_on.epoch.clone();
+    await_link(&session, "the restarted daemon", |b| b.epoch != old);
+
+    step(&mut app, &mut session, Some(code(KeyCode::Enter)), now());
+    assert!(app.picker.is_none());
+    assert!(app.form.is_none(), "Enter did not open the task");
+    assert_eq!(
+        app.message.as_deref(),
+        Some("daemon restarted; press m again")
+    );
+}
+
+#[test]
+fn an_open_card_keeps_its_input() {
+    let (env, _daemon, mut app, mut session) = on_all(&two_tasks());
+    step(&mut app, &mut session, Some(key('i')), now());
+    assert!(app.form.is_some());
+    fs::remove_file(env.vdir().join("inbox/a.ics")).unwrap();
+    published_unseen(&env, &session, |a| a.snapshot.tasks.len() == 1);
+
+    step(&mut app, &mut session, Some(key('z')), now());
+    let title = app.form.as_ref().map(|f| f.form.title.clone());
+    assert_eq!(title.as_deref(), Some("Onez"));
+}
+
+/// Presses `]` and waits, without stepping, for the queued row to reach the app's link.
+fn shift_due_once(app: &mut App, session: &mut Session) {
+    // The link may be ahead of the app already, so its revision is the one to pass.
+    let revision = session.link().based_on().map_or(0, |b| b.revision);
+    step(app, session, Some(key(']')), now());
+    let message = app.message.clone().unwrap_or_default();
+    assert!(message.contains("queued"), "{message}");
+    await_link(session, "the queued row", |b| b.revision > revision);
+}
+
+#[test]
+fn three_quick_due_shifts_during_a_sync_all_count() {
+    let (env, daemon, mut app, mut session) = on_all(&two_tasks());
+    let job = daemon.hold_long(LongKind::Test);
+    for _ in 0..3 {
+        shift_due_once(&mut app, &mut session);
+    }
+    drop(job);
+    pump(&mut app, &mut session, "the three shifts", |_| {
+        file_of(&env, "a").contains("20300104")
+    });
+}
+
+#[test]
+fn three_quick_due_shifts_of_a_repeating_task_all_count() {
+    let text = task_with(
+        "uid-a",
+        "Weekly",
+        "DTSTART;VALUE=DATE:20291225\r\nDUE;VALUE=DATE:20300101\r\nRRULE:FREQ=WEEKLY\r\n\
+         BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Weekly\r\n\
+         TRIGGER;RELATED=END:-PT15M\r\nEND:VALARM\r\n",
+    );
+    let (env, daemon, mut app, mut session) = on_all(&[("a", text)]);
+    let job = daemon.hold_long(LongKind::Test);
+    for _ in 0..3 {
+        shift_due_once(&mut app, &mut session);
+    }
+    drop(job);
+    pump(&mut app, &mut session, "the three shifts", |_| {
+        file_of(&env, "a").contains("DUE;VALUE=DATE:20300104")
+    });
+}
+
+#[test]
+fn x_is_dropped_when_a_change_follows_the_queued_row() {
+    let (env, daemon, mut app, mut session) = on_all(&two_tasks());
+    let job = daemon.hold_long(LongKind::Test);
+    shift_due_once(&mut app, &mut session);
+    // The queued row arrives and is drawn.
+    step(&mut app, &mut session, None, now());
+    let other = task_with("uid-a", "From phone", "DUE;VALUE=DATE:20300101\r\n");
+    fs::write(env.vdir().join("inbox/a.ics"), other).unwrap();
+    drop(job);
+    published_unseen(&env, &session, |a| {
+        a.snapshot.tasks.iter().any(|t| t.summary == "From phone")
+    });
+
+    step(&mut app, &mut session, Some(key('x')), now());
+    let message = app.message.clone().unwrap_or_default();
+    assert!(message.contains(CHANGED), "{message}");
+    assert!(!file_of(&env, "a").contains("STATUS:COMPLETED"));
+}
+
+#[test]
+fn keys_that_open_a_card_under_the_conflicts_panel_need_the_drawn_row() {
+    for event in [code(KeyCode::Enter), key('A'), key('F')] {
+        let (env, _daemon, mut app, mut session) = on_all(&two_tasks());
+        app.show_conflicts = true;
+        fs::remove_file(env.vdir().join("inbox/a.ics")).unwrap();
+        published_unseen(&env, &session, |a| a.snapshot.tasks.len() == 1);
+
+        step(&mut app, &mut session, Some(event.clone()), now());
+        assert!(app.form.is_none(), "{event:?} opened a card");
+        assert_eq!(app.message.as_deref(), Some(CHANGED));
+    }
 }

@@ -502,3 +502,32 @@ fn daemon_lookup_matches_file_lookup() {
     assert_eq!(from_daemon, from_files);
     let _ = &e.daemon;
 }
+
+#[test]
+fn a_preserved_list_is_chosen_only_when_its_line_was_drawn() {
+    let (_dir, cfg) = env();
+    retired::forget(&cfg, &retired::preview(&cfg, "old").unwrap(), Utc::now()).unwrap();
+    for h in 1..=14 {
+        for choice in [KeyCode::Char('r'), KeyCode::Enter] {
+            let mut a = app(&cfg);
+            command(&mut a, "recover");
+            a.resize(120, h);
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, h)).unwrap();
+            terminal.draw(|f| tdo::ui::draw(f, &a)).unwrap();
+            let screen: String = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            let shown = screen.contains("Old Projects");
+            assert!(shown || h < 7, "height {h}");
+            a.handle_key(key(choice));
+            let chosen =
+                a.picker.is_some() || a.recovery.as_ref().is_some_and(|p| p.preview.is_some());
+            assert_eq!(chosen, shown, "height {h} {choice:?}");
+        }
+    }
+}

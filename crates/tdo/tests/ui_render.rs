@@ -668,6 +668,39 @@ fn conflict_on(uid: &str) -> twydo_core::conflicts::Conflict {
     }
 }
 
+#[test]
+fn a_conflict_is_chosen_only_when_its_head_line_was_drawn() {
+    let second = |id: &str| {
+        let mut c = conflict_on(id);
+        c.id = id.into();
+        c.path = format!("x/{id}-head.ics");
+        c
+    };
+    for h in 1..=6 {
+        let mut a = app();
+        a.set_sync(Some(common::client_sync(&twydo_core::sync::SyncSummary {
+            status: Default::default(),
+            pending: 0,
+            conflicts: vec![second("first"), second("second")],
+            off: false,
+            queued: 0,
+        })));
+        a.show_conflicts = true;
+        render(&mut a, 80, h);
+        a.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        let shown = text(&render(&mut a, 80, h)).contains("second-head");
+        assert_eq!(shown, h >= 3, "height {h}");
+        for c in ['l', 'r', 'c'] {
+            let out = a.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+            assert_eq!(
+                matches!(out, tdo::app::Outcome::Resolve { .. }),
+                shown,
+                "height {h} key {c}: {out:?}"
+            );
+        }
+    }
+}
+
 fn utc(h: u32, m: u32) -> chrono::DateTime<chrono::Utc> {
     chrono::Utc.with_ymd_and_hms(2026, 11, 4, h, m, 0).unwrap()
 }
