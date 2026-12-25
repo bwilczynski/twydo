@@ -448,13 +448,11 @@ fn body_with(app: &App, e: &EditForm, w: usize, room: HelpRoom) -> Option<Body> 
         }
     }
 
-    if e.tags.show {
-        let focused = e.spot() == Spot::Tags;
-        if focused {
-            (focus, value_at) = (out.len()..out.len() + 1, out.len());
-        }
-        out.push(tags_row(e, focused, column, w));
+    let on_tags = e.spot() == Spot::Tags;
+    if on_tags {
+        (focus, value_at) = (out.len()..out.len() + 1, out.len());
     }
+    out.push(tags_row(e, on_tags, column, w));
     for (i, row) in e.custom.rows.iter().enumerate() {
         let focused = e.spot() == Spot::Row(i);
         let start = out.len();

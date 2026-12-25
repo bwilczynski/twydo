@@ -236,9 +236,7 @@ impl EditForm {
         let mut out = Vec::new();
         for f in self.fields() {
             if f == Field::Notes {
-                if self.tags.show {
-                    out.push(Spot::Tags);
-                }
+                out.push(Spot::Tags);
                 out.extend((0..self.custom.rows.len()).map(Spot::Row));
                 if self.custom.show_add {
                     out.push(Spot::Add);
@@ -267,12 +265,6 @@ impl EditForm {
     /// Focus the built-in field `f` (see [`EditForm::set_spot`]).
     pub fn set_focus(&mut self, f: Field) {
         self.set_spot(Spot::Builtin(f));
-    }
-
-    /// Show the Tags row and focus it.
-    pub fn open_tags(&mut self) {
-        self.tags.show = true;
-        self.set_spot(Spot::Tags);
     }
 
     /// Show "+ field" and focus the first field for this time, else "+ field". By kind only:
@@ -436,7 +428,7 @@ impl EditForm {
                     self.set_focus(f);
                 }
             }
-            Spot::Tags => self.open_tags(),
+            Spot::Tags => self.set_spot(Spot::Tags),
             spot => {
                 let row = old.focused_name().and_then(|(name, nth)| {
                     let rows = self.custom.rows.iter().enumerate();

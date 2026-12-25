@@ -1329,7 +1329,6 @@ fn tag_remove(name: &str) -> Change {
 fn untouched_draft_writes_nothing() {
     let mut f = open_tagged("CATEGORIES:Home,pay later\n");
     assert_eq!(f.tags.text, "Home, pay later");
-    assert!(f.tags.show);
     assert!(f.tags.kept().is_empty());
     assert!(!f.tags.is_dirty() && !f.is_dirty());
     assert_eq!(f.tags.typed(), Vec::<String>::new());
@@ -1341,7 +1340,7 @@ fn untouched_draft_writes_nothing() {
     assert_eq!(f.tags.changes(), Ok(vec![]));
 
     let bare = open_tagged("");
-    assert_eq!((bare.tags.text.as_str(), bare.tags.show), ("", false));
+    assert_eq!(bare.tags.text, "");
 }
 
 #[test]
@@ -1373,7 +1372,7 @@ fn comma_tag_is_kept_apart() {
     let mut f = open_tagged("CATEGORIES:home\\,work,#urgent,two\\nlines,plain\n");
     assert_eq!(f.tags.text, "plain");
     assert_eq!(f.tags.kept(), ["home,work", "#urgent", "two\nlines"]);
-    assert!(f.tags.show && !f.is_dirty());
+    assert!(!f.is_dirty());
 
     // Clearing the text removes what the row holds, not the kept ones.
     f.tags.text.clear();
@@ -1381,7 +1380,7 @@ fn comma_tag_is_kept_apart() {
 
     let only_kept = open_tagged("CATEGORIES:home\\,work\n");
     assert_eq!(only_kept.tags.text, "");
-    assert!(only_kept.tags.show);
+    assert_eq!(only_kept.tags.kept(), ["home,work"]);
 }
 
 #[test]
@@ -1439,7 +1438,7 @@ fn rebase_merges_both_sides() {
     let untouched = open_tagged("CATEGORIES:a\n");
     let (card, _) = untouched.rebase(open_tagged(""));
     assert_eq!(card.tags.text, "");
-    assert!(card.tags.show && !card.is_dirty());
+    assert!(!card.is_dirty());
 }
 
 #[test]
@@ -1492,7 +1491,6 @@ fn expired_amount_does_not_drop_tags() {
 #[test]
 fn new_task_gets_tags() {
     let mut f = new_form(None, StorageFormat::New);
-    assert!(f.tags.show);
     f.tags.text = "#paid, Paid, pay later".into();
     assert_eq!(created(&f).tags, ["paid", "pay later"]);
 

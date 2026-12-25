@@ -1230,7 +1230,7 @@ fn card_question_mark_shows_field_help() {
     tab_to(&mut a, Field::Notes);
     let t = text(&render(&mut a, 120, 40));
     assert!(!t.contains("hide help") && !t.contains("… 10 times"), "{t}");
-    press_key(&mut a, KeyCode::BackTab, none);
+    tab_to(&mut a, Field::Alert);
     let t = text(&render(&mut a, 120, 40));
     assert!(t.contains("that long before due"), "{t}");
 
@@ -1279,7 +1279,7 @@ fn card_help_fits_short_and_narrow_screens() {
     press_key(&mut a, KeyCode::Char('i'), KeyModifiers::NONE);
     tab_to(&mut a, Field::Repeat);
     press_key(&mut a, KeyCode::Char('?'), KeyModifiers::NONE);
-    for (w, h) in [(44, 24), (59, 24), (120, 16), (44, 14), (30, 12), (120, 9)] {
+    for (w, h) in [(44, 24), (59, 24), (120, 16), (44, 14), (30, 12), (120, 10)] {
         let t = text(&render(&mut a, w, h));
         for label in ["Repeat", "Alert", "Notes"] {
             assert!(t.contains(label), "{w}x{h}: {label} missing:\n{t}");
@@ -1293,7 +1293,7 @@ fn card_help_fits_short_and_narrow_screens() {
         }
     }
     // No room for the examples: the card says so rather than showing nothing.
-    let t = text(&render(&mut a, 120, 10));
+    let t = text(&render(&mut a, 120, 11));
     assert!(t.contains("no room for help"), "{t}");
     for (w, h) in [(20, 5), (1, 1), (0, 0), (3, 40), (200, 2)] {
         render(&mut a, w, h);
@@ -2635,9 +2635,9 @@ fn a_task_without_fields_looks_as_before() {
         "│                      ││ │         → Monthly on the 28th · from due date      │ ││ ── Notes ──                        │",
         "│                      ││ │         (kept)                                     │ ││ Synthetic note                     │",
         "│                      ││ │ Alert   1d  → 1 d before due                       │ ││                                    │",
+        "│                      ││ │ Tags    (none)                                     │ ││                                    │",
         "│                      ││ │ Notes   Synthetic note                             │ ││                                    │",
         "│                      ││ ╰ Ctrl-s save · Tab next · Esc cancel ───────────────╯ ││                                    │",
-        "│                      ││                                                        ││                                    │",
         "│                      ││                                                        ││                                    │",
         "│                      ││                                                        ││                                    │",
         "│                      ││                                                        ││                                    │",
@@ -2696,10 +2696,12 @@ fn the_status_hints_follow_a_custom_field() {
     assert!(status.contains("Enter or : to the value"), "{status}");
     assert!(!status.contains("Enter save"), "{status}");
     press(&mut a, KeyCode::Enter);
-    // Tab from Alert: onto the first row.
+    // Tab from Alert, past Tags: onto the first row.
+    press(&mut a, KeyCode::BackTab);
     press(&mut a, KeyCode::BackTab);
     let status = status_of(&mut a, 120);
     assert!(status.contains("? format help"), "on Alert: {status}");
+    press(&mut a, KeyCode::Tab);
     press(&mut a, KeyCode::Tab);
     let status = status_of(&mut a, 120);
     assert!(status.contains("Enter save"), "{status}");
@@ -3002,7 +3004,7 @@ fn twenty_fields_scroll_with_the_focus_and_the_error_in_sight() {
     let form = a.form.as_mut().unwrap();
     form.error = Some("Synthetic refusal; Field 01 9 was for 28 Nov, now completed".into());
     let spots = form.spots();
-    assert_eq!(spots.len(), 28, "{spots:?}");
+    assert_eq!(spots.len(), 29, "{spots:?}");
     // Down through every spot and back up.
     let back = spots.iter().rev().skip(1).map(|s| (KeyCode::BackTab, *s));
     let steps = spots.iter().skip(1).map(|s| (KeyCode::Tab, *s));
@@ -3014,7 +3016,7 @@ fn twenty_fields_scroll_with_the_focus_and_the_error_in_sight() {
         let want = match spot {
             Spot::Row(i) => format!("Field {:02}  value {:02}[ ]", i + 1, i + 1),
             Spot::Add => "+ field   [ ]".into(),
-            Spot::Tags => unreachable!("the task has no tags"),
+            Spot::Tags => "Tags      [ ]".into(),
             Spot::Builtin(Field::Title) => "Pay electricity[ ]".into(),
             Spot::Builtin(Field::List) => "▌synthetic ▸".into(),
             Spot::Builtin(Field::Due) => "Due       2026-11-28[ ]".into(),
@@ -3180,11 +3182,11 @@ fn error_of(lines: usize) -> String {
 
 #[test]
 fn a_card_error_takes_the_rows_the_fields_leave() {
-    // (task lines, screen height, error lines, shown): the card has 7 field lines without
-    // custom fields and 10 with two, in a room 2 rows less than the screen.
+    // (task lines, screen height, error lines, shown): the card has 8 field lines without
+    // custom fields and 11 with two, in a room 2 rows less than the screen.
     for (extra, h, lines, shown) in [
-        (String::new(), 22, 15, 13),
-        (supplier_and_amount(), 32, 25, 20),
+        (String::new(), 22, 15, 12),
+        (supplier_and_amount(), 32, 25, 19),
     ] {
         let (_dir, mut a) = bill_app(&extra);
         press(&mut a, 'i');
@@ -3838,12 +3840,13 @@ fn narrow_panel_counts_the_tag_line() {
 }
 
 #[test]
-fn card_without_tags_looks_as_before() {
+fn card_without_tags_has_an_empty_tags_row() {
     let (_dir, mut a) = bill_app(MONTHLY);
     press(&mut a, 'i');
     let card = text(&render(&mut a, 120, 30));
-    assert!(!card.contains("Tags"), "{card}");
-    assert!(!a.form.as_ref().unwrap().spots().contains(&Spot::Tags));
+    let row = row_with(&card, "│ │ Tags");
+    assert!(row.contains("Tags    (none) "), "{card}");
+    assert!(a.form.as_ref().unwrap().spots().contains(&Spot::Tags));
 }
 
 #[test]

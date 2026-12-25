@@ -237,7 +237,6 @@ impl Form {
         };
         let mut f = Form::with(None, target.parent, values, None, tz);
         f.is_subtask = f.parent.is_some();
-        f.tags.show = true;
         f
     }
 

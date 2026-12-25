@@ -312,28 +312,29 @@ fn open_fills_fields() {
 #[test]
 fn tab_cycles_through_every_field() {
     let mut f = form("Buy stamps");
-    let mut seen = vec![f.focus().unwrap()];
-    for _ in 0..7 {
+    let mut seen = vec![f.spot()];
+    for _ in 0..8 {
         f.key(code(KeyCode::Tab));
-        seen.push(f.focus().unwrap());
+        seen.push(f.spot());
     }
     assert_eq!(
         seen,
         vec![
-            Field::Title,
-            Field::List,
-            Field::Due,
-            Field::Start,
-            Field::Repeat,
-            Field::Alert,
-            Field::Notes,
-            Field::Title
+            Spot::Builtin(Field::Title),
+            Spot::Builtin(Field::List),
+            Spot::Builtin(Field::Due),
+            Spot::Builtin(Field::Start),
+            Spot::Builtin(Field::Repeat),
+            Spot::Builtin(Field::Alert),
+            Spot::Tags,
+            Spot::Builtin(Field::Notes),
+            Spot::Builtin(Field::Title)
         ]
     );
     f.key(code(KeyCode::BackTab));
     assert_eq!(f.focus(), Some(Field::Notes));
     f.key(code(KeyCode::Up));
-    assert_eq!(f.focus(), Some(Field::Alert));
+    assert_eq!(f.spot(), Spot::Tags);
     f.key(code(KeyCode::Down));
     assert_eq!(f.focus(), Some(Field::Notes));
 }
@@ -1159,12 +1160,13 @@ fn tab_goes_through_fields_and_the_add_row() {
     let spots = f.spots();
     let tail = [
         Spot::Builtin(Field::Alert),
+        Spot::Tags,
         Spot::Row(0),
         Spot::Row(1),
         Spot::Add,
         Spot::Builtin(Field::Notes),
     ];
-    assert_eq!(spots[spots.len() - 5..], tail);
+    assert_eq!(spots[spots.len() - 6..], tail);
     focus(&mut f, Field::Alert);
     for want in &tail[1..] {
         f.key(code(KeyCode::Tab));
@@ -1176,7 +1178,8 @@ fn tab_goes_through_fields_and_the_add_row() {
     }
     // Without fields there is neither.
     let plain = form("Pay rent");
-    assert!(plain.spots().iter().all(|s| matches!(s, Spot::Builtin(_))));
+    let extra = |s: &Spot| matches!(s, Spot::Row(_) | Spot::Add);
+    assert!(!plain.spots().iter().any(extra));
 }
 
 #[test]
@@ -1445,8 +1448,7 @@ fn tagged() -> EditForm {
 #[test]
 fn the_tags_row_is_between_alert_and_the_custom_fields() {
     let mut f = bill();
-    assert!(!f.spots().contains(&Spot::Tags));
-    f.open_tags();
+    f.set_spot(Spot::Tags);
     assert_eq!(f.spot(), Spot::Tags);
     assert_eq!(f.focus(), None);
     assert!(!f.is_dirty());
@@ -1473,7 +1475,7 @@ fn new_card_has_a_tags_row() {
 #[test]
 fn the_tags_row_takes_text_and_a_paste_as_one_line() {
     let mut f = tagged();
-    f.open_tags();
+    f.set_spot(Spot::Tags);
     type_str(&mut f, ", car?");
     f.paste("\r\n, red\nbike\r\n");
     assert_eq!(f.tags.text, "home, car? , red bike");
@@ -1490,9 +1492,8 @@ fn the_tags_row_takes_text_and_a_paste_as_one_line() {
 #[test]
 fn a_rebuilt_card_keeps_the_focus_on_tags() {
     let mut old = form("Pay rent");
-    old.open_tags();
+    old.set_spot(Spot::Tags);
     let mut fresh = form("Pay rent");
     fresh.keep_focus(&old);
     assert_eq!(fresh.spot(), Spot::Tags);
-    assert!(fresh.tags.show);
 }

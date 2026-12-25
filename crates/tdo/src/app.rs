@@ -30,7 +30,7 @@ use chrono::DateTime;
 use chrono_tz::Tz;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::form::{EditForm, Field, FormAction, NO_CHANGES, one_line};
+use crate::form::{EditForm, Field, FormAction, NO_CHANGES, Spot, one_line};
 use crate::lineedit::{self, Caret, Edit};
 use crate::write::Request;
 use twydo_core::dateinput::{DueShift, shift_due};
@@ -1011,7 +1011,7 @@ impl App {
             '#' => {
                 self.open_form(Field::Title);
                 if let Some(form) = self.form.as_mut() {
-                    form.open_tags();
+                    form.set_spot(Spot::Tags);
                 }
             }
             'm' => self.open_picker(),
