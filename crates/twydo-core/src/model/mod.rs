@@ -4,6 +4,7 @@ pub mod alert;
 pub mod fields;
 pub mod own;
 pub mod repeat;
+pub mod tags;
 pub mod task;
 
 pub use alert::{AlertOffset, CustomAlert};

@@ -18,7 +18,8 @@ use super::journal::{FamilyGuard, Write};
 use super::plan::{Plan, Planner, create};
 use crate::admission::Blocked;
 use crate::edit::own as edit;
-use crate::edit::{Change, Op, new_uid};
+use crate::edit::{Change, EditError, Op, new_uid};
+use crate::form::NO_CHANGES;
 use crate::model::fields::stamp_of;
 use crate::own::{Effects, Head, Role, Slot, Subject, effects};
 use crate::views::Snapshot;
@@ -90,6 +91,10 @@ pub(super) fn plan(
                 "edit"
             };
             let t = planner.target(snap, uid)?;
+            let tags = snap.find(uid).map_or(&[][..], |i| &snap.tasks[i].tags);
+            if !changes.is_empty() && !edit::has_effect(tags, changes) {
+                return Err(EditError::Unsupported(NO_CHANGES.into()).into());
+            }
             let mut cal = t.cal.clone();
             let notes = edit::apply_changes(&mut cal, changes, now, snap.tz())?;
             w.notices = notes.iter().map(ToString::to_string).collect();

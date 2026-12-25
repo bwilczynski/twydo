@@ -57,6 +57,7 @@ fn task(uid: &str) -> Task {
         series_due: None,
         fields: Vec::new(),
         occurrence: None,
+        tags: Vec::new(),
     }
 }
 

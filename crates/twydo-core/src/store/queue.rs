@@ -19,6 +19,7 @@ use crate::admission;
 use crate::config::Config;
 use crate::edit::{Change, Op};
 use crate::ical::{self, Calendar};
+use crate::model::tags::shown;
 use crate::vdir::LoadReport;
 use crate::views::Snapshot;
 
@@ -157,8 +158,8 @@ pub struct Cancellation {
     pub at: DateTime<Utc>,
 }
 
-/// The line that tells the user a queued edit was not saved. The custom field values it held
-/// come first: their card has closed, and the end of a status line can be cut off.
+/// The line that tells the user a queued edit was not saved. The custom field values and tags
+/// it held come first: their card has closed, and the end of a status line can be cut off.
 pub fn refusal_message(r: &Refusal) -> String {
     let mut typed = typed_values(&r.item).join(", ");
     if !typed.is_empty() {
@@ -182,25 +183,42 @@ fn typed_values(item: &Item) -> Vec<String> {
         "" => format!("{name} —"),
         v => format!("{name} {v}"),
     };
-    match op {
-        Op::Create(task) | Op::CreateAt { task, .. } => task
-            .fields
-            .iter()
-            .map(|f| said(&f.name, &f.value))
-            .collect(),
-        Op::Edit { changes, .. } | Op::Save { changes, .. } => changes
-            .iter()
-            .filter_map(|c| match c {
-                Change::SetField {
-                    name,
-                    value: Some(v),
-                    ..
-                } => Some(said(name, v)),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
+    let added = |name: &str| format!("+{}", shown(name.trim()));
+    let (mut typed, tags): (Vec<String>, Vec<String>) = match op {
+        Op::Create(task) | Op::CreateAt { task, .. } => (
+            task.fields
+                .iter()
+                .map(|f| said(&f.name, &f.value))
+                .collect(),
+            task.tags.iter().map(|t| added(t)).collect(),
+        ),
+        Op::Edit { changes, .. } | Op::Save { changes, .. } => (
+            changes
+                .iter()
+                .filter_map(|c| match c {
+                    Change::SetField {
+                        name,
+                        value: Some(v),
+                        ..
+                    } => Some(said(name, v)),
+                    _ => None,
+                })
+                .collect(),
+            changes
+                .iter()
+                .filter_map(|c| match c {
+                    Change::AddTag { name } => Some(added(name)),
+                    Change::RemoveTag { name } => Some(format!("\u{2212}{}", shown(name.trim()))),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        _ => return Vec::new(),
+    };
+    if !tags.is_empty() {
+        typed.push(tags.join(" "));
     }
+    typed
 }
 
 /// Whether every file `item` was planned against still holds what it read: its writes'

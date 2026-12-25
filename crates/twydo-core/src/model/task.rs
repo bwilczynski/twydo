@@ -126,6 +126,9 @@ pub struct Task {
     /// (`X-TWYDO-OCCURRENCE`, new format only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occurrence: Option<String>,
+    /// The `CATEGORIES` of the task, each once ([`super::tags`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// Whether a relative alert was counted from the date it names.

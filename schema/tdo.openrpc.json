@@ -392,6 +392,48 @@
               "RemoveFieldAt"
             ],
             "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Put a tag on the task; one that is there stays as it is spelled.",
+            "properties": {
+              "AddTag": {
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "AddTag"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Take every spelling of the tag off the task.",
+            "properties": {
+              "RemoveTag": {
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "RemoveTag"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -2588,6 +2630,12 @@
           },
           "summary": {
             "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -5636,6 +5684,13 @@
           },
           "summary": {
             "type": "string"
+          },
+          "tags": {
+            "description": "The `CATEGORIES` of the task, each once ([`super::tags`]).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "uid": {
             "type": "string"

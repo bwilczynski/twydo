@@ -13,6 +13,7 @@ mod create;
 pub mod describe;
 pub mod own;
 pub use create::{file_name, new_uid};
+pub use own::has_effect;
 /// A date, or a wall time in the configured time zone, supplied by an editor. The write keeps
 /// the form of the stored date (UTC or its own `TZID`), converting the time to it.
 #[derive(
@@ -64,6 +65,14 @@ pub enum Change {
         index: u32,
         rev: String,
     },
+    /// Put a tag on the task; one that is there stays as it is spelled.
+    AddTag {
+        name: String,
+    },
+    /// Take every spelling of the tag off the task.
+    RemoveTag {
+        name: String,
+    },
 }
 
 /// A custom field of a new task.
@@ -93,6 +102,8 @@ pub struct NewTask {
     pub repeat: Option<RepeatSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<NewField>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 impl NewTask {
@@ -107,6 +118,7 @@ impl NewTask {
             parent: None,
             repeat: None,
             fields: Vec::new(),
+            tags: Vec::new(),
         }
     }
 }

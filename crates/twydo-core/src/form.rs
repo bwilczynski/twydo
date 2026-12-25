@@ -702,6 +702,7 @@ impl Form {
             parent: self.parent.clone(),
             repeat,
             fields: Vec::new(),
+            tags: Vec::new(),
         })
     }
 
