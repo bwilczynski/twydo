@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Padding, Paragraph};
 use twydo_core::format::{relative_date, start_ahead};
 use twydo_core::model::repeat::short_hint;
+use twydo_core::model::tags::shown;
 use twydo_core::model::{Status, Task};
 use twydo_core::recur::parse_strict;
 use twydo_core::views::{DateGroup, Row, View, date_group, group_label};
@@ -221,6 +222,20 @@ fn marker(app: &App, idx: usize) -> &'static str {
     } else {
         ""
     }
+}
+
+/// Two spaces and the leading tags that fit whole in `room` cells, or nothing.
+fn tag_text(tags: &[String], room: usize) -> String {
+    let mut out = String::new();
+    for tag in tags {
+        let gap = if out.is_empty() { "  " } else { " " };
+        let next = format!("{out}{gap}{}", shown(tag));
+        if next.width() > room {
+            break;
+        }
+        out = next;
+    }
+    out
 }
 
 /// Group headers and rows in display order, restricted to the rows `App::visible_rows` keeps.
@@ -574,7 +589,10 @@ fn row_line(app: &App, r: &Row, selected: bool, width: usize, cols: &Cols) -> Li
     let suffix = parent_hint
         .map(|s| truncate(&s, remaining))
         .unwrap_or_default();
-    let filler = remaining.saturating_sub(suffix.width());
+    let mut filler = remaining.saturating_sub(suffix.width());
+    // Tags get only cells that are otherwise blank; one stays free before the columns.
+    let tags = tag_text(&t.tags, filler.saturating_sub(usize::from(right > 0)));
+    filler -= tags.width();
 
     let text = if overdue {
         theme::overdue()
@@ -619,6 +637,7 @@ fn row_line(app: &App, r: &Row, selected: bool, width: usize, cols: &Cols) -> Li
         ),
         Span::styled(marker, theme::muted()),
         Span::styled(suffix, dim()),
+        Span::styled(tags, dim()),
         Span::raw(" ".repeat(filler)),
     ]);
     if list_w > 0 {

@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
@@ -18,6 +19,7 @@ use tdo::ui::draw;
 use twydo_core::config::{Config, ListPrefs, Sort, SortField};
 use twydo_core::model::Status;
 use twydo_core::views::{NEXT_7_DAYS, Snapshot, View, counts};
+use unicode_width::UnicodeWidthStr;
 
 const NY: Tz = chrono_tz::America::New_York;
 
@@ -3946,4 +3948,237 @@ fn wide_tags_keep_the_cursor_in_view() {
         row.contains("home[ ]  #a-very") && row.contains('…'),
         "{card}"
     );
+}
+
+/// The cells of the Tasks pane's row that shows `title`, one symbol each.
+fn row_cells(a: &mut App, w: u16, title: &str) -> Vec<String> {
+    let buf = render(a, w, 20);
+    let (_, y) = find_in_tasks(&buf, title);
+    let start = (1..w).find(|&x| buf[(x, 0)].symbol() == "╭").unwrap();
+    let end = (start + 1..w)
+        .find(|&x| buf[(x, 0)].symbol() == "╭")
+        .unwrap_or(w);
+    (start..end)
+        .map(|x| buf[(x, y)].symbol().to_string())
+        .collect()
+}
+
+/// What the row of `title` shows with its tags that it does not show without them: empty, or
+/// whole tags in cells that were blank, two cells after the text before them. Everything else
+/// is the same in both.
+fn added_tags(a: &mut App, w: u16, title: &str) -> String {
+    // The start of the title finds the row even when the title is cut.
+    let needle: String = title.chars().take(7).collect();
+    let with = row_cells(a, w, &needle);
+    let task = a.snapshot.tasks.iter().position(|t| t.summary == title);
+    let task = task.unwrap();
+    let tags = std::mem::take(&mut a.snapshot.tasks[task].tags);
+    let without = row_cells(a, w, &needle);
+    a.snapshot.tasks[task].tags = tags;
+    assert_eq!(with.len(), without.len());
+    let changed: Vec<usize> = (0..with.len()).filter(|&x| with[x] != without[x]).collect();
+    let (Some(&first), Some(&last)) = (changed.first(), changed.last()) else {
+        return String::new();
+    };
+    let row = with.concat();
+    for &x in &changed {
+        assert_eq!(without[x], " ", "width {w}: {row}");
+    }
+    assert_eq!(with[first - 2..first], [" ", " "], "width {w}: {row}");
+    assert_ne!(with[first - 3], " ", "width {w}: {row}");
+    let mut out = String::new();
+    let mut x = first;
+    while x <= last {
+        out.push_str(&with[x]);
+        // A wide symbol covers the next cell.
+        x += with[x].width().max(1);
+    }
+    // One blank cell stays free before the next column, beside that column's own gap.
+    if with[x] != "│" {
+        assert_eq!(with[x], " ", "width {w}: {row}");
+        assert!(
+            [" ", "│"].contains(&with[x + 1].as_str()),
+            "width {w}: {row}"
+        );
+    }
+    out
+}
+
+/// Every text [`added_tags`] gives over a range of terminal widths.
+fn tags_by_width(a: &mut App, title: &str) -> BTreeSet<String> {
+    (45..=108).map(|w| added_tags(a, w, title)).collect()
+}
+
+fn set(values: &[&str]) -> BTreeSet<String> {
+    values.iter().map(|s| s.to_string()).collect()
+}
+
+const THREE_TAGS: &str = "CATEGORIES:home,pay later,urgent\r\n";
+
+#[test]
+fn row_shows_whole_tags_only() {
+    for extra in ["", "DUE;VALUE=DATE:20261128\r\n"] {
+        let (_dir, mut a) = bill_app(&format!(
+            "CATEGORIES:household-expenses,pay later,urgent\r\n{extra}"
+        ));
+        assert_eq!(
+            tags_by_width(&mut a, "Pay electricity"),
+            set(&[
+                "",
+                "#household-expenses",
+                "#household-expenses #\"pay later\"",
+                "#household-expenses #\"pay later\" #urgent",
+            ]),
+            "{extra}"
+        );
+    }
+    // A tag that does not fit hides the shorter ones after it.
+    let (_dir, mut a) = bill_app(&format!("CATEGORIES:{},ok\r\n", "x".repeat(200)));
+    assert_eq!(tags_by_width(&mut a, "Pay electricity"), set(&[""]));
+}
+
+#[test]
+fn row_tags_are_dim_and_not_crossed_out() {
+    let (_dir, mut a) = bill_app("CATEGORIES:home\r\nSTATUS:COMPLETED\r\n");
+    a.view = View::Done;
+    for (focus, dimmed) in [(Pane::Tasks, false), (Pane::Sidebar, true)] {
+        a.focus = focus;
+        let buf = render(&mut a, 100, 20);
+        let (x, y) = find_in_tasks(&buf, "#home");
+        let cell = &buf[(x, y)];
+        assert_eq!(cell.modifier.contains(Modifier::DIM), dimmed, "{focus:?}");
+        assert!(!cell.modifier.contains(Modifier::CROSSED_OUT));
+    }
+}
+
+#[test]
+fn tags_never_shorten_a_title() {
+    let title = "Pay the electricity bill for the synthetic flat";
+    let dir = vdir_with(&[(
+        "bill.ics",
+        &todo(
+            "bill",
+            title,
+            &format!("{THREE_TAGS}DUE;VALUE=DATE:20261128\r\nRRULE:FREQ=MONTHLY\r\n"),
+        ),
+    )]);
+    let mut a = App::new(snapshot_at(dir.path()), now());
+    a.view = View::All;
+    let mut shown = false;
+    for w in 60..=160 {
+        let cells = row_cells(&mut a, w, "Pay the").concat();
+        let added = added_tags(&mut a, w, title);
+        assert!(!cells.contains('…') || added.is_empty(), "{cells}");
+        shown |= !added.is_empty();
+    }
+    assert!(shown, "no width shows a tag");
+}
+
+#[test]
+fn queued_mark_and_parent_come_first() {
+    let dir = vdir_with(&[
+        (
+            "p.ics",
+            &todo("p", "Synthetic project", "STATUS:NEEDS-ACTION\r\n"),
+        ),
+        (
+            "c.ics",
+            &todo(
+                "c",
+                "Child",
+                "RELATED-TO:p\r\nDUE;VALUE=DATE:20261104\r\nCATEGORIES:home\r\n",
+            ),
+        ),
+    ]);
+    let mut a = App::new(snapshot_at(dir.path()), now());
+    let queued = a.snapshot.clone().with_pending(["c".to_string()].into());
+    a.reload(queued);
+    let mut shown = BTreeSet::new();
+    for w in 60..=108 {
+        let added = added_tags(&mut a, w, "Child");
+        let row = row_cells(&mut a, w, "Child").concat();
+        if !added.is_empty() {
+            assert!(
+                row.contains("Child (queued)  ↳ Synthetic project  #home"),
+                "{row}"
+            );
+        }
+        shown.insert(added);
+    }
+    assert_eq!(shown, set(&["", "#home"]));
+}
+
+#[test]
+fn wide_and_emoji_tags_keep_the_date_column() {
+    let (_dir, mut a) = bill_app(
+        "CATEGORIES:漢字かな,❤\u{fe0f}❤\u{fe0f}❤\u{fe0f},☎\u{fe0f}\r\nDUE;VALUE=DATE:20261128\r\n",
+    );
+    // `added_tags` checks that no cell of the date moves.
+    assert_eq!(
+        tags_by_width(&mut a, "Pay electricity"),
+        set(&[
+            "",
+            "#漢字かな",
+            "#漢字かな #❤\u{fe0f}❤\u{fe0f}❤\u{fe0f}",
+            "#漢字かな #❤\u{fe0f}❤\u{fe0f}❤\u{fe0f} #☎\u{fe0f}",
+        ])
+    );
+}
+
+#[test]
+fn search_rows_drop_tags_before_the_list() {
+    let mut a = app();
+    found(&mut a, "pay");
+    let rent = a
+        .snapshot
+        .tasks
+        .iter_mut()
+        .find(|t| t.summary == "Pay rent");
+    rent.unwrap().tags = vec!["household-expenses".into()];
+    let mut seen = BTreeSet::new();
+    for w in 60..=108 {
+        // `added_tags` checks that the list's cells are the same with and without tags.
+        let added = added_tags(&mut a, w, "Pay rent");
+        let list = row_cells(&mut a, w, "Pay rent").concat().contains("Bills");
+        seen.insert((list, added));
+    }
+    assert!(seen.contains(&(true, String::new())), "{seen:?}");
+    assert!(
+        seen.contains(&(true, "#household-expenses".into())),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn details_shows_all_tags() {
+    let field = field_line("Tags", "SERIES", "a custom value");
+    let (_dir, mut a) = bill_app(&format!(
+        "{MONTHLY}DTSTART;VALUE=DATE:20261120\r\n{THREE_TAGS}{field}"
+    ));
+    let body = details_body(&mut a, 150);
+    assert_eq!(
+        &body[5..8],
+        [
+            "Start   20 Nov",
+            "Tags    #home #\"pay later\" #urgent",
+            "Tags    a custom value",
+        ],
+        "{body:#?}"
+    );
+    // A narrow pane wraps the line: no tag is left out.
+    let narrow = details_body(&mut a, 110).join(" ");
+    for tag in ["#home", "#\"pay later\"", "#urgent"] {
+        assert!(narrow.contains(tag), "{narrow}");
+    }
+    let many: Vec<String> = (0..12).map(|i| format!("tag{i:02}")).collect();
+    let (_dir, mut a) = bill_app(&format!("CATEGORIES:{}\r\n", many.join(",")));
+    let body = details_body(&mut a, 110).join(" ");
+    assert!(
+        many.iter().all(|t| body.contains(&format!("#{t}"))),
+        "{body}"
+    );
+
+    let (_dir, mut a) = bill_app("");
+    let body = details_body(&mut a, 150);
+    assert!(!body.iter().any(|l| l.starts_with("Tags")), "{body:#?}");
 }
