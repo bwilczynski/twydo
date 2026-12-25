@@ -491,6 +491,7 @@ fn sidebar_renders_in_navigation_order() {
                 let mut c = id.chars();
                 c.next().unwrap().to_uppercase().chain(c).collect()
             }
+            View::Search => "Search".to_string(),
         };
         let y = lines
             .iter()
@@ -1022,6 +1023,7 @@ fn view_name_at_cursor(a: &App) -> String {
         View::Done => "Done".into(),
         View::NextDays(n) => format!("Next {n} Days"),
         View::List(id) => panic!("cursor unexpectedly on list {id}"),
+        View::Search => "Search".into(),
     }
 }
 

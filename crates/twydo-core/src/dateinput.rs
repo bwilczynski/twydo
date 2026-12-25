@@ -62,6 +62,11 @@ pub fn parse(input: &str, today: NaiveDate) -> Result<Option<DateInput>, String>
     Ok(Some(DateInput { date, time }))
 }
 
+/// One date word as [`parse`] reads it, without a time.
+pub fn parse_day(word: &str, today: NaiveDate) -> Option<NaiveDate> {
+    date_part(&word.to_lowercase(), today)
+}
+
 fn date_part(tok: &str, today: NaiveDate) -> Option<NaiveDate> {
     match tok {
         "today" | "tod" => return Some(today),

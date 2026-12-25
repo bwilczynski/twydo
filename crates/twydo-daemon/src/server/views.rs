@@ -355,42 +355,46 @@ pub fn list(shared: &Arc<Shared>) -> Result<Value, RpcError> {
     let inbox = inbox_list(snap);
     let entries = sidebar(snap)
         .into_iter()
-        .map(|e| match e {
-            SidebarEntry::Heading(heading) => ViewsEntry::Heading { heading },
-            SidebarEntry::Item(v) => {
-                let c = counts(snap, &v, now);
-                let params = |view, list| ViewsGetParams {
-                    view,
-                    list,
-                    days: None,
-                };
-                let (params, color) = match &v {
-                    View::List(id) if Some(id) == inbox.as_ref() => {
-                        (params(ViewName::Inbox, None), list_color(snap, id))
-                    }
-                    View::List(id) => (
-                        params(ViewName::List, Some(id.clone())),
-                        list_color(snap, id),
-                    ),
-                    View::Today => (params(ViewName::Today, None), None),
-                    View::All => (params(ViewName::All, None), None),
-                    View::Done => (params(ViewName::Done, None), None),
-                    View::NextDays(n) => (
-                        ViewsGetParams {
-                            days: Some(*n),
-                            ..params(ViewName::NextDays, None)
-                        },
-                        None,
-                    ),
-                };
-                ViewsEntry::View(ViewsListItem {
-                    view: params,
-                    name: view_name(snap, &v),
-                    color,
-                    open_count: c.total,
-                    due_count: c.due_or_overdue,
-                })
-            }
+        .filter_map(|e| {
+            Some(match e {
+                SidebarEntry::Heading(heading) => ViewsEntry::Heading { heading },
+                SidebarEntry::Item(v) => {
+                    let c = counts(snap, &v, now);
+                    let params = |view, list| ViewsGetParams {
+                        view,
+                        list,
+                        days: None,
+                    };
+                    let (params, color) = match &v {
+                        View::List(id) if Some(id) == inbox.as_ref() => {
+                            (params(ViewName::Inbox, None), list_color(snap, id))
+                        }
+                        View::List(id) => (
+                            params(ViewName::List, Some(id.clone())),
+                            list_color(snap, id),
+                        ),
+                        View::Today => (params(ViewName::Today, None), None),
+                        View::All => (params(ViewName::All, None), None),
+                        View::Done => (params(ViewName::Done, None), None),
+                        View::NextDays(n) => (
+                            ViewsGetParams {
+                                days: Some(*n),
+                                ..params(ViewName::NextDays, None)
+                            },
+                            None,
+                        ),
+                        // Search is the TUI's own: a client never gets a view it does not know.
+                        View::Search => return None,
+                    };
+                    ViewsEntry::View(ViewsListItem {
+                        view: params,
+                        name: view_name(snap, &v),
+                        color,
+                        open_count: c.total,
+                        due_count: c.due_or_overdue,
+                    })
+                }
+            })
         })
         .collect();
     serde_json::to_value(ViewsListResult {

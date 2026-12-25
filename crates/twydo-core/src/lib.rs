@@ -23,6 +23,7 @@ pub mod recur;
 pub mod remind;
 pub mod repeatinput;
 pub mod retired;
+pub mod search;
 pub mod store;
 pub mod sync;
 pub mod vdir;
