@@ -22,8 +22,9 @@ fn divider(label: &str, width: usize, focused: bool) -> Line<'static> {
 
 fn item_line(app: &App, i: usize, view: &View, width: usize) -> Line<'static> {
     let snap = &app.snapshot;
+    // Search is a place to ask, not a set of tasks: it has no count.
     let c = counts(snap, view, app.now);
-    let count = if c.total == 0 {
+    let count = if c.total == 0 || *view == View::Search {
         String::new()
     } else if c.due_or_overdue > 0 {
         format!("{}│{}", c.due_or_overdue, c.total)
@@ -40,6 +41,7 @@ fn item_line(app: &App, i: usize, view: &View, width: usize) -> Line<'static> {
                 " "
             }),
         ],
+        View::Search => vec![Span::raw("⌕ ")],
         _ if current => vec![Span::raw("◷ ")],
         _ => vec![Span::raw("  ")],
     };

@@ -109,7 +109,8 @@ impl App {
 
     /// The item row at the end of parent `p`'s items, expanding it.
     fn open_item_row(&mut self, p: usize) {
-        self.expansion.open(&self.snapshot.tasks[p].uid);
+        let uid = self.snapshot.tasks[p].uid.clone();
+        self.expansion_mut().open(&uid);
         let anchor = self.last_item_anchor(p);
         let target = self.item_target(p);
         self.show_row(target, Some(anchor), true);

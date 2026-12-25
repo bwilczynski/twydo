@@ -9,11 +9,12 @@ use twydo_core::format::{relative_date, start_ahead};
 use twydo_core::model::repeat::short_hint;
 use twydo_core::model::{Status, Task};
 use twydo_core::recur::parse_strict;
-use twydo_core::views::{DateGroup, Row, View, build_view, date_group, group_label};
+use twydo_core::views::{DateGroup, Row, View, date_group, group_label};
 use unicode_width::UnicodeWidthStr;
 
-use super::{bar_color, card, dim, pad, pane_block, theme, truncate, view_name};
-use crate::app::{App, NewRow, Pane};
+use super::{bar_color, card, dim, list_name, pad, pane_block, theme, truncate, view_name};
+use crate::app::{App, Mode, NewRow, Pane};
+use crate::lineedit;
 
 const MAX_HINT: usize = 12;
 const MAX_DATE: usize = 16;
@@ -21,6 +22,17 @@ const MAX_DATE: usize = 16;
 const MAX_DATE_STARTS: usize = 40;
 /// Narrowest title column worth keeping the hint column beside.
 const MIN_TITLE: usize = 12;
+/// The list column of the Search view.
+const MAX_LIST: usize = 16;
+/// Narrowest title column worth keeping the list column beside.
+const MIN_TITLE_BESIDE_LIST: usize = 24;
+/// Rows inside the pane below which the line under the query goes.
+const QUERY_FULL: u16 = 4;
+const EXAMPLES: [&str; 3] = [
+    "supplier: Company1",
+    "has:\"invoices from\" not has:amount",
+    "is:open due:<7d",
+];
 
 fn pane_title(app: &App) -> String {
     match &app.view {
@@ -104,10 +116,117 @@ enum Item {
     Row(Row),
 }
 
+/// Whether a pane with `rows` inside has the line under the query.
+pub(super) fn under_query_fits(rows: u16) -> bool {
+    rows >= QUERY_FULL
+}
+
+/// The error of the query line, else the notices of the results, with the style they take.
+pub(super) fn under_query(app: &App) -> Option<(String, Style)> {
+    match &app.query.error {
+        Some(e) => Some((e.clone(), theme::warning())),
+        None => (!app.query.notices.is_empty()).then(|| (app.query.notices.join("; "), dim())),
+    }
+}
+
+/// Draw the query line, and what goes under it, on top of `area`; return the rows left.
+fn query_head(f: &mut Frame, area: Rect, app: &App) -> Rect {
+    let typing = app.mode == Mode::Query;
+    let taken = match area.height {
+        0 => 0,
+        // The only row is the line while it has the keys, else the selected task's.
+        1 => u16::from(typing),
+        h if under_query_fits(h) => 2,
+        _ => 1,
+    };
+    if taken == 0 {
+        return area;
+    }
+    let width = (area.width as usize).saturating_sub(2);
+    let mut line = vec![Span::styled("› ", theme::accent())];
+    if typing {
+        line.extend(lineedit::window(&app.query.text, app.query.caret, width).spans(Style::new()));
+    } else {
+        line.push(Span::raw(truncate(&app.query.text, width)));
+    }
+    let mut lines = vec![Line::from(line)];
+    if let Some((text, style)) = under_query(app).filter(|_| taken == 2) {
+        lines.push(Line::styled(truncate(&text, area.width as usize), style));
+    }
+    let head = Rect {
+        height: taken,
+        ..area
+    };
+    f.render_widget(Paragraph::new(lines), head);
+    Rect {
+        y: area.y + taken,
+        height: area.height - taken,
+        ..area
+    }
+}
+
+/// The rows of a wrong query are not to be acted on: every cell is dimmed.
+fn dimmed(mut line: Line<'static>) -> Line<'static> {
+    for s in &mut line.spans {
+        // Bold and dim share one reset code, so bold goes.
+        s.style = s
+            .style
+            .remove_modifier(Modifier::BOLD)
+            .add_modifier(Modifier::DIM);
+    }
+    line
+}
+
+/// What stands in a view without rows.
+fn empty_lines(app: &App, width: usize) -> Vec<Line<'static>> {
+    let line = |text: &str| Line::styled(truncate(text, width), dim());
+    if app.view != View::Search {
+        vec![line("No tasks")]
+    } else if app.query_wrong() {
+        // The error above says it all.
+        Vec::new()
+    } else if app.query.text.trim().is_empty() {
+        EXAMPLES.iter().map(|e| line(e)).collect()
+    } else if app.view_result().groups.is_empty() {
+        vec![line("No tasks found")]
+    } else {
+        // A `/` filter hid every result.
+        vec![line("No tasks")]
+    }
+}
+
+/// The parent a row shown away from it names, to follow its title.
+fn parent_hint(app: &App, r: &Row) -> Option<String> {
+    // Keep parent context for independently displayed Today rows and detached tree roots;
+    // rows nested beneath their parent need none.
+    match (&app.view, r.parent_hint) {
+        (View::Today | View::All | View::NextDays(_) | View::List(_) | View::Search, Some(p))
+            if r.depth == 0 =>
+        {
+            Some(format!("  ↳ {}", app.snapshot.tasks[p].summary))
+        }
+        _ => None,
+    }
+}
+
+/// The cells the parent hint takes from a title column of `title_w` cells.
+fn hint_budget(hint: Option<&str>, title_w: usize) -> usize {
+    hint.map_or(0, |s| truncate(s, title_w / 3).width())
+}
+
+fn marker(app: &App, idx: usize) -> &'static str {
+    // A queued edit shows as saved, with a muted marker until a sync lets it be written.
+    if app.snapshot.is_pending(idx) {
+        QUEUED_MARKER
+    } else {
+        ""
+    }
+}
+
 /// Group headers and rows in display order, restricted to the rows `App::visible_rows` keeps.
 fn items(app: &App) -> Vec<Item> {
     let visible = app.visible_rows();
-    let result = build_view(&app.snapshot, &app.view, app.now, &app.expansion);
+    let result = app.view_result();
     let today = app.now.date_naive();
     let mut next = 0;
     let mut out = Vec::new();
@@ -134,6 +253,11 @@ fn items(app: &App) -> Vec<Item> {
     out
 }
 
+/// The rows inside the pane drawn in `area`: its borders take two.
+pub(super) fn rows_inside(area: Rect) -> u16 {
+    area.height.saturating_sub(2)
+}
+
 /// Draw the pane; with the edit card open, in place of its task's row when it fits, and with
 /// a new row open, that row next to its anchor (at the top when the anchor is not shown).
 /// Returns whether the card was drawn here (else the caller draws it as an overlay).
@@ -141,7 +265,17 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
     let block = pane_block(pane_title(app), app, Pane::Tasks).padding(Padding::horizontal(1));
     let inner = block.inner(area);
     f.render_widget(block, area);
+    app.rows_hidden.set(inner.width == 0 || inner.height == 0);
     if inner.width == 0 || inner.height == 0 {
+        return false;
+    }
+    let inner = if app.view == View::Search {
+        query_head(f, inner, app)
+    } else {
+        inner
+    };
+    if inner.height == 0 {
+        app.rows_hidden.set(true);
         return false;
     }
     let card = app.form.as_ref().and_then(|e| {
@@ -173,7 +307,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
             );
             return true;
         }
-        f.render_widget(Paragraph::new(Line::styled("No tasks", dim())), inner);
+        f.render_widget(Paragraph::new(empty_lines(app, width)), inner);
         return false;
     }
 
@@ -229,7 +363,20 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
     };
     let left_fixed = 2 + max_depth + glyph_w + 1 + type_w + mark_w;
     let gap = |w: usize| if w > 0 { w + 1 } else { 0 };
-    let right = |c: usize, h: usize| gap(c) + gap(h) + gap(date_w);
+    // Only Search names each row's list; the column is the first to go.
+    let mut list_w = if app.view == View::Search {
+        col(
+            &|r| list_name(&app.snapshot, &app.snapshot.tasks[r.task].collection),
+            MAX_LIST,
+        )
+    } else {
+        0
+    };
+    let beside_list = gap(list_w) + gap(count_w) + gap(hint_w) + gap(date_w);
+    if width < left_fixed + beside_list + MIN_TITLE_BESIDE_LIST {
+        list_w = 0;
+    }
+    let right = |c: usize, h: usize| gap(list_w) + gap(c) + gap(h) + gap(date_w);
     // Narrow panes lose the repeat hint first, then the item count.
     if width < left_fixed + right(count_w, hint_w) + MIN_TITLE {
         hint_w = 0;
@@ -246,6 +393,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
         glyph: glyph_w,
         kind: type_w,
         mark: mark_w,
+        list: list_w,
         count: count_w,
         hint: hint_w,
         date: date_w,
@@ -277,10 +425,12 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
             }
             Item::Row(r) => {
                 // While a new row is open it is the selection, not the cursor's row.
-                let selected = row_no == app.cursor && new_row.is_none();
-                if selected {
+                let at_cursor = row_no == app.cursor && new_row.is_none();
+                if at_cursor {
                     selected_line = lines.len();
                 }
+                // A wrong query keeps the scroll but selects nothing.
+                let selected = at_cursor && !app.query_wrong();
                 row_no += 1;
                 let uid = &app.snapshot.tasks[r.task].uid;
                 let anchored = new_row.filter(|_| new_anchor.as_ref() == Some(uid));
@@ -300,7 +450,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
                 if card_here.is_none() {
                     lines.push(row_line(app, r, selected, width, &cols));
                 }
-                let new_here = card.filter(|(e, _)| e.uid.is_none() && selected);
+                let new_here = card.filter(|(e, _)| e.uid.is_none() && at_cursor);
                 if let Some((_, h)) = card_here.or(new_here) {
                     card_at = Some(lines.len());
                     lines.extend(std::iter::repeat_n(Line::raw(""), h));
@@ -331,7 +481,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
     if offset > 0 && offset == first && first >= 1 && last - first < h {
         offset -= 1;
     }
-    let visible: Vec<Line> = lines.into_iter().skip(offset).take(h).collect();
+    let mut visible: Vec<Line> = lines.into_iter().skip(offset).take(h).collect();
+    if app.query_wrong() {
+        visible = visible.into_iter().map(dimmed).collect();
+    }
     f.render_widget(Paragraph::new(visible), inner);
     let (Some((e, ch)), Some(at)) = (card, card_at) else {
         return false;
@@ -381,6 +534,8 @@ struct Cols {
     kind: usize,
     /// The `!` flag column.
     mark: usize,
+    /// The list's name, in Search only.
+    list: usize,
     count: usize,
     hint: usize,
     date: usize,
@@ -396,6 +551,7 @@ fn row_line(app: &App, r: &Row, selected: bool, width: usize, cols: &Cols) -> Li
         glyph: glyph_w,
         kind: type_w,
         mark: mark_w,
+        list: list_w,
         count: count_w,
         hint: hint_w,
         date: date_w,
@@ -406,26 +562,12 @@ fn row_line(app: &App, r: &Row, selected: bool, width: usize, cols: &Cols) -> Li
     let indent = r.depth as usize * 2;
     let left = 2 + indent + glyph_w + 1 + type_w + mark_w;
     let gap = |w: usize| if w > 0 { w + 1 } else { 0 };
-    let right = gap(count_w) + gap(hint_w) + gap(date_w);
+    let right = gap(list_w) + gap(count_w) + gap(hint_w) + gap(date_w);
     let title_w = width.saturating_sub(left + right);
 
-    // Keep parent context for independently displayed Today rows and detached tree roots;
-    // rows nested beneath their parent need none.
-    let parent_hint = match (&app.view, r.parent_hint) {
-        (View::Today | View::All | View::NextDays(_) | View::List(_), Some(p)) if r.depth == 0 => {
-            Some(format!("  ↳ {}", app.snapshot.tasks[p].summary))
-        }
-        _ => None,
-    };
-    let budget = parent_hint
-        .as_ref()
-        .map_or(0, |s| truncate(s, title_w / 3).width());
-    // A queued edit shows as saved, with a muted marker until a sync lets it be written.
-    let marker = if app.snapshot.is_pending(r.task) {
-        QUEUED_MARKER
-    } else {
-        ""
-    };
+    let parent_hint = parent_hint(app, r);
+    let budget = hint_budget(parent_hint.as_deref(), title_w);
+    let marker = marker(app, r.task);
     let marker_w = marker.width();
     let title = truncate(&t.summary, title_w.saturating_sub(budget + marker_w));
     let remaining = title_w.saturating_sub(title.width() + marker_w);
@@ -479,6 +621,11 @@ fn row_line(app: &App, r: &Row, selected: bool, width: usize, cols: &Cols) -> Li
         Span::styled(suffix, dim()),
         Span::raw(" ".repeat(filler)),
     ]);
+    if list_w > 0 {
+        let name = list_name(&app.snapshot, &t.collection);
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(pad(&truncate(&name, list_w), list_w), dim()));
+    }
     if count_w > 0 {
         spans.push(Span::raw(" "));
         spans.push(Span::styled(

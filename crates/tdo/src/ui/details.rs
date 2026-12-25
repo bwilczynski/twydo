@@ -10,7 +10,7 @@ use twydo_core::details::{alert_lines, repeat_text, repeats, series_text, subtas
 use twydo_core::format::relative_date;
 use twydo_core::model::Status;
 use twydo_core::model::fields::{CustomField, Per, Unclear};
-use twydo_core::views::{compare_items, nested_count};
+use twydo_core::views::compare_items;
 use unicode_width::UnicodeWidthStr;
 
 use super::conflicts::shown_name;
@@ -182,8 +182,8 @@ fn children(app: &App, idx: usize) -> Vec<Line<'static>> {
         lines.push(Line::styled(format!("+ {done} completed"), dim()));
     }
     // Nothing to expand when every task is a row of its own here (or none belongs here).
-    if nested_count(snap, &app.view, app.now, idx) > 0 {
-        let verb = if app.expansion.is_open(snap, &app.view, idx) {
+    if app.nested_count(idx) > 0 {
+        let verb = if app.expansion().is_open(snap, &app.view, idx) {
             "collapse"
         } else {
             "expand"

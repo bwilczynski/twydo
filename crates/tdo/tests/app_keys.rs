@@ -543,6 +543,7 @@ fn sidebar_navigation_opens_views() {
             NEXT_7_DAYS,
             View::All,
             View::Done,
+            View::Search,
             View::List("bills".into()),
             View::List("personal".into()),
         ]
@@ -576,6 +577,7 @@ fn inbox_heads_the_focus_lists() {
             item(NEXT_7_DAYS),
             item(View::All),
             item(View::Done),
+            item(View::Search),
         ]
     );
 
@@ -662,13 +664,15 @@ fn reload_keeps_selection_by_uid() {
 }
 
 #[test]
-fn sidebar_j_from_done_lands_on_first_list() {
+fn sidebar_j_from_done_passes_search_to_the_first_list() {
     let mut a = app();
     a.handle_key(key('h'));
     for _ in 0..3 {
         a.handle_key(key('j'));
     }
     assert_eq!(a.sidebar_items()[a.sidebar_cursor], View::Done);
+    a.handle_key(key('j'));
+    assert_eq!(a.view, View::Search);
     a.handle_key(key('j'));
     a.handle_key(code(KeyCode::Enter));
     assert_eq!(a.view, View::List("bills".into()));

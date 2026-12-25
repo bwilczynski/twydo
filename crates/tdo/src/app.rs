@@ -7,6 +7,7 @@ mod lists;
 mod lookup;
 mod newrow;
 mod recovery;
+mod search;
 mod structure;
 mod sync_activity;
 mod sync_state;
@@ -19,6 +20,7 @@ pub use sync_state::ClientSync;
 pub use list_move::ListMove;
 pub use lists::{CollectionBackups, ListAction, ListCompletion, server_values};
 pub use newrow::NewRow;
+pub use search::QueryState;
 pub use twydo_core::views::{SidebarEntry, default_list, inbox_list, sidebar};
 
 use std::cell::Cell;
@@ -38,7 +40,7 @@ use twydo_core::form::Form;
 use twydo_core::model::Status;
 use twydo_core::own::{DueSave, due_save, movable_rule};
 use twydo_core::sync::resolve::Keep;
-use twydo_core::views::{Expansion, NEXT_7_DAYS, Row, Snapshot, View, build_view, nested_count};
+use twydo_core::views::{Expansion, NEXT_7_DAYS, Row, Snapshot, View};
 use twydo_daemon::protocol::admin::ConflictView;
 use twydo_daemon::protocol::methods::BasedOn;
 
@@ -65,6 +67,8 @@ pub enum Mode {
     Normal,
     Search,
     Command,
+    /// The query line of the Search view.
+    Query,
     /// The edit form is open.
     Insert,
 }
@@ -210,6 +214,8 @@ pub struct App {
     pub cursor: usize,
     pub sidebar_cursor: usize,
     pub expansion: Expansion,
+    /// The query of the Search view and its results.
+    pub query: QueryState,
     pub mode: Mode,
     /// The text being typed in Search or Command mode.
     pub input: String,
@@ -262,6 +268,8 @@ pub struct App {
     details_uid: Option<String>,
     /// The furthest the Details pane can scroll; the renderer sets it on each draw.
     pub(crate) details_max: Cell<u16>,
+    /// The last frame had no room for a task row; the renderer sets it on each draw.
+    pub(crate) rows_hidden: Cell<bool>,
     /// A task being completed. Keep the cursor's row on the next reload
     /// instead of following its UID into Done or to the next occurrence's date.
     /// Cleared by [`App::write_refused`]: after a refused write the task is still open.
@@ -322,6 +330,7 @@ impl App {
             cursor: 0,
             sidebar_cursor: 0,
             expansion: Expansion::default(),
+            query: QueryState::default(),
             mode: Mode::Normal,
             input: String::new(),
             input_caret: Caret::End,
@@ -356,6 +365,7 @@ impl App {
             conflict_hidden: Cell::new(false),
             backup_hidden: Cell::new(false),
             details_max: Cell::new(0),
+            rows_hidden: Cell::new(false),
         };
         // The Inbox may come before Today in the sidebar.
         app.sync_sidebar();
@@ -374,6 +384,7 @@ impl App {
         self.page = (height.saturating_sub(3) / 2).max(1) as usize;
         if !self.details_visible && self.focus == Pane::Details {
             self.focus = Pane::Tasks;
+            self.line_on_arrival(Pane::Details);
         }
     }
 
@@ -382,9 +393,10 @@ impl App {
     /// config order; the rest under "Lists"). Lists within a heading follow their synced
     /// order, those without one after, by display name. The renderer draws exactly this, so
     /// navigation follows what is shown. While a list is being moved, its heading shows the
-    /// order being moved, as long as the heading still holds exactly those lists.
+    /// order being moved, as long as the heading still holds exactly those lists. Search, which
+    /// only the TUI has, follows Done.
     pub fn sidebar_entries(&self) -> Vec<SidebarEntry> {
-        self.with_move_overlay(sidebar(&self.snapshot))
+        search::with_search_entry(self.with_move_overlay(sidebar(&self.snapshot)))
     }
 
     /// The selectable sidebar entries, in display order; `sidebar_cursor` indexes this.
@@ -400,7 +412,7 @@ impl App {
 
     /// The current view's rows in group order, search filter applied. Headers are not rows.
     pub fn visible_rows(&self) -> Vec<Row> {
-        let result = build_view(&self.snapshot, &self.view, self.now, &self.expansion);
+        let result = self.view_result();
         let needle = self.search.as_ref().map(|q| q.to_lowercase());
         result
             .groups
@@ -420,13 +432,28 @@ impl App {
             .collect()
     }
 
-    /// Task index of the row under the cursor.
-    pub fn selected(&self) -> Option<usize> {
-        self.visible_rows().get(self.cursor).map(|r| r.task)
+    /// The row the cursor is on, drawn or not. The rows of a wrong query have none.
+    fn cursor_row(&self) -> Option<Row> {
+        if self.query_wrong() {
+            return None;
+        }
+        self.visible_rows().get(self.cursor).copied()
     }
 
+    /// The row under the cursor, to act on: none when the last frame showed no row.
+    fn selected_row(&self) -> Option<Row> {
+        self.cursor_row().filter(|_| !self.rows_hidden.get())
+    }
+
+    /// Task index of the row under the cursor.
+    pub fn selected(&self) -> Option<usize> {
+        self.selected_row().map(|r| r.task)
+    }
+
+    /// Follows the cursor over reloads, so it does not depend on what was drawn.
     fn selected_uid(&self) -> Option<String> {
-        self.selected().map(|i| self.snapshot.tasks[i].uid.clone())
+        self.cursor_row()
+            .map(|r| self.snapshot.tasks[r.task].uid.clone())
     }
 
     /// Put the cursor back on `uid` if it is still visible, else clamp it.
@@ -466,7 +493,11 @@ impl App {
     /// A pending `d`, `g`, `x` or `c` is dropped when the selected task leaves the view.
     pub fn tick(&mut self, now: DateTime<Tz>) {
         let uid = self.selected_uid();
+        let day = self.today();
         self.now = now;
+        if self.today() != day {
+            self.run_query();
+        }
         self.restore(uid.clone());
         if self.selected_uid() != uid {
             self.drop_pending();
@@ -500,14 +531,16 @@ impl App {
                 Some("relocation cancelled after reload; choose the destination again".into());
         }
         let was_completed = self
-            .selected()
-            .is_some_and(|i| self.snapshot.tasks[i].status == Status::Completed);
+            .cursor_row()
+            .is_some_and(|r| self.snapshot.tasks[r.task].status == Status::Completed);
         let completing = self.completing.take();
         let uid = self
             .selected_uid()
             .filter(|u| completing.as_ref() != Some(u));
         let side = self.sidebar_items().get(self.sidebar_cursor).cloned();
         self.snapshot = s;
+        // The results are indexes into the snapshot: before anything reads a row.
+        self.run_query();
         self.follow_queued();
         // The row under a pending `d`, `g` or `x` may have changed: the second key starts afresh.
         self.drop_pending();
@@ -551,8 +584,8 @@ impl App {
         // At the end of unfinished work, prefer the previous open row to entering Done.
         if completing.is_some()
             && self
-                .selected()
-                .is_some_and(|i| self.snapshot.tasks[i].status == Status::Completed)
+                .cursor_row()
+                .is_some_and(|r| self.snapshot.tasks[r.task].status == Status::Completed)
             && let Some(row) = self
                 .visible_rows()
                 .iter()
@@ -677,6 +710,10 @@ impl App {
     /// Switch to `view` without touching the sidebar cursor; a new view starts at the top with
     /// no search.
     fn show(&mut self, view: View) {
+        // The line goes with its view, however the view was left.
+        if self.mode == Mode::Query && view != View::Search {
+            self.mode = Mode::Normal;
+        }
         if view != self.view {
             self.view = view;
             self.cursor = 0;
@@ -728,7 +765,9 @@ impl App {
 
     pub fn handle_key(&mut self, k: KeyEvent) -> Outcome {
         let before = self.selected_uid();
+        let from = self.focus;
         let out = self.dispatch_key(k);
+        self.line_on_arrival(from);
         if self.selected_uid() != before {
             self.details_scroll = 0;
             self.details_uid = None;
@@ -765,6 +804,7 @@ impl App {
                 Outcome::Continue
             }
             Mode::Command => self.command_key(k),
+            Mode::Query => self.query_key(k),
             Mode::Insert => Outcome::Continue,
         }
     }
@@ -843,8 +883,13 @@ impl App {
 
     fn open_sidebar(&mut self) {
         if let Some(v) = self.sidebar_items().get(self.sidebar_cursor).cloned() {
+            let to_line = v == View::Search
+                && (self.query.text.trim().is_empty() || self.query.error.is_some());
             self.open(v);
             self.focus = Pane::Tasks;
+            if to_line {
+                self.enter_query_line();
+            }
         }
     }
 
@@ -854,11 +899,16 @@ impl App {
             self.open_form(Field::Title);
             return;
         }
-        if nested_count(&self.snapshot, &self.view, self.now, i) == 0 {
+        if self.nested_count(i) == 0 {
             self.message = Some("its tasks are shown on their own rows in this view".into());
             return;
         }
-        self.expansion.toggle(&self.snapshot, &self.view, i);
+        // Borrowed beside the snapshot, so not through `expansion_mut`.
+        let expansion = match self.view {
+            View::Search => &mut self.query.expansion,
+            _ => &mut self.expansion,
+        };
+        expansion.toggle(&self.snapshot, &self.view, i);
     }
 
     fn normal_char(&mut self, c: char, pending: Option<char>) -> Outcome {
@@ -874,6 +924,10 @@ impl App {
             && let Some(outcome) = self.sidebar_list_key(c, pending)
         {
             return outcome;
+        }
+        // A new row could not be seen, nor the task it would go beside.
+        if self.rows_hidden.get() && matches!(c, 'o' | 'O' | 'a') {
+            return Outcome::Continue;
         }
         if matches!(c, '>' | '<') {
             if pending == Some(c) {
@@ -933,13 +987,16 @@ impl App {
                 self.open_prompt(Mode::Search);
                 self.search = None;
             }
+            'f' => self.open_search(),
             'n' => self.step_match(1),
             'N' => self.step_match(-1),
             ':' => self.open_prompt(Mode::Command),
             '?' => self.show_help = !self.show_help,
             'd' if pending != Some('d') => self.pending = Some('d'),
             'u' => return Outcome::Write(Request::Undo),
-            'o' | 'O' if self.focus != Pane::Sidebar => self.open_new_row(c == 'o'),
+            'o' | 'O' if self.focus != Pane::Sidebar && !self.query_wrong() => {
+                self.open_new_row(c == 'o')
+            }
             'a' if self.focus != Pane::Sidebar => self.add_items(),
             'i' => self.open_form(Field::Title),
             'J' | 'K' => return self.reorder_item(c == 'J'),
@@ -964,7 +1021,7 @@ impl App {
             return Outcome::Continue;
         }
         let visible = self.visible_rows();
-        let Some(row) = visible.get(self.cursor) else {
+        let Some(row) = self.selected_row() else {
             return Outcome::Continue;
         };
         let Some(parent) = self.snapshot.parent(row.task).filter(|_| row.depth > 0) else {
@@ -972,7 +1029,7 @@ impl App {
             return Outcome::Continue;
         };
         // Use the original groups so a move never crosses a displayed section.
-        let result = build_view(&self.snapshot, &self.view, self.now, &self.expansion);
+        let result = self.view_result();
         let siblings: Vec<_> = result
             .groups
             .iter()
@@ -1523,6 +1580,8 @@ impl App {
             form.paste(text);
         } else if self.new_row.is_some() {
             self.row_paste(text);
+        } else if self.mode == Mode::Query {
+            self.query_paste(text);
         } else if matches!(self.mode, Mode::Search | Mode::Command) {
             lineedit::insert(&mut self.input, &mut self.input_caret, &one_line(text));
             if self.mode == Mode::Search {
@@ -1634,10 +1693,10 @@ impl App {
     fn search_key(&mut self, k: KeyEvent) {
         match k.code {
             KeyCode::Esc => {
-                self.close_prompt();
+                self.close_filter();
                 self.search = None;
             }
-            KeyCode::Enter => self.close_prompt(),
+            KeyCode::Enter => self.close_filter(),
             _ => {
                 if lineedit::edit(&mut self.input, &mut self.input_caret, k) != Edit::Changed {
                     return;
@@ -1646,6 +1705,14 @@ impl App {
             }
         }
         self.cursor = 0;
+    }
+
+    /// Close the `/` prompt. Over a query that turned wrong meanwhile the keys go to its line.
+    fn close_filter(&mut self) {
+        self.close_prompt();
+        if self.query_wrong() {
+            self.enter_query_line();
+        }
     }
 
     fn command_key(&mut self, k: KeyEvent) -> Outcome {
