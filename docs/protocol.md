@@ -117,6 +117,11 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   (open in sibling order, then completed newest first), with their due/status and edit-block
   details. `form` contains the fields, starting values, previews, alert editability and opaque
   basis needed to open the TUI-equivalent edit form. Unknown UIDs are refused as invalid.
+- `tasks.query` takes `{query}`, a [search query](tasks.md#search), and returns the matching tasks:
+  what [`tdo query`](tasks.md#tdo-query) prints, without `schema`. It reads the task files afresh, not
+  the published snapshot, so act only on an answer with `healthy: true`. A wrong or empty query is
+  refused (error kind `invalid`). Paired phones and display devices cannot call it. It is an addition
+  to generation 8: a daemon without it answers that the method is unknown.
 - `tasks.form` uses the daemon's form parser for edits and new tasks. Pass exactly one of `uid`
   or `new` (`{collection, parent?, due?}`), optional `initial` and `opened` from when the form was
   opened, and typed `values`. It returns `epoch` and `revision` for submission, the interpreted

@@ -15,6 +15,7 @@ edits a task; data structures it does not support are shown read-only with a rea
 **Works today**
 
 - Views: Today, Next 7 Days, All, Done, and your lists, grouped by date
+- Search across all lists by text, field, status, list or due date (`f`)
 - Complete, reopen, delete, move to another list, undo and redo
 - Edit titles, notes, due and start dates, repeats and alerts
 - Tasks with subtasks, including recurring tasks and their completed history
@@ -22,7 +23,7 @@ edits a task; data structures it does not support are shown read-only with a rea
 - Desktop reminders for alerts and due times, and a morning digest, from the daemon
   ([details](docs/tasks.md#desktop-reminders))
 - Crash-safe writes: every change is journaled and recovered after an interruption
-- `tdo op` to script changes, `tdo export-json` to read tasks
+- `tdo op` to script changes, `tdo query` and `tdo export-json` to read tasks
 - Phone web app through the gateway
 
 **Current migration**
@@ -61,7 +62,7 @@ in the TUI for every key.
 |---|---|
 | [Install](docs/install.md) | install, first run, and the one-time import |
 | [The TUI](docs/tui.md) | the screen and every key |
-| [How tasks behave](docs/tasks.md) | subtasks, repeats, views, dates and alerts |
+| [How tasks behave](docs/tasks.md) | subtasks, repeats, views, dates, search and alerts |
 | [Sync](docs/sync.md) | vdirsyncer setup, `tdo sync`, conflicts and recovery |
 | [Import](docs/import.md) | prepare, run, resume, and roll back the account migration |
 | [Compatibility history](docs/compatibility.md) | retired 2Do compatibility and historical evidence |

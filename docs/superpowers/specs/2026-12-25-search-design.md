@@ -1,6 +1,6 @@
 # Search across lists: one query for the user and for scripts
 
-Date: 2026-12-25. Status: approved by the user on 2026-12-25; nothing is built yet.
+Date: 2026-12-25. Status: approved by the user on 2026-12-25; built.
 
 Decided by the user: one query language for the TUI and scripts; a view of its own for searching
 across lists, while `/` stays the search inside the open list; search in titles and custom fields,
@@ -184,8 +184,8 @@ A quote is special only where a term, name or value starts, so `5"pipe` is text.
   Whatever follows a closing quote is a new term, after a value too: `supplier:"a"or` ends in the word `or`.
 - `field.`, filter names, reserved names and `due<` ignore case. A quoted name is always a custom field, so
   `"due": x` and `field.due: x` are the same.
-- A filter's quoted value means the same as the unquoted one. `due:` takes one day; in `due:today 5pm`,
-  `5pm` is text.
+- A filter's quoted value means the same as the unquoted one, except for brackets. `due:` takes one day;
+  in `due:today 5pm`, `5pm` is text.
 
 Operators added later are read only where a term can start. So `a(b`, `pay#rent` and `a)or(b` stay text.
 
@@ -221,13 +221,14 @@ Operators added later are read only where a term can start. So `a(b`, `pay#rent`
 - **An empty query** shows a few example queries instead of tasks. A query that finds nothing says
   `No tasks found`, with the notice if there is one.
 - **Rows** look and work as in other views, and also name their list; on a narrow pane that column goes
-  before the title is cut. Open tasks come first, under the usual date groups, by due. Completed ones
+  first, by the pane's width. Open tasks come first, under the usual date groups, by due. Completed ones
   follow under DONE, newest first, then cancelled ones.
 - **Subtasks** that match are rows of their own, once. A parent that matches starts collapsed, whatever it
   is elsewhere; `Enter` shows its other subtasks of any status below it. They are context, not results.
 - **Changes.** A task that no longer matches after an edit leaves the results, as in Today. `o` works
   as in Today: beside a subtask it adds a sibling, else it adds to the default list, and the status line
-  says where the task went when the results do not show it.
+  says where the task went when the results do not show it. A task added there gets no
+  due date of its own.
 - **`/`** does here what it does everywhere: a plain text filter on the rows shown. It gets no
   filters. Editing the query clears it, so it never hides new results.
 - **On a short pane** the line under the query goes first, and an error then shows in the status line. The
@@ -254,7 +255,7 @@ search. It prints JSON, and nothing else on stdout:
     {"uid": "…", "rev": "…", "title": "Pay electricity",
      "list": "bills", "list_name": "Bills", "status": "open", "completed": null,
      "due": "2026-12-28", "series_due": null,
-     "repeat": "FREQ=MONTHLY", "after_done": false,
+     "repeat": "FREQ=MONTHLY;BYMONTHDAY=28", "after_done": false,
      "fields": [{"name": "Amount", "value": "", "per": "occurrence"}],
      "occurrence": null, "copy_of": null, "parent": null, "subtasks": [],
      "pending": false, "conflict": false, "blocked": null}
@@ -266,9 +267,9 @@ search. It prints JSON, and nothing else on stdout:
   `parent` is a UID and `subtasks` a list of UIDs. `rev` is that of `snapshot.get`.
 - Notes are left out *(my call)*: the script has no use for them, and less private text is passed around.
 - Tasks come in the order of the Search view, without its groups.
-- `pending` and `conflicts` count **all** affected tasks, each once and not only those found, because the
-  script must not archive while any is unsettled. Queued deletes count too. Each task's own flags say
-  whether it is one of them.
+- `pending` and `conflicts` count **all** affected tasks (`pending` counts task ids), each once and not
+  only those found, because the script must not archive while any is unsettled. Queued deletes count
+  too. Each task's own flags say whether it is one of them.
 - **Only a healthy answer is complete.** With `healthy: true` it shows the tasks as every edit confirmed
   before the query left them. An edit still waiting in the queue is in `pending`; one that was refused or
   undone since is gone. A script must not act on any other answer.

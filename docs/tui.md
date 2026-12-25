@@ -23,9 +23,9 @@
  NORMAL Tasks · j/k move  x done  t today  ] +1d  o new  / search  : cmd  ? help   Today·1/2
 ```
 
-- **Views** (left): the focus lists (your Inbox, then Today, Next 7 Days, All and Done), and
-  your other lists with their colour bars. The Inbox is the `default_list` from [config.md](config.md),
-  else the list named Inbox; without either, the focus lists start at Today. `2│3` is
+- **Views** (left): the focus lists (your Inbox, then Today, Next 7 Days, All and Done),
+  [`⌕ Search`](#search) under Done, without a count, and your other lists with their colour bars.
+  The Inbox is the `default_list` from [config.md](config.md), else the list named Inbox; without either, the focus lists start at Today. `2│3` is
   "due today or overdue │ all"; see [tasks.md](tasks.md#views-and-date-groups) for what each view
   shows. List groups come from `[[groups]]` in [config.md](config.md).
 - **Tasks** (middle): the current view under date-group headers. Each row starts with its
@@ -85,7 +85,8 @@ gets no answer within 8 seconds, it says
 | `o` / `i` in the sidebar | create / edit a list |
 | `m` in the sidebar | move the selected list within its heading ([Reordering lists](#reordering-lists)) |
 | `Enter` on a parent | expand or collapse its items, in every view |
-| `/`, then `n` / `N` | search the current view by title; `Enter` keeps the filter, `Esc` clears it. The query is edited like any [text field](#editing-text) |
+| `f` | [search](#search) across all lists, from any pane |
+| `/`, then `n` / `N` | filter the current view by title and notes; `Enter` keeps the filter, `Esc` clears it. The filter is edited like any [text field](#editing-text) |
 | `?` | help; `Esc` closes it |
 
 ### Changing tasks
@@ -114,6 +115,15 @@ These act when the Tasks or Details pane has focus.
 On a parent, family operations act on its subtasks; see
 [tasks.md](tasks.md#completing-reopening-moving-deleting).
 
+A key acts only on a task you have seen selected. If a sync removes or changes the selected task just
+before a key arrives, a key that changes or opens a task does nothing, and the status line says
+`the view changed; check the selection and try again`. For `J`, `K`, `>>` and `<<` a change of the
+neighbouring rows counts too. The conflicts panel does the same for its selected conflict, and a key
+meant for a card, picker or question that has just closed does nothing. Your own change that waits
+for a sync does not count when it appears, so `]]]` keeps working; anything else that changed with it
+does. On a terminal too short to show the selected conflict or preserved list, the keys that choose it
+do nothing.
+
 ### Due keys on a repeating task
 
 On a repeating task `t` `T` `]` `[` `}` `{` move only this occurrence and never ask, so `]]]` moves
@@ -126,7 +136,8 @@ due. See [tasks.md](tasks.md#moving-one-occurrence).
 ### Editing text
 
 Every text field — the [new row](#adding-tasks), the [edit card](#the-edit-card)'s fields, the
-list card's name and colour, the `/` search, the `:` command line and the picker's filter — has
+list card's name and colour, the [query line](#search), the `/` filter, the `:` command line and the
+picker's filter — has
 a movable block cursor, drawn in reverse video over the character it stands before (or on a
 blank cell after the last one), and the keys of a shell prompt. A character is what the
 terminal draws as one symbol, so an accented letter or an emoji such as 👩‍💻 moves and deletes
@@ -256,6 +267,39 @@ item when one follows, rather than following the completed task into Done. At th
 work, it selects the previous open row if one remains; otherwise it clamps to the remaining
 rows. Reopening a completed child expands its ancestors so the reopened task stays selected.
 
+## Search
+
+`f` opens the Search view with the cursor in its query line. It finds tasks in all lists, by text,
+field, status, list or due date; [tasks.md](tasks.md#search) has the query language. `⌕ Search` in
+the sidebar opens the same view: moving onto it shows it, and `Enter` or `l` goes to the query line if
+it is empty or wrong, else to the results.
+
+```
+› has:"invoices from" not has:amount
+TODAY                                                  1
+▌↺ Pay water                            Bills      Today
+NEXT 7 DAYS                                            1
+▌↺ Pay electricity                      Bills     28 Dec
+```
+
+- **Typing.** Results change with every key. `Enter` or `Esc` goes to the results and keeps the query;
+  `f` returns to the line. An empty line shows example queries. A query that finds nothing says
+  `No tasks found`, with a notice if there is one.
+- **A wrong or unfinished query** shows its error under the line and keeps the last good results,
+  dimmed; no key acts on them. `Enter` does nothing. `Esc` puts the last good query back and goes to
+  its results. If that one is wrong by now too (its list was deleted, say), `Esc` empties the line.
+- **Rows** work as in other views and name their list; a narrow pane drops that column first. Open
+  tasks come first, in the usual date groups, by due. Completed ones follow under DONE, newest first,
+  then cancelled ones.
+- **Subtasks** that match have rows of their own. A parent that matches starts collapsed; `Enter`
+  shows its other subtasks, of any status.
+- **A task that stops matching** after an edit leaves the results.
+- **`/`** filters the results by title and notes, as in any view. Editing the query clears that filter.
+- **The query is kept** while the TUI runs, also while you look at other views. It is not saved.
+
+On a very short pane the error or notice moves to the status line, where the error of a wrong query
+goes before other messages.
+
 ## Adding tasks
 
 `o` opens an empty row below the selected task, `O` above it. Type the title straight into the
@@ -266,7 +310,7 @@ list; the status line shows where the task will go:
 |---|---|
 | a list | goes into that list |
 | Today | goes to the default list, due today |
-| All, Done, Next 7 Days | goes to the default list, with no dates |
+| All, Done, Next 7 Days, [Search](#search) | goes to the default list, with no dates |
 | a selected task | `a` adds a subtask under it |
 
 The default list is `default_list` from the config ([config.md](config.md)), else the list named
