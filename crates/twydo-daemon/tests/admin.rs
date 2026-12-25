@@ -393,6 +393,45 @@ fn conflicts_show_reports_both_sides_and_current() {
 }
 
 #[test]
+fn conflicts_show_reports_tags_and_how_they_differ() {
+    let fx = fx();
+    let tagged = |tags: &str| {
+        todo_ics("u1", "Synthetic", None)
+            .replace("END:VTODO", &format!("CATEGORIES:{tags}\r\nEND:VTODO"))
+    };
+    fx.write("c1/u1.ics", &tagged("Home,now"));
+    let store =
+        ConflictStore::open_as(&fx.state(), twydo_core::config::StorageFormat::New).unwrap();
+    let id = store
+        .record(
+            NewConflict {
+                uid: "u1".into(),
+                collection: "c1".into(),
+                path: "c1/u1.ics".into(),
+                kind: ConflictKind::BothChanged,
+                held: false,
+                vdir_holds: Side::Remote,
+                local: Some(tagged("home,here")),
+                remote: Some(tagged("Home,there")),
+            },
+            Utc::now(),
+        )
+        .unwrap()
+        .id;
+    let td = TestDaemon::start(&fx);
+    let d: ConflictDetail = td
+        .client()
+        .call("conflicts.show", ConflictsShowParams { id })
+        .unwrap();
+    assert_eq!(d.local.unwrap().tags, ["home", "here"]);
+    assert_eq!(d.remote.unwrap().tags, ["Home", "there"]);
+    assert_eq!(d.current.unwrap().tags, ["Home", "now"]);
+    let tags = d.conflict.tags.unwrap();
+    assert_eq!(tags.local, ["here"]);
+    assert_eq!(tags.remote, ["there"]);
+}
+
+#[test]
 fn conflicts_show_unknown_id_is_not_found() {
     let fx = fx();
     let td = TestDaemon::start(&fx);

@@ -9,6 +9,7 @@ use chrono_tz::Tz;
 use common::own::OwnEnv;
 use common::store::Store;
 use twydo_core::config::StorageFormat;
+use twydo_core::conflicts::{TagDiff, tag_differences, tags_of};
 use twydo_core::edit::own::{apply_changes, new_task};
 use twydo_core::edit::{Change, NewTask, Op, has_effect};
 use twydo_core::form::Form;
@@ -658,6 +659,58 @@ fn reopen_undo_and_move_keep_tags() {
         .find(|(_, text)| text.contains("SUMMARY:t\r\n"))
         .unwrap();
     assert!(moved.0.starts_with("home/") && moved.1.contains(line));
+}
+
+/// An `.ics` text of one task with these extra lines in its VTODO.
+fn conflict_version(lines: &[&str]) -> String {
+    ["BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VTODO", "UID:t"]
+        .iter()
+        .chain(lines)
+        .chain(&["END:VTODO", "END:VCALENDAR", ""])
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\r\n")
+}
+
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|n| n.to_string()).collect()
+}
+
+#[test]
+fn each_side_lists_only_its_own_tags_in_file_order() {
+    let local = conflict_version(&["CATEGORIES:Zeta,Home,Pay Later", "CATEGORIES:alpha"]);
+    let remote = conflict_version(&["CATEGORIES:home,Work"]);
+    assert_eq!(
+        tag_differences(&local, &remote),
+        Some(TagDiff {
+            local: names(&["Zeta", "Pay Later", "alpha"]),
+            remote: names(&["Work"]),
+        })
+    );
+}
+
+#[test]
+fn same_tags_in_other_case_do_not_differ() {
+    let local = conflict_version(&["CATEGORIES:Home,invoice"]);
+    let remote = conflict_version(&["CATEGORIES:Invoice", "CATEGORIES: HOME "]);
+    assert_eq!(tag_differences(&local, &remote), None);
+    assert_eq!(
+        tag_differences(&conflict_version(&[]), &conflict_version(&[])),
+        None
+    );
+}
+
+#[test]
+fn an_unreadable_version_has_no_tag_difference() {
+    let readable = conflict_version(&["CATEGORIES:home"]);
+    for unreadable in [
+        "not a calendar",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n",
+    ] {
+        assert_eq!(tag_differences(unreadable, &readable), None, "{unreadable}");
+        assert_eq!(tag_differences(&readable, unreadable), None, "{unreadable}");
+        assert_eq!(tags_of(unreadable), None, "{unreadable}");
+    }
 }
 
 #[test]

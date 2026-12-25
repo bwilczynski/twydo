@@ -3672,3 +3672,164 @@ fn help_names_the_search_key() {
     let t = text(&render(&mut a, 140, 50));
     assert!(t.contains("search all tasks"), "{t}");
 }
+
+/// A conflict `id` whose two versions hold these extra lines.
+fn conflict_of_lines(id: &str, local: &[&str], remote: &[&str]) -> twydo_core::conflicts::Conflict {
+    let version = |lines: &[&str]| {
+        let lines: String = lines.iter().map(|l| format!("{l}\r\n")).collect();
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:{id}\r\n\
+             SUMMARY:Synthetic {id}\r\n{lines}END:VTODO\r\nEND:VCALENDAR\r\n"
+        )
+    };
+    let mut c = conflict_on(id);
+    c.id = id.to_string();
+    c.local = Some(version(local));
+    c.remote = Some(version(remote));
+    c
+}
+
+#[test]
+fn tag_only_conflict_is_explained() {
+    let c = |id| {
+        conflict_of_lines(
+            id,
+            &["CATEGORIES:home,pay later,urgent"],
+            &["CATEGORIES:Home,work"],
+        )
+    };
+    let (_, t) = chooser(vec![c("c1"), c("c2")], 120, 30);
+    assert_eq!(
+        t.matches("    Tags: only local #\"pay later\" #urgent · only remote #work")
+            .count(),
+        1,
+        "{t}"
+    );
+    assert_eq!(t.matches("tags differ").count(), 1, "{t}");
+
+    // A side with nothing of its own is not named.
+    let one = conflict_of_lines("c1", &[], &["CATEGORIES:work"]);
+    let (_, t) = chooser(vec![one], 120, 30);
+    assert!(t.contains("Tags: only remote #work"), "{t}");
+    assert!(!t.contains("only local"), "{t}");
+    let one = conflict_of_lines("c1", &["CATEGORIES:work"], &[]);
+    let (_, t) = chooser(vec![one], 120, 30);
+    assert!(t.contains("Tags: only local #work"), "{t}");
+    assert!(!t.contains("only remote"), "{t}");
+
+    // A long line is cut to the width; control characters are spaces.
+    let long = format!("CATEGORIES:a\\nb,{}", "x".repeat(80));
+    let (_, t) = chooser(vec![conflict_of_lines("c1", &[&long], &[])], 40, 30);
+    assert!(t.contains("Tags: only local #\"a b\" #xxx"), "{t}");
+    assert!(t.contains("x…│"), "{t}");
+}
+
+#[test]
+fn tag_sides_take_a_row_each_when_one_line_is_too_narrow() {
+    let long = format!("CATEGORIES:{},{}", "a".repeat(20), "b".repeat(20));
+    let c = conflict_of_lines("c1", &[&long], &["CATEGORIES:work"]);
+    let (_, t) = chooser(vec![c.clone()], 60, 30);
+    let lines: Vec<&str> = t.lines().collect();
+    let local = lines
+        .iter()
+        .position(|l| l.contains("    Tags: only local #aaa"))
+        .unwrap_or_else(|| panic!("{t}"));
+    assert!(lines[local].contains("…│"), "{t}");
+    assert!(
+        lines[local + 1].contains("          only remote #work "),
+        "{t}"
+    );
+    // Wide enough for both: one line.
+    let (_, t) = chooser(vec![c.clone()], 120, 30);
+    assert!(t.contains("b · only remote #work"), "{t}");
+
+    // Both rows are counted: with room for one only, neither is drawn and the keys stay.
+    let (_, t) = chooser(vec![c.clone()], 60, 7);
+    assert!(!t.contains("Tags:"), "{t}");
+    assert!(t.contains("+ 1 more: tdo conflicts show c1"), "{t}");
+    assert!(t.contains("l keep local"), "{t}");
+    let (_, t) = chooser(vec![c], 60, 8);
+    assert!(t.contains("only remote #work"), "{t}");
+    assert!(t.contains("l keep local"), "{t}");
+}
+
+#[test]
+fn deleted_side_has_no_tag_line() {
+    for drop_local in [true, false] {
+        let mut c = conflict_of_lines("c1", &["CATEGORIES:home"], &["CATEGORIES:work"]);
+        if drop_local {
+            c.local = None;
+        } else {
+            c.remote = None;
+        }
+        let mut second = c.clone();
+        second.id = "c2".into();
+        let (_, t) = chooser(vec![c, second], 120, 30);
+        assert!(!t.contains("Tags:"), "{t}");
+        assert!(!t.contains("tags"), "{t}");
+    }
+}
+
+#[test]
+fn field_named_tags_is_separate() {
+    let c = |id| {
+        conflict_of_lines(
+            id,
+            &[
+                "CATEGORIES:home",
+                "X-TWYDO-FIELD;X-NAME=Tags;X-PER=SERIES:one",
+            ],
+            &["X-TWYDO-FIELD;X-NAME=Tags;X-PER=SERIES:two"],
+        )
+    };
+    let (_, t) = chooser(vec![c("c1"), c("c2")], 120, 30);
+    let lines: Vec<&str> = t.lines().collect();
+    let tags = lines
+        .iter()
+        .position(|l| l.contains("    Tags: only local #home"))
+        .unwrap_or_else(|| panic!("{t}"));
+    assert!(
+        lines[tags + 1].contains("    Tags: local one · remote two"),
+        "{t}"
+    );
+    assert!(t.contains("tags and 1 field differ"), "{t}");
+}
+
+#[test]
+fn narrow_panel_counts_the_tag_line() {
+    let fields: Vec<String> = (1..=20)
+        .map(|i| format!("X-TWYDO-FIELD;X-NAME=Field{i:02};X-PER=SERIES:"))
+        .collect();
+    let side = |value: &str, tag: &str| {
+        let mut lines: Vec<String> = fields.iter().map(|f| format!("{f}{value}")).collect();
+        lines.push(format!("CATEGORIES:{tag}"));
+        lines
+    };
+    let (local, remote) = (side("1", "home"), side("2", "work"));
+    let c = |id| {
+        conflict_of_lines(
+            id,
+            &local.iter().map(String::as_str).collect::<Vec<_>>(),
+            &remote.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    };
+    let (_, t) = chooser(vec![c("c1"), c("c2")], 100, 24);
+    assert!(
+        t.contains("Tags: only local #home · only remote #work"),
+        "{t}"
+    );
+    assert!(t.contains("Field16:"), "{t}");
+    assert!(!t.contains("Field17:"), "{t}");
+    assert!(t.contains("+ 4 more: tdo conflicts show c1"), "{t}");
+    let (mut a, _) = chooser(vec![c("c1"), c("c2")], 100, 24);
+    a.conflict_cursor = 1;
+    let t = text(&render(&mut a, 100, 24));
+    assert!(t.contains("+ 4 more: tdo conflicts show c2"), "{t}");
+    let (_, t) = chooser(vec![c("c1"), c("c2")], 100, 60);
+    assert!(t.contains("tags and 20 fields differ"), "{t}");
+
+    // No room for any item: the tag line is one of those counted.
+    let (_, t) = chooser(vec![c("c1")], 100, 7);
+    assert!(!t.contains("Tags:"), "{t}");
+    assert!(t.contains("+ 21 more: tdo conflicts show c1"), "{t}");
+}

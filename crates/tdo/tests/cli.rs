@@ -787,6 +787,29 @@ mod conflicts {
         let out = shown(version("1", ""), version("1", ""));
         assert!(!out.contains("differ"), "{out}");
     }
+
+    #[test]
+    fn tags_are_shown_for_every_version_and_where_they_differ() {
+        let local = version("1", "CATEGORIES:home,pay later\r\n");
+        let remote = version("2", "CATEGORIES:Home,a\\nb\r\n");
+        let out = shown(local, remote);
+        assert!(out.contains("  TAGS: #home #\"pay later\"\n"), "{out}");
+        assert!(out.contains("  TAGS: #Home #\"a b\"\n"), "{out}");
+        assert!(
+            out.contains(
+                "Tags: only local #\"pay later\" · only remote #\"a b\"\n\
+                 fields that differ:\n  Amount: local 1 · remote 2\n"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_version_without_tags_prints_no_tags_line() {
+        let out = shown(version("1", ""), version("1", "CATEGORIES:work\r\n"));
+        assert_eq!(out.matches("  TAGS: ").count(), 1, "{out}");
+        assert!(out.contains("Tags: only remote #work\ncurrent:\n"), "{out}");
+    }
 }
 
 #[cfg(unix)]

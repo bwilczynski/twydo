@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::StorageFormat;
 use crate::model::fields::{CustomField, FIELD, Per, Unclear, read_fields, same_name};
 use crate::model::own::master_todo;
+use crate::model::tags::{read_tags, same_tag};
 use crate::store::fsio::{remove_durable, sync_dir, write_atomic};
 use crate::store::journal::{RequestRef, new_op_id};
 use crate::sync::resolve::Resolution;
@@ -243,6 +244,36 @@ pub fn field_differences(local: &str, remote: &str) -> Vec<FieldDiff> {
         name: r.name,
     }));
     out
+}
+
+/// The tags only one of two versions of a task has, as spelled there, in file order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TagDiff {
+    pub local: Vec<String>,
+    pub remote: Vec<String>,
+}
+
+/// The tags of an `.ics` text; `None` for an unreadable text.
+pub fn tags_of(text: &str) -> Option<Vec<String>> {
+    let cal = crate::ical::parse(text.as_bytes()).ok()?;
+    master_todo(&cal).map(read_tags)
+}
+
+/// The tags that differ between two `.ics` versions of a task. `None` when both have the
+/// same ones, or either version cannot be read.
+pub fn tag_differences(local: &str, remote: &str) -> Option<TagDiff> {
+    let (local, remote) = (tags_of(local)?, tags_of(remote)?);
+    let only = |of: &[String], other: &[String]| -> Vec<String> {
+        of.iter()
+            .filter(|t| !other.iter().any(|o| same_tag(t, o)))
+            .cloned()
+            .collect()
+    };
+    let diff = TagDiff {
+        local: only(&local, &remote),
+        remote: only(&remote, &local),
+    };
+    (!diff.local.is_empty() || !diff.remote.is_empty()).then_some(diff)
 }
 
 /// Exclusive advisory lock on `conflicts/.lock`, released on drop.

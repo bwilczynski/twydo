@@ -6,6 +6,7 @@ use std::time::Duration;
 use chrono::Utc;
 use clap::{Subcommand, ValueEnum};
 use twydo_core::conflicts::{ConflictKind, FieldDiff};
+use twydo_core::model::tags::shown;
 use twydo_core::sync::hook::{VDIR_ENV, conflict_hook};
 use twydo_daemon::protocol::admin::{
     ConflictDetail, ConflictList, ConflictView, ConflictsResolveParams, ConflictsShowParams,
@@ -14,7 +15,7 @@ use twydo_daemon::protocol::admin::{
 
 use super::{EXIT_ERROR, resolve_config};
 use crate::client::{self, CLI_TIMEOUT, Target};
-use crate::ui::conflicts::{NOT_THERE, field_name, kind_suffix};
+use crate::ui::conflicts::{NOT_THERE, field_name, kind_suffix, tag_line};
 use crate::ui::flatten;
 
 /// Which version to keep.
@@ -138,6 +139,10 @@ fn print_version(v: &VersionView) {
     ] {
         println!("  {prop}: {}", value.as_deref().unwrap_or_default());
     }
+    if !v.tags.is_empty() {
+        let tags: Vec<String> = v.tags.iter().map(|t| shown(t)).collect();
+        println!("  TAGS: {}", tags.join(" "));
+    }
 }
 
 /// One differing field; values from other programs may hold control characters.
@@ -175,6 +180,9 @@ fn show(target: &Target, id: &str) -> i32 {
                 }
             }
         }
+    }
+    if let Some(tags) = &d.conflict.tags {
+        println!("{}", tag_line(tags));
     }
     if !d.conflict.fields.is_empty() {
         println!("fields that differ:");
@@ -267,6 +275,7 @@ mod tests {
             detected: Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).unwrap(),
             storage,
             fields: Vec::new(),
+            tags: None,
         }
     }
 

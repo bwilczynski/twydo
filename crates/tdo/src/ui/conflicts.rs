@@ -5,8 +5,9 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
-use twydo_core::conflicts::FieldDiff;
+use twydo_core::conflicts::{FieldDiff, TagDiff};
 use twydo_core::model::Per;
+use twydo_core::model::tags::shown;
 use twydo_daemon::protocol::admin::{ConflictView, WireConflictKind, WireConflictState};
 use unicode_width::UnicodeWidthStr;
 
@@ -51,6 +52,35 @@ pub(crate) fn shown_name(name: &str) -> &str {
 /// What follows a value when the two sides differ in kind.
 pub(crate) fn kind_suffix(per: Option<Per>) -> String {
     per.map_or_else(String::new, |per| format!(" ({})", per.words()))
+}
+
+/// `only local #a` and `only remote #b`, without the side that has none of its own.
+fn tag_sides(diff: &TagDiff) -> Vec<String> {
+    [("local", &diff.local), ("remote", &diff.remote)]
+        .into_iter()
+        .filter(|(_, tags)| !tags.is_empty())
+        .map(|(side, tags)| {
+            let tags: Vec<String> = tags.iter().map(|t| shown(t)).collect();
+            format!("only {side} {}", tags.join(" "))
+        })
+        .collect()
+}
+
+/// `Tags: only local #a · only remote #b`.
+pub(crate) fn tag_line(diff: &TagDiff) -> String {
+    format!("Tags: {}", tag_sides(diff).join(" · "))
+}
+
+/// The tag line, or each side on a row of its own when one line has no room for both.
+fn tag_rows(diff: &TagDiff, width: usize) -> Vec<String> {
+    let line = format!("    {}", tag_line(diff));
+    let sides = tag_sides(diff);
+    if line.width() <= width || sides.len() < 2 {
+        return vec![truncate(&line, width)];
+    }
+    let rows = ["    Tags: ", "          "].into_iter().zip(sides);
+    rows.map(|(start, side)| truncate(&format!("{start}{side}"), width))
+        .collect()
 }
 
 /// `s` in `width` cells, cut so that where it differs from `other` stays in sight.
@@ -132,33 +162,46 @@ fn field_rows(f: &FieldDiff, width: usize) -> Vec<String> {
     vec![format!("    {name}:"), own(0), own(1)]
 }
 
-/// The differing fields of the selected conflict, in at most `room` lines.
-fn field_lines(c: &ConflictView, width: usize, room: usize) -> Vec<Line<'static>> {
-    let fields: Vec<Vec<String>> = c.fields.iter().map(|f| field_rows(f, width)).collect();
+/// The differing tags and fields of the selected conflict, in at most `room` lines.
+fn difference_lines(c: &ConflictView, width: usize, room: usize) -> Vec<Line<'static>> {
+    let tags = c.tags.iter().map(|t| tag_rows(t, width));
+    let items: Vec<Vec<String>> = tags
+        .chain(c.fields.iter().map(|f| field_rows(f, width)))
+        .collect();
+    let count = items.len();
     // A line is kept for the count of those left out, when any are.
-    let room = if fields.iter().map(Vec::len).sum::<usize>() > room {
+    let room = if items.iter().map(Vec::len).sum::<usize>() > room {
         room.saturating_sub(1)
     } else {
         room
     };
     let mut lines: Vec<Line> = Vec::new();
-    let mut shown = 0;
-    for rows in fields {
+    let mut listed = 0;
+    for rows in items {
         if lines.len() + rows.len() > room {
             break;
         }
         lines.extend(rows.into_iter().map(Line::raw));
-        shown += 1;
+        listed += 1;
     }
-    if shown < c.fields.len() {
-        let more = format!(
-            "    + {} more: tdo conflicts show {}",
-            c.fields.len() - shown,
-            c.id
-        );
+    if listed < count {
+        let more = format!("    + {} more: tdo conflicts show {}", count - listed, c.id);
         lines.push(Line::styled(truncate(&more, width), dim()));
     }
     lines
+}
+
+/// What differs in a conflict that is not selected, if tags or fields do.
+fn difference_summary(c: &ConflictView) -> Option<String> {
+    let tags = c.tags.is_some();
+    Some(match (tags, c.fields.len()) {
+        (false, 0) => return None,
+        (false, 1) => "1 field differs".to_string(),
+        (false, n) => format!("{n} fields differ"),
+        (true, 0) => "tags differ".to_string(),
+        (true, 1) => "tags and 1 field differ".to_string(),
+        (true, n) => format!("tags and {n} fields differ"),
+    })
 }
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
@@ -196,14 +239,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         lines.push(Line::from(spans));
         if i == app.conflict_cursor {
             // The head and the kind take two of the lines.
-            lines.extend(field_lines(c, w, room.saturating_sub(2)));
+            lines.extend(difference_lines(c, w, room.saturating_sub(2)));
             selected = start..lines.len();
-        } else if !c.fields.is_empty() {
-            let count = match c.fields.len() {
-                1 => "1 field differs".to_string(),
-                n => format!("{n} fields differ"),
-            };
-            lines.push(Line::styled(format!("  {count}"), dim()));
+        } else if let Some(summary) = difference_summary(c) {
+            lines.push(Line::styled(format!("  {summary}"), dim()));
         }
     }
     let height = u16::try_from(lines.len() + 4).unwrap_or(u16::MAX);
