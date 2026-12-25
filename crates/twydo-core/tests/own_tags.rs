@@ -714,6 +714,21 @@ fn an_unreadable_version_has_no_tag_difference() {
 }
 
 #[test]
+fn a_rebase_keeps_the_typing_when_the_saved_tags_did_not_change() {
+    let task = load(&["CATEGORIES:home,work"]);
+    let other_order = load(&["CATEGORIES:work,home"]);
+    let open = |t: &Task| Form::open(t, false, Tz::Europe__Warsaw);
+    let mut here = open(&task);
+    for typed in ["home, work, ", "home, work, invo", "Home,work", "home,"] {
+        here.tags.text = typed.into();
+        for saved in [&task, &other_order] {
+            let (card, _) = here.rebase(open(saved));
+            assert_eq!(card.tags.text, typed);
+        }
+    }
+}
+
+#[test]
 fn the_card_reads_a_quoted_tag() {
     let task = load(&["CATEGORIES:pay later"]);
     let mut card = Form::open(&task, false, Tz::Europe__Warsaw);

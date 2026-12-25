@@ -11,6 +11,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph};
 use twydo_core::form::FieldRow;
 use twydo_core::model::fields::{Per, Unclear};
+use twydo_core::model::tags::shown;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -29,6 +30,7 @@ const FULL_NAME: usize = 60;
 /// The fewest cells a value keeps beside its kind.
 const LEAST_VALUE: usize = 8;
 const ADD: &str = "+ field";
+const TAGS_HINT: &str = "separated by commas";
 const HINTS: &str = " Ctrl-s save · Tab next · Esc cancel ";
 /// The footer on a field with format help; `?` comes first so a narrow card keeps it.
 const HELP_HINTS: &str = " ? help · Ctrl-s save · Tab next · Esc cancel ";
@@ -213,6 +215,41 @@ fn wrap(text: &str, w: usize) -> Vec<String> {
     }
     // Only a grapheme wider than the whole line is still too long.
     out.into_iter().map(|l| truncate(&l, w)).collect()
+}
+
+/// The Tags row: the names as typed, then, dim and in the room the text leaves, the stored
+/// tags it cannot hold. A `…` says when not all of those fit.
+fn tags_row(e: &EditForm, focused: bool, column: usize, w: usize) -> Line<'static> {
+    let vw = w.saturating_sub(column);
+    let text = &e.tags.text;
+    let kept: Vec<String> = e.tags.kept().iter().map(|t| shown(t)).collect();
+    // The kept tags say there is something, so no placeholder beside them. A tag may be called
+    // none.
+    let placeholder = if kept.is_empty() { "(none)" } else { "" };
+    let kept = kept.join(" ");
+    // The text in `w` cells, the gap after it and the cells left beyond that.
+    let fitted = |w: usize| {
+        let v = value(text, focused.then(|| e.caret()), placeholder, w);
+        let used: usize = v.iter().map(|s| s.content.width()).sum();
+        let gap = if used == 0 { 0 } else { 2 };
+        (v, gap, vw.saturating_sub(used + gap))
+    };
+    let (mut v, mut gap, mut room) = fitted(vw);
+    if kept.width() > room {
+        // The text leaves cells for the gap and the `…`.
+        (v, gap, room) = fitted(vw.saturating_sub(3).max(1));
+    }
+    if !kept.is_empty() {
+        if room > 0 {
+            v.push(Span::raw(" ".repeat(gap)));
+            v.push(Span::styled(truncate(&kept, room), dim()));
+        }
+    } else if focused && text.is_empty() && TAGS_HINT.width() <= room {
+        v.push(Span::styled(format!("  {TAGS_HINT}"), dim()));
+    }
+    let mut line = vec![label("Tags", column, focused)];
+    line.extend(v);
+    Line::from(line)
 }
 
 /// One custom field: its value, and its kind or flaw at the right edge. A focused name that
@@ -411,6 +448,13 @@ fn body_with(app: &App, e: &EditForm, w: usize, room: HelpRoom) -> Option<Body> 
         }
     }
 
+    if e.tags.show {
+        let focused = e.spot() == Spot::Tags;
+        if focused {
+            (focus, value_at) = (out.len()..out.len() + 1, out.len());
+        }
+        out.push(tags_row(e, focused, column, w));
+    }
     for (i, row) in e.custom.rows.iter().enumerate() {
         let focused = e.spot() == Spot::Row(i);
         let start = out.len();
@@ -487,7 +531,7 @@ fn block(e: &EditForm, width: u16) -> Block<'static> {
             Spot::Row(_) => fitting(&PLAIN_ROW_HINTS, width),
             Spot::Add if e.custom.adding.trim().is_empty() => EMPTY_ADD_HINTS,
             Spot::Add => ADD_HINTS,
-            Spot::Builtin(_) => HINTS,
+            Spot::Builtin(_) | Spot::Tags => HINTS,
         };
         Span::styled(hints, dim())
     };

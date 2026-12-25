@@ -317,6 +317,7 @@ const HELP: &[(&str, &str, bool)] = &[
     ("r", "card on the Repeat field", false),
     ("A", "card on the Alert field", false),
     ("F", "card on the first this-time field", false),
+    ("#", "card on the Tags row", false),
     ("a", "add items to a project or checklist", false),
     (
         "ct  cp  cc",

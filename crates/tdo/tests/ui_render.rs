@@ -395,7 +395,7 @@ fn help_lists_new_keys() {
     let mut a = app();
     a.show_help = true;
     let t = text(&render(&mut a, 120, 40));
-    for key in ["o  O", "a ", "ct  cp  cc", "r "] {
+    for key in ["o  O", "a ", "ct  cp  cc", "r ", "#  "] {
         assert!(t.contains(key), "help lacks {key:?}: {t}");
     }
     assert!(t.contains("new task below / above"), "{t}");
@@ -3012,6 +3012,7 @@ fn twenty_fields_scroll_with_the_focus_and_the_error_in_sight() {
         let want = match spot {
             Spot::Row(i) => format!("Field {:02}  value {:02}[ ]", i + 1, i + 1),
             Spot::Add => "+ field   [ ]".into(),
+            Spot::Tags => unreachable!("the task has no tags"),
             Spot::Builtin(Field::Title) => "Pay electricity[ ]".into(),
             Spot::Builtin(Field::List) => "▌synthetic ▸".into(),
             Spot::Builtin(Field::Due) => "Due       2026-11-28[ ]".into(),
@@ -3832,4 +3833,117 @@ fn narrow_panel_counts_the_tag_line() {
     let (_, t) = chooser(vec![c("c1")], 100, 7);
     assert!(!t.contains("Tags:"), "{t}");
     assert!(t.contains("+ 21 more: tdo conflicts show c1"), "{t}");
+}
+
+#[test]
+fn card_without_tags_looks_as_before() {
+    let (_dir, mut a) = bill_app(MONTHLY);
+    press(&mut a, 'i');
+    let card = text(&render(&mut a, 120, 30));
+    assert!(!card.contains("Tags"), "{card}");
+    assert!(!a.form.as_ref().unwrap().spots().contains(&Spot::Tags));
+}
+
+#[test]
+fn an_empty_tags_row_hints_how_to_separate_names() {
+    let (_dir, mut a) = bill_app(MONTHLY);
+    press(&mut a, '#');
+    let card = marked_text(&render(&mut a, 120, 30));
+    let row = row_with(&card, "│ │ Tags");
+    assert!(row.contains("Tags    [ ]  separated by commas"), "{card}");
+    // Between Alert and Notes.
+    let at = |s: &str| card.find(s).unwrap_or_else(|| panic!("{s}:\n{card}"));
+    assert!(at("│ │ Alert ") < at("│ │ Tags "), "{card}");
+    assert!(at("│ │ Tags ") < at("│ │ Notes "), "{card}");
+    // Too narrow for the hint: it is left out, not wrapped.
+    let narrow = text(&render(&mut a, 30, 30));
+    assert!(narrow.contains("Tags"), "{narrow}");
+    assert!(!narrow.contains("separated"), "{narrow}");
+    press_key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
+    let card = text(&render(&mut a, 120, 30));
+    assert!(
+        row_with(&card, "│ │ Tags").contains("Tags    (none) "),
+        "{card}"
+    );
+}
+
+#[test]
+fn a_very_short_card_keeps_the_focused_tags_row_in_sight() {
+    let (_dir, mut a) = bill_app("CATEGORIES:home\r\n");
+    press(&mut a, '#');
+    for h in 6..=12 {
+        let screen = marked_text(&render(&mut a, 120, h));
+        assert!(screen.contains("home[ ]"), "height {h}:\n{screen}");
+    }
+}
+
+#[test]
+fn kept_tags_are_shown() {
+    let (_dir, mut a) = bill_app("CATEGORIES:home,pay later,a\\,b,c\\,d e\r\n");
+    press(&mut a, 'i');
+    let card = text(&render(&mut a, 120, 30));
+    let row = row_with(&card, "│ │ Tags");
+    assert!(
+        row.contains("Tags    home, pay later  #a,b #\"c,d e\""),
+        "{card}"
+    );
+    let buf = render(&mut a, 120, 30);
+    let y = (0..buf.area.height)
+        .find(|&y| line(&buf, y).contains("│ │ Tags"))
+        .unwrap();
+    let x = (0..buf.area.width)
+        .find(|&x| buf[(x, y)].symbol() == "#")
+        .unwrap();
+    assert!(buf[(x, y)].modifier.contains(Modifier::DIM));
+
+    // With nothing else to show, there is no placeholder beside them.
+    let (_dir, mut a) = bill_app("CATEGORIES:a\\,b\r\n");
+    press(&mut a, 'i');
+    let card = text(&render(&mut a, 120, 30));
+    assert!(
+        row_with(&card, "│ │ Tags").contains("Tags    #a,b "),
+        "{card}"
+    );
+    press_key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    press(&mut a, '#');
+    let card = marked_text(&render(&mut a, 120, 30));
+    assert!(
+        row_with(&card, "│ │ Tags").contains("Tags    [ ]  #a,b "),
+        "{card}"
+    );
+}
+
+#[test]
+fn wide_tags_keep_the_cursor_in_view() {
+    let long = "東京東京東京東京,買い物買い物買い物,garden-and-balcony-plants";
+    let (_dir, mut a) = bill_app(&format!("CATEGORIES:{long},kept\\,one\r\n"));
+    press(&mut a, '#');
+    let card = marked_text(&render(&mut a, 60, 30));
+    let row = row_with(&card, "Tags ");
+    // A full row still says that there are more.
+    assert!(row.contains("plants[ ]") && row.contains('…'), "{card}");
+    assert!(!row.contains("#kept"), "{card}");
+    // Home: the start is in view, and the kept tag is still the part that is cut.
+    press_key(&mut a, KeyCode::Home, KeyModifiers::NONE);
+    let card = marked_text(&render(&mut a, 60, 30));
+    let row = row_with(&card, "Tags ");
+    assert!(row.contains("[東]") && row.contains('…'), "{card}");
+    // One cell of room is left beside the text: it takes the mark.
+    let (_dir, mut a) = bill_app("CATEGORIES:home,kept\\,one\r\n");
+    press(&mut a, '#');
+    let width = (12..60).find(|&w| {
+        let card = marked_text(&render(&mut a, w, 30));
+        row_with(&card, "Tags ").contains("home[ ]  …")
+    });
+    assert!(width.is_some(), "no width shows the mark alone");
+    // Room left after the text: the kept tag is cut to it.
+    let (_dir, mut a) =
+        bill_app("CATEGORIES:home,a-very-long-kept-tag-that\\,does-not-fit-here\r\n");
+    press(&mut a, '#');
+    let card = marked_text(&render(&mut a, 50, 30));
+    let row = row_with(&card, "Tags ");
+    assert!(
+        row.contains("home[ ]  #a-very") && row.contains('…'),
+        "{card}"
+    );
 }

@@ -311,7 +311,7 @@ const NO_TYPES: &str = "the new format has no task types";
 /// The message a sync that went well leaves.
 pub const SYNC_DONE: &str = "sync done";
 /// The keys that write or edit, ignored while an overlay hides the task list.
-const BEHIND_OVERLAY: &str = "xtT[]{}duimroOac JK<>";
+const BEHIND_OVERLAY: &str = "xtT[]{}duimroOac JK<>#";
 /// How long a success message stays.
 const MESSAGE_SECS: i64 = 5;
 
@@ -1008,6 +1008,12 @@ impl App {
                     form.open_fields();
                 }
             }
+            '#' => {
+                self.open_form(Field::Title);
+                if let Some(form) = self.form.as_mut() {
+                    form.open_tags();
+                }
+            }
             'm' => self.open_picker(),
             _ => {}
         }
@@ -1251,7 +1257,7 @@ impl App {
     /// error, and a typed field the saved version changed too is named before it (see
     /// [`EditForm::shown_error`]), since saving replaces it.
     /// When the task is gone the form closes and the error becomes the message, after the
-    /// typed custom fields, which would otherwise go unseen or be cut off.
+    /// typed tags and custom fields, which would otherwise go unseen or be cut off.
     fn refresh_form(&mut self, error: String) {
         let (Some(form), Some(base)) = (&self.form, &self.form_base) else {
             return;
@@ -1263,7 +1269,8 @@ impl App {
         };
         let old = base.find(&uid);
         let Some(now_idx) = self.snapshot.find(&uid) else {
-            let mut typed = form.custom.typed();
+            let mut typed = form.tags.typed();
+            typed.extend(form.custom.typed());
             typed.extend(form.not_saved.iter().cloned());
             let message = match typed.is_empty() {
                 true => error,

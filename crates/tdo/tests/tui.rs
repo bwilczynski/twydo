@@ -987,3 +987,15 @@ fn keys_that_open_a_card_under_the_conflicts_panel_need_the_drawn_row() {
         assert_eq!(app.message.as_deref(), Some(CHANGED));
     }
 }
+
+#[test]
+fn hash_is_dropped_when_a_sync_removed_the_task() {
+    let (env, _daemon, mut app, mut session) = on_all(&two_tasks());
+    assert_eq!(selected_title(&app).as_deref(), Some("One"));
+    fs::remove_file(env.vdir().join("inbox/a.ics")).unwrap();
+    published_unseen(&env, &session, |a| a.snapshot.tasks.len() == 1);
+
+    step(&mut app, &mut session, Some(key('#')), now());
+    assert_eq!(app.message.as_deref(), Some(CHANGED));
+    assert!(app.form.is_none());
+}
