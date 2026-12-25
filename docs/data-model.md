@@ -35,6 +35,8 @@ are named from their UID; existing filenames are preserved.
 | `X-TWYDO-SERIES-DUE` | The due the series gives an occurrence whose due was moved on its own |
 | `X-TWYDO-COPY-OF` | UID of the live repeating task represented by a completed copy |
 | `X-TWYDO-ORDER` | Subtask order key |
+| `X-TWYDO-FIELD` | A [custom field](#custom-fields), one property per field |
+| `X-TWYDO-OCCURRENCE` | Tells one [occurrence](#custom-fields) of a repeating task from the next |
 | `VALARM` | Reminder; relative triggers written by Twydo are anchored to the end (due) |
 | `CREATED`, `DTSTAMP`, `LAST-MODIFIED`, `SEQUENCE` | Creation and change stamps |
 
@@ -127,11 +129,70 @@ Two limits:
 
 An older Twydo ignores the property, so upgrade every device before moving a single occurrence.
 
+## Custom fields
+
+A task may carry fields with a name and a value ([tasks.md](tasks.md#custom-fields)). Each is one
+property, in the order shown, and a task that has repeated also has a stamp:
+
+```
+X-TWYDO-FIELD;X-NAME=Supplier;X-PER=SERIES:billing@supplier.example
+X-TWYDO-FIELD;X-NAME=Amount;X-PER=OCCURRENCE:214.50 PLN
+X-TWYDO-OCCURRENCE:5aae6b3e8744417c8bbe0488fb83dce5
+```
+
+`X-PER` is the kind: `SERIES` ("every time") or `OCCURRENCE` ("this time"). The value is escaped
+iCalendar TEXT of one line, without control characters and at most 500 characters; it may be empty.
+A name has 1 to 30 characters after trimming, without control characters or `"` `:` `;` `,` `=`.
+Names are unique in a task, ignoring case. A task has at most 20 fields; more, written by another
+program, are all read and shown, and none can be added. Limits count characters of the decoded text.
+An edit changes only the field it names. Other fields keep their bytes, and a rewritten line keeps
+its unknown parameters, which may be quoted differently.
+
+**The stamp.** When a repeating task advances, or a subtask moves on with its repeating parent, the
+live task gets a new `X-TWYDO-OCCURRENCE`, also when it has no fields. It is the first 32 lowercase
+hex digits of SHA-256 over these lines, joined with newlines:
+
+1. the UID;
+2. the previous stamp, or empty;
+3. the raw date the series gives the occurrence being left (`X-TWYDO-SERIES-DUE` when it counts,
+   else `DUE`, else `DTSTART`, else empty);
+4. the raw date of the occurrence being entered (the live task's `DUE` after the advance, else
+   `DTSTART`, else empty);
+5. for a subtask that advances with its parent, the parent's new stamp, else empty.
+
+So every occurrence has its own stamp, also when the due stays the same. Two devices that reach the
+same next occurrence write the same one; completions on different days that give different next
+occurrences give different stamps, also for undated subtasks. The completed copy keeps the stamp it
+had. A task that has never advanced has none.
+
+**Unclear fields** come from other programs. They never make a task read-only or stop a completion:
+
+| Reason | When |
+|---|---|
+| kind unknown | `X-PER` is missing, unknown or given twice |
+| name not valid | `X-NAME` is missing, given twice or outside the limits |
+| name used twice | two fields have one name, ignoring case |
+| value not valid | the value is too long or has control characters |
+
+The value of a field whose kind is unknown is never shown, on screen, over the socket or in an
+export, and completing leaves the field as it is. A field with a clear kind follows its kind on
+completion, whatever else is wrong with it. An unclear field is removed on the
+[edit card](tui.md#custom-fields), not by name.
+
+**Update every machine first.** Run this version of `tdo` on every machine that shares the tasks
+before you add any field, and let queued changes finish before you update a machine. An older `tdo`
+treats a task with two or more fields as read-only: it cannot be edited or completed there. A task
+with one field it does complete, but it does not know the kinds: the old value stays on the next
+occurrence and the stamp does not change, so an old amount looks current and a late edit is not
+refused. Devices share only the files, so nothing can prevent this. The phone page comes from the
+daemon's machine, so updating that machine updates it.
+
 ## Read-only resources
 
 `tdo op check <uid>` reports the structural reason for a task marked read-only.
 Reasons include 2Do metadata, recurrence overrides or extra recurrence dates, a missing
-or duplicate UID, repeated singleton or Twydo properties, invalid dates or incompatible
+or duplicate UID, repeated singleton properties or Twydo properties other than `X-TWYDO-FIELD`,
+invalid dates or incompatible
 start and due, unsupported status or repeat rules, and ambiguous or broken parent links.
 Tasks with these properties can still appear in views and deliver reminders based on
 the standard fields Twydo can read. A family write that needs an unwritable member is

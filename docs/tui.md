@@ -33,7 +33,7 @@
   A parent shows its live subtask count, for example `[2/3]`. The bar on the left is
   the list's colour. Overdue rows are red. Completed titles are struck through, including
   selected rows, parents and their completed subtasks.
-- **Details** (right): the selected task's list, dates, repeat, alerts, warnings, its subtasks and notes. It appears when the terminal is at least 110 columns wide, and is empty while the sidebar has focus.
+- **Details** (right): the selected task's list, dates, repeat, alerts, [custom fields](#custom-fields), warnings, its subtasks and notes. It appears when the terminal is at least 110 columns wide, and is empty while the sidebar has focus.
 - **Status line**: the mode (`NORMAL`, `INSERT`, `COMMAND`), the focused pane, key hints or the
   last message, and the open view with the task cursor's position in it (only the
   view's name while the sidebar has focus). An indicator appears when files could not be read
@@ -109,6 +109,7 @@ These act when the Tasks or Details pane has focus.
 | `i`, or `Enter` on a task without subtasks | edit card |
 | `r` | edit card, on the Repeat field |
 | `A` | edit card, on the Alert field |
+| `F` | edit card, on the first "this time" [custom field](#custom-fields), else on `+ field` |
 
 On a parent, family operations act on its subtasks; see
 [tasks.md](tasks.md#completing-reopening-moving-deleting).
@@ -155,7 +156,7 @@ terminal to use Option as Meta.
 | `:sync on` / `:sync off` | switch automatic sync on or off ([sync.md](sync.md#when-edits-sync)); on starts a sync when edits are unsynced; any other argument shows the usage |
 | `:sync! <list>` | sync and accept that a list was emptied on purpose ([sync.md](sync.md)) |
 | `:discover` | find lists created on another device (local folders only), then sync, and reload the lists ([sync.md](sync.md#new-lists-from-other-devices)); any argument shows the usage |
-| `:conflicts` | show sync conflicts; `l` keeps the local version, `r` the remote one |
+| `:conflicts` | show sync conflicts, with the [custom fields](sync.md#conflicts) that differ; `l` keeps the local version, `r` the remote one |
 | `:errors` | show unreadable files and sync errors; j/k scroll |
 | `:lists` | manage all lists, including hidden and archived lists, or resume a pending list save |
 | `:list-backups` | browse completed raw collection backups |
@@ -320,6 +321,8 @@ Fields, in `Tab` order:
 | Alert | how long before the due date or time to remind (below); `none` for no alert. Not shown on the blank new-task card |
 | Notes | `Enter` opens `$VISUAL` or `$EDITOR` (else `vi`); save and quit to bring the text back |
 
+A task's [custom fields](#custom-fields) are rows between Alert and Notes.
+
 A subtask has no List field because it lives in its parent's list. It otherwise has the same task fields.
 
 - `Tab` / `Shift-Tab` (or `↓` / `↑`) move between fields; `Enter` saves (on List and Notes it
@@ -360,7 +363,8 @@ moves and the status line says `only this one; the series can't move: …`. See
 [tasks.md](tasks.md#moving-one-occurrence).
 
 When the Tasks pane is narrower than 40 columns or too short for the card, the same card opens
-centred over the screen instead, titled `Edit task`.
+centred over the screen instead, titled `Edit task`. When the terminal is too short for the whole
+card, it scrolls to keep the focused field and an error in sight.
 
 Due and Start take:
 
@@ -417,9 +421,55 @@ and saving it unchanged writes nothing. On a task with alerts Twydo can't write 
 read-only ([tasks.md](tasks.md#alerts)).
 
 Tasks use one task form; the Type field is gone. The form has Title, List, Due, Start, Repeat,
-Alert and Notes. On a subtask, List is inherited. A parent has **+ Add subtask**. Date, repeat and
+Alert and Notes, and rows for [custom fields](#custom-fields). On a subtask, List is inherited. A parent has **+ Add subtask**. Date, repeat and
 alert input is parsed and previewed before saving. Invalid data or a structural read-only reason
 leaves the form open with the typed values.
+
+## Custom fields
+
+The card of an existing task lists its [custom fields](tasks.md#custom-fields), one row each. The
+card for a new task has none.
+
+```
+│ │ Alert     none                                │ │
+│ │ Supplier  billing@supplier.example every time │ │
+│ │ Amount    214.50 PLN█               this time │ │
+│ │ + field                                       │ │
+│ │ Notes     —                                   │ │
+│ ╰ Ctrl-s save · Ctrl-t every/this · Ctrl-x remove ╯ │
+```
+
+- **Fill in.** `F` in the Tasks or Details pane opens the card on the first "this time" field, or on
+  `+ field` when there is none. Filling in an amount is `F`, the amount, `Enter`. It is always the
+  same field, also when it already has a value: the cursor is at its end, and `Ctrl-u` clears it.
+  `Tab` goes on to the next.
+- **Add.** On `+ field` type the name, then `Enter` or `:`, then the value; `Enter` then saves the
+  card. `Enter` on an empty `+ field` saves too. Pasting `Amount: 214.50 PLN` there fills in both,
+  split at the first colon, and does not save. A name that did not become a field is refused on save.
+  `+ field` is there when the task has fields, or after `F`.
+- **Kind.** On a repeating task or a subtask of a repeating parent, and while Repeat on the card has
+  text, each row shows `this time` or `every time`, and `Ctrl-t` switches. A new field is for this
+  time.
+- **Remove.** `Ctrl-x` removes the row with the next save. Emptying a value keeps the field. To
+  rename a field, remove it and add another. After removing one of two fields with the same name,
+  save before editing the other or adding that name again.
+- A focused name too long for its column is given in full above its value.
+- The card's changes are one save and one undo step.
+
+A field another program wrote may be [unclear](data-model.md#custom-fields), and its row says why.
+With `kind unknown` the value is not shown; `Ctrl-t` gives the field a kind, "this time" first, and
+an empty value. A field whose name is used twice or is not valid can only be removed. Removing an
+unclear field is refused if the task's file changed since the card was opened.
+
+**When the task changed meanwhile** and a save is refused, the card shows the saved version with your
+typing on top, matching fields by name; the message names the fields your next save replaces. If the
+occurrence was completed, "this time" changes are not carried over: the card says what you typed, as
+in `Amount 214 was for 28 Dec, now completed`, and saving again does not write it.
+
+The Details pane lists the fields after the dates, one line each. A long value ends in `…`; the card
+has the whole text. An empty value shows as `—`, and "this time" fields are marked on a repeating
+task. The task list shows no fields. Below 110 columns there is no Details pane, so the fields are on
+the card only.
 
 ## Reordering items
 

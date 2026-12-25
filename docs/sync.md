@@ -175,6 +175,13 @@ or `(absent)`). `tdo conflicts resolve <id> --keep local|remote|current` keeps o
 TUI, `:conflicts` opens the list (`j`/`k` move, `l` keep local, `r` keep remote, `c` keep current,
 `Esc` closes); a conflicted task is marked `!`.
 
+When the local and remote versions differ in [custom fields](tasks.md#custom-fields), `show` and the
+TUI list those fields with both values, so two versions that differ only in an amount can be told
+apart. `not there` means a version lacks the field; the kinds are added when they differ. A side
+where the field's kind is unknown reads `kind unknown`, never its value. The TUI lists them under
+the selected conflict and counts them under the others. A choice keeps a whole version; fields are
+not merged.
+
 Conflict states: `open`, `chosen` (shown as `chosen: keep local` / `chosen: keep remote`),
 `resolved`, `superseded` (a newer conflict for the same task replaced it). Open and chosen ones
 are unresolved.
@@ -411,7 +418,10 @@ lock taken is queued and applied at the next drain point, which is the sync runn
 recovery, step 5 after reconcile), the daemon when a sync or job ends, any writer that gets the
 lock, or `tdo op --wait`. Rebasing is strict for now: an item whose file changed on another
 device is refused, never merged. A queued edit counts as unsynced from when it was queued, so a
-batch ages from then, not from the drain.
+batch ages from then, not from the drain. The message about a refused edit or new task names the
+[custom field](tasks.md#custom-fields) values it held first, as in `Not saved: Amount 214; …`, so
+they can be typed again. The TUI shows it once nothing hides the status line, and only then counts it
+as told; one it could not show is reported again after a restart.
 
 ## Stopping a sync
 
@@ -534,6 +544,13 @@ Lock order is always run lock, vdir lock, conflicts lock.
   occurrence of a repeating task before a sync, both advance the live task the same way, so
   vdirsyncer sees no conflict; but each adds its own completed copy, so the occurrence shows as
   done twice. Nothing is lost; delete one copy if it bothers you.
+- **An undated subtask of a repeating parent.** Completing the parent writes each subtask that moves
+  on, undated ones too (their [stamp](data-model.md#custom-fields) changes). If another device edits
+  or deletes such a subtask before the sync, that is a conflict.
+- **Changes vdirsyncer does not see.** It treats two versions as the same when they differ only in
+  spaces around a line or in the order of lines, so a change of only the surrounding spaces of a
+  [custom field](tasks.md#custom-fields) value, or of the order of fields, may not reach the other
+  device.
 - **A locked password store stalls sync.** If vdirsyncer fetches the password with `pass` and the
   gpg agent needs your passphrase, vdirsyncer waits for pinentry (a few minutes) while holding the
   vdir lock. Saves in the TUI are queued until it ends.

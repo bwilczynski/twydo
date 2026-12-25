@@ -1,6 +1,6 @@
 # Custom fields on tasks
 
-Date: 2026-12-24. Status: approved by the user on 2026-12-24; not built yet.
+Date: 2026-12-24. Status: approved by the user on 2026-12-24; phase 1 is built.
 
 The user chose own fields over built-in invoice fields and over templates. The first use is
 bills from email (`2026-12-24-bills-from-email-design.md`, proposed separately), which needs an amount per occurrence.
@@ -101,9 +101,11 @@ field's kind, carries the stamp it was based on. If the task has advanced since,
 refused. The check is made when the edit card is carried over to a newer version, when the write is
 submitted, and through the write queue, which already refuses a write if the file changed.
 
-**All writers must be updated first.** An older `tdo` that completes a task leaves the old amount on
-the live task and does not change the stamp. A protocol number cannot prevent that, since devices
-share only the files. The release notes must say so.
+**All writers must be updated first**, before any field is added, and with their queued changes
+finished. An older `tdo` treats a task with two or more fields as read-only, so it cannot edit or
+complete it. A task with one field it completes, leaving the old amount on the live task and the
+stamp unchanged. A protocol number cannot prevent that, since devices share only the files. The
+phone page comes from the daemon's machine. The release notes must say so.
 
 ## 6. TUI
 
@@ -166,14 +168,15 @@ that, two versions that differ only in the amount look the same.
 - `Change` gains `SetField {name, value?, per?, occurrence?}` and `RemoveField {name, occurrence?}`.
   `RemoveFieldAt {index, rev}` removes an unclear or doubled one.
   What is not given stays as it is; an empty value empties the field. `NewTask` gains `fields`, empty
-  when missing. The operation `tasks.form` returns can hold such changes (it takes no field input
-  yet), so this is **protocol generation 8**, with the web
+  when missing. `tasks.form` takes no field input yet, so the operation it returns leaves fields as
+  they are; the operation's change types are new, so this is **protocol generation 8**, with the web
   app's number raised at the same time.
 - Snapshot, `tasks.get` and `export-json` gain `fields: [{name, value, per, unclear?}]` and the stamp.
 - `tdo op edit <UID> --this-time "Amount=214.50 PLN" --every-time "Supplier=…" --remove-field "Old"`,
   each repeatable and written as one edit. `tdo op add` takes the first two. Once a task has
-  repeated, a "this time" edit also needs `--occurrence <stamp>`, from `tdo export-json`: the CLI
-  cannot know which occurrence a script looked at, so it never fills the stamp in.
+  repeated, a change to a "this time" field or of a kind also needs `--occurrence <stamp>`, from
+  `tdo export-json`: the CLI cannot know which occurrence a script looked at, so it never fills the
+  stamp in.
 - The phone's edit form leaves fields alone: what it does not send stays as it is. It shows them in
   phase 2.
 
