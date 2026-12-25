@@ -771,6 +771,17 @@
             ],
             "description": "The storage format the conflict was detected under; omitted for the legacy format."
           },
+          "tags": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TagDiff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tags only one of the two versions has; absent when they have the same ones or\neither version was deleted."
+          },
           "title": {
             "description": "The task's `SUMMARY` from either version (local first); absent when neither has one.",
             "type": [
@@ -4266,6 +4277,28 @@
         ],
         "type": "object"
       },
+      "TagDiff": {
+        "description": "The tags only one of two versions of a task has, as spelled there, in file order.",
+        "properties": {
+          "local": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "remote": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "local",
+          "remote"
+        ],
+        "type": "object"
+      },
       "TaskDetail": {
         "properties": {
           "alerts": {
@@ -4808,6 +4841,14 @@
               "string",
               "null"
             ]
+          },
+          "tags": {
+            "default": [],
+            "description": "All tags of this version; empty when it has none or cannot be read.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"

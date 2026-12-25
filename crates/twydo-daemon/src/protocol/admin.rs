@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use twydo_core::config::StorageFormat;
 use twydo_core::conflicts::{
-    Conflict, ConflictKind, ConflictState, FieldDiff, Side, field_differences,
+    Conflict, ConflictKind, ConflictState, FieldDiff, Side, TagDiff, field_differences,
+    tag_differences, tags_of,
 };
 use twydo_core::store::journal::{Entry, RecoveryReport, Stage};
 use twydo_core::sync::resolve::Resolution;
@@ -112,6 +113,10 @@ pub struct ConflictView {
     /// The custom fields the two versions differ in; empty when either version was deleted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<FieldDiff>,
+    /// The tags only one of the two versions has; absent when they have the same ones or
+    /// either version was deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<TagDiff>,
 }
 
 /// Result of `conflicts.list`.
@@ -133,6 +138,9 @@ pub struct VersionView {
     pub due: Option<String>,
     pub status: Option<String>,
     pub last_modified: Option<String>,
+    /// All tags of this version; empty when it has none or cannot be read.
+    #[serde(default)]
+    pub tags: Vec<String>,
     /// Absolute path of the kept copy; absent for the current version, whose path is `vdir_file`.
     pub file: Option<PathBuf>,
 }
@@ -158,6 +166,7 @@ impl VersionView {
             due: Conflict::field(text, "DUE"),
             status: Conflict::field(text, "STATUS"),
             last_modified: Conflict::field(text, "LAST-MODIFIED"),
+            tags: tags_of(text).unwrap_or_default(),
             file,
         }
     }
@@ -189,6 +198,10 @@ impl ConflictView {
             fields: match (&c.local, &c.remote) {
                 (Some(local), Some(remote)) => field_differences(local, remote),
                 _ => Vec::new(),
+            },
+            tags: match (&c.local, &c.remote) {
+                (Some(local), Some(remote)) => tag_differences(local, remote),
+                _ => None,
             },
         }
     }
