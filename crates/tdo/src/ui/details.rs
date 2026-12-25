@@ -1,5 +1,5 @@
-//! Right pane: the selected task's list, dates, repeat, alerts, warnings, its tasks (on a
-//! parent) and notes.
+//! Right pane: the selected task's list, dates, repeat, alerts, tags, custom fields, warnings,
+//! its tasks (on a parent) and notes.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -10,6 +10,7 @@ use twydo_core::details::{alert_lines, repeat_text, repeats, series_text, subtas
 use twydo_core::format::relative_date;
 use twydo_core::model::Status;
 use twydo_core::model::fields::{CustomField, Per, Unclear};
+use twydo_core::model::tags::shown;
 use twydo_core::views::compare_items;
 use unicode_width::UnicodeWidthStr;
 
@@ -107,6 +108,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     }
     if let Some(s) = &t.start {
         lines.push(field("Start", relative_date(s, app.now)));
+    }
+    if !t.tags.is_empty() {
+        let tags: Vec<String> = t.tags.iter().map(|t| shown(t)).collect();
+        lines.push(field("Tags", tags.join(" ")));
     }
     let repeats = repeats(&app.snapshot, idx);
     let width = inner.width as usize;
