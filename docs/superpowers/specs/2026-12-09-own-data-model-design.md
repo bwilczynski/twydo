@@ -55,7 +55,8 @@ the month repeats; and the compatibility machinery is gone from the code.
 - Closing a parent automatically when its last subtask is done.
 - A Scheduled view.
 - Keeping a task's UID when it moves to another list.
-- Tags, priorities, stars and the other non-goals of the main design (unchanged).
+- Tags, priorities, stars and the other non-goals of the main design (unchanged). The non-goal on
+  tags was later replaced by the [tags design](2026-12-25-tags-design.md).
 
 **Anti-goals**
 - Losing data during the import, including completed history, notes, alerts and repeat rules.

@@ -182,6 +182,11 @@ where the field's kind is unknown reads `kind unknown`, never its value. The TUI
 the selected conflict and counts them under the others. A choice keeps a whole version; fields are
 not merged.
 
+[Tags](tasks.md#tags) that only one version has are listed too, as in `Tags: only local #paid · only
+remote #open`. The TUI shows that line under the selected conflict, and says `tags differ` under the
+others, or `tags and N fields differ` when fields differ too. `show` also lists all tags of each
+version. Tags are not merged either.
+
 Conflict states: `open`, `chosen` (shown as `chosen: keep local` / `chosen: keep remote`),
 `resolved`, `superseded` (a newer conflict for the same task replaced it). Open and chosen ones
 are unresolved.

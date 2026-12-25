@@ -156,6 +156,15 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   "this time" field or changes a kind; a client that leaves it out on a task that has repeated is
   refused. A new task takes `fields` (`{name, value, per?}`). `tasks.form`
   takes no field input: the `op` it returns leaves fields as they are.
+- [Tags](tasks.md#tags). Tasks in `snapshot.get`, `tasks.get`, `tasks.query` and `export` have
+  `tags`, a list of names, each once, as first spelled. `snapshot.get` leaves it out when empty; in
+  the others it is always there. In a `save` or `edit` op, `{"AddTag": {name}}` adds a tag and
+  `{"RemoveTag": {name}}` removes every spelling of one. All removals of an op are applied before
+  its additions, and one tag in both is refused. An op in which no change has an effect (adding a
+  tag that is there, removing one that is not) is refused with `no changes`; when something else
+  has one, such as another change or a move, that is written. A new task takes `tags`, a list of
+  names, empty when left out. `tasks.form` takes no tag input: the `op` it returns leaves tags as
+  they are.
 - `snapshot.get` returns the whole loaded vdir with a `revision`; `status.get` returns sync,
   conflict, journal and refusal state with a `status_rev`.
 - `events.subscribe` starts notifications: `event` (with a rising `seq`: `data.changed`,
@@ -173,7 +182,9 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   `conflicts.list` and `conflicts.show {id}` return conflicts and the detail of one (properties and
   file paths of the local, remote and current copies). A conflict's `fields` lists the custom fields
   its two versions differ in (`{name, local, remote, local_per?, remote_per?}`; a `null` side has no
-  such field, and the kinds are given when they differ). `local` and `remote` are words to show,
+  such field, and the kinds are given when they differ). A conflict's `tags` (`{local, remote}`) lists
+  the tags only one of the two versions has; it is absent when they have the same ones or a version
+  was deleted. Each version in `conflicts.show` has all of its own `tags`. `local` and `remote` are words to show,
   not stored values: an empty value is `—` and an unknown kind `kind unknown`. `status.get` also
   carries the journal entries still unfinished.
 - `notify.test` (no parameters) sends one fixed notification through the sink the daemon uses

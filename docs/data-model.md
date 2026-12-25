@@ -30,6 +30,7 @@ are named from their UID; existing filenames are preserved.
 | `STATUS`, `COMPLETED`, `PERCENT-COMPLETE` | Open or completed state and completion time |
 | `RELATED-TO;RELTYPE=PARENT` | Parent UID for a subtask |
 | `RRULE` | Repeat rule |
+| `CATEGORIES` | [Tags](#tags), on one or several lines |
 | `X-TWYDO-REPEAT-FROM` | `COMPLETION` for completion-anchored repeats; absent means due/start anchored |
 | `X-TWYDO-START-DAY` | Original day anchor needed to preserve monthly/yearly repeat semantics |
 | `X-TWYDO-SERIES-DUE` | The due the series gives an occurrence whose due was moved on its own |
@@ -186,6 +187,31 @@ with one field it does complete, but it does not know the kinds: the old value s
 occurrence and the stamp does not change, so an old amount looks current and a late edit is not
 refused. Devices share only the files, so nothing can prevent this. The phone page comes from the
 daemon's machine, so updating that machine updates it.
+
+## Tags
+
+A task's [tags](tasks.md#tags) are the values of its `CATEGORIES` lines. A task may have several
+lines, each a list of escaped TEXT values separated by commas, with parameters such as `LANGUAGE`.
+All lines of the task count, in file order; those of a `VALARM` do not.
+
+- Names are compared trimmed and in lowercase; accents count. A tag is shown once, as first spelled.
+- Blank values are not tags, but stay in the file.
+- A tag that is added has 1 to 30 characters after trimming, no comma or control character, and does
+  not start with `#`. A task gets at most 20. The limits apply only to added tags: others are read,
+  shown and searched whatever they look like.
+- A new tag goes on the first line without parameters, else on a new line after the last one, so it
+  takes no language that is not its own.
+- Removing a tag takes out every value that is the same tag, on every line. A line left without tags
+  goes.
+- Lines an edit does not change keep their bytes. A changed line keeps its other values as written
+  and its parameters, but may be folded or quoted differently.
+
+Completing a repeating task keeps the tags on the completed copy and on the live task. A new subtask
+gets none from its parent.
+
+Tags alone need no upgrade of every device: an older Twydo keeps these lines when it writes. The
+upgrades that [custom fields](#custom-fields) and [moved occurrences](#a-moved-occurrence) need
+still apply. How other CalDAV programs show or rewrite these lines has not been tested.
 
 ## Read-only resources
 
