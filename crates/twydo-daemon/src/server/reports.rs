@@ -87,6 +87,7 @@ fn task_json(t: &Task, snap: &Snapshot) -> Value {
         "blocked": t.blocked,
         "fields": t.fields,
         "occurrence": t.occurrence,
+        "tags": t.tags,
     })
 }
 

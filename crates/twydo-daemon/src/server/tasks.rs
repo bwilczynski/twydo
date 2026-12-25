@@ -98,6 +98,7 @@ pub fn get(shared: &Arc<Shared>, p: TasksGetParams) -> Result<Value, RpcError> {
         family: snap.family(idx),
         fields: t.fields.clone(),
         occurrence: t.occurrence.clone(),
+        tags: t.tags.clone(),
     };
     let children = details::child_order(snap, tz, idx)
         .into_iter()

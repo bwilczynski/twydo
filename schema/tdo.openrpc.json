@@ -4385,6 +4385,14 @@
             ],
             "description": "subtasks done, of all that count."
           },
+          "tags": {
+            "default": [],
+            "description": "Each tag once, as first spelled.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "title": {
             "type": "string"
           },

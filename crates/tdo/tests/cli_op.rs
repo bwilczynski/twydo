@@ -1988,3 +1988,158 @@ fn an_unclear_or_doubled_field_of_a_repeated_task_gets_the_right_refusal() {
     }
     assert_eq!(list_files(&env), before);
 }
+
+#[test]
+fn op_add_and_edit_tags() {
+    let env = Env::on_new_format();
+    let o = env.op(&[
+        "add",
+        "--list",
+        "list1",
+        "--title",
+        "Synthetic new",
+        "--tag",
+        "#invoice",
+        "--tag",
+        "pay later",
+        "--tag",
+        "Invoice",
+    ]);
+    assert!(o.status.success(), "{}", err(&o));
+    let text = file_titled(&env, "Synthetic new").replace("\r\n ", "");
+    assert!(text.contains("CATEGORIES:invoice,pay later\r\n"), "{text}");
+
+    let edit = |extra: &[&str]| {
+        let mut args = vec!["edit", "own-1"];
+        args.extend_from_slice(extra);
+        env.op(&args)
+    };
+    let o = edit(&["--tag", "one", "--tag", "ONE", "--tag", "#two"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(op_id_ok(out(&o).trim()), "{}", out(&o));
+    assert_eq!(
+        exported(&env, "own-1")["tags"],
+        serde_json::json!(["one", "two"])
+    );
+    let o = edit(&["--remove-tag", "#One", "--tag", "three"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(
+        exported(&env, "own-1")["tags"],
+        serde_json::json!(["two", "three"])
+    );
+
+    // A tag of another program may start with `#`. One `#` is always dropped, so a repeated
+    // command never takes the other tag.
+    fs::write(
+        task_path(&env, "own-hash"),
+        synthetic_task("own-hash", "Synthetic hash", "CATEGORIES:#due,due\r\n"),
+    )
+    .unwrap();
+    env.stop_daemon();
+    for left in ["", "no changes"] {
+        let o = env.op(&["edit", "own-hash", "--remove-tag", "##due"]);
+        assert!(o.status.success(), "{}", err(&o));
+        assert!(out(&o).contains(left), "{}", out(&o));
+        assert_eq!(
+            exported(&env, "own-hash")["tags"],
+            serde_json::json!(["due"])
+        );
+    }
+    let o = env.op(&["edit", "own-hash", "--remove-tag", "#due"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(exported(&env, "own-hash")["tags"], serde_json::json!([]));
+
+    let before = list_files(&env);
+    for args in [
+        &["--tag", "x", "--remove-tag", "X"],
+        &["--tag", "#x", "--remove-tag", "x"],
+        &["--tag", "x", "--remove-tag", "#x"],
+    ] {
+        let o = edit(args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {}", err(&o));
+        assert!(err(&o).contains("is named twice"), "{}", err(&o));
+    }
+    let o = edit(&["--tag", "a,b"]);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert!(err(&o).contains("comma"), "{}", err(&o));
+    let o = env.op(&["edit", "own-none", "--remove-tag", "x"]);
+    assert!(!o.status.success(), "{}", out(&o));
+    assert!(!out(&o).contains("no changes"), "{}", out(&o));
+    assert_eq!(list_files(&env), before);
+}
+
+#[test]
+fn op_takes_a_tag_as_the_list_shows_it() {
+    let env = Env::on_new_format();
+    let quoted = r##"#"pay later""##;
+    let o = env.op(&["edit", "own-1", "--tag", quoted]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(
+        exported(&env, "own-1")["tags"],
+        serde_json::json!(["pay later"])
+    );
+    let o = env.op(&["edit", "own-1", "--remove-tag", quoted]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(exported(&env, "own-1")["tags"], serde_json::json!([]));
+    let o = env.op(&[
+        "add",
+        "--list",
+        "list1",
+        "--title",
+        "Synthetic new",
+        "--tag",
+        quoted,
+    ]);
+    assert!(o.status.success(), "{}", err(&o));
+    let text = file_titled(&env, "Synthetic new").replace("\r\n ", "");
+    assert!(text.contains("CATEGORIES:pay later\r\n"), "{text}");
+}
+
+#[test]
+fn repeated_tag_exits_0_without_an_undo_step() {
+    let env = Env::on_new_format();
+    let o = env.op(&["edit", "own-1", "--tag", "invoice"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(journal_len(&env), 1);
+    let before = list_files(&env);
+    let cases: [&[&str]; 3] = [
+        &["--tag", "#Invoice"],
+        &["--remove-tag", "other"],
+        &["--tag", "invoice", "--remove-tag", "other"],
+    ];
+    for extra in cases {
+        let mut args = vec!["edit", "own-1"];
+        args.extend_from_slice(extra);
+        let o = env.op(&args);
+        assert_eq!(o.status.code(), Some(0), "{args:?}: {}", err(&o));
+        assert_eq!(out(&o), "no changes\n", "{args:?}");
+    }
+    assert_eq!(journal_len(&env), 1);
+    assert_eq!(list_files(&env), before);
+    // Anything else in the edit is still written.
+    let o = env.op(&[
+        "edit",
+        "own-1",
+        "--tag",
+        "invoice",
+        "--title",
+        "Synthetic other",
+    ]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(journal_len(&env), 2);
+}
+
+#[test]
+fn export_has_tags() {
+    let env = Env::on_new_format();
+    assert_eq!(exported(&env, "own-1")["tags"], serde_json::json!([]));
+    let o = env.op(&["edit", "own-1", "--tag", "invoice"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(
+        exported(&env, "own-1")["tags"],
+        serde_json::json!(["invoice"])
+    );
+    let o = env.tdo(&["export-json"]);
+    let doc: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(doc["schema"], 2);
+}

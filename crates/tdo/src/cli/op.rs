@@ -1,18 +1,21 @@
 //! `tdo op`: the core write operations as scriptable commands.
 //!
 //! Writes go to the daemon over its socket (nothing here reads the vdir or the config file;
-//! `op check` asks the daemon too). Exit 0 prints the operation id, or
+//! `op check` asks the daemon too). Exit 0 prints the operation id, `no changes` for an edit
+//! without effect, or
 //! `queued (a sync is running): <queue id>` when the daemon's lane is busy and the write
 //! waits in its queue (`--wait` waits for its outcome instead of returning at once); 1 means
 //! blocked, stale or stuck (reason on stderr); 2 is a usage, daemon or edit error.
 
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use chrono::{NaiveDate, NaiveDateTime, Utc};
 use clap::{Args, Subcommand};
 use twydo_core::config::Config;
-use twydo_core::edit::{Change, Due, NewField, NewTask, Op};
+use twydo_core::edit::{Change, Due, NewField, NewTask, Op, has_effect};
 use twydo_core::model::fields::{check_name, same_name, tied_to_occurrence};
+use twydo_core::model::tags::{same_tag, typed_name};
 use twydo_core::model::{Per, Task};
 use twydo_core::repeatinput::{self, RepeatSpec};
 use twydo_daemon::client::{Client, ClientError, Notification};
@@ -72,6 +75,9 @@ pub enum OpCommand {
         /// A custom field of the whole series (repeatable)
         #[arg(long, value_name = "NAME=VALUE")]
         every_time: Vec<String>,
+        /// Put a tag on the task (repeatable)
+        #[arg(long, value_name = "NAME")]
+        tag: Vec<String>,
         #[arg(long, help = WAIT_HELP)]
         wait: bool,
     },
@@ -186,6 +192,12 @@ pub struct EditArgs {
     /// The "occurrence" from `tdo export-json` that the field options are about
     #[arg(long, value_name = "STAMP")]
     occurrence: Option<String>,
+    /// Put a tag on the task (repeatable)
+    #[arg(long, value_name = "NAME")]
+    tag: Vec<String>,
+    /// Take a tag off the task (repeatable)
+    #[arg(long, value_name = "NAME")]
+    remove_tag: Vec<String>,
     #[arg(long, help = WAIT_HELP)]
     wait: bool,
 }
@@ -299,6 +311,33 @@ fn parse_fields(
     Ok(fields)
 }
 
+/// The names in order, each tag once.
+fn each_tag_once<'a>(names: impl Iterator<Item = Cow<'a, str>>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in names {
+        if !out.iter().any(|o| same_tag(o, &name)) {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+/// The tag changes of one command, removals first. A name means the same whatever the task
+/// holds, so that a repeated command never takes another tag.
+fn tag_changes(add: &[String], remove: &[String]) -> Result<Vec<Change>, Failure> {
+    let added = each_tag_once(add.iter().map(|n| typed_name(n)));
+    let removed = each_tag_once(remove.iter().map(|n| typed_name(n)));
+    if let Some(name) = added
+        .iter()
+        .find(|a| removed.iter().any(|r| same_tag(a, r)))
+    {
+        return usage(format!("tag {name:?} is named twice"));
+    }
+    let removals = removed.into_iter().map(|name| Change::RemoveTag { name });
+    let additions = added.into_iter().map(|name| Change::AddTag { name });
+    Ok(removals.chain(additions).collect())
+}
+
 /// Whether the daemon will refuse one of `changes` for naming no occurrence, as far as the
 /// snapshot tells. When unsure, no: the daemon has the last word.
 fn needs_occurrence(task: &Task, changes: &[Change]) -> bool {
@@ -393,6 +432,7 @@ fn edit_changes(a: &EditArgs, cfg: &Config, today: NaiveDate) -> Result<Vec<Chan
                 occurrence: occurrence.clone(),
             }),
     );
+    changes.extend(tag_changes(&a.tag, &a.remove_tag)?);
     if changes.is_empty() {
         return usage("nothing to change; pass at least one option");
     }
@@ -563,6 +603,7 @@ fn run_inner(target: &Target, cmd: OpCommand) -> Result<(), Failure> {
             repeat,
             this_time,
             every_time,
+            tag,
             wait: w,
         } => {
             wait = w;
@@ -585,15 +626,23 @@ fn run_inner(target: &Target, cmd: OpCommand) -> Result<(), Failure> {
                         per: Some(per),
                     })
                     .collect(),
+                tags: each_tag_once(tag.iter().map(|n| typed_name(n))),
                 ..NewTask::plain(&list, &title)
             })
         }
         OpCommand::Edit(a) => {
             wait = a.wait;
+            let task = snap.find(&a.uid).map(|i| &snap.tasks[i]);
             let changes = edit_changes(&a, cfg, today)?;
+            if let Some(t) = task
+                && !has_effect(&t.tags, &changes)
+            {
+                println!("no changes");
+                return Ok(());
+            }
             if a.occurrence.is_none()
-                && let Some(i) = snap.find(&a.uid)
-                && needs_occurrence(&snap.tasks[i], &changes)
+                && let Some(t) = task
+                && needs_occurrence(t, &changes)
             {
                 return Err(Failure::Blocked(
                     "this task has repeated; pass --occurrence with the \"occurrence\" from \

@@ -90,6 +90,9 @@ pub struct TaskDetail {
     /// The stamp of this occurrence; none before the task first advanced.
     #[serde(default)]
     pub occurrence: Option<String>,
+    /// Each tag once, as first spelled.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

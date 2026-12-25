@@ -12,10 +12,10 @@ use twydo_core::model::Per;
 use twydo_core::store::bind_vdir_state;
 use twydo_core::store::fsio::VdirLock;
 use twydo_daemon::protocol::methods::{
-    BasedOn, CheckParams, CheckResult, DaemonInfo, WriteOutcome,
+    BasedOn, CheckParams, CheckResult, DaemonInfo, WriteOutcome, WriteResult,
 };
 use twydo_daemon::protocol::rpc::ErrorKind;
-use twydo_daemon::protocol::tasks::{TasksFormResult, TasksGetResult};
+use twydo_daemon::protocol::tasks::{TaskDetail, TasksFormResult, TasksGetResult};
 use twydo_daemon::protocol::wire::WireSnapshot;
 
 fn ics(uid: &str, summary: &str, extra: &str) -> String {
@@ -930,4 +930,72 @@ fn export_json_and_tasks_get_list_fields() {
     ] {
         assert!(!text.contains("hidden-raw-value"), "{text}");
     }
+}
+
+#[test]
+fn task_detail_has_tags() {
+    let fx = fx();
+    fx.write(
+        "inbox/tag.ics",
+        &ics("tag", "Synthetic bill", "CATEGORIES:invoice,pay later\r\n"),
+    );
+    let td = start(&fx);
+    assert_eq!(get(&td, "tag").task.tags, ["invoice", "pay later"]);
+
+    let r: serde_json::Value = td
+        .client()
+        .call("tasks.get", json!({ "uid": "chk" }))
+        .unwrap();
+    assert_eq!(r["task"]["tags"], json!([]));
+    let mut older = r["task"].clone();
+    older.as_object_mut().unwrap().remove("tags");
+    let older: TaskDetail = serde_json::from_value(older).unwrap();
+    assert!(older.tags.is_empty());
+}
+
+#[test]
+fn old_create_without_tags_is_accepted() {
+    let fx = fx();
+    let td = start(&fx);
+    let c = td.client();
+    let w: WriteResult = c
+        .call(
+            "op.submit",
+            json!({
+                "session": c.session().unwrap(),
+                "request_id": c.next_request_id(),
+                "based_on": based(&c),
+                "op": { "Create": {
+                    "collection": "inbox", "summary": "Old client", "description": null,
+                    "due": null, "start": null, "parent": null, "repeat": null
+                }},
+            }),
+        )
+        .unwrap();
+    assert_eq!(w.outcome, WriteOutcome::Applied);
+}
+
+#[test]
+fn a_title_edit_leaves_tags_changed_elsewhere() {
+    let (fx, td, g) = with_task("CATEGORIES:invoice\r\n");
+    td.touch_outside("inbox/t.ics", &ics("t", "Invoice", "CATEGORIES:paid\r\n"));
+    let r = form_call(
+        &td,
+        json!({
+            "uid": "t",
+            "initial": values_of(&g),
+            "opened": g.form.basis,
+            "values": typed(&g, json!({"title": "Typed title"})),
+        }),
+    );
+    let op = serde_json::to_value(r.op.as_ref().unwrap()).unwrap();
+    assert_eq!(op["Save"]["changes"], json!([{"Summary": "Typed title"}]));
+    let c = td.client();
+    let based = BasedOn {
+        epoch: r.epoch.clone(),
+        revision: r.revision,
+    };
+    let w = submit_at(&c, based, &c.next_request_id(), r.op.unwrap()).unwrap();
+    assert_eq!(w.outcome, WriteOutcome::Applied);
+    assert!(fx.read("inbox/t.ics").contains("CATEGORIES:paid\r\n"));
 }

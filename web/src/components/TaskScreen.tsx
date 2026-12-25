@@ -138,6 +138,13 @@ export function TaskScreen({
             <dd>{a}</dd>
           </Fragment>
         ))}
+        {!!task.tags?.length && (
+          <>
+            <dt>Tags</dt>
+            {/* Other programs may put control characters in a tag. */}
+            <dd class="tags">{task.tags.join(", ").replace(/\p{Cc}/gu, " ")}</dd>
+          </>
+        )}
         {task.start && (
           <>
             <dt>Start</dt>
