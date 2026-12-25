@@ -47,7 +47,7 @@ enum Command {
     /// Write operations on tasks (scriptable)
     Op {
         #[command(subcommand)]
-        command: cli::op::OpCommand,
+        command: Box<cli::op::OpCommand>,
     },
     /// Sync conflicts
     Conflicts {
@@ -160,7 +160,7 @@ fn main() {
         Command::Op { command } => {
             let target =
                 tdo::client::Target::from_flags(cli.vdir.as_deref(), cli.socket.as_deref());
-            std::process::exit(cli::op::run(&target, command))
+            std::process::exit(cli::op::run(&target, *command))
         }
         Command::Daemon {
             test_crash_after_commit,

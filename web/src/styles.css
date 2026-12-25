@@ -238,6 +238,7 @@ input, textarea { font: inherit; color: inherit; }
 .facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 0 4px 12px; }
 .facts dt { grid-column: 1; color: var(--secondary); }
 .facts dd { grid-column: 2; margin: 0; }
+.facts dd.tags { overflow-wrap: anywhere; }
 .link { color: var(--accent); text-align: left; }
 .screen > p.urgent { margin: 0 4px 8px; }
 .note-card { padding: 12px 14px; }

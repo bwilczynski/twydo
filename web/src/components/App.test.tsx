@@ -702,6 +702,19 @@ describe("task screen", () => {
     expect(link.getAttribute("rel")).toBe("noopener");
   });
 
+  it("shows tags", () => {
+    const { ds, taskSignal } = fake();
+    taskSignal("u1").value = taskResult("u1", "Buy milk", { tags: ["invoice", "pay\u0007later"] });
+    render(<App ds={ds} />);
+    openU1();
+    expect(screen.getByText("Tags")).toBeTruthy();
+    expect(screen.getByText("invoice, pay later")).toBeTruthy();
+    act(() => {
+      taskSignal("u1").value = taskResult("u1", "Buy milk", { tags: [] });
+    });
+    expect(screen.queryByText("Tags")).toBeNull();
+  });
+
   it("shows the series date of a moved occurrence", () => {
     const { ds, taskSignal } = fake();
     taskSignal("u1").value = taskResult("u1", "Buy milk", { due: "Mon 28 Dec", series_due: "31 Dec" });
@@ -923,6 +936,23 @@ describe("editing", () => {
     expect(screen.queryByRole("heading", { name: "Edit" })).toBeNull();
     expect(ds.refresh).toHaveBeenLastCalledWith({ task: "u1" });
     expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+  });
+
+  it("title edit sends no tag change", async () => {
+    const op = { Save: { uid: "u1", changes: [{ Summary: "Buy oat milk" }], to: null } };
+    const { ds, taskSignal } = fake({
+      checkForm: vi.fn(async () => answer({ op: op as never }, vals({ title: "Buy oat milk" }))),
+    });
+    taskSignal("u1").value = taskResult("u1", "Buy milk", { tags: ["invoice"] });
+    render(<App ds={ds} />);
+    openU1();
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(screen.queryByLabelText("Tags")).toBeNull();
+    fireEvent.input(await screen.findByLabelText("Title"), { target: { value: "Buy oat milk" } });
+    await waitFor(() => expect(ds.checkForm.mock.calls.at(-1)[0].values.title).toBe("Buy oat milk"));
+    fireEvent.click(await saveBtn("Save"));
+    await waitFor(() => expect(ds.save).toHaveBeenCalled());
+    expect(JSON.stringify([ds.checkForm.mock.calls, ds.save.mock.calls])).not.toMatch(/tag|invoice/i);
   });
 
   it("add item opens the form for a new item of this task", async () => {
