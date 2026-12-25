@@ -34,7 +34,7 @@ fn card_hints(form: &EditForm) -> &'static str {
         Spot::Builtin(f) if f.help().is_some() => {
             "? format help  Tab next field  Enter save  Esc cancel"
         }
-        Spot::Builtin(_) => PLAIN_HINTS,
+        Spot::Builtin(_) | Spot::Tags => PLAIN_HINTS,
         // A field of unknown kind is given one with Ctrl-t on any task.
         Spot::Row(i)
             if form.shows_kind() || form.custom.rows.get(i).is_some_and(|r| r.per.is_none()) =>

@@ -1434,3 +1434,65 @@ fn a_custom_field_named_like_a_built_in_one_is_warned_of_on_its_own() {
     let (f, _) = f.rebase(saved_card(&[moved, &amount("due", "219"), &twice]));
     assert_eq!(f.shown_error().as_deref(), Some("saving replaces its due"));
 }
+
+/// The card of "Pay rent" tagged "home".
+fn tagged() -> EditForm {
+    let mut t = task("Pay rent");
+    t.tags = vec!["home".into()];
+    EditForm::open(&t, false, NY)
+}
+
+#[test]
+fn the_tags_row_is_between_alert_and_the_custom_fields() {
+    let mut f = bill();
+    assert!(!f.spots().contains(&Spot::Tags));
+    f.open_tags();
+    assert_eq!(f.spot(), Spot::Tags);
+    assert_eq!(f.focus(), None);
+    assert!(!f.is_dirty());
+    let spots = f.spots();
+    let at = spots.iter().position(|s| *s == Spot::Tags).unwrap();
+    assert_eq!(spots[at - 1], Spot::Builtin(Field::Alert));
+    assert_eq!(spots[at + 1], Spot::Row(0));
+}
+
+#[test]
+fn new_card_has_a_tags_row() {
+    let target = NewTarget {
+        collection: "inbox".into(),
+        parent: None,
+        due_today: false,
+    };
+    let f = EditForm::new_task(target, "Socks".into(), NY);
+    let spots = f.spots();
+    let at = spots.iter().position(|s| *s == Spot::Tags).unwrap();
+    assert_eq!(spots[at - 1], Spot::Builtin(Field::Repeat));
+    assert_eq!(spots[at + 1], Spot::Builtin(Field::Notes));
+}
+
+#[test]
+fn the_tags_row_takes_text_and_a_paste_as_one_line() {
+    let mut f = tagged();
+    f.open_tags();
+    type_str(&mut f, ", car?");
+    f.paste("\r\n, red\nbike\r\n");
+    assert_eq!(f.tags.text, "home, car? , red bike");
+    // Its cursor moves as in any field.
+    f.key(code(KeyCode::Home));
+    f.key(key('#'));
+    assert_eq!(f.tags.text, "#home, car? , red bike");
+    assert_eq!(f.key(code(KeyCode::Enter)), FormAction::Save);
+    f.key(ctrl('t'));
+    f.key(ctrl('x'));
+    assert_eq!(f.tags.text, "#home, car? , red bike");
+}
+
+#[test]
+fn a_rebuilt_card_keeps_the_focus_on_tags() {
+    let mut old = form("Pay rent");
+    old.open_tags();
+    let mut fresh = form("Pay rent");
+    fresh.keep_focus(&old);
+    assert_eq!(fresh.spot(), Spot::Tags);
+    assert!(fresh.tags.show);
+}

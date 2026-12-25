@@ -34,11 +34,12 @@ pub enum FormAction {
     AndFuture,
 }
 
-/// Where the card's focus can be: a built-in field, one of the custom field rows, or
-/// "+ field".
+/// Where the card's focus can be: a built-in field, the Tags row, one of the custom field
+/// rows, or "+ field".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Spot {
     Builtin(Field),
+    Tags,
     Row(usize),
     Add,
 }
@@ -56,8 +57,8 @@ pub struct EditForm {
     pub form: Form,
     /// The built-in field last focused; [`EditForm::focus`] says whether it still is.
     focus: Field,
-    /// The focused custom spot, which takes the keys instead of `focus`.
-    custom_spot: Option<Spot>,
+    /// The focused spot that is no built-in field, which takes the keys instead of `focus`.
+    extra_spot: Option<Spot>,
     /// What was typed that a rebuilt card could not take, as [`Rebased::expired`] and
     /// [`Rebased::field_dropped`] word it: none of it is written.
     pub not_saved: Vec<String>,
@@ -98,7 +99,7 @@ impl EditForm {
         EditForm {
             form,
             focus: Field::Title,
-            custom_spot: None,
+            extra_spot: None,
             not_saved: Vec::new(),
             replaces: Vec::new(),
             error: None,
@@ -183,11 +184,11 @@ impl EditForm {
         self.help.then(|| self.spot_help()).flatten()
     }
 
-    /// The focused spot's format help: custom fields are free text and have none.
+    /// The focused spot's format help: tags and custom fields are free text and have none.
     pub(crate) fn spot_help(&self) -> Option<&'static [(&'static str, &'static str)]> {
         match self.spot() {
             Spot::Builtin(f) => f.help(),
-            Spot::Row(_) | Spot::Add => None,
+            Spot::Tags | Spot::Row(_) | Spot::Add => None,
         }
     }
 
@@ -216,25 +217,28 @@ impl EditForm {
         FormAction::None
     }
 
-    /// The built-in field that has the keys; `None` while a custom spot has them.
+    /// The built-in field that has the keys; `None` while another spot has them.
     pub fn focus(&self) -> Option<Field> {
         match self.spot() {
             Spot::Builtin(f) => Some(f),
-            Spot::Row(_) | Spot::Add => None,
+            Spot::Tags | Spot::Row(_) | Spot::Add => None,
         }
     }
 
     /// What has the keys.
     pub fn spot(&self) -> Spot {
-        self.custom_spot.unwrap_or(Spot::Builtin(self.focus))
+        self.extra_spot.unwrap_or(Spot::Builtin(self.focus))
     }
 
-    /// The spots in Tab order: the built-in fields, with the custom rows and "+ field"
+    /// The spots in Tab order: the built-in fields, with Tags, the custom rows and "+ field"
     /// before Notes.
     pub fn spots(&self) -> Vec<Spot> {
         let mut out = Vec::new();
         for f in self.fields() {
             if f == Field::Notes {
+                if self.tags.show {
+                    out.push(Spot::Tags);
+                }
                 out.extend((0..self.custom.rows.len()).map(Spot::Row));
                 if self.custom.show_add {
                     out.push(Spot::Add);
@@ -253,9 +257,9 @@ impl EditForm {
         match s {
             Spot::Builtin(f) => {
                 self.focus = f;
-                self.custom_spot = None;
+                self.extra_spot = None;
             }
-            Spot::Row(_) | Spot::Add => self.custom_spot = Some(s),
+            Spot::Tags | Spot::Row(_) | Spot::Add => self.extra_spot = Some(s),
         }
         self.caret = (s, Caret::End);
     }
@@ -263,6 +267,12 @@ impl EditForm {
     /// Focus the built-in field `f` (see [`EditForm::set_spot`]).
     pub fn set_focus(&mut self, f: Field) {
         self.set_spot(Spot::Builtin(f));
+    }
+
+    /// Show the Tags row and focus it.
+    pub fn open_tags(&mut self) {
+        self.tags.show = true;
+        self.set_spot(Spot::Tags);
     }
 
     /// Show "+ field" and focus the first field for this time, else "+ field". By kind only:
@@ -349,6 +359,7 @@ impl EditForm {
         let (spot, mut caret) = (self.spot(), self.caret());
         let text = match spot {
             Spot::Builtin(f) => self.form.text_mut(f),
+            Spot::Tags => Some(&mut self.form.tags.text),
             Spot::Add => Some(&mut self.form.custom.adding),
             Spot::Row(i) => match self.form.row_text_mut(i) {
                 Ok(t) => Some(t),
@@ -382,7 +393,7 @@ impl EditForm {
             true => Spot::Row(i),
             false => Spot::Add,
         };
-        self.custom_spot = Some(next);
+        self.extra_spot = Some(next);
         self.caret = (next, Caret::End);
     }
 
@@ -425,6 +436,7 @@ impl EditForm {
                     self.set_focus(f);
                 }
             }
+            Spot::Tags => self.open_tags(),
             spot => {
                 let row = old.focused_name().and_then(|(name, nth)| {
                     let rows = self.custom.rows.iter().enumerate();

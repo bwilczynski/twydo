@@ -15,7 +15,7 @@ use crate::write::Request;
 
 const VIEW_CHANGED: &str = "the view changed; check the selection and try again";
 /// The keys that write, edit or open the selected task, besides Enter.
-const ROW_KEYS: &str = "x tT[]{}dm><airAFoOJK";
+const ROW_KEYS: &str = "x tT[]{}dm><airAFoOJK#";
 /// The keys whose effect also depends on the rows next to the selected one.
 const NEIGHBOUR_KEYS: &str = "JK><";
 /// The conflicts panel's choices for the conflict under its cursor.

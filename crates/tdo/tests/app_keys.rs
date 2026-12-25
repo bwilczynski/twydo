@@ -4079,3 +4079,121 @@ fn a_queued_card_save_may_change_anything_on_its_row() {
     let out = a.key_drawn(key('x'), a.now, &drawn);
     assert!(matches!(out, Outcome::Write(_)), "{out:?}");
 }
+
+// ---- Tags on the card ----
+
+fn tags_text(a: &App) -> &str {
+    &a.form.as_ref().expect("the card is open").tags.text
+}
+
+#[test]
+fn hash_opens_the_tags_row() {
+    for pane in [Pane::Tasks, Pane::Details] {
+        let mut a = app();
+        a.focus = pane;
+        let uid = selected_uid(&a);
+        assert_eq!(a.handle_key(key('#')), Outcome::Continue);
+        assert_eq!(spot(&a), Spot::Tags);
+        assert_eq!(a.form.as_ref().unwrap().uid, Some(uid));
+        assert_eq!(a.mode, Mode::Insert);
+        type_str(&mut a, "#home");
+        assert_eq!(tags_text(&a), "#home");
+    }
+    let mut a = app();
+    a.focus = Pane::Sidebar;
+    a.handle_key(key('#'));
+    assert!(a.form.is_none() && a.message.is_none());
+}
+
+#[test]
+fn hash_is_text_in_title_query_and_filter() {
+    let mut a = app();
+    a.handle_key(key('i'));
+    a.handle_key(key('#'));
+    let f = a.form.as_ref().unwrap();
+    assert!(f.title.ends_with('#'), "{}", f.title);
+    assert_eq!(spot(&a), Spot::Builtin(Field::Title));
+
+    let mut a = app();
+    type_str(&mut a, "f#");
+    assert_eq!(a.query.text, "#");
+    assert!(a.form.is_none());
+
+    let mut a = app();
+    type_str(&mut a, "/#");
+    assert_eq!(a.search.as_deref(), Some("#"));
+    assert!(a.form.is_none());
+
+    let mut a = app();
+    type_str(&mut a, "o#");
+    assert_eq!(a.new_row.as_ref().unwrap().title, "#");
+}
+
+#[test]
+fn hash_does_nothing_behind_an_overlay() {
+    for open in ["help", "errors", "conflicts"] {
+        let mut a = app();
+        match open {
+            "help" => a.show_help = true,
+            "errors" => a.show_errors = true,
+            _ => a.show_conflicts = true,
+        }
+        assert_eq!(a.handle_key(key('#')), Outcome::Continue);
+        assert!(a.form.is_none(), "{open}");
+    }
+}
+
+#[test]
+fn f_still_opens_the_amount() {
+    let (_dir, cfg) = invoice(&format!("{BILL}CATEGORIES:home\r\n"));
+    let mut a = app_on_invoice(client_snapshot(&cfg));
+    a.handle_key(key('F'));
+    assert_eq!(spot(&a), Spot::Row(1));
+    a.handle_key(ctrl('u'));
+    type_str(&mut a, "214");
+    assert_eq!(tags_text(&a), "home");
+}
+
+#[test]
+fn refused_save_merges_tags() {
+    let (_dir, cfg) = invoice("CATEGORIES:home\r\n");
+    let w = common::WriteDaemon::start(cfg.clone());
+    let mut a = app_on(&w);
+    a.handle_key(key('#'));
+    type_str(&mut a, ", car");
+    let path = cfg.vdir.join("work/t.ics");
+    let text = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("CATEGORIES:home", "CATEGORIES:home,work");
+    std::fs::write(&path, text).unwrap();
+    w.snapshot();
+    assert!(save_card(&mut a, &w));
+    assert_eq!(spot(&a), Spot::Tags);
+    assert_eq!(tags_text(&a), "home, work, car");
+    assert!(save_card(&mut a, &w));
+    assert!(a.form.is_none(), "{:?}", a.message);
+    let files = all_files(&cfg);
+    assert!(files.contains("CATEGORIES:home,work,car\r\n"), "{files}");
+}
+
+#[test]
+fn unsaved_tags_of_a_moved_task_are_named() {
+    let (_dir, cfg) = invoice("CATEGORIES:home\r\n");
+    std::fs::create_dir_all(cfg.vdir.join("home")).unwrap();
+    let w = common::WriteDaemon::start(cfg.clone());
+    let mut a = app_on(&w);
+    a.handle_key(key('#'));
+    a.handle_key(ctrl('u'));
+    type_str(&mut a, "pay later");
+    w.run_fresh(&Request::Apply(Op::Move {
+        uid: "t".into(),
+        to: "home".into(),
+    }))
+    .unwrap();
+    take(&mut a, &w);
+    assert!(save_card(&mut a, &w));
+    assert!(a.form.is_none());
+    let m = a.message.clone().unwrap();
+    let want = "not saved: \u{2212}#home, +#\"pay later\"; ";
+    assert!(m.starts_with(want), "{m}");
+}
