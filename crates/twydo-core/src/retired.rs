@@ -184,9 +184,9 @@ pub(crate) fn read(state: &Path, id: &str) -> io::Result<Backup> {
     Ok(b)
 }
 
-pub(crate) fn list_state(state: &Path) -> io::Result<Vec<Backup>> {
+pub fn list_state(state: &Path) -> io::Result<Vec<Backup>> {
     let dir = root(state);
-    if !dir.exists() {
+    if !dir.try_exists()? {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();

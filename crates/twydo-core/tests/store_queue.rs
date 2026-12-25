@@ -921,3 +921,215 @@ fn a_refused_queued_new_task_names_its_fields() {
     let want = "Not saved: Amount 214, Invoice —; \"Meter reading\"";
     assert!(message.starts_with(want), "{message}");
 }
+
+/// The queue's items and the journal as `view` reads them.
+fn layers(env: &Env) -> (Vec<queue::Item>, Vec<Entry>) {
+    let entries = Journal::open(&env.state).unwrap().list().unwrap();
+    (queue(env).list().unwrap(), entries)
+}
+
+fn laid(env: &Env, items: Vec<queue::Item>, entries: &[Entry]) -> queue::Laid {
+    let report = twydo_core::vdir::load(&env.vdir).unwrap();
+    queue::lay_over(report, env.cfg.clone(), items, entries)
+}
+
+#[test]
+fn view_is_unchanged_by_the_split() {
+    let env = env();
+    let mut store = env.store();
+    queued_edit(&env, &mut store, title(A, "renamed"));
+    let gone = queued_edit(&env, &mut store, Op::Delete { uid: E.into() });
+    queued_edit(&env, &mut store, title(B, "claimed by an entry"));
+    // An entry that names a queued item, even an unfinished one, keeps the view from it.
+    let (items, _) = layers(&env);
+    let named = Entry {
+        notices: Vec::new(),
+        format: FORMAT,
+        id: "20261104T150000Z-0000beef".into(),
+        created: now(),
+        kind: "edit".into(),
+        uids: vec![B.into()],
+        stage: Stage::Prepared,
+        inverse_of: None,
+        from_queue: Some(twydo_core::store::journal::FromQueue {
+            id: items[2].id.clone(),
+            queued: now(),
+        }),
+        request: None,
+        synced: None,
+        holds: Vec::new(),
+        family: None,
+        families: Vec::new(),
+        writes: Vec::new(),
+        storage: twydo_core::config::StorageFormat::New,
+    };
+    Journal::open(&env.state).unwrap().prepare(&named).unwrap();
+    let snap = view(&env);
+    let i = idx(&snap, A);
+    assert_eq!(snap.tasks[i].summary, "renamed");
+    assert!(snap.is_pending(i));
+    assert!(snap.find(E).is_none(), "{gone}");
+    let i = idx(&snap, B);
+    assert_eq!(snap.tasks[i].summary, "Other task");
+    assert!(!snap.is_pending(i));
+
+    // The same loop, on the items the view takes: a deleted task is pending too.
+    let (mut items, entries) = layers(&env);
+    items.truncate(2);
+    let got = laid(&env, items, &entries);
+    assert_eq!(got.unplaced, 0);
+    assert_eq!(got.pending, [A, E].map(String::from).into());
+    assert_eq!(got.snap.pending_uids(), &got.pending);
+    assert_eq!(got.snap.tasks.len(), snap.tasks.len());
+}
+
+#[test]
+fn an_item_an_applied_entry_names_is_done() {
+    let env = env();
+    let mut store = env.store();
+    let id = queued_edit(&env, &mut store, title(A, "renamed"));
+    let item = queue(&env).list().unwrap().remove(0);
+    store.drain(later()).unwrap();
+    // A crash before the claim was removed: the file no longer holds what the item expects.
+    queue(&env).push(&item).unwrap();
+    assert!(queue(&env).claim(&id).unwrap());
+    let (items, entries) = layers(&env);
+    assert_eq!(items.len(), 1);
+    let got = laid(&env, items, &entries);
+    assert_eq!(got.unplaced, 0);
+    assert!(got.pending.is_empty(), "{:?}", got.pending);
+}
+
+#[test]
+fn changed_base_is_unplaced() {
+    let env = env();
+    let mut store = env.store();
+    queued_edit(&env, &mut store, title(A, "renamed"));
+    let text = read(&env, A).replace("SUMMARY:", "SUMMARY:other ");
+    fs::write(env.file(A), &text).unwrap();
+    let (items, entries) = layers(&env);
+    let got = laid(&env, items, &entries);
+    assert_eq!(got.unplaced, 1);
+    // Still waiting in the queue, though the row shows the file.
+    assert_eq!(got.pending, [A].map(String::from).into());
+    let i = idx(&got.snap, A);
+    assert!(!got.snap.is_pending(i));
+    assert!(got.snap.tasks[i].summary.starts_with("other "));
+}
+
+#[test]
+fn revert_without_its_entry_is_unplaced() {
+    let env = env();
+    let before = read(&env, A);
+    let item = queue::Item {
+        format: queue::FORMAT,
+        id: queue::new_id(now()),
+        created: now(),
+        origin: queue::origin("op"),
+        label: "undo".into(),
+        request: None,
+        storage: twydo_core::config::StorageFormat::New,
+        kind: queue::Kind::Revert {
+            entry: "20261104T150000Z-0000dead".into(),
+            writes: vec![Write {
+                path: format!("list1/{A}.ics"),
+                before: Some(before.clone()),
+                after: Some(before.replace("SUMMARY:A2", "SUMMARY:reverted")),
+            }],
+        },
+    };
+    let got = laid(&env, vec![item], &[]);
+    assert_eq!(got.unplaced, 1);
+    // Still shown, as the view always did; only its task is not known.
+    assert_eq!(got.snap.tasks[idx(&got.snap, A)].summary, "reverted");
+}
+
+/// Writes subtask `uid` of `parent`, as another device's file arrives.
+fn arrives(env: &Env, uid: &str, parent: &str) {
+    fs::write(
+        env.file(uid),
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:{uid}\r\n\
+             SUMMARY:Child {uid}\r\nRELATED-TO;RELTYPE=PARENT:{parent}\r\n\
+             END:VTODO\r\nEND:VCALENDAR\r\n"
+        ),
+    )
+    .unwrap();
+}
+
+/// The layer and then the drain: both must leave the last queued item out.
+fn assert_last_is_refused(env: &Env, store: &mut Store) -> queue::Laid {
+    let (items, entries) = layers(env);
+    let got = laid(env, items, &entries);
+    assert_eq!(got.unplaced, 1);
+    let drained = store.drain(later()).unwrap();
+    let last = &drained.last().unwrap().outcome;
+    assert!(matches!(last, DrainOutcome::Refused(_)), "{drained:?}");
+    got
+}
+
+#[test]
+fn a_family_edit_is_unplaced_once_a_new_member_arrives() {
+    for op in [Op::Complete { uid: A.into() }, Op::Delete { uid: A.into() }] {
+        let env = env();
+        arrives(&env, "child", A);
+        let mut store = env.store();
+        queued_edit(&env, &mut store, op);
+        arrives(&env, "late", A);
+        // The view shows the files, as the drain will leave them.
+        let snap = view(&env);
+        let i = idx(&snap, A);
+        assert_eq!(snap.tasks[i].status, Status::Open);
+        assert!(!snap.is_pending(i));
+        let got = assert_last_is_refused(&env, &mut store);
+        assert_eq!(got.pending, [A, "child"].map(String::from).into());
+    }
+}
+
+#[test]
+fn a_member_an_earlier_queued_edit_creates_counts_for_the_family() {
+    let env = env();
+    arrives(&env, "child", A);
+    let mut store = env.store();
+    let mut task = NewTask::plain("list1", "queued child");
+    task.parent = Some(A.into());
+    queued_edit(&env, &mut store, Op::Create(task));
+    // Planned without the queued child.
+    queued_edit(&env, &mut store, Op::Complete { uid: A.into() });
+    let got = assert_last_is_refused(&env, &mut store);
+    let i = idx(&got.snap, A);
+    assert_eq!(got.snap.tasks[i].status, Status::Open);
+}
+
+#[test]
+fn a_queued_revert_is_checked_as_the_drain_reverts_it() {
+    // Restoring a deleted family: a member that arrived since refuses it.
+    let env = env();
+    arrives(&env, "child", A);
+    let mut store = env.store();
+    store
+        .submit(
+            &env.snap(),
+            &Op::Delete { uid: A.into() },
+            "delete",
+            "op",
+            now(),
+        )
+        .unwrap();
+    let held = VdirLock::exclusive(&env.state).unwrap();
+    store.undo_last(later()).unwrap();
+    drop(held);
+    arrives(&env, "late", A);
+    assert_last_is_refused(&env, &mut store);
+}
+
+#[test]
+fn an_edit_the_gate_will_refuse_is_unplaced() {
+    let env = env();
+    let mut store = env.store();
+    queued_edit(&env, &mut store, title(A, "renamed"));
+    // The same id arrives in another list: nothing the edit read changed.
+    fs::write(env.vdir.join("list2/copy.ics"), read(&env, A)).unwrap();
+    let got = assert_last_is_refused(&env, &mut store);
+    assert_eq!(got.pending, [A].map(String::from).into());
+}

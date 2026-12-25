@@ -788,3 +788,248 @@ mod conflicts {
         assert!(!out.contains("differ"), "{out}");
     }
 }
+
+#[cfg(unix)]
+mod query {
+    use std::fs;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::Path;
+    use std::process::{Output, Stdio};
+
+    use serde_json::{Value, json};
+    use twydo_core::config::Config;
+    use twydo_core::search;
+    use twydo_core::views::Snapshot;
+
+    use crate::common::TestEnv;
+
+    /// Writes the task `uid` of the list `inbox` with `extra` lines.
+    fn add(env: &TestEnv, uid: &str, summary: &str, extra: &str) {
+        fs::write(
+            env.vdir().join(format!("inbox/{uid}.ics")),
+            format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//synthetic//EN\r\nBEGIN:VTODO\r\n\
+                 UID:{uid}\r\nSUMMARY:{summary}\r\n{extra}END:VTODO\r\nEND:VCALENDAR\r\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    fn env() -> TestEnv {
+        let env = TestEnv::new("");
+        add(&env, "u1", "Pay water", "DUE;VALUE=DATE:20270105\r\n");
+        env
+    }
+
+    fn run(env: &TestEnv, args: &[&str]) -> Output {
+        env.tdo_cmd().arg("query").args(args).output().unwrap()
+    }
+
+    fn stderr(o: &Output) -> String {
+        String::from_utf8_lossy(&o.stderr).into_owned()
+    }
+
+    fn answer(o: &Output) -> Value {
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(o));
+        assert!(o.stdout.ends_with(b"}\n"), "{o:?}");
+        serde_json::from_slice(&o.stdout).unwrap()
+    }
+
+    fn found(answer: &Value) -> Vec<&str> {
+        let tasks = answer["tasks"].as_array().unwrap();
+        tasks.iter().map(|t| t["uid"].as_str().unwrap()).collect()
+    }
+
+    fn fails(o: &Output, message: &str) {
+        assert_eq!(o.status.code(), Some(2), "{o:?}");
+        assert!(o.stdout.is_empty(), "{o:?}");
+        assert!(stderr(o).contains(message), "{}", stderr(o));
+    }
+
+    #[test]
+    fn query_prints_json() {
+        let env = env();
+        let o = run(&env, &["water is:open"]);
+        let v = answer(&o);
+        assert!(o.stdout.starts_with(b"{\n  \"schema\": 1,"), "{o:?}");
+        assert!(o.stderr.is_empty(), "{}", stderr(&o));
+        assert_eq!(v["schema"], 1);
+        assert_eq!(v["healthy"], true);
+        assert_eq!(v["problems"], json!([]));
+        assert_eq!(v["pending"], 0);
+        assert_eq!(v["conflicts"], 0);
+        assert_eq!(found(&v), ["u1"]);
+        assert_eq!(v["tasks"][0]["due"], "2027-01-05");
+        assert_eq!(v["tasks"][0]["completed"], Value::Null);
+    }
+
+    #[test]
+    fn a_closed_stdout_ends_quietly() {
+        let env = env();
+        // A pipe whose reader left, as after `| head -c1`.
+        let (reader, writer) = UnixStream::pair().unwrap();
+        drop(reader);
+        let o = env
+            .tdo_cmd()
+            .args(["query", "water"])
+            .stdout(OwnedFd::from(writer))
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+            .wait_with_output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        assert!(o.stderr.is_empty(), "{}", stderr(&o));
+    }
+
+    #[test]
+    fn quotes_backslashes_and_newlines_reach_the_parser_unchanged() {
+        let env = env();
+        add(&env, "u2", "say \"hi\" a\\\\b\\nend", "");
+        let v = answer(&run(&env, &["\"say \\\"hi\\\" a\\\\b\nend\""]));
+        assert_eq!(found(&v), ["u2"]);
+    }
+
+    #[test]
+    fn no_match_exits_0() {
+        let v = answer(&run(&env(), &["electricity"]));
+        assert_eq!(v["tasks"], json!([]));
+    }
+
+    #[test]
+    fn unhealthy_exits_0_with_json() {
+        let env = env();
+        fs::write(env.vdir().join("inbox/broken.ics"), "BEGIN:VCALENDAR\r\n").unwrap();
+        let v = answer(&run(&env, &["water"]));
+        assert_eq!(v["healthy"], false);
+        assert_eq!(v["problems"], json!(["A task file cannot be read."]));
+        assert_eq!(found(&v), ["u1"]);
+    }
+
+    #[test]
+    fn wrong_and_empty_query_exit_2_with_empty_stdout() {
+        let env = env();
+        fails(&run(&env, &["is:maybe"]), "unknown is:maybe");
+        fails(&run(&env, &[""]), "empty query");
+    }
+
+    #[test]
+    fn leading_dash_reaches_the_parser() {
+        let env = env();
+        for query in ["-water", "-is:open", "-has:Amount", "-h", "--water"] {
+            fails(&run(&env, &[query]), "write not ");
+        }
+        let help = run(&env, &["--help"]);
+        assert_eq!(help.status.code(), Some(0), "{help:?}");
+    }
+
+    #[test]
+    fn two_arguments_are_a_usage_error() {
+        let env = env();
+        fails(&run(&env, &["pay", "water"]), "unexpected argument");
+        fails(&run(&env, &[]), "required");
+        assert!(!env.socket().exists(), "a daemon was started");
+    }
+
+    #[test]
+    fn unreachable_daemon_exits_2() {
+        let env = env();
+        let file = env.root.path().join("not-a-directory");
+        fs::write(&file, "").unwrap();
+        let o = env
+            .tdo_cmd()
+            .env("TWYDO_SOCKET", file.join("tdo.sock"))
+            .args(["query", "water"])
+            .output()
+            .unwrap();
+        fails(&o, "tdo: ");
+    }
+
+    /// Forwards to the daemon at `target`, as a daemon that lacks `tasks.query` would answer.
+    fn without_the_method(target: &Path, at: &Path) {
+        let listener = UnixListener::bind(at).unwrap();
+        let target = target.to_path_buf();
+        std::thread::spawn(move || {
+            for client in listener.incoming() {
+                let Ok(client) = client else { return };
+                let Ok(daemon) = UnixStream::connect(&target) else {
+                    continue;
+                };
+                let from_client = BufReader::new(client.try_clone().unwrap());
+                let mut to_daemon = daemon.try_clone().unwrap();
+                std::thread::spawn(move || {
+                    for line in from_client.lines() {
+                        let Ok(line) = line else { break };
+                        let line = line.replace("\"tasks.query\"", "\"tasks.absent\"");
+                        if writeln!(to_daemon, "{line}").is_err() {
+                            break;
+                        }
+                    }
+                });
+                let mut to_client = client;
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut BufReader::new(daemon), &mut to_client);
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn daemon_without_the_method_is_named() {
+        let env = env();
+        // Starts the daemon.
+        answer(&run(&env, &["water"]));
+        let proxy = env.sock_dir.path().join("old.sock");
+        without_the_method(&env.socket(), &proxy);
+        let o = env
+            .tdo_cmd()
+            .env("TWYDO_SOCKET", &proxy)
+            .args(["query", "water"])
+            .output()
+            .unwrap();
+        fails(
+            &o,
+            "the daemon does not know this command; restart it with tdo daemon stop",
+        );
+    }
+
+    #[test]
+    fn order_equals_the_search_view() {
+        let env = env();
+        add(&env, "a-none", "Pay later", "");
+        add(&env, "b-late", "Pay rent", "DUE;VALUE=DATE:20270301\r\n");
+        add(
+            &env,
+            "c-done",
+            "Pay gas",
+            "STATUS:COMPLETED\r\nCOMPLETED:20261201T100000Z\r\nDUE;VALUE=DATE:20261130\r\n",
+        );
+        add(
+            &env,
+            "d-sub",
+            "Pay deposit",
+            "RELATED-TO;RELTYPE=PARENT:b-late\r\nDUE;VALUE=DATE:20200101\r\n",
+        );
+        add(&env, "e-dropped", "Pay phone", "STATUS:CANCELLED\r\n");
+
+        let cfg = Config::load(&env.config_path()).unwrap();
+        let report = twydo_core::vdir::load_as(&env.vdir(), cfg.storage.format, cfg.tz()).unwrap();
+        let now = chrono::Utc::now().with_timezone(&cfg.tz());
+        let snap = Snapshot::new(report, cfg);
+        let query = search::parse("pay", &snap, now.date_naive())
+            .unwrap()
+            .unwrap();
+        let expected: Vec<&str> = query
+            .hits(&snap)
+            .ordered(&snap, now)
+            .into_iter()
+            .map(|i| snap.tasks[i].uid.as_str())
+            .collect();
+        assert_eq!(expected.len(), 6);
+        assert!(!expected.is_sorted(), "{expected:?}");
+
+        assert_eq!(found(&answer(&run(&env, &["pay"]))), expected);
+    }
+}

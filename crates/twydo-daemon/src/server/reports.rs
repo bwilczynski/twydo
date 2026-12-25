@@ -21,7 +21,7 @@ pub fn export(shared: &Arc<Shared>) -> Result<Value, RpcError> {
     serde_json::to_value(result).map_err(|e| RpcError::refused(ErrorKind::Internal, e.to_string()))
 }
 
-fn date_string(v: &IcalDateTime, snap: &Snapshot) -> String {
+pub(super) fn date_string(v: &IcalDateTime, snap: &Snapshot) -> String {
     match v {
         IcalDateTime::Date(d) => d.format("%Y-%m-%d").to_string(),
         IcalDateTime::Floating(n) => n.format("%Y-%m-%dT%H:%M:%S").to_string(),
@@ -42,12 +42,15 @@ fn is_date(v: &Option<IcalDateTime>) -> bool {
     v.as_ref().is_some_and(|d| d.is_date_only())
 }
 
-fn task_json(t: &Task, snap: &Snapshot) -> Value {
-    let status = match t.status {
+pub(super) fn status_name(status: Status) -> &'static str {
+    match status {
         Status::Open => "open",
         Status::Completed => "completed",
         Status::Cancelled => "cancelled",
-    };
+    }
+}
+
+fn task_json(t: &Task, snap: &Snapshot) -> Value {
     let alarms: Vec<Value> = t
         .alarms
         .iter()
@@ -66,7 +69,7 @@ fn task_json(t: &Task, snap: &Snapshot) -> Value {
         "uid": t.uid,
         "collection": t.collection,
         "summary": t.summary,
-        "status": status,
+        "status": status_name(t.status),
         "due": opt_date(&t.due, snap),
         "due_is_date": is_date(&t.due),
         "start": opt_date(&t.start, snap),

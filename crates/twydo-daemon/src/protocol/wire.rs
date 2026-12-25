@@ -161,6 +161,7 @@ pub fn from_wire(w: WireSnapshot) -> Snapshot {
             .collect(),
         sources: HashMap::new(),
         parent_links: HashMap::new(),
+        duplicates: Default::default(),
         format: twydo_core::config::StorageFormat::New,
     };
     let snap = Snapshot::new(report, config)

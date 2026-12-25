@@ -444,3 +444,10 @@ fn prefix_is_fixed_width_hex_so_it_names_one_device() {
     assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
     assert!(p.starts_with('g') && p.ends_with('-'));
 }
+
+#[test]
+fn devices_cannot_query() {
+    for role in [Role::Phone, Role::Display] {
+        assert_refused(run(role, "tasks.query", Some(json!({"query": "bill"}))));
+    }
+}

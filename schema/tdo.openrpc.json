@@ -3130,6 +3130,115 @@
         ],
         "type": "string"
       },
+      "QueryTask": {
+        "description": "One task found. A script reads these names, so an empty value is `null`, never left out.\nDates, fields and the occurrence are written as in `export`.",
+        "properties": {
+          "after_done": {
+            "type": "boolean"
+          },
+          "blocked": {
+            "description": "Why the task is read-only.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "completed": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "conflict": {
+            "type": "boolean"
+          },
+          "copy_of": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "due": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/CustomField"
+            },
+            "type": "array"
+          },
+          "list": {
+            "type": "string"
+          },
+          "list_name": {
+            "type": "string"
+          },
+          "occurrence": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pending": {
+            "type": "boolean"
+          },
+          "repeat": {
+            "description": "The raw repeat rule.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rev": {
+            "type": "string"
+          },
+          "series_due": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "`open`, `completed` or `cancelled`.",
+            "type": "string"
+          },
+          "subtasks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "uid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "uid",
+          "rev",
+          "title",
+          "list",
+          "list_name",
+          "status",
+          "after_done",
+          "fields",
+          "subtasks",
+          "pending",
+          "conflict"
+        ],
+        "type": "object"
+      },
       "RRule": {
         "properties": {
           "by_day": {
@@ -4464,6 +4573,66 @@
         ],
         "type": "object"
       },
+      "TasksQueryParams": {
+        "properties": {
+          "query": {
+            "description": "The search query, as typed.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "TasksQueryResult": {
+        "description": "The tasks a query found, in the order of the Search view. It is complete only when\n`healthy`.",
+        "properties": {
+          "conflicts": {
+            "description": "How many tasks have an unresolved conflict, found or not.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "healthy": {
+            "type": "boolean"
+          },
+          "notices": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pending": {
+            "description": "How many task ids have a queued edit, found or not; a moved task has two.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "problems": {
+            "description": "Why not, in fixed sentences.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/QueryTask"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "healthy",
+          "problems",
+          "pending",
+          "conflicts",
+          "notices",
+          "tasks"
+        ],
+        "type": "object"
+      },
       "Trigger": {
         "oneOf": [
           {
@@ -5784,6 +5953,25 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/TasksFormResult"
+        }
+      },
+      "x-lifecycle": false
+    },
+    {
+      "name": "tasks.query",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/TasksQueryParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/TasksQueryResult"
         }
       },
       "x-lifecycle": false

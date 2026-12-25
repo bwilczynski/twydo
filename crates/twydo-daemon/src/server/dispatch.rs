@@ -128,6 +128,7 @@ pub fn dispatch(
         "op.redo" => super::writes::undo(shared, parse(params)?, true),
         "op.get" => super::writes::get(shared, parse(params)?),
         "export" => super::reports::export(shared),
+        "tasks.query" => super::query::query(shared, parse(params)?),
         "op.check" => super::writes::check(shared, parse(params)?),
         "sync.run" => super::syncjob::sync_run(shared, conn, parse(params)?),
         "sync.stop" => super::syncjob::sync_stop(shared),

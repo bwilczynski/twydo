@@ -421,6 +421,17 @@ fn same(current: &Option<Vec<u8>>, want: &Option<String>) -> bool {
     current.as_deref() == want.as_ref().map(String::as_bytes)
 }
 
+/// Whether the resource `rel` joined the family of `f` after it was recorded: `f` did not load
+/// it, and `parse` does not show it is unrelated (`None`: it cannot be read).
+pub(super) fn newly_joined<C: std::borrow::Borrow<crate::ical::Calendar>>(
+    f: &FamilyGuard,
+    rel: &str,
+    parse: impl FnOnce() -> Option<C>,
+) -> bool {
+    !f.loaded.contains(rel)
+        && parse().is_none_or(|cal| crate::model::own::joins_family(cal.borrow(), &f.parent_uid))
+}
+
 /// Reject resources newly joined to a recorded family. Call under the vdir lock.
 pub(super) fn check_family(vdir: &Path, f: &FamilyGuard) -> Result<(), ApplyError> {
     if f.parent_uid.is_empty() {
@@ -457,11 +468,7 @@ pub(super) fn check_family(vdir: &Path, f: &FamilyGuard) -> Result<(), ApplyErro
             // Parse before comparing links: valid folding can split a parent UID
             // across physical lines. An unreadable resource cannot be excluded from
             // this family safely, so it also refuses the operation.
-            let joined = match crate::ical::parse(&bytes) {
-                Ok(cal) => crate::model::own::joins_family(&cal, &f.parent_uid),
-                Err(_) => true,
-            };
-            if joined {
+            if newly_joined(f, &rel, || crate::ical::parse(&bytes).ok()) {
                 return Err(ApplyError::Conflict { path: rel });
             }
         }

@@ -46,6 +46,15 @@
 //! longer takes session mutexes), so a session holder must never wait for a long job. After
 //! letting the lane go they may request a drain or a sync (below).
 //!
+//! ## Settled reads ([`super::settled::read`])
+//!
+//! First `config_seen`, only tried (a reload holds it while it waits for the vdir), for a
+//! copy of the configuration and its state (the `cfg` leaf and the publisher's `state`), then
+//! let go. Then the vdir file lock, exclusive and with a time limit, held while the files,
+//! the queue and the records are read and let go before they are matched. No lane (only
+//! asked what long job holds it), no commit gate, no session mutex and no `reload_lock`;
+//! without the vdir lock, the answer comes from the published snapshot (`state`).
+//!
 //! ## Long jobs (the job runner, [`super::jobs`])
 //!
 //! The runner thread takes the lane long holding nothing; the job's body then takes, under it:
@@ -1147,6 +1156,7 @@ pub fn finish_drain(shared: &Arc<Shared>, drained: Vec<Drained>) {
         shared.request_status_refresh();
         return;
     }
+    shared.test_point("drained");
     publish_applied(shared, None, &drained);
     finish_drained(shared, drained);
 }

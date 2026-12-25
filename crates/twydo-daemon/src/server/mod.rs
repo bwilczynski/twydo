@@ -11,11 +11,13 @@ pub mod lane;
 pub mod lists;
 pub mod notifier;
 pub mod publish;
+pub mod query;
 pub mod replay;
 pub mod reports;
 pub mod schedule;
 pub mod sessions;
 pub mod settings;
+pub mod settled;
 pub mod syncjob;
 pub mod synclog;
 pub mod syncsummary;
@@ -76,12 +78,18 @@ pub struct DaemonOptions {
     #[doc(hidden)]
     pub status_panic_once: bool,
     /// Called with the name of a test point as the daemon passes it (`sync`: a sync has been
-    /// reported started and is about to run; `recover`: `lists.recover` holds its session);
-    /// tests panic here to check the daemon survives it.
+    /// reported started and is about to run; `recover`: `lists.recover` holds its session;
+    /// `overlay`: the refresher is about to publish the queue; `drain`: the drainer is about
+    /// to take the lane; `drained`: a drain's passes are done and not yet published;
+    /// `resolved`: a resolution is written and not yet published; `settled: queue read`: a
+    /// settled read holds the vdir lock and has read the queue); tests panic or block here.
     #[doc(hidden)]
     pub test_point: Option<TestPoint>,
     /// Runs the scheduler (startup, periodic and batched syncs). Tests turn it off.
     pub schedule: bool,
+    /// Watches the vdir. Tests turn it off to keep the published snapshot behind the files.
+    #[doc(hidden)]
+    pub watch: bool,
     /// The interval of the periodic sync.
     pub periodic: Duration,
     /// The scheduler's and the notifier's clock.
@@ -128,6 +136,7 @@ impl DaemonOptions {
             status_panic_once: false,
             test_point: None,
             schedule: true,
+            watch: true,
             periodic: Duration::from_secs(60),
             clock: Arc::new(schedule::SystemClock),
             notify: None,
@@ -454,7 +463,8 @@ impl Daemon {
                 .schedule
                 .then_some((Arc::clone(&opts.clock), opts.periodic));
             let notify = (opts.clock, opts.notify.take(), opts.notify_timeout);
-            let h = std::thread::spawn(move || startup(&for_thread, hook, sched, notify));
+            let watch = opts.watch;
+            let h = std::thread::spawn(move || startup(&for_thread, hook, watch, sched, notify));
             *shared.startup.lock().unwrap() = Some(h);
         }
         let accept = {
@@ -568,6 +578,7 @@ fn wake_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
 fn startup(
     shared: &Arc<Shared>,
     before_recovery: Option<Box<dyn FnOnce() + Send>>,
+    watch_vdir: bool,
     sched: Option<(Arc<dyn schedule::Clock>, Duration)>,
     notify: (
         Arc<dyn schedule::Clock>,
@@ -677,7 +688,10 @@ fn startup(
             }
             Ok(())
         }),
-        Box::new(|shared| {
+        Box::new(move |shared| {
+            if !watch_vdir {
+                return Ok(());
+            }
             // A watcher that cannot start is not fatal: the daemon serves its own writes
             // and reloads on request (the TUI does the same today).
             let weak = Arc::downgrade(shared);
@@ -993,6 +1007,12 @@ impl DaemonHandle {
         self.reload_for_test_with(cause, Vec::new())
     }
 
+    /// The settled read behind `tasks.query`.
+    #[doc(hidden)]
+    pub fn settled_for_test(&self) -> settled::Settled {
+        settled::read(&self.shared)
+    }
+
     #[doc(hidden)]
     pub fn publisher_for_test(&self) -> &publish::Publisher {
         &self.shared.publisher
@@ -1177,6 +1197,7 @@ impl Shared {
                 std::mem::take(&mut g.reload).then(|| std::mem::take(&mut g.uids))
             };
             if let Some(uids) = reload {
+                self.test_point("overlay");
                 // A long job may hold the vdir lock for minutes: lay the queue over the last
                 // load instead of waiting to read the vdir.
                 let r = if self.lane.current_long().is_some() {
@@ -1269,6 +1290,7 @@ impl Shared {
                 }
                 g.dirty = false;
             }
+            self.test_point("drain");
             // A long job holding the lane drains when it ends (its hooks); nothing to do.
             // The lane is let go before the drain is finished: see the lock order in `writes`.
             let drained = match self.lane.write() {

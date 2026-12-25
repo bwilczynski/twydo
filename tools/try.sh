@@ -106,14 +106,14 @@ done
 if [[ $# -gt 0 ]]; then
   [[ -z "$reset$prepare" ]] || die "--reset and --prepare take no command"
   case "$1" in
-    op | export-json | status | tui) ;;
+    op | export-json | query | status | tui) ;;
     daemon)
       case "$#:${2:-}" in
         2:ping | 2:status | 2:stop) ;;
         *) die "only 'daemon ping', 'daemon status' and 'daemon stop' run here" ;;
       esac
       ;;
-    *) die "'$1' does not run here; use op, export-json, status, tui or daemon" ;;
+    *) die "'$1' does not run here; use op, export-json, query, status, tui or daemon" ;;
   esac
   for arg in "$@"; do
     case "$arg" in

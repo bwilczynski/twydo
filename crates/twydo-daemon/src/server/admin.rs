@@ -220,6 +220,7 @@ fn run_resolve(
         )
         .map_err(refusal)?
     };
+    shared.test_point("resolved");
     let uids = conflict_uids(shared, &p.id)?;
     if let Err(e) = shared.publisher.reload(Cause::Op, uids) {
         eprintln!("tdo daemon: reload after a conflict resolution failed: {e}");
