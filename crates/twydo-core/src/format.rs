@@ -1,6 +1,6 @@
 //! Human-readable text for dates and alerts. Pure functions of their inputs.
 
-use chrono::{DateTime, Datelike, Duration, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 use chrono_tz::Tz;
 
 use crate::ical::value::{IcalDateTime, Resolved};
@@ -18,14 +18,7 @@ pub fn start_ahead(d: &IcalDateTime, now: DateTime<Tz>) -> bool {
 /// abbreviation for 2-6 days ahead, `6 Nov` within `now`'s year, else `6 Nov 2027`. Timed values
 /// (in `now`'s zone) append ` HH:MM`.
 pub fn relative_date(d: &IcalDateTime, now: DateTime<Tz>) -> String {
-    let (day, time) = match d.resolve(now.timezone()).0 {
-        Resolved::Date(day) => (day, None),
-        Resolved::Instant(t) => {
-            // A value with its own TZID stays in that zone; date and time are `now`'s.
-            let t = t.with_timezone(&now.timezone());
-            (t.date_naive(), Some(t.format("%H:%M").to_string()))
-        }
-    };
+    let (day, time) = day_and_time(d, now.timezone());
     let days = (day - now.date_naive()).num_days();
     let text = match days {
         i64::MIN..=-2 => format!("{} days ago", -days),
@@ -36,9 +29,38 @@ pub fn relative_date(d: &IcalDateTime, now: DateTime<Tz>) -> String {
         _ if day.year() == now.year() => day.format("%-d %b").to_string(),
         _ => day.format("%-d %b %Y").to_string(),
     };
+    with_time(text, time)
+}
+
+/// When something happened, by its date: `Today`, `Yesterday`, else `Mon 2 Nov`, with the year
+/// when it is not `now`'s. Timed values (in `now`'s zone) append ` HH:MM`.
+pub fn past_date(d: &IcalDateTime, now: DateTime<Tz>) -> String {
+    let (day, time) = day_and_time(d, now.timezone());
+    let text = match (now.date_naive() - day).num_days() {
+        0 => "Today".to_string(),
+        1 => "Yesterday".to_string(),
+        _ if day.year() == now.year() => day.format("%a %-d %b").to_string(),
+        _ => day.format("%a %-d %b %Y").to_string(),
+    };
+    with_time(text, time)
+}
+
+/// The day of `d` in `tz`, and its `HH:MM` when it has a time.
+fn day_and_time(d: &IcalDateTime, tz: Tz) -> (NaiveDate, Option<String>) {
+    match d.resolve(tz).0 {
+        Resolved::Date(day) => (day, None),
+        Resolved::Instant(t) => {
+            // A value with its own TZID stays in that zone; date and time are `tz`'s.
+            let t = t.with_timezone(&tz);
+            (t.date_naive(), Some(t.format("%H:%M").to_string()))
+        }
+    }
+}
+
+fn with_time(day: String, time: Option<String>) -> String {
     match time {
-        Some(t) => format!("{text} {t}"),
-        None => text,
+        Some(t) => format!("{day} {t}"),
+        None => day,
     }
 }
 

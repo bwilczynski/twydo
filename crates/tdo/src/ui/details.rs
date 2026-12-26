@@ -1,5 +1,5 @@
-//! Right pane: the selected task's list, dates, repeat, alerts, tags, custom fields, warnings,
-//! its tasks (on a parent) and notes.
+//! Right pane: the selected task's list, completion time, dates, repeat, alerts, tags, custom
+//! fields, warnings, its tasks (on a parent) and notes.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -7,7 +7,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Padding, Paragraph, Wrap};
 use twydo_core::details::{alert_lines, repeat_text, repeats, series_text, subtask_count};
-use twydo_core::format::relative_date;
+use twydo_core::format::{past_date, relative_date};
 use twydo_core::model::Status;
 use twydo_core::model::fields::{CustomField, Per, Unclear};
 use twydo_core::model::tags::shown;
@@ -92,6 +92,9 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
             Span::styled(pad("Subtasks", column.max(9)), dim()),
             Span::raw(format!("{done}/{total}")),
         ]));
+    }
+    if let (Status::Completed, Some(d)) = (t.status, &t.completed) {
+        lines.push(field("Done", past_date(d, app.now)));
     }
     if let Some(d) = &t.due {
         let mut due = relative_date(d, app.now);
