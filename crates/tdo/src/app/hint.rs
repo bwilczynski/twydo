@@ -5,9 +5,8 @@
 use std::ops::Range;
 
 use twydo_core::form::TagHint;
-use twydo_core::model::tagindex::TagIndex;
-use twydo_core::model::tags::shown;
-use twydo_core::search::tag_term_at;
+use twydo_core::model::nameindex::NameIndex;
+use twydo_core::search::completion_at;
 
 use super::{App, Mode};
 use crate::form::{EditForm, Spot};
@@ -34,16 +33,16 @@ impl Offer {
     }
 }
 
-/// The tags the query line lists: as the search reads them, each with its count.
-pub(crate) struct QueryHint {
+/// What a line of text lists as next: beside a command or under the query.
+pub(crate) struct LineHint {
     pub names: Vec<String>,
-    /// `Tab` puts in the first; `None` while no name is typed.
+    /// `Tab` puts in the first; `None` while nothing is typed.
     pub offer: Option<Offer>,
 }
 
 impl App {
-    fn tag_index(&self) -> TagIndex {
-        TagIndex::of(self.snapshot.tasks.iter().map(|t| t.tags.as_slice()))
+    fn tag_index(&self) -> NameIndex {
+        NameIndex::tags(self.snapshot.tasks.iter().map(|t| t.tags.as_slice()))
     }
 
     /// The hint of the card's Tags row while it has the keys.
@@ -67,32 +66,22 @@ impl App {
         Some((hint, offer))
     }
 
-    /// The hint of the query line while the cursor is in a tag term that is not whole.
-    pub(crate) fn query_hint(&self) -> Option<QueryHint> {
+    /// The hint of the query line for the part of it the cursor is in, until that is whole.
+    pub(crate) fn query_hint(&self) -> Option<LineHint> {
         if self.mode != Mode::Query {
             return None;
         }
         let text = &self.query.text;
         let caret = self.query.caret.byte(text);
-        let term = tag_term_at(text, caret, &self.snapshot, self.today())?;
-        let blank = term.name.trim().is_empty();
-        let index = self.tag_index();
-        if term.is_untagged() || (!blank && index.has(&term.name)) {
-            return None;
-        }
-        let found = index.matching(&term.name);
-        let first = found.first()?;
-        let offer = (!blank).then(|| Offer {
+        let found = completion_at(text, caret, &self.snapshot, self.today())?;
+        let offer = found.typed.then(|| Offer {
             text: text.clone(),
             caret,
-            with: term.completed(&first.name),
-            at: term.at.clone(),
+            at: found.at,
+            with: found.choices[0].written.clone(),
         });
-        let names = found
-            .iter()
-            .map(|e| format!("{} {}", shown(&e.name), e.tasks))
-            .collect();
-        Some(QueryHint { names, offer })
+        let names = found.choices.into_iter().map(|c| c.shown).collect();
+        Some(LineHint { names, offer })
     }
 
     /// `Tab` on the card. `false` when the last frame offered nothing to complete.
@@ -105,7 +94,7 @@ impl App {
     }
 
     /// `Tab` in the query line; the same.
-    pub(super) fn complete_query_tag(&mut self) -> bool {
+    pub(super) fn complete_query(&mut self) -> bool {
         let q = &mut self.query;
         self.offer
             .take()

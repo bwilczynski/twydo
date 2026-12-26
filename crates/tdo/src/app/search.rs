@@ -148,7 +148,7 @@ impl App {
             KeyCode::Enter if self.query.error.is_none() => self.mode = Mode::Normal,
             KeyCode::Enter => {}
             KeyCode::Tab if k.modifiers.is_empty() => {
-                if self.complete_query_tag() {
+                if self.complete_query() {
                     self.query_changed();
                 }
             }

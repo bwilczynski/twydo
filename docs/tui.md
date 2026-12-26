@@ -304,11 +304,13 @@ NEXT 7 DAYS                                            1
 - **Typing.** Results change with every key. `Enter` or `Esc` goes to the results and keeps the query;
   `f` returns to the line. An empty line shows example queries. A query that finds nothing says
   `No tasks found`, with a notice if there is one.
-- **Tags.** While the cursor is in a tag term such as `#pa` or `tag:pa`, the line under the query lists
-  the existing tags it fits, each with the number of tasks that have it: `#"pay later" 4 · #paid 2`.
-  While `Tab` stands at the end of that line, the key puts in the first, with quotes if it needs them;
-  otherwise it does nothing. The list takes the place of an error or notice until the name is whole or
-  the cursor leaves it. The search itself takes only whole tags. A very short pane has no such line.
+- **What can come next.** The line under the query lists what fits at the cursor: filters and custom fields that
+  start with the word (`li` offers `list:`, `am` offers `Amount:`), the values of `is:`, `due:`, `list:` and
+  `has:`, and the existing tags in `#pa` or `tag:pa`. Lists, fields and tags come with the number of tasks the
+  term finds: `#"pay later" 4 · #paid 2`. While `Tab` stands at the end of that line, the key puts in the first, with
+  quotes if it needs them; otherwise it does nothing. The search itself takes only whole names. The line
+  takes the place of an error or notice until the name is whole or the cursor leaves it. A field is offered
+  only at the end of the query, because it takes the next word as its value. A very short pane has no such line.
 - **A wrong or unfinished query** shows its error under the line and keeps the last good results,
   dimmed; no key acts on them. `Enter` does nothing. `Esc` puts the last good query back and goes to
   its results. If that one is wrong by now too (its list was deleted, say), `Esc` empties the line.
