@@ -31,7 +31,7 @@ use twydo_daemon::protocol::methods::{
 use twydo_daemon::protocol::rpc::ErrorKind as RpcKind;
 use twydo_daemon::protocol::wire::{WireSnapshot, from_wire};
 
-use super::{CliError, EXIT_ERROR};
+use super::{CliError, EXIT_ERROR, completions};
 use crate::client::{self, CLI_TIMEOUT, Target};
 
 /// How often `--wait` asks `op.get` when no event arrives.
@@ -51,7 +51,7 @@ pub const EXIT_BLOCKED: i32 = 1;
 pub enum OpCommand {
     /// Create a task
     Add {
-        #[arg(long, value_name = "ID")]
+        #[arg(long, value_name = "ID", add = completions::lists())]
         list: String,
         #[arg(long)]
         title: String,
@@ -76,7 +76,7 @@ pub enum OpCommand {
         #[arg(long, value_name = "NAME=VALUE")]
         every_time: Vec<String>,
         /// Put a tag on the task (repeatable)
-        #[arg(long, value_name = "NAME")]
+        #[arg(long, value_name = "NAME", add = completions::new_tags())]
         tag: Vec<String>,
         #[arg(long, help = WAIT_HELP)]
         wait: bool,
@@ -110,7 +110,7 @@ pub enum OpCommand {
     /// Move a task to another list
     Move {
         uid: String,
-        #[arg(long, value_name = "ID")]
+        #[arg(long, value_name = "ID", add = completions::lists())]
         to: String,
         #[arg(long, help = WAIT_HELP)]
         wait: bool,
@@ -118,7 +118,7 @@ pub enum OpCommand {
     /// Change one leaf’s parent membership
     Reparent {
         uid: String,
-        #[arg(long, value_name = "ID")]
+        #[arg(long, value_name = "ID", add = completions::lists())]
         list: String,
         #[arg(long, value_name = "UID")]
         parent: Option<String>,
@@ -193,10 +193,10 @@ pub struct EditArgs {
     #[arg(long, value_name = "STAMP")]
     occurrence: Option<String>,
     /// Put a tag on the task (repeatable)
-    #[arg(long, value_name = "NAME")]
+    #[arg(long, value_name = "NAME", add = completions::new_tags())]
     tag: Vec<String>,
     /// Take a tag off the task (repeatable)
-    #[arg(long, value_name = "NAME")]
+    #[arg(long, value_name = "NAME", add = completions::used_tags())]
     remove_tag: Vec<String>,
     #[arg(long, help = WAIT_HELP)]
     wait: bool,
