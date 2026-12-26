@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use twydo_core::config::Config;
-use twydo_core::store::existing_vdir_state;
+use twydo_core::store::{existing_vdir_state, missing_vdir};
 use twydo_core::sync::vdirsyncer;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -121,15 +121,18 @@ pub fn run(path: &Path) -> Report {
         }
     };
 
-    let vdir_ok = cfg.vdir.is_dir();
-    if vdir_ok {
-        b.pass("vdir", cfg.vdir.display().to_string());
-    } else {
-        b.fail(
+    let vdir = missing_vdir(&cfg.state_dir(), &cfg.vdir);
+    let vdir_ok = vdir.is_ok();
+    match vdir {
+        Ok(None) => b.pass("vdir", cfg.vdir.display().to_string()),
+        Ok(Some(_)) => b.pass(
             "vdir",
-            format!("{} is not a directory", cfg.vdir.display()),
-            "create it, or rerun tdo config init",
-        );
+            format!(
+                "{} is missing; the daemon creates it when it starts",
+                cfg.vdir.display()
+            ),
+        ),
+        Err(e) => b.fail("vdir", e.to_string(), "fix the path or set another vdir"),
     }
 
     let Some(sync) = cfg.sync.as_ref() else {

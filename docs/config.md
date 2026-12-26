@@ -12,7 +12,7 @@ directly. See the [import guide](import.md).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `vdir` | path | required | Root of the vdir: one subdirectory per list, one `.ics` per task. A leading `~` or `~/` expands to `$HOME`. |
+| `vdir` | path | required | Root of the vdir: one subdirectory per list, one `.ics` per task. A leading `~` or `~/` expands to `$HOME`. The daemon [creates it](#a-missing-vdir) when it is missing. |
 | `timezone` | IANA name | system zone, else UTC | Zone used for "today", floating times and the times you type. |
 | `week_start` | `"mon"`..`"sun"` (or full names, any case) | `"mon"` | First day of the week. Reserved: accepted, not used yet. |
 | `work_days` | list of `"mon"`..`"sun"` | `["mon", "tue", "wed", "thu", "fri"]` | The configured work-week days used by last-workday repeat rules. Must not be empty. |
@@ -102,6 +102,24 @@ carried over. Redirects are not followed.
 Upgrade `tdo` on every machine before you stow or share the new `config.toml`: an older `tdo` or
 daemon rejects `url` and `username` the moment the file is linked.
 
+## A missing vdir
+
+When the `vdir` of the config file does not exist, for example because the config came from
+dotfiles, the daemon creates it at startup, with any missing parent directories, and logs
+`vdir <path> did not exist; created it empty`. The first sync then fills it. Check that log line
+if your lists are unexpectedly downloaded again: the path may be mistyped.
+
+The daemon refuses to start, and creates nothing, when:
+
+- the state directory already holds state for that vdir, or for a missing parent of it. A vdir that was in use has gone: it was
+  deleted, or its disk is not mounted. Restore or mount it. To start again from the server
+  instead, move the state directory named in the message away; edits that were not synced are
+  not recovered.
+- the path is not a directory, goes through a symlink to a missing path, or cannot be created with
+  your permissions.
+- `state_dir` is written as a path through the missing vdir, such as `<vdir>/../state`.
+- the path was given with `--vdir`.
+
 ## Guided setup: `tdo config init`
 
 `tdo config init [--no-sync | --url URL --username USER --password-command CMD] [--ca-file PATH]`
@@ -136,7 +154,7 @@ any step fails, else 0.
 | Step | Passes when |
 |---|---|
 | `config` | the config file loads (a removed key or a missing `[sync]` key fails here; the hint is `run tdo config init`) |
-| `vdir` | the vdir exists and is a directory |
+| `vdir` | the vdir is a directory, or is missing and the daemon [will create it](#a-missing-vdir) |
 | `sync` | `[sync]` is present; without it this is `sync off` and the steps below are skipped |
 | `vdirsyncer` | `[sync].command --version` reports 0.21.x |
 | `tdo on PATH` | an executable named `tdo` is on the PATH (the conflict hook runs `tdo` by name, so the daemon and vdirsyncer need it on their PATH); skipped when sync is off |

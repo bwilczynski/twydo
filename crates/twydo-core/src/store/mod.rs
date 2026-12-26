@@ -116,6 +116,119 @@ fn check_identity(dir: &Path, canonical: &Path) -> io::Result<bool> {
     ))
 }
 
+/// Where `path` leads: its nearest existing ancestor, canonicalized, and the full path with the
+/// missing components appended (the same path when nothing is missing). Fails when that is not
+/// known: a dangling symlink, or `..` below a missing directory.
+fn resolve_missing(path: &Path) -> io::Result<(PathBuf, PathBuf)> {
+    let path = std::path::absolute(path)?;
+    let error =
+        |e: &io::Error| io::Error::new(e.kind(), format!("cannot resolve {}: {e}", path.display()));
+    let mut missing = Vec::new();
+    let mut dir = path.as_path();
+    loop {
+        match fs::canonicalize(dir) {
+            Ok(existing) => {
+                let mut full = existing.clone();
+                full.extend(missing.iter().rev());
+                return Ok((existing, full));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let (Some(name), Some(parent)) = (dir.file_name(), dir.parent()) else {
+                    return Err(error(&e));
+                };
+                if dir.is_symlink() {
+                    return Err(io::Error::new(
+                        e.kind(),
+                        format!("{} is a symlink to a missing path", dir.display()),
+                    ));
+                }
+                missing.push(name);
+                dir = parent;
+            }
+            Err(e) => return Err(error(&e)),
+        }
+    }
+}
+
+/// Whether this user may create entries in `dir`. Uses `access(2)`, so nothing is written.
+fn check_writable(dir: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(dir.as_os_str().as_bytes())?;
+    // SAFETY: `c` is a valid NUL-terminated path for the duration of the call.
+    if unsafe { libc::access(c.as_ptr(), libc::W_OK | libc::X_OK) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The canonical path at which the configured `vdir` may be created empty, or `None` when it is
+/// there. Creates nothing. Fails when the path is not a directory or cannot be created, and when
+/// `state_dir` already holds state for it or for a parent that is missing too: a vdir that was in
+/// use has gone (deleted, or its disk is not mounted), and an empty one paired with the old sync
+/// state would look as if every list was emptied here.
+pub fn missing_vdir(state_dir: &Path, vdir: &Path) -> io::Result<Option<PathBuf>> {
+    match fs::metadata(vdir) {
+        Ok(m) if m.is_dir() => return Ok(None),
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                format!("vdir {} is not a directory", vdir.display()),
+            ));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(io::Error::new(
+                e.kind(),
+                format!("cannot resolve vdir {}: {e}", vdir.display()),
+            ));
+        }
+    }
+    let (existing, target) = resolve_missing(vdir)?;
+    for dir in target.ancestors().take_while(|d| *d != existing) {
+        // Resolved, links inside it included: a state dir reached through the missing vdir
+        // (`<vdir>/../state`) would look absent now and appear once the vdir is created.
+        let state = state_dir_for(state_dir, dir);
+        if resolve_missing(&state)?.1.try_exists()? {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "vdir {} is missing but was in use before; restore or mount it, or move its \
+                     state {} away to start again with an empty one",
+                    dir.display(),
+                    state.display()
+                ),
+            ));
+        }
+    }
+    check_writable(&existing).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!(
+                "cannot create vdir {} in {}: {e}",
+                vdir.display(),
+                existing.display()
+            ),
+        )
+    })?;
+    Ok(Some(target))
+}
+
+/// Creates the configured `vdir`, with missing parents, when [`missing_vdir`] allows it.
+/// Returns whether it was created.
+pub fn create_missing_vdir(state_dir: &Path, vdir: &Path) -> io::Result<bool> {
+    // The checked canonical path, not `vdir`: a symlink changed since must not lead elsewhere.
+    let Some(target) = missing_vdir(state_dir, vdir)? else {
+        return Ok(false);
+    };
+    fs::create_dir_all(&target).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("cannot create vdir {}: {e}", target.display()),
+        )
+    })?;
+    Ok(true)
+}
+
 /// [`vdir_state_dir`] for a vdir path that is already canonical, even one that does not exist
 /// yet. Creates nothing.
 pub fn vdir_state_path(state_dir: &Path, canonical_vdir: &Path) -> PathBuf {

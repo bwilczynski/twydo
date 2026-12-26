@@ -135,6 +135,40 @@ fn sigterm_shuts_down_and_removes_the_socket() {
 }
 
 #[test]
+fn a_missing_configured_vdir_is_created_and_logged() {
+    let env = TestEnv::new("");
+    fs::remove_dir_all(env.vdir()).unwrap();
+    let mut cmd = env.tdo_cmd();
+    cmd.arg("daemon")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut d = Proc(cmd.spawn().unwrap());
+    env.connect(&env.socket());
+    assert!(env.vdir().is_dir());
+    // SAFETY: signals our own child by pid.
+    unsafe { libc::kill(d.0.id() as i32, libc::SIGTERM) };
+    assert_eq!(wait_exit(&mut d).code(), Some(0));
+    let mut log = String::new();
+    std::io::Read::read_to_string(&mut d.0.stderr.take().unwrap(), &mut log).unwrap();
+    assert!(log.contains("did not exist; created it empty"), "{log}");
+
+    // Now it has state: when it vanishes, the daemon refuses instead of starting empty.
+    fs::remove_dir_all(env.vdir()).unwrap();
+    let mut d = env.spawn(&[]);
+    assert_eq!(wait_exit(&mut d).code(), Some(2));
+    assert!(!env.vdir().exists());
+}
+
+#[test]
+fn a_missing_vdir_flag_is_not_created() {
+    let env = TestEnv::new("");
+    let missing = env.root.path().join("typo");
+    let mut d = env.spawn(&["--vdir", missing.to_str().unwrap()]);
+    assert_eq!(wait_exit(&mut d).code(), Some(2));
+    assert!(!missing.exists());
+}
+
+#[test]
 fn a_missing_config_exits_with_the_error_code() {
     let env = TestEnv::new("");
     let mut c = common::tdo_bin(
