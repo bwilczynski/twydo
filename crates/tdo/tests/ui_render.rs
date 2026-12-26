@@ -2802,6 +2802,46 @@ fn details_list_fields_after_the_dates() {
 }
 
 #[test]
+fn details_of_a_completed_task_say_when_it_was_done() {
+    let at = "COMPLETED:20261102T193200Z\r\n";
+    let dates = |view: View, extra: &str| {
+        let (_dir, mut a) = bill_app(&format!("DUE;VALUE=DATE:20261103\r\n{extra}"));
+        a.view = view;
+        let body = details_body(&mut a, 110);
+        assert_eq!(body[0], "Pay electricity", "{body:#?}");
+        body[3..5].to_vec()
+    };
+    assert_eq!(
+        dates(View::Done, &format!("STATUS:COMPLETED\r\n{at}")),
+        ["Done    Mon 2 Nov 14:32", "Due     Yesterday"]
+    );
+    assert_eq!(
+        dates(
+            View::Done,
+            "STATUS:COMPLETED\r\nCOMPLETED;VALUE=DATE:20261102\r\n"
+        )[0],
+        "Done    Mon 2 Nov"
+    );
+    // Without a completion time, or open with one left over, there is no line.
+    let untimed = dates(View::Done, "STATUS:COMPLETED\r\n");
+    assert_eq!(untimed[0], "Due     Yesterday");
+    let open = dates(View::All, &format!("STATUS:NEEDS-ACTION\r\n{at}"));
+    assert_eq!(open[0], "Due     Yesterday");
+}
+
+#[test]
+fn details_of_a_cancelled_task_have_no_done_line() {
+    let (_dir, mut a) = bill_app("STATUS:CANCELLED\r\nCOMPLETED:20261102T193200Z\r\n");
+    a.focus = Pane::Tasks;
+    press(&mut a, 'f');
+    type_keys(&mut a, "is:cancelled");
+    a.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let body = details_body(&mut a, 110);
+    assert_eq!(body[0], "Pay electricity", "{body:#?}");
+    assert!(!body.iter().any(|l| l.starts_with("Done")), "{body:#?}");
+}
+
+#[test]
 fn details_of_a_task_that_does_not_repeat_name_no_kind() {
     let (_dir, mut a) = bill_app(&supplier_and_amount());
     let body = details_body(&mut a, 110);

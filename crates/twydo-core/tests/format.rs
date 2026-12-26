@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 
-use twydo_core::format::{describe_alarm, relative_date};
+use twydo_core::format::{describe_alarm, past_date, relative_date};
 use twydo_core::ical::value::IcalDateTime;
 use twydo_core::model::{Alarm, Status, Task, Trigger};
 
@@ -44,6 +44,28 @@ fn relative_dates() {
     ];
     for (d, want) in cases {
         assert_eq!(relative_date(&d, now()), want, "{d:?}");
+    }
+}
+
+#[test]
+fn past_dates_name_the_day() {
+    let cases = [
+        (timed("2026-11-04T09:05"), "Today 09:05"),
+        (timed("2026-11-03T23:59"), "Yesterday 23:59"),
+        (timed("2026-11-02T08:00"), "Mon 2 Nov 08:00"),
+        (timed("2025-12-31T08:00"), "Wed 31 Dec 2025 08:00"),
+        (date("2026-11-04"), "Today"),
+        (date("2026-10-28"), "Wed 28 Oct"),
+        // Another device's clock may run ahead.
+        (timed("2026-11-05T08:00"), "Thu 5 Nov 08:00"),
+        // 02:30 UTC is still the day before in New York.
+        (
+            IcalDateTime::Utc(Utc.with_ymd_and_hms(2026, 11, 4, 2, 30, 0).unwrap()),
+            "Yesterday 21:30",
+        ),
+    ];
+    for (d, want) in cases {
+        assert_eq!(past_date(&d, now()), want, "{d:?}");
     }
 }
 

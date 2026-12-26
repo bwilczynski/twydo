@@ -33,7 +33,7 @@
   A parent shows its live subtask count, for example `[2/3]`. The bar on the left is
   the list's colour. Overdue rows are red. Completed titles are struck through, including
   selected rows, parents and their completed subtasks. A task's [tags](#tags) follow its title, dim.
-- **Details** (right): the selected task's list, dates, repeat, alerts, [tags](#tags), [custom fields](#custom-fields), warnings, its subtasks and notes. It appears when the terminal is at least 110 columns wide, and is empty while the sidebar has focus.
+- **Details** (right): the selected task's list, dates, repeat, alerts, [tags](#tags), [custom fields](#custom-fields), warnings, its subtasks and notes. A completed task has a `Done` line with the day and time it was completed, as in `Mon 2 Nov 14:32`, when they are recorded. The pane appears when the terminal is at least 110 columns wide, and is empty while the sidebar has focus.
 - **Status line**: the mode (`NORMAL`, `INSERT`, `COMMAND`), the focused pane, key hints or the
   last message, and the open view with the task cursor's position in it (only the
   view's name while the sidebar has focus). An indicator appears when files could not be read
