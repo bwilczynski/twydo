@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.1](https://github.com/bwilczynski/twydo/compare/v0.10.0...v0.10.1) (2026-12-26)
+
+
+### Added
+
+* **cli:** add shell completion for zsh, bash and fish ([6dbbf33](https://github.com/bwilczynski/twydo/commit/6dbbf33b0761bd34b149172b7e6524ea8fd1fba3)), refs [#100](https://github.com/bwilczynski/twydo/issues/100)
+* **cli:** list all tags with tdo tags ([137fdbd](https://github.com/bwilczynski/twydo/commit/137fdbd554953150e1958cef6ea3fef2d1fcaf07))
+* **tui:** complete commands and their lists on the command line ([abf6385](https://github.com/bwilczynski/twydo/commit/abf638520576f310082b3f36535cbfe5fca9e9fb))
+* **tui:** complete filters, lists and fields in a query ([72207e5](https://github.com/bwilczynski/twydo/commit/72207e500f85d9ab910a1d55a554d21361737fc9))
+* **tui:** complete the name of a new custom field ([e245991](https://github.com/bwilczynski/twydo/commit/e245991102b39fe91a7b97c6b3c00101524d60d2))
+* **tui:** preview the color on the list card ([7936645](https://github.com/bwilczynski/twydo/commit/793664540d9ed103cb0428029446ab35100c9352)), refs [#242](https://github.com/bwilczynski/twydo/issues/242)
+* **tui:** show existing tags and complete them with tab ([6f85325](https://github.com/bwilczynski/twydo/commit/6f8532523346b094f88632598fb626b132fcaabd))
+* **tui:** show when a task was completed in details ([9d0151c](https://github.com/bwilczynski/twydo/commit/9d0151c142763402b886af55ea7b91dffe8f46f5)), refs [#244](https://github.com/bwilczynski/twydo/issues/244)
+
+
+### Fixed
+
+* **cli:** refuse a vanished vdir in config init ([a2cf145](https://github.com/bwilczynski/twydo/commit/a2cf145d56fb46d9f4202d3df690c356c6393fd6)), refs [#250](https://github.com/bwilczynski/twydo/issues/250)
+* **daemon:** create a missing vdir on startup instead of refusing to run ([5899e05](https://github.com/bwilczynski/twydo/commit/5899e0550bd2096325695aff5a15237e5af10cf3)), refs [#200](https://github.com/bwilczynski/twydo/issues/200)
+
 ## [0.10.0](https://github.com/bwilczynski/twydo/compare/v0.9.0...v0.10.0) (2026-12-25)
 
 
