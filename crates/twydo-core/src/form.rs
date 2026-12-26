@@ -4,10 +4,12 @@
 //! `tasks.form`.
 
 mod fields;
+mod names;
 mod tags;
 
 pub use fields::{CustomFields, FieldRow};
-pub use tags::{TagDraft, TagHint};
+pub use names::NameHint;
+pub use tags::TagDraft;
 
 use crate::alertinput;
 use crate::dateinput::{self, input_text, local_parts};

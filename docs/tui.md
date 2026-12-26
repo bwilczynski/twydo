@@ -557,6 +557,9 @@ card for a new task has none.
   card. `Enter` on an empty `+ field` saves too. Pasting `Amount: 214.50 PLN` there fills in both,
   split at the first colon, and does not save. A name that did not become a field is refused on save.
   `+ field` is there when the task has fields, or after `F`.
+  While `+ field` has the keys, the line under it lists the field names other tasks use, the most used first,
+  without those on the card. As in [Tags](#tags), `Tab` puts in the first while it stands at the end of that line,
+  and `new field` says that no task uses the name yet. Only the name is filled in.
 - **Kind.** On a repeating task or a subtask of a repeating parent, and while Repeat on the card has
   text, each row shows `this time` or `every time`, and `Ctrl-t` switches. A new field is for this
   time.

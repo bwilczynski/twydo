@@ -346,15 +346,16 @@ impl EditForm {
         FormAction::None
     }
 
-    /// Let `complete` put a tag into the Tags row, and pass on whether it did.
-    pub(crate) fn complete_tag(
+    /// Let `complete` put a name into the Tags row or "+ field", and pass on whether it did.
+    pub(crate) fn complete(
         &mut self,
         complete: impl FnOnce(&mut String, &mut Caret) -> bool,
     ) -> bool {
-        let mut caret = self.caret();
-        let done = complete(&mut self.form.tags.text, &mut caret);
+        let mut done = false;
+        if matches!(self.spot(), Spot::Tags | Spot::Add) {
+            self.edit_text(|text, caret| done = complete(text, caret));
+        }
         if done {
-            self.caret = (Spot::Tags, caret);
             self.error = None;
         }
         done

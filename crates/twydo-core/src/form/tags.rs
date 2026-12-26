@@ -2,8 +2,8 @@
 //! save and a rebase take from it.
 
 use std::borrow::Cow;
-use std::ops::Range;
 
+use super::NameHint;
 use crate::edit::Change;
 use crate::model::Task;
 use crate::model::nameindex::{NameIndex, key};
@@ -18,24 +18,6 @@ pub struct TagDraft {
     kept: Vec<String>,
     /// The text of the saved version.
     opened: String,
-}
-
-/// What to say about the name at the cursor (tag hints design, section 4).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TagHint {
-    /// Nothing is typed here: the tags there are to choose from.
-    Existing(Vec<String>),
-    /// Nothing is typed and no task has a tag.
-    NoTags,
-    /// The tags the name is a part of, at least one, and the bytes of the text one replaces.
-    Matches {
-        names: Vec<String>,
-        at: Range<usize>,
-    },
-    /// A save would make this tag.
-    New,
-    /// The name is a whole tag, or cannot be one.
-    Nothing,
 }
 
 /// One name in the row's text.
@@ -92,9 +74,9 @@ impl TagDraft {
 
     /// The hint for the name the cursor is in, at byte `caret` of the text: the one before a
     /// comma it stands on. Names in the row already are not offered again.
-    pub fn hint(&self, caret: usize, index: &NameIndex) -> TagHint {
+    pub fn hint(&self, caret: usize, index: &NameIndex) -> NameHint {
         if !self.text.is_char_boundary(caret) {
-            return TagHint::Nothing;
+            return NameHint::Nothing;
         }
         let start = self.text[..caret].rfind(',').map_or(0, |i| i + 1);
         let end = self.text[caret..]
@@ -104,10 +86,10 @@ impl TagDraft {
         let typed = part.trim();
         let name = typed_name(typed);
         if name.is_empty() && index.is_empty() {
-            return TagHint::NoTags;
+            return NameHint::NoneYet;
         }
         if !name.is_empty() && index.has(&name) {
-            return TagHint::Nothing;
+            return NameHint::Nothing;
         }
         let others = [&self.text[..start], &self.text[end..]];
         let taken: Vec<String> = others
@@ -123,18 +105,18 @@ impl TagDraft {
             .filter(|n| !taken.contains(&key(n)))
             .collect();
         if name.is_empty() {
-            return TagHint::Existing(found);
+            return NameHint::Existing(found);
         }
         if !found.is_empty() {
             let from = start + (part.len() - part.trim_start().len());
-            return TagHint::Matches {
+            return NameHint::Matches {
                 names: found,
                 at: from..from + typed.len(),
             };
         }
         match check_tag(&name) {
-            Ok(_) => TagHint::New,
-            Err(_) => TagHint::Nothing,
+            Ok(_) => NameHint::New,
+            Err(_) => NameHint::Nothing,
         }
     }
 
