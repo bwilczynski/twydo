@@ -900,6 +900,76 @@ mod query {
         assert_eq!(v["tasks"][0]["tags"], json!([]));
     }
 
+    fn tags(env: &TestEnv, args: &[&str]) -> Output {
+        env.tdo_cmd().arg("tags").args(args).output().unwrap()
+    }
+
+    #[test]
+    fn tags_lists_each_tag_with_the_tasks_a_query_finds() {
+        let env = env();
+        add(&env, "u2", "Pay rent", "CATEGORIES:invoice,pay later\r\n");
+        add(
+            &env,
+            "u3",
+            "Pay gas",
+            "STATUS:COMPLETED\r\nCATEGORIES:Invoice\r\n",
+        );
+        add(&env, "u4", "Pay phone", "CATEGORIES:invoice\r\n");
+        let o = tags(&env, &[]);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout),
+            "3  #invoice\n1  #\"pay later\"\n"
+        );
+        assert!(o.stderr.is_empty(), "{}", stderr(&o));
+
+        let v = answer(&tags(&env, &["--json"]));
+        assert_eq!(
+            v,
+            json!({"schema": 1, "healthy": true, "problems": [], "tags": [
+                {"name": "invoice", "tasks": 3}, {"name": "pay later", "tasks": 1}
+            ]})
+        );
+        assert_eq!(found(&answer(&run(&env, &["#invoice"]))).len(), 3);
+        assert_eq!(found(&answer(&run(&env, &["#\"pay later\""]))).len(), 1);
+    }
+
+    #[test]
+    fn tags_without_any_says_so_on_stderr() {
+        let env = env();
+        let o = tags(&env, &[]);
+        assert_eq!(o.status.code(), Some(0), "{o:?}");
+        assert!(o.stdout.is_empty(), "{o:?}");
+        assert_eq!(stderr(&o), "no tags\n");
+        assert_eq!(answer(&tags(&env, &["--json"]))["tags"], json!([]));
+    }
+
+    #[test]
+    fn tags_of_an_unhealthy_answer_come_with_its_problems() {
+        let env = env();
+        add(&env, "u2", "Pay rent", "CATEGORIES:invoice\r\n");
+        fs::write(env.vdir().join("inbox/broken.ics"), "BEGIN:VCALENDAR\r\n").unwrap();
+        let o = tags(&env, &[]);
+        assert_eq!(o.status.code(), Some(0), "{o:?}");
+        assert_eq!(o.stdout, b"1  #invoice\n");
+        assert_eq!(stderr(&o), "tdo: A task file cannot be read.\n");
+        let v = answer(&tags(&env, &["--json"]));
+        assert_eq!(v["healthy"], false);
+        assert_eq!(v["problems"], json!(["A task file cannot be read."]));
+        assert_eq!(v["tags"][0]["name"], "invoice");
+    }
+
+    #[test]
+    fn tags_needs_a_daemon_that_can_be_reached() {
+        let env = env();
+        let file = env.root.path().join("not-a-directory");
+        fs::write(&file, "").unwrap();
+        let socket = file.join("tdo.sock");
+        let mut cmd = env.tdo_cmd();
+        let o = cmd.env("TWYDO_SOCKET", socket).arg("tags").output();
+        fails(&o.unwrap(), "tdo: ");
+    }
+
     #[test]
     fn a_closed_stdout_ends_quietly() {
         let env = env();
