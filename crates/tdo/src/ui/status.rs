@@ -11,7 +11,7 @@ use unicode_width::UnicodeWidthStr;
 use twydo_core::views::View;
 use twydo_daemon::protocol::methods::WireCollState;
 
-use super::{dim, list_name, tasks, theme, truncate, view_name};
+use super::{dim, hint, list_name, tasks, theme, truncate, view_name};
 use crate::app::{App, Mode, Pane};
 use crate::form::{EditForm, Field, Spot};
 use crate::lineedit;
@@ -149,7 +149,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
         ),
         Mode::Insert => {
             let hint = match &app.form {
-                Some(_) if app.tag_offer.borrow().is_some() => COMPLETE_HINTS,
+                Some(_) if app.offer.borrow().is_some() => COMPLETE_HINTS,
                 Some(form) => card_hints(form),
                 None => PLAIN_HINTS,
             };
@@ -212,8 +212,12 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
         }
         None => prompt,
     };
+    let commanding = app.mode == Mode::Command;
     if let Some(spans) = input {
         rest.extend(spans);
+        if commanding {
+            rest.extend(command_hint(app, avail.saturating_sub(width(&rest))));
+        }
     } else {
         rest.push(match (prompt, &app.message) {
             _ if error_first && let Some((text, style)) = under.clone() => {
@@ -231,10 +235,12 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
             (None, None) => Span::styled(HINTS, dim()),
         });
     }
-    // The focus label is optional: it only goes in when everything else still fits.
+    // The focus label is optional: it only goes in when everything else still fits. Beside a
+    // command there is none, and no position: the hint has their place, and as it comes and
+    // goes the typed text stays where it is.
     let focus = Span::styled(format!("{} · ", app.focus.name()), theme::accent());
     let mut spans = badge;
-    if width(&spans) + focus.content.width() + width(&rest) <= area.width as usize {
+    if !commanding && width(&spans) + focus.content.width() + width(&rest) <= area.width as usize {
         spans.push(focus);
     }
     spans.extend(rest);
@@ -243,10 +249,28 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
 
     // The position goes on top at the right edge when there is room for it.
     let w = pos.width() as u16;
-    if area.width > w && left_used + (w as usize) < area.width as usize {
+    if !commanding && area.width > w && left_used + (w as usize) < area.width as usize {
         let r = Rect::new(area.x + area.width - w, area.y, w, area.height.min(1));
         f.render_widget(Paragraph::new(pos).alignment(Alignment::Right), r);
     }
+}
+
+/// What can be typed next on the `:` line, in the `room` behind it. Nothing when the first name
+/// has to be cut. What `Tab` would complete goes to the app, for the next key.
+fn command_hint(app: &App, room: usize) -> Vec<Span<'static>> {
+    const GAP: usize = 2;
+    let room = room.saturating_sub(GAP);
+    let Some(found) = app.command_hint() else {
+        return Vec::new();
+    };
+    if found.names.first().is_none_or(|n| n.width() > room) {
+        return Vec::new();
+    }
+    let (line, completes) = hint::line(&found.names, " · ", room, found.offer.is_some());
+    app.offer.replace(found.offer.filter(|_| completes));
+    let mut spans = vec![Span::raw(" ".repeat(GAP))];
+    spans.extend(line.spans);
+    spans
 }
 
 /// `spans` cut to at most `w` cells, the last one that fits partly ending in `…`.

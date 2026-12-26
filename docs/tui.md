@@ -177,7 +177,21 @@ terminal to use Option as Meta.
 | `:forget-list [list]` | choose a list, confirm it was deleted remotely, preserve its local copy, and refresh the synced list set |
 | `:recover` | browse preserved lists; Enter previews tasks and notes, r chooses a destination |
 | `:recover <backup-id> <destination-list>` | preview and confirm recovery into a named existing list |
-| `:q` | quit |
+| `:q`, `:quit` | quit |
+
+Behind the text the line lists what can be typed next: the commands with what they take, then the lists
+of `:list` and `:forget-list` (in the sidebar's order, hidden and archived ones last) and `on · off` for
+`:sync`. Names that start with the typed text come before those that contain it. While `Tab` stands at the end
+of the line, the key puts in the first; otherwise it does nothing, and `Enter` always runs the text as typed.
+
+```
+ COMMAND :li         list <name> · lists · list-backups · conflicts …          Tab
+ COMMAND :list bi    Bills · Birthdays                                         Tab
+```
+
+A list whose name another list has too is shown with its id and written by it: `Bills (a1b2)`. `:sync!`
+offers only the lists the last sync found emptied, always by id; any other can still be typed. On a line too
+narrow for the first name there is no hint.
 
 In the sidebar, `o` opens a new list card and `i` edits the selected ordinary list.
 Use Tab to move between name, color and actions. Color accepts `#RRGGBB`; Left/Right

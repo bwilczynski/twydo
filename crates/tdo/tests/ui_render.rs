@@ -1056,7 +1056,9 @@ fn focus_label_does_not_overwrite_search_or_commands() {
         for width in [80, 120, 160] {
             let buf = render(&mut a, width, 30);
             assert!(line(&buf, 29).contains(&a.input));
-            assert!(line(&buf, 29).contains("Tasks · "));
+            // Beside a command its hint has the label's place.
+            let labelled = line(&buf, 29).contains("Tasks · ");
+            assert_eq!(labelled, mode == Mode::Search);
         }
         // Badge + focus label + prompt exceed 66 columns: the label must go so the
         // prompt stays whole.

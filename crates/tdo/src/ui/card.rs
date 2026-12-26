@@ -17,9 +17,9 @@ use unicode_width::UnicodeWidthStr;
 
 use super::conflicts::shown_name;
 use super::{
-    bar_color, dim, flatten, label_column, list_name, overlay_rect, pad, taghint, theme, truncate,
+    bar_color, dim, flatten, hint, label_column, list_name, overlay_rect, pad, theme, truncate,
 };
-use crate::app::{App, TagOffer};
+use crate::app::{App, Offer};
 use crate::form::{EditForm, Field, Spot};
 use crate::lineedit::{self, Caret};
 
@@ -264,8 +264,8 @@ fn tags_row(e: &EditForm, focused: bool, column: usize, w: usize) -> Line<'stati
 fn hint_line(hint: &TagHint, w: usize, completes: bool) -> (Line<'static>, bool) {
     let say = |text: &str| (Line::styled(truncate(text, w), dim()), false);
     match hint {
-        TagHint::Existing(names) => taghint::line(names, ", ", w, false),
-        TagHint::Matches { names, .. } => taghint::line(names, ", ", w, completes),
+        TagHint::Existing(names) => hint::line(names, ", ", w, false),
+        TagHint::Matches { names, .. } => hint::line(names, ", ", w, completes),
         TagHint::NoTags => say("no tags yet"),
         TagHint::New => say("new tag"),
         TagHint::Nothing => say(""),
@@ -329,7 +329,7 @@ struct Body {
     value: usize,
     error: Vec<Line<'static>>,
     /// The line of `lines` that shows a tag to complete, and that tag.
-    offer: Option<(usize, TagOffer)>,
+    offer: Option<(usize, Offer)>,
 }
 
 impl Body {
@@ -347,7 +347,7 @@ impl Body {
     /// The lines to draw in `room` rows: all of them, or the fields scrolled by the least
     /// that shows the focused one, above the error. With them the tag to complete, when its
     /// line is among them.
-    fn fit(mut self, room: usize, w: usize) -> (Vec<Line<'static>>, Option<TagOffer>) {
+    fn fit(mut self, room: usize, w: usize) -> (Vec<Line<'static>>, Option<Offer>) {
         if self.len() <= room {
             self.lines.append(&mut self.error);
             return (self.lines, self.offer.map(|(_, offer)| offer));
@@ -403,7 +403,7 @@ fn body_with(
     e: &EditForm,
     w: usize,
     room: HelpRoom,
-    hint: Option<&(TagHint, Option<TagOffer>)>,
+    hint: Option<&(TagHint, Option<Offer>)>,
 ) -> Option<Body> {
     let today = app.now.date_naive();
     let work_days = &app.snapshot.config.work_days;
@@ -585,14 +585,14 @@ fn block(e: &EditForm, width: u16, completes: bool) -> Block<'static> {
 /// The tag they offer to complete goes to the app, for the next key.
 fn lines(app: &App, e: &EditForm, w: usize, rows: usize) -> Vec<Line<'static>> {
     let (lines, offer) = body(app, e, w, rows).fit(rows.saturating_sub(2), w);
-    app.tag_offer.replace(offer);
+    app.offer.replace(offer);
     lines
 }
 
 /// The card in place, at `rect` (from [`height`]).
 pub(super) fn render(f: &mut Frame, rect: Rect, app: &App, e: &EditForm) {
     let lines = lines(app, e, text_width(rect.width), rect.height as usize);
-    let completes = app.tag_offer.borrow().is_some();
+    let completes = app.offer.borrow().is_some();
     f.render_widget(Clear, rect);
     f.render_widget(
         Paragraph::new(lines).block(block(e, rect.width, completes)),
@@ -610,7 +610,7 @@ pub(super) struct Centred {
 pub(super) fn overlay(area: Rect, app: &App, e: &EditForm) -> Centred {
     let width = OVERLAY_WIDTH.min(area.width.saturating_sub(2)).max(1);
     let lines = lines(app, e, text_width(width), area.height as usize);
-    let completes = app.tag_offer.borrow().is_some();
+    let completes = app.offer.borrow().is_some();
     let rect = overlay_rect(area, width, lines.len() as u16 + 2);
     let title = if e.uid.is_some() {
         " Edit task "
