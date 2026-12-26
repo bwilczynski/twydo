@@ -8,7 +8,7 @@ pub mod write;
 use std::path::Path;
 
 use clap::Subcommand;
-use twydo_core::config::Config;
+use twydo_core::config::{Config, state_dir_from};
 
 #[derive(Subcommand)]
 pub enum ConfigCommand {
@@ -28,8 +28,10 @@ pub fn run(command: ConfigCommand, vdir: Option<&Path>, socket: Option<&Path>) -
             let home = std::env::var_os("HOME")
                 .map(std::path::PathBuf::from)
                 .unwrap_or_default();
+            let xdg_state = std::env::var_os("XDG_STATE_HOME").map(std::path::PathBuf::from);
+            let state_dir = state_dir_from(xdg_state.as_deref(), &home);
             let mut prompter = prompt::TerminalPrompter;
-            match init::run(&path, &home, vdir, &args, &mut prompter) {
+            match init::run(&path, &home, &state_dir, vdir, &args, &mut prompter) {
                 Ok(written) => {
                     eprintln!("wrote {}", written.display());
                     let code = report(&path);

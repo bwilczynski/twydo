@@ -170,3 +170,65 @@ fn empty_flag_values_are_rejected_and_write_nothing() {
         assert!(!e.cfg().exists(), "{flag}");
     }
 }
+
+/// Sets up a vdir with state, as the daemon leaves it, then deletes the vdir. Returns its path
+/// and state directory.
+fn vanished_vdir(e: &Env, state_dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let v = e.dir.path().join("home/tasks");
+    fs::create_dir_all(&v).unwrap();
+    let state = twydo_core::store::bind_vdir_state(state_dir, &v).unwrap();
+    fs::remove_dir(&v).unwrap();
+    (v, state)
+}
+
+#[test]
+fn a_vanished_vdir_is_not_recreated_and_the_config_stays() {
+    for own_state_dir in [false, true] {
+        let e = Env::new();
+        let (state_dir, key) = if own_state_dir {
+            (e.dir.path().join("home/st"), "state_dir = \"~/st\"\n")
+        } else {
+            (e.dir.path().join("state/twydo"), "")
+        };
+        let (v, state) = vanished_vdir(&e, &state_dir);
+        let text = format!(
+            "vdir = \"~/tasks\"\n{key}\n[storage]\nformat = \"new\"\n\n[sync]\n\
+             url = \"https://dav.example.test/a/\"\nusername = \"alice\"\n\
+             password_command = [\"true\"]\n"
+        );
+        fs::create_dir_all(e.cfg().parent().unwrap()).unwrap();
+        fs::write(e.cfg(), &text).unwrap();
+
+        // `--no-sync` would remove the [sync] table if anything were written.
+        let o = e.run(&["config", "init", "--no-sync"]);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{err}");
+        assert!(err.contains("is missing but was in use before"), "{err}");
+        assert!(err.contains("nothing was written"), "{err}");
+        assert!(!v.exists());
+        assert_eq!(fs::read_to_string(e.cfg()).unwrap(), text);
+
+        // With the state moved away it starts again with an empty vdir.
+        fs::rename(&state, e.dir.path().join("old-state")).unwrap();
+        let o = e.run(&["config", "init", "--no-sync"]);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(0), "{err}");
+        assert!(v.is_dir());
+    }
+}
+
+#[test]
+fn a_vanished_vdir_given_as_a_flag_is_refused_and_another_is_created() {
+    let e = Env::new();
+    let (v, _) = vanished_vdir(&e, &e.dir.path().join("state/twydo"));
+    let init = |v: &std::path::Path| {
+        e.run(&["--vdir", v.to_str().unwrap(), "config", "init", "--no-sync"])
+    };
+    assert_eq!(init(&v).status.code(), Some(2));
+    assert!(!v.exists());
+    assert!(!e.cfg().exists());
+
+    let other = e.dir.path().join("home/other");
+    assert_eq!(init(&other).status.code(), Some(0));
+    assert!(other.is_dir());
+}
