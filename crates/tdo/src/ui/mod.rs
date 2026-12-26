@@ -226,12 +226,18 @@ pub(crate) use twydo_core::views::{list_name, view_name};
 
 /// The list colour for a `▌` bar, or dark grey when the list has none.
 pub(crate) fn bar_color(snapshot: &Snapshot, id: &str) -> Color {
-    snapshot
-        .collections
-        .iter()
-        .find(|c| c.id == id)
-        .and_then(|c| c.color)
-        .map_or(Color::DarkGray, |(r, g, b)| Color::Rgb(r, g, b))
+    list_color(
+        snapshot
+            .collections
+            .iter()
+            .find(|c| c.id == id)
+            .and_then(|c| c.color),
+    )
+}
+
+/// A list's own colour, or dark grey when it has none.
+pub(crate) fn list_color(color: Option<(u8, u8, u8)>) -> Color {
+    color.map_or(Color::DarkGray, |(r, g, b)| Color::Rgb(r, g, b))
 }
 
 /// Replace control characters (tabs, newlines) so a title occupies one cell per char.
