@@ -50,7 +50,8 @@ takes a fifth of the width (24 to 40 columns), or a third below 60 columns. Deta
 fifths of the rest (36 to 80 columns), so a wide terminal shows more of a task's notes.
 
 Colours come from your terminal's 16-colour palette, so the TUI follows your terminal theme and
-re-colours live when it changes. Only the list bars use the lists' own (true) colours.
+re-colours live when it changes. Only the list bars and the list card's color swatches use true
+colours.
 
 The TUI shows what the daemon holds ([architecture.md](architecture.md#the-daemon)). It starts
 the daemon when none runs, and reloads when the daemon says the data changed: an edit, a sync
@@ -180,7 +181,10 @@ terminal to use Option as Meta.
 
 In the sidebar, `o` opens a new list card and `i` edits the selected ordinary list.
 Use Tab to move between name, color and actions. Color accepts `#RRGGBB`; Left/Right
-cycles the 11 preset colors. **Save to CalDAV** applies immediately, even when automatic
+cycles the 11 preset colors. A swatch before the value shows the color as you type, hollow (`░░`)
+while the value is not a color and dark grey for a list without one. The row below shows every
+preset, with brackets around the current one; a card too narrow for it leaves it out. A pending
+save shows swatches for the requested and the server color too. **Save to CalDAV** applies immediately, even when automatic
 sync is off. Creating a list writes it to CalDAV. Renaming and recoloring an existing list
 is best-effort: the server offers no atomic precondition, so a concurrent change on another
 device may be overwritten. Twydo reads back and confirms the result.

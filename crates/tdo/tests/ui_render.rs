@@ -2244,6 +2244,183 @@ fn list_card_keeps_the_focused_color_in_view() {
     );
 }
 
+/// An app with `form` open, its Color field focused.
+fn color_card(mut form: tdo::listform::ListForm) -> App {
+    let mut a = app();
+    form.set_focus(tdo::listform::ListField::Color);
+    a.list_form = Some(form);
+    a.mode = Mode::Insert;
+    a
+}
+
+/// The row of the card holding `label`, and the first column after it.
+fn card_row(buf: &Buffer, label: &str) -> (u16, u16) {
+    let cells = label.chars().count() as u16;
+    (0..buf.area.height)
+        .find_map(|y| {
+            (0..buf.area.width.saturating_sub(cells))
+                .find(|&x| {
+                    label
+                        .chars()
+                        .enumerate()
+                        .all(|(i, c)| buf[(x + i as u16, y)].symbol() == c.to_string())
+                })
+                .map(|x| (x + cells, y))
+        })
+        .unwrap_or_else(|| panic!("no {label}: {}", text(buf)))
+}
+
+/// The two swatch cells after `label`: their symbols and colour.
+fn swatch_at(buf: &Buffer, label: &str) -> (String, Color) {
+    let (x, y) = card_row(buf, label);
+    assert_eq!(buf[(x, y)].fg, buf[(x + 1, y)].fg);
+    let symbols = format!("{}{}", buf[(x, y)].symbol(), buf[(x + 1, y)].symbol());
+    (symbols, buf[(x, y)].fg)
+}
+
+fn preset_rgb(i: usize) -> Color {
+    let (r, g, b) = twydo_core::vdir::parse_color(tdo::listform::PALETTE[i]).unwrap();
+    Color::Rgb(r, g, b)
+}
+
+#[test]
+fn list_card_swatch_follows_the_typed_color() {
+    let mut a = color_card(tdo::listform::ListForm::new(0));
+    let buf = render(&mut a, 120, 30);
+    assert_eq!(swatch_at(&buf, "Color: "), ("██".into(), preset_rgb(0)));
+    // An unfinished value shows no colour, so the last one never looks current.
+    a.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+    let buf = render(&mut a, 120, 30);
+    let (symbols, color) = swatch_at(&buf, "Color: ");
+    assert_eq!(symbols, "░░");
+    assert!(!matches!(color, Color::Rgb(..)));
+    a.handle_key(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE));
+    let buf = render(&mut a, 120, 30);
+    assert_eq!(
+        swatch_at(&buf, "Color: "),
+        ("██".into(), Color::Rgb(0x32, 0x89, 0xD3))
+    );
+    // It stays when the focus moves on.
+    a.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    let buf = render(&mut a, 120, 30);
+    assert_eq!(
+        swatch_at(&buf, "Color: "),
+        ("██".into(), Color::Rgb(0x32, 0x89, 0xD3))
+    );
+}
+
+#[test]
+fn list_without_a_color_has_the_grey_of_its_sidebar_bar() {
+    let form = tdo::listform::ListForm::edit(twydo_core::lists::ListState {
+        id: "synthetic".into(),
+        name: "Synthetic".into(),
+        color: None,
+        archived: false,
+        order: None,
+    });
+    let buf = render(&mut color_card(form), 120, 30);
+    assert_eq!(swatch_at(&buf, "Color: "), ("██".into(), Color::DarkGray));
+}
+
+#[test]
+fn list_card_shows_every_preset_and_marks_the_current_one() {
+    let mut a = color_card(tdo::listform::ListForm::new(0));
+    for current in [0, 1] {
+        let buf = render(&mut a, 120, 30);
+        let (x, y) = card_row(&buf, "Color: ");
+        for i in 0..tdo::listform::PALETTE.len() {
+            let at = x + 4 * i as u16;
+            let cells: String = (at..at + 4).map(|x| buf[(x, y + 1)].symbol()).collect();
+            let expected = if i == current { "[██]" } else { " ██ " };
+            assert_eq!(cells, expected, "preset {i}");
+            assert_eq!(buf[(at + 1, y + 1)].fg, preset_rgb(i));
+        }
+        a.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    }
+    // A colour of one's own is no preset.
+    let mut form = tdo::listform::ListForm::new(0);
+    form.color = "#123456".into();
+    let buf = render(&mut color_card(form), 120, 30);
+    let (_, y) = card_row(&buf, "Color: ");
+    assert!(!line(&buf, y + 1).contains("[██]"), "{}", text(&buf));
+}
+
+#[test]
+fn narrow_list_card_drops_the_presets_then_the_swatch() {
+    let mut a = color_card(tdo::listform::ListForm::new(0));
+    let t = marked_text(&render(&mut a, 40, 20));
+    assert!(t.contains("Color: ██ #3289D2[ ]"), "{t}");
+    assert_eq!(t.matches("██").count(), 1, "{t}");
+    let t = marked_text(&render(&mut a, 22, 20));
+    assert!(t.contains("#3289D2[ ]"), "{t}");
+    assert!(!t.contains("██"), "{t}");
+}
+
+#[test]
+fn short_list_card_shows_the_presets_with_the_focused_color() {
+    let mut a = color_card(tdo::listform::ListForm::new(0));
+    let t = text(&render(&mut a, 80, 4));
+    assert!(t.contains("Color: "), "{t}");
+    assert!(t.contains("[██]"), "{t}");
+    // The preset row counts when the card scrolls to a field below it.
+    a.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    let t = text(&render(&mut a, 80, 4));
+    assert!(t.contains("› Save"), "{t}");
+}
+
+#[test]
+fn pending_list_save_shows_the_requested_and_server_colors() {
+    let mut form = tdo::listform::ListForm::new(0);
+    form.operation = Some("op-1".into());
+    form.focus = tdo::listform::ListField::Reconcile;
+    form.requested_color = Some("#A32124".into());
+    form.server_values = Some((None, Some("#379417FF".into()), None));
+    let mut a = app();
+    a.list_form = Some(form);
+    a.mode = Mode::Insert;
+    let buf = render(&mut a, 120, 30);
+    assert_eq!(
+        swatch_at(&buf, "Requested color: "),
+        ("██".into(), Color::Rgb(0xA3, 0x21, 0x24))
+    );
+    assert_eq!(
+        swatch_at(&buf, "Server color: "),
+        ("██".into(), Color::Rgb(0x37, 0x94, 0x17))
+    );
+    a.list_form.as_mut().unwrap().server_values = Some((None, None, None));
+    let buf = render(&mut a, 120, 30);
+    assert_eq!(
+        swatch_at(&buf, "Server color: "),
+        ("██".into(), Color::DarkGray)
+    );
+    assert!(text(&buf).contains("(none)"));
+}
+
+#[test]
+fn narrow_short_pending_save_keeps_the_server_color_in_view() {
+    let mut form = tdo::listform::ListForm::new(0);
+    form.operation = Some("op-1".into());
+    form.focus = tdo::listform::ListField::Reconcile;
+    form.requested_color = Some("#A32124".into());
+    form.server_values = Some((Some("Test".into()), Some("#379417FF".into()), None));
+    let mut a = app();
+    a.list_form = Some(form);
+    a.mode = Mode::Insert;
+    let t = text(&render(&mut a, 29, 8));
+    assert!(t.contains("Requested color: #A32124"), "{t}");
+    assert!(t.contains("Server color: #379417FF"), "{t}");
+}
+
+#[test]
+fn short_list_card_shows_why_a_save_failed() {
+    let mut a = app();
+    a.list_form = Some(tdo::listform::ListForm::new(0));
+    a.mode = Mode::Insert;
+    a.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let t = text(&render(&mut a, 80, 9));
+    assert!(t.contains("Name must not be empty"), "{t}");
+}
+
 #[test]
 fn short_picker_shows_the_selected_list_and_the_filter() {
     let mut a = app();

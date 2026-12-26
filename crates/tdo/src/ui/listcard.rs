@@ -1,9 +1,10 @@
-use super::{dim, overlay_rect, theme, truncate};
+use super::{dim, list_color, overlay_rect, theme, truncate};
 use crate::lineedit;
-use crate::listform::{ListField, ListForm};
+use crate::listform::{ListField, ListForm, PALETTE};
 use ratatui::{
     Frame,
     layout::Rect,
+    style::Style,
     text::{Line, Span},
     widgets::{Block, BorderType, Clear, Paragraph, Wrap},
 };
@@ -12,31 +13,84 @@ use unicode_width::UnicodeWidthStr;
 /// The card's width before it is fitted to the screen.
 const WIDTH: u16 = 76;
 const PRESETS: &str = "  (Left/Right: presets)";
+const COLOR: &str = "Color: ";
+/// A swatch and the space after it.
+const SWATCH_WIDTH: usize = 3;
+/// `#RRGGBB` and the cursor after it.
+const HEX_WIDTH: usize = 8;
+
+type Rgb = (u8, u8, u8);
+
+/// A block in the colour itself, grey for a list without one; hollow when the value is no colour.
+fn swatch(color: Option<Option<Rgb>>) -> Span<'static> {
+    match color {
+        Some(c) => Span::styled("██", Style::new().fg(list_color(c))),
+        None => Span::styled("░░", dim()),
+    }
+}
+
+/// A labelled colour of a pending save, `None` when there is none. The swatch is left out where
+/// it would wrap a line of `width` cells and push the rows below it off a short card.
+fn color_line(label: &str, color: Option<&str>, width: usize) -> Line<'static> {
+    let value = color.unwrap_or("(none)").to_string();
+    let mut line = vec![Span::raw(label.to_string())];
+    if label.width() + SWATCH_WIDTH + value.width() <= width {
+        let parsed = color.map_or(Some(None), |c| twydo_core::vdir::parse_color(c).map(Some));
+        line.extend([swatch(parsed), Span::raw(" ")]);
+    }
+    line.push(Span::raw(value));
+    Line::from(line)
+}
+
+/// Every preset in its colour, under the value, with brackets around the current one.
+fn preset_row(form: &ListForm) -> Line<'static> {
+    let mut row = vec![Span::raw(" ".repeat(2 + COLOR.width()))];
+    for preset in PALETTE {
+        let (open, close) = if preset.eq_ignore_ascii_case(&form.color) {
+            ("[", "]")
+        } else {
+            (" ", " ")
+        };
+        row.extend([
+            Span::raw(open),
+            swatch(twydo_core::vdir::parse_color(preset).map(Some)),
+            Span::raw(close),
+        ]);
+    }
+    Line::from(row)
+}
 
 pub fn render(f: &mut Frame, area: Rect, form: &ListForm) {
     // Text width inside the border, after the `› ` marker.
     let inner = (WIDTH.min(area.width.saturating_sub(2)) as usize).saturating_sub(4);
     let accent = theme::accent();
-    // A text field on one line: focused, with its cursor in view; otherwise cut to fit.
-    let value = |label: &str, text: &str, field: ListField| -> Vec<Span<'static>> {
-        let w = inner.saturating_sub(label.width());
-        if form.focus == field && w == 0 {
+    // A text field on one line, `lead` before its value: focused, with its cursor in view;
+    // otherwise cut to fit.
+    let value = |label: &str, lead: Vec<Span<'static>>, text: &str, field: ListField| {
+        let selected = form.focus == field;
+        let style = if selected { accent } else { Style::default() };
+        let used = label.width() + lead.iter().map(|s| s.content.width()).sum::<usize>();
+        let w = inner.saturating_sub(used);
+        if w == 0 {
             // No cell left for the value: the label cut to fit, so the row stays one line.
-            vec![Span::styled(truncate(label, inner), accent)]
-        } else if form.focus == field {
-            let mut out = vec![Span::styled(label.to_string(), accent)];
-            out.extend(lineedit::window(text, form.caret(), w).spans(accent));
-            out
-        } else {
-            let text = format!("{label}{}", truncate(text, w));
-            vec![Span::raw(truncate(&text, inner))]
+            return vec![Span::styled(truncate(label, inner), style)];
         }
+        let mut out = vec![Span::styled(label.to_string(), style)];
+        out.extend(lead);
+        if selected {
+            out.extend(lineedit::window(text, form.caret(), w).spans(accent));
+        } else {
+            out.push(Span::raw(truncate(text, w)));
+        }
+        out
     };
     let width = |spans: &[Span]| spans.iter().map(|s| s.content.width()).sum::<usize>();
     let mut lines = vec![Line::styled(
         truncate(&format!("ID: {}", form.id), inner + 2),
         dim(),
     )];
+    // The focused field's row, and the last row that belongs to it.
+    let (mut focused, mut last) = (0, 0);
     for field in form.fields() {
         let selected = field == form.focus;
         let action = |text: &str| {
@@ -49,9 +103,15 @@ pub fn render(f: &mut Frame, area: Rect, form: &ListForm) {
             }]
         };
         let text = match field {
-            ListField::Name => value("Name: ", &form.name, field),
+            ListField::Name => value("Name: ", vec![], &form.name, field),
             ListField::Color => {
-                let mut t = value("Color: ", &form.color, field);
+                // The hex value goes first: without room for both, no swatch.
+                let lead = if COLOR.width() + SWATCH_WIDTH + HEX_WIDTH <= inner {
+                    vec![swatch(form.parsed_color().ok()), Span::raw(" ")]
+                } else {
+                    vec![]
+                };
+                let mut t = value(COLOR, lead, &form.color, field);
                 if width(&t) + PRESETS.width() <= inner {
                     t.push(Span::styled(
                         PRESETS,
@@ -72,14 +132,24 @@ pub fn render(f: &mut Frame, area: Rect, form: &ListForm) {
         };
         let mut line = vec![Span::raw(if selected { "› " } else { "  " })];
         line.extend(text);
+        let row = lines.len();
         lines.push(Line::from(line));
+        if field == ListField::Color {
+            let presets = preset_row(form);
+            if presets.width() <= inner + 2 {
+                lines.push(presets);
+            }
+        }
+        if selected {
+            (focused, last) = (row, lines.len() - 1);
+        }
     }
     if form.operation.is_some() {
         if let Some(name) = &form.requested_name {
             lines.push(Line::raw(format!("Requested name: {name}")));
         }
         if let Some(color) = &form.requested_color {
-            lines.push(Line::raw(format!("Requested color: {color}")));
+            lines.push(color_line("Requested color: ", Some(color), inner + 2));
         }
     }
     if let Some(order) = form.requested_order {
@@ -93,10 +163,7 @@ pub fn render(f: &mut Frame, area: Rect, form: &ListForm) {
             )));
         }
         if form.requested_color.is_some() || color.is_some() {
-            lines.push(Line::raw(format!(
-                "Server color: {}",
-                color.as_deref().unwrap_or("(none)")
-            )));
+            lines.push(color_line("Server color: ", color.as_deref(), inner + 2));
         }
         // Unknown (an older record) shows nothing; absent says Keep Server removes the position.
         if let Some(order) = order {
@@ -105,6 +172,16 @@ pub fn render(f: &mut Frame, area: Rect, form: &ListForm) {
                 order.as_deref().unwrap_or("(none)")
             )));
         }
+    }
+    // Before the explanations, which a short card can do without.
+    if form.busy {
+        lines.push(Line::styled("Working…", theme::accent()));
+    }
+    if let Some(notice) = &form.notice {
+        lines.push(Line::raw(notice.clone()));
+    }
+    if let Some(error) = &form.error {
+        lines.push(Line::styled(error.clone(), theme::warning()));
     }
     lines.push(Line::raw(""));
     lines.push(Line::styled(
@@ -117,28 +194,16 @@ pub fn render(f: &mut Frame, area: Rect, form: &ListForm) {
             dim(),
         ));
     }
-    if form.busy {
-        lines.push(Line::styled("Working…", theme::accent()));
-    }
-    if let Some(notice) = &form.notice {
-        lines.push(Line::raw(notice.clone()));
-    }
-    if let Some(error) = &form.error {
-        lines.push(Line::styled(error.clone(), theme::warning()));
-    }
     let rect = overlay_rect(
         area,
         WIDTH,
         (lines.len() * 2 + 2).min(u16::MAX as usize) as u16,
     );
-    // The ID and the fields are one line each, so a short card scrolls by lines to keep the
-    // focused field in view.
-    let focused = 1 + form
-        .fields()
-        .iter()
-        .position(|f| *f == form.focus)
-        .unwrap_or(0);
-    let scroll = (focused + 1).saturating_sub(rect.height.saturating_sub(2) as usize);
+    // The ID, the fields and the presets are one line each, so a short card scrolls by lines:
+    // it shows the focused field, and the presets under it when both fit.
+    let scroll = (last + 1)
+        .saturating_sub(rect.height.saturating_sub(2) as usize)
+        .min(focused);
     f.render_widget(Clear, rect);
     f.render_widget(
         Paragraph::new(lines)
