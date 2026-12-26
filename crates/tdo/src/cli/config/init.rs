@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value};
 use twydo_core::config::expand_tilde;
+use twydo_core::store::{create_missing_vdir, missing_vdir};
 
 use super::prompt::Prompter;
 use super::write::{home_relative, write_through};
@@ -61,6 +62,8 @@ pub enum InitError {
     BadCommand(String),
     #[error("{flag} must not be empty")]
     Empty { flag: &'static str },
+    #[error("{0}; nothing was written")]
+    Vdir(io::Error),
 }
 
 /// What the existing file says, read leniently (any keys allowed).
@@ -179,9 +182,11 @@ fn string_array(items: &[String]) -> Value {
 }
 
 /// Run the guided setup against the file at `path`. Returns the path written.
+/// `default_state_dir` applies when the file sets no `state_dir`.
 pub fn run(
     path: &Path,
     home: &Path,
+    default_state_dir: &Path,
     vdir_flag: Option<&Path>,
     args: &InitArgs,
     p: &mut dyn Prompter,
@@ -218,6 +223,12 @@ pub fn run(
     } else {
         home_relative(&vdir_path, home)
     };
+    let state_dir = match doc.get("state_dir").and_then(Item::as_str) {
+        Some(d) => expand_tilde(Path::new(d), home),
+        None => default_state_dir.to_path_buf(),
+    };
+    // Before the other questions, so a refusal does not waste the answers.
+    missing_vdir(&state_dir, &vdir_path).map_err(InitError::Vdir)?;
 
     let sync_flags =
         args.url.is_some() || args.username.is_some() || args.password_command.is_some();
@@ -301,8 +312,9 @@ pub fn run(
         doc.remove(k);
     }
 
+    // Checked again: the vdir may have gone while the questions were open.
+    create_missing_vdir(&state_dir, &vdir_path).map_err(InitError::Vdir)?;
     write_through(path, &doc.to_string())?;
-    fs::create_dir_all(&vdir_path)?;
     Ok(path.to_path_buf())
 }
 
@@ -373,7 +385,11 @@ mod tests {
             self.dir.path().join("config/twydo/config.toml")
         }
         fn init(&self, p: &mut Script) -> Result<PathBuf, InitError> {
-            run(&self.cfg(), &self.home(), None, &InitArgs::default(), p)
+            self.init_with(&InitArgs::default(), p)
+        }
+        fn init_with(&self, args: &InitArgs, p: &mut Script) -> Result<PathBuf, InitError> {
+            let state = self.dir.path().join("state");
+            run(&self.cfg(), &self.home(), &state, None, args, p)
         }
         fn text(&self) -> String {
             fs::read_to_string(self.cfg()).unwrap()
@@ -514,6 +530,57 @@ mod tests {
     }
 
     #[test]
+    fn a_vanished_vdir_is_refused_before_the_other_questions() {
+        let e = Env::new();
+        let vdir = e.home().join("v");
+        fs::create_dir_all(&vdir).unwrap();
+        twydo_core::store::bind_vdir_state(&e.dir.path().join("state"), &vdir).unwrap();
+        fs::remove_dir(&vdir).unwrap();
+        e.existing(WITH_SYNC);
+        let mut p = Script::say(&[""]);
+        assert!(matches!(e.init(&mut p), Err(InitError::Vdir(_))));
+        assert_eq!(p.asked.len(), 1);
+        assert_eq!(e.text(), WITH_SYNC);
+        assert!(!vdir.exists());
+    }
+
+    #[test]
+    fn a_vdir_that_vanishes_during_the_questions_leaves_the_config() {
+        /// Accepts the vdir, then removes it while the sync question is open and declines.
+        struct Unmount(PathBuf);
+        impl Prompter for Unmount {
+            fn interactive(&self) -> bool {
+                true
+            }
+            fn line(&mut self, _: &str, _: Option<&str>) -> io::Result<Option<String>> {
+                Ok(Some(String::new()))
+            }
+            fn confirm(&mut self, _: &str, _: bool) -> io::Result<Option<bool>> {
+                fs::remove_dir(&self.0)?;
+                Ok(Some(false))
+            }
+        }
+        let e = Env::new();
+        let vdir = e.home().join("v");
+        let state = e.dir.path().join("state");
+        fs::create_dir_all(&vdir).unwrap();
+        twydo_core::store::bind_vdir_state(&state, &vdir).unwrap();
+        e.existing(WITH_SYNC);
+        let mut p = Unmount(vdir.clone());
+        let r = run(
+            &e.cfg(),
+            &e.home(),
+            &state,
+            None,
+            &InitArgs::default(),
+            &mut p,
+        );
+        assert!(matches!(r, Err(InitError::Vdir(_))));
+        assert_eq!(e.text(), WITH_SYNC);
+        assert!(!vdir.exists());
+    }
+
+    #[test]
     fn unbalanced_quote_reprompts() {
         let e = Env::new();
         let mut p = Script::say(&[
@@ -541,7 +608,7 @@ mod tests {
             password_command: Some("true".into()),
             ..InitArgs::default()
         };
-        let r = run(&e.cfg(), &e.home(), None, &args, &mut p);
+        let r = e.init_with(&args, &mut p);
         assert!(matches!(r, Err(InitError::Required { flag: "--url" })));
         assert!(!e.cfg().exists());
     }
@@ -557,7 +624,7 @@ mod tests {
             ca_file: Some(ca),
             ..InitArgs::default()
         };
-        run(&e.cfg(), &e.home(), None, &args, &mut Script::say(&[""])).unwrap();
+        e.init_with(&args, &mut Script::say(&[""])).unwrap();
         assert!(
             e.text().contains("ca_file = \"~/certs/ca.pem\""),
             "{}",

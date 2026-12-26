@@ -120,6 +120,9 @@ The daemon refuses to start, and creates nothing, when:
 - `state_dir` is written as a path through the missing vdir, such as `<vdir>/../state`.
 - the path was given with `--vdir`.
 
+`tdo config init` makes the same checks before it writes anything, except that it does create a vdir
+given with `--vdir`, because it writes that path to the config.
+
 ## Guided setup: `tdo config init`
 
 `tdo config init [--no-sync | --url URL --username USER --password-command CMD] [--ca-file PATH]`
@@ -139,8 +142,10 @@ in the file. A flag answers its question without asking.
 - Without a terminal on stdin nothing is asked: each value is its flag, else the existing value,
   else the default. A missing URL, username or password command is an error naming the flag, and
   nothing is written. End of input (Ctrl-D, Ctrl-C) while asking also writes nothing.
-- Afterwards it creates the vdir, prints `wrote <path>` and the `tdo config check` report, and exits
-  with the check's code. If a daemon is running it says to run `tdo daemon stop` to apply the change.
+- It refuses a vdir that [cannot be created or was in use before](#a-missing-vdir), right after
+  the vdir question, and writes nothing.
+- After the questions it creates the vdir if it is missing and writes the file. Then it prints
+  `wrote <path>` and the `tdo config check` report, and exits with the check's code. If a daemon is running it says to run `tdo daemon stop` to apply the change.
 
 ## Checking the setup
 
