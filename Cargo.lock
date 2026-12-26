@@ -2882,6 +2882,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "iana-time-zone",
+ "libc",
  "rcgen",
  "roxmltree",
  "rrule",

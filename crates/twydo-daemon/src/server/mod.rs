@@ -41,7 +41,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use twydo_core::config::Config;
-use twydo_core::store::{WriteError, Writer, bind_vdir_state};
+use twydo_core::store::{WriteError, Writer, bind_vdir_state, create_missing_vdir};
 use twydo_core::sync::running::{self, Reaped};
 
 use crate::paths::DaemonLock;
@@ -341,6 +341,13 @@ impl Daemon {
                 "Twydo requires [storage] format = \"new\". Use tdo import to migrate to a separate account.",
             )
             .into());
+        }
+        // Only the vdir of the config file: a mistyped `--vdir` stays an error.
+        if instance.vdir.is_none() && create_missing_vdir(&cfg.state_dir(), &cfg.vdir)? {
+            eprintln!(
+                "tdo daemon: vdir {} did not exist; created it empty",
+                cfg.vdir.display()
+            );
         }
         let state = bind_vdir_state(&cfg.state_dir(), &cfg.vdir)?;
         let vdir = fs::canonicalize(&cfg.vdir)?;

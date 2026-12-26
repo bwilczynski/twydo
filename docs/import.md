@@ -137,7 +137,8 @@ deadlines. Apply the printed list, group and default-list settings to the
 destination config. Start the new daemon on the import desktop and let the first
 sync finish and the notifier catch up. On each other desktop, follow the
 [config move-aside steps](#install-the-destination-config), point the fresh config
-at the new account, and apply the same mapping before starting its daemon.
+at the new account, and apply the same mapping before starting its daemon. The daemon creates the
+new vdir if it [does not exist](config.md#a-missing-vdir).
 Complete the switch in one sitting.
 
 For Docker, put the new config at `./data/config/twydo/config.toml` in the

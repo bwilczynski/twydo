@@ -230,13 +230,53 @@ fn missing_ca_file_fails() {
 }
 
 #[test]
-fn vdir_failure_skips_only_generated_config() {
+fn a_missing_vdir_passes_and_is_not_created() {
     let e = Env::new();
     let pw = e.script("pw", "echo s3cret");
     e.config(&e.sync(&pw, ""));
     fs::remove_dir(e.p("vdir")).unwrap();
     let out = text(&e.run());
-    line(&out, "✗ vdir");
+    assert!(
+        line(&out, "✓ vdir").contains("the daemon creates it"),
+        "{out}"
+    );
+    line(&out, "✓ generated config");
+    assert!(!e.p("vdir").exists());
+}
+
+#[test]
+fn a_missing_vdir_in_a_read_only_directory_fails() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let e = Env::new();
+    let parent = e.p("vdir");
+    e.config("");
+    let cfg = fs::read_to_string(e.p("config/twydo/config.toml")).unwrap();
+    let below = parent.join("tasks");
+    fs::write(
+        e.p("config/twydo/config.toml"),
+        cfg.replace(parent.to_str().unwrap(), below.to_str().unwrap()),
+    )
+    .unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
+    let o = e.run();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(line(&out, "✗ vdir").contains("ermission denied"), "{out}");
+    assert!(!below.exists());
+}
+
+#[test]
+fn vdir_failure_skips_only_generated_config() {
+    let e = Env::new();
+    let pw = e.script("pw", "echo s3cret");
+    e.config(&e.sync(&pw, ""));
+    fs::remove_dir(e.p("vdir")).unwrap();
+    fs::write(e.p("vdir"), "").unwrap();
+    let out = text(&e.run());
+    assert!(line(&out, "✗ vdir").contains("is not a directory"), "{out}");
     assert!(line(&out, "– generated config").contains("skipped: vdir failed"));
     line(&out, "✓ vdirsyncer");
     line(&out, "✓ password");

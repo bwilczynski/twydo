@@ -311,6 +311,8 @@ Journal paths are relative to the vdir, so each vdir has its own state directory
 FNV-1a 64-bit hash of the canonical vdir path (symlinks and `.` resolved), as 16 lowercase hex
 digits.
 
+- At startup the daemon creates a missing configured vdir, but only when no state exists for its
+  path ([configuration](config.md#a-missing-vdir)). Read-only paths never create it.
 - Writers create `<state>` and its identity file when missing. Readers (startup recovery,
   `tdo op journal`) create nothing: a vdir nothing has written to has no state.
 - If the identity file names a different path than the vdir being opened (only a hash

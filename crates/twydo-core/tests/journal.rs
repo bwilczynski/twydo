@@ -6,7 +6,9 @@ use twydo_core::store::fsio::{VdirLock, remove_durable, write_atomic};
 use twydo_core::store::journal::{
     ApplyError, Entry, Journal, Stage, Write, apply_entry, new_op_id, recover, recover_locked,
 };
-use twydo_core::store::{bind_vdir_state, existing_vdir_state, vdir_state_dir};
+use twydo_core::store::{
+    bind_vdir_state, create_missing_vdir, existing_vdir_state, missing_vdir, vdir_state_dir,
+};
 
 fn entry(id: &str, writes: Vec<Write>) -> Entry {
     Entry {
@@ -408,6 +410,143 @@ fn vdir_state_dir_is_stable_and_distinct() {
     // Computing the dir creates nothing; a missing vdir is an error.
     assert!(!state.exists());
     assert!(vdir_state_dir(&state, &root.path().join("missing")).is_err());
+}
+
+#[test]
+fn a_missing_vdir_is_created_with_its_parents() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("state");
+    let vdir = root.path().join("data/twydo/vdir");
+    let canonical = fs::canonicalize(root.path())
+        .unwrap()
+        .join("data/twydo/vdir");
+    assert_eq!(missing_vdir(&state, &vdir).unwrap(), Some(canonical));
+    assert!(!root.path().join("data").exists());
+    assert!(create_missing_vdir(&state, &vdir).unwrap());
+    assert!(vdir.is_dir());
+    assert!(!state.exists());
+    // An existing one is left alone.
+    assert!(!create_missing_vdir(&state, &vdir).unwrap());
+}
+
+/// An empty vdir on top of old sync state would read as every list emptied here.
+#[test]
+fn a_vanished_vdir_with_state_is_not_recreated() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("state");
+    let disk = root.path().join("disk");
+    let vdir = disk.join("deep/vdir");
+    fs::create_dir_all(&vdir).unwrap();
+    // The state is found through a symlinked parent too.
+    let link = root.path().join("link");
+    std::os::unix::fs::symlink(&disk, &link).unwrap();
+    let bound = bind_vdir_state(&state, &vdir).unwrap();
+    fs::remove_dir_all(disk.join("deep")).unwrap();
+    for v in [vdir.clone(), link.join("deep/vdir")] {
+        let e = create_missing_vdir(&state, &v).unwrap_err().to_string();
+        assert!(e.contains("was in use before"), "{e}");
+        assert!(e.contains(&bound.display().to_string()), "{e}");
+    }
+    assert!(!disk.join("deep").exists());
+    // With the state moved away it starts again.
+    fs::rename(&bound, root.path().join("old-state")).unwrap();
+    assert!(create_missing_vdir(&state, &vdir).unwrap());
+}
+
+/// Creating a vdir below one that vanished would bring the vanished one back, empty.
+#[test]
+fn a_vdir_below_a_vanished_one_is_not_created() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("state");
+    let old = root.path().join("tasks");
+    fs::create_dir(&old).unwrap();
+    bind_vdir_state(&state, &old).unwrap();
+    // While the old one is there, a new one inside it is no danger to it.
+    assert!(missing_vdir(&state, &old.join("new")).unwrap().is_some());
+    fs::remove_dir(&old).unwrap();
+    let e = create_missing_vdir(&state, &old.join("new")).unwrap_err();
+    assert!(e.to_string().contains("was in use before"), "{e}");
+    assert!(!old.exists());
+}
+
+/// Such a state dir cannot be read until the vdir exists, so old state would go unseen.
+#[test]
+fn a_state_dir_reached_through_the_missing_vdir_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let vdir = root.path().join("tasks");
+    let state = vdir.join("../state");
+    fs::create_dir(&vdir).unwrap();
+    bind_vdir_state(&state, &vdir).unwrap();
+    fs::remove_dir(&vdir).unwrap();
+    let e = create_missing_vdir(&state, &vdir).unwrap_err();
+    assert!(e.to_string().contains("cannot resolve"), "{e}");
+    assert!(!vdir.exists());
+}
+
+/// The message names the entry to move away, not where a link in its place leads.
+#[test]
+fn a_linked_state_dir_is_named_by_its_own_path() {
+    let root = tempfile::tempdir().unwrap();
+    let vdir = root.path().join("tasks");
+    let state = root.path().join("state");
+    fs::create_dir(&vdir).unwrap();
+    let bound = bind_vdir_state(&state, &vdir).unwrap();
+    let elsewhere = root.path().join("elsewhere");
+    fs::rename(&bound, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &bound).unwrap();
+    fs::remove_dir(&vdir).unwrap();
+    let e = create_missing_vdir(&state, &vdir).unwrap_err().to_string();
+    assert!(e.contains(&bound.display().to_string()), "{e}");
+    fs::rename(&bound, root.path().join("moved")).unwrap();
+    assert!(create_missing_vdir(&state, &vdir).unwrap());
+}
+
+#[test]
+fn a_state_link_through_the_missing_vdir_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let vdir = root.path().join("tasks");
+    let state = root.path().join("state");
+    for d in [&vdir, &state, &root.path().join("saved")] {
+        fs::create_dir(d).unwrap();
+    }
+    std::os::unix::fs::symlink(vdir.join("../saved"), state.join("vdirs")).unwrap();
+    bind_vdir_state(&state, &vdir).unwrap();
+    fs::remove_dir(&vdir).unwrap();
+    let e = create_missing_vdir(&state, &vdir).unwrap_err();
+    assert!(e.to_string().contains("symlink to a missing path"), "{e}");
+    assert!(!vdir.exists());
+}
+
+/// Creation uses the path that was checked, not the symlink, which may change in between.
+#[test]
+fn a_missing_vdir_below_a_symlink_is_planned_at_its_target() {
+    let root = tempfile::tempdir().unwrap();
+    let a = root.path().join("a");
+    fs::create_dir(&a).unwrap();
+    let link = root.path().join("current");
+    std::os::unix::fs::symlink(&a, &link).unwrap();
+    let planned = missing_vdir(&root.path().join("state"), &link.join("tasks")).unwrap();
+    assert_eq!(planned, Some(fs::canonicalize(&a).unwrap().join("tasks")));
+}
+
+#[test]
+fn a_vdir_path_that_cannot_be_a_directory_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("state");
+    let file = root.path().join("file");
+    fs::write(&file, "x").unwrap();
+    let e = create_missing_vdir(&state, &file).unwrap_err();
+    assert!(e.to_string().contains("is not a directory"), "{e}");
+    assert!(create_missing_vdir(&state, &file.join("vdir")).is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "x");
+
+    let link = root.path().join("dangling");
+    std::os::unix::fs::symlink(root.path().join("gone"), &link).unwrap();
+    for v in [link.clone(), link.join("vdir")] {
+        let e = create_missing_vdir(&state, &v).unwrap_err();
+        assert!(e.to_string().contains("symlink"), "{e}");
+    }
+    assert!(!root.path().join("gone").exists());
 }
 
 fn applied(id: &str) -> Entry {
