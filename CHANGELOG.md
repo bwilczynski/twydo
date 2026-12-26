@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.1](https://github.com/bwilczynski/twydo/compare/v0.10.0...v0.10.1) (2026-12-26)
+
+
+### Added
+
+* **cli:** list all tags with tdo tags ([137fdbd](https://github.com/bwilczynski/twydo/commit/137fdbd554953150e1958cef6ea3fef2d1fcaf07))
+* **tui:** show existing tags and complete them with tab ([6f85325](https://github.com/bwilczynski/twydo/commit/6f8532523346b094f88632598fb626b132fcaabd))
+* **tui:** show when a task was completed in details ([9d0151c](https://github.com/bwilczynski/twydo/commit/9d0151c142763402b886af55ea7b91dffe8f46f5)), refs [#244](https://github.com/bwilczynski/twydo/issues/244)
+
 ## [0.10.0](https://github.com/bwilczynski/twydo/compare/v0.9.0...v0.10.0) (2026-12-25)
 
 
