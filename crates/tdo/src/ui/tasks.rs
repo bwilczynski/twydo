@@ -13,9 +13,7 @@ use twydo_core::recur::parse_strict;
 use twydo_core::views::{DateGroup, Row, View, date_group, group_label};
 use unicode_width::UnicodeWidthStr;
 
-use super::{
-    bar_color, card, dim, list_name, pad, pane_block, taghint, theme, truncate, view_name,
-};
+use super::{bar_color, card, dim, hint, list_name, pad, pane_block, theme, truncate, view_name};
 use crate::app::{App, Mode, NewRow, Pane};
 use crate::lineedit;
 
@@ -161,8 +159,8 @@ fn query_head(f: &mut Frame, area: Rect, app: &App) -> Rect {
     if taken == 2
         && let Some(hint) = app.query_hint()
     {
-        let (line, completes) = taghint::line(&hint.names, " · ", width, hint.offer.is_some());
-        app.tag_offer.replace(hint.offer.filter(|_| completes));
+        let (line, completes) = hint::line(&hint.names, " · ", width, hint.offer.is_some());
+        app.offer.replace(hint.offer.filter(|_| completes));
         lines.push(indented(line, 2));
     } else if let Some((text, style)) = under_query(app).filter(|_| taken == 2) {
         lines.push(Line::styled(truncate(&text, area.width as usize), style));

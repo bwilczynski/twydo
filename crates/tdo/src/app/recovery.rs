@@ -1,4 +1,5 @@
 //! Manual list-retirement confirmation and preserved-list browsing.
+use super::command::Cmd;
 use super::*;
 use twydo_daemon::protocol::lists::{ForgetPreview, RetiredBackupView};
 
@@ -97,7 +98,7 @@ impl App {
     }
 
     /// The directory of the list called `name`: its id, or else its unique display name.
-    fn collection_id(&self, name: &str) -> Result<String, String> {
+    pub(super) fn collection_id(&self, name: &str) -> Result<String, String> {
         let plain = !name.is_empty()
             && std::path::Path::new(name).components().count() == 1
             && std::path::Path::new(name)
@@ -137,7 +138,7 @@ impl App {
             return;
         }
         let Some((id, destination)) = arg.split_once(char::is_whitespace) else {
-            self.message = Some("usage: :recover <backup-id> <destination-list>".into());
+            self.message = Some(Cmd::Recover.usage());
             return;
         };
         match self.collection_id(destination.trim()) {

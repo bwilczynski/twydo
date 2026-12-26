@@ -1,0 +1,384 @@
+//! The `:` line: its commands, what each takes, and the hint that completes them (completion
+//! design, section 4). One table feeds all three, so they cannot drift apart.
+
+use std::ops::Range;
+
+use twydo_core::views::{SidebarEntry, View, list_name, sidebar};
+use twydo_daemon::protocol::methods::WireCollState;
+
+use super::hint::Offer;
+use super::{App, ListAction, Mode, Outcome};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cmd {
+    List,
+    Lists,
+    Sync,
+    ForceSync,
+    Discover,
+    Conflicts,
+    Errors,
+    Recover,
+    ForgetList,
+    ListBackups,
+    ExportListBackup,
+    Quit,
+}
+
+/// Every command with what it takes, in the order the hint lists them.
+const COMMANDS: [(Cmd, &str, &str); 12] = [
+    (Cmd::List, "list", "<name>"),
+    (Cmd::Lists, "lists", ""),
+    (Cmd::Sync, "sync", "[on|off]"),
+    (Cmd::ForceSync, "sync!", "<list>"),
+    (Cmd::Discover, "discover", ""),
+    (Cmd::Conflicts, "conflicts", ""),
+    (Cmd::Errors, "errors", ""),
+    (Cmd::Recover, "recover", "[<backup-id> <list>]"),
+    (Cmd::ForgetList, "forget-list", "[list]"),
+    (Cmd::ListBackups, "list-backups", ""),
+    (
+        Cmd::ExportListBackup,
+        "export-list-backup",
+        "<backup-id> <directory>",
+    ),
+    (Cmd::Quit, "quit", ""),
+];
+
+impl Cmd {
+    /// The command typed as `word`.
+    fn of(word: &str) -> Option<Cmd> {
+        if word == "q" {
+            return Some(Cmd::Quit);
+        }
+        let found = COMMANDS.iter().find(|(_, name, _)| *name == word);
+        found.map(|(cmd, ..)| *cmd)
+    }
+
+    /// The command and what it takes, as in `sync! <list>`.
+    fn form(self) -> String {
+        let found = COMMANDS.iter().find(|(cmd, ..)| *cmd == self);
+        found.map_or_else(String::new, |(_, name, takes)| {
+            format!("{name} {takes}").trim_end().to_string()
+        })
+    }
+
+    pub(super) fn usage(self) -> String {
+        format!("usage: :{}", self.form())
+    }
+}
+
+/// What the `:` line lists behind the typed text.
+pub(crate) struct CommandHint {
+    pub names: Vec<String>,
+    /// `Tab` puts in the first.
+    pub offer: Option<Offer>,
+}
+
+/// One thing to choose from: how it is listed and what is written for it.
+struct Choice {
+    shown: String,
+    written: String,
+}
+
+/// The bytes of `text[from..]` without the spaces around it; empty at `from` when blank.
+fn trimmed(text: &str, from: usize) -> Range<usize> {
+    let part = &text[from..];
+    let start = from + (part.len() - part.trim_start().len());
+    let end = from + part.trim_end().len();
+    if start < end { start..end } else { from..from }
+}
+
+/// The choices `typed` is a part of: those it starts, then those that hold it elsewhere.
+fn matching(choices: Vec<Choice>, typed: &str) -> Vec<Choice> {
+    let typed = typed.to_lowercase();
+    let (mut out, rest): (Vec<_>, Vec<_>) = choices
+        .into_iter()
+        .map(|c| (c.shown.to_lowercase(), c.written.to_lowercase(), c))
+        .filter(|(shown, written, _)| shown.contains(&typed) || written.contains(&typed))
+        .partition(|(shown, written, _)| shown.starts_with(&typed) || written.starts_with(&typed));
+    out.extend(rest);
+    out.into_iter().map(|(.., c)| c).collect()
+}
+
+impl App {
+    /// The hint of the `:` line, for the part of it the cursor is in.
+    pub(crate) fn command_hint(&self) -> Option<CommandHint> {
+        if self.mode != Mode::Command {
+            return None;
+        }
+        let text = &self.input;
+        let caret = self.input_caret.byte(text);
+        let start = text.len() - text.trim_start().len();
+        let word = text[start..]
+            .find(char::is_whitespace)
+            .map_or(text.len(), |i| start + i);
+        if start == text.len() {
+            let names = COMMANDS.iter().map(|(cmd, ..)| cmd.form()).collect();
+            return Some(CommandHint { names, offer: None });
+        }
+        if caret < start {
+            return None;
+        }
+        if caret <= word {
+            return self.name_hint(start..word, caret);
+        }
+        let cmd = Cmd::of(&text[start..word])?;
+        self.argument_hint(cmd, trimmed(text, word), caret)
+    }
+
+    /// Commands for the name at `at`.
+    fn name_hint(&self, at: Range<usize>, caret: usize) -> Option<CommandHint> {
+        let typed = &self.input[at.clone()];
+        let lower = typed.to_lowercase();
+        // Something behind the name separates it already.
+        let last = at.end == self.input.len();
+        let mut whole = false;
+        let mut found = Vec::new();
+        for (cmd, name, takes) in COMMANDS {
+            let space = last && !takes.is_empty();
+            if name == typed && !space {
+                whole = true;
+            } else if name.contains(&lower) {
+                let rank = if name == typed {
+                    0
+                } else if name.starts_with(&lower) {
+                    1
+                } else {
+                    2
+                };
+                let choice = Choice {
+                    shown: cmd.form(),
+                    written: format!("{name}{}", if space { " " } else { "" }),
+                };
+                found.push((rank, choice));
+            }
+        }
+        found.sort_by_key(|(rank, _)| *rank);
+        let choices = found.into_iter().map(|(_, c)| c).collect();
+        self.listed(choices, at, caret, !whole)
+    }
+
+    /// What `cmd` takes, for the argument at `at`.
+    fn argument_hint(&self, cmd: Cmd, at: Range<usize>, caret: usize) -> Option<CommandHint> {
+        let typed = &self.input[at.clone()];
+        let choices = match cmd {
+            Cmd::List => self.list_choices(|name| self.opened_by(name)),
+            Cmd::ForgetList => self.list_choices(|name| self.collection_id(name).ok()),
+            Cmd::Sync => ["on", "off"]
+                .map(|word| Choice {
+                    shown: word.into(),
+                    written: word.into(),
+                })
+                .into(),
+            Cmd::ForceSync => self.emptied_choices(),
+            Cmd::Recover | Cmd::ExportListBackup => Vec::new(),
+            _ => return None,
+        };
+        if choices.is_empty() && !matches!(cmd, Cmd::List | Cmd::ForgetList) {
+            return Some(CommandHint {
+                names: vec![cmd.form()],
+                offer: None,
+            });
+        }
+        let whole = match cmd {
+            Cmd::List => self.opened_by(typed).is_some(),
+            Cmd::ForgetList => self.collection_id(typed).is_ok(),
+            _ => choices.iter().any(|c| c.written == typed),
+        };
+        if whole {
+            return None;
+        }
+        let completes = !typed.is_empty();
+        self.listed(matching(choices, typed), at, caret, completes)
+    }
+
+    fn listed(
+        &self,
+        choices: Vec<Choice>,
+        at: Range<usize>,
+        caret: usize,
+        completes: bool,
+    ) -> Option<CommandHint> {
+        let first = choices.first()?;
+        let offer = completes.then(|| Offer {
+            text: self.input.clone(),
+            caret,
+            at,
+            with: first.written.clone(),
+        });
+        let names = choices.into_iter().map(|c| c.shown).collect();
+        Some(CommandHint { names, offer })
+    }
+
+    /// Every list id: the sidebar's order, then the hidden and archived ones.
+    fn ordered_lists(&self) -> Vec<String> {
+        let shown = sidebar(&self.snapshot);
+        let mut out: Vec<String> = shown
+            .into_iter()
+            .filter_map(|e| match e {
+                SidebarEntry::Item(View::List(id)) => Some(id),
+                _ => None,
+            })
+            .collect();
+        let mut rest: Vec<_> = self
+            .snapshot
+            .collections
+            .iter()
+            .filter(|c| !out.contains(&c.id))
+            .collect();
+        rest.sort_by_cached_key(|c| {
+            let name = list_name(&self.snapshot, &c.id).to_lowercase();
+            (c.order.is_none(), c.order, name, c.id.clone())
+        });
+        out.extend(rest.into_iter().map(|c| c.id.clone()));
+        out
+    }
+
+    /// The lists, each by the name with which `read` finds it, else by its id. One that neither
+    /// finds is left out.
+    fn list_choices(&self, read: impl Fn(&str) -> Option<String>) -> Vec<Choice> {
+        let finds =
+            |written: &str, id: &str| arrives(written) && read(written).as_deref() == Some(id);
+        self.ordered_lists()
+            .into_iter()
+            .filter_map(|id| {
+                let name = list_name(&self.snapshot, &id);
+                if finds(&name, &id) {
+                    Some(Choice {
+                        shown: name.clone(),
+                        written: name,
+                    })
+                } else {
+                    finds(&id, &id).then(|| by_id(&name, id))
+                }
+            })
+            .collect()
+    }
+
+    /// The lists the last sync found emptied, which wait for `:sync!`. By id: a name is looked
+    /// up again when the command runs, and may then be another list's directory.
+    fn emptied_choices(&self) -> Vec<Choice> {
+        let sync = self.sync.as_ref().and_then(|s| s.sync.as_ref());
+        let Some(sync) = sync else {
+            return Vec::new();
+        };
+        let emptied = |id: &String| {
+            matches!(
+                sync.collections.get(id),
+                Some(WireCollState::EmptiedLocal | WireCollState::EmptiedRemote)
+            )
+        };
+        self.ordered_lists()
+            .into_iter()
+            .filter(emptied)
+            .filter(|id| arrives(id))
+            .map(|id| by_id(&list_name(&self.snapshot, &id), id))
+            .collect()
+    }
+
+    /// The list `:list` opens for `arg`.
+    fn opened_by(&self, arg: &str) -> Option<String> {
+        let want = arg.to_lowercase();
+        let found = self.snapshot.collections.iter().find(|c| {
+            c.display_name
+                .as_deref()
+                .is_some_and(|n| n.to_lowercase() == want)
+                || c.id.to_lowercase() == want
+        });
+        found.map(|c| c.id.clone())
+    }
+
+    /// `Tab` on the `:` line: what the last frame offered, or nothing.
+    pub(super) fn complete_command(&mut self) {
+        if let Some(offer) = self.offer.take() {
+            offer.take(&mut self.input, &mut self.input_caret);
+        }
+    }
+
+    pub(super) fn run_command(&mut self, line: &str) -> Outcome {
+        let (word, arg) = match line.split_once(char::is_whitespace) {
+            Some((c, a)) => (c, a.trim()),
+            None => (line, ""),
+        };
+        let cmd = Cmd::of(word);
+        if !matches!(cmd, Some(Cmd::ListBackups | Cmd::ExportListBackup)) {
+            self.collection_backups = None;
+        }
+        let Some(cmd) = cmd else {
+            if !word.is_empty() {
+                self.message = Some(format!("unknown command: {word}"));
+            }
+            return Outcome::Continue;
+        };
+        match cmd {
+            Cmd::Quit => return Outcome::Quit,
+            Cmd::Sync => match arg {
+                "" => {
+                    return Outcome::Sync {
+                        force_delete: None,
+                        discover: false,
+                    };
+                }
+                "on" => return Outcome::SyncSwitch(true),
+                "off" => return Outcome::SyncSwitch(false),
+                _ => self.message = Some(cmd.usage()),
+            },
+            Cmd::ForceSync if !arg.is_empty() => {
+                return Outcome::Sync {
+                    force_delete: Some(arg.to_string()),
+                    discover: false,
+                };
+            }
+            Cmd::Discover if arg.is_empty() => {
+                return Outcome::Sync {
+                    force_delete: None,
+                    discover: true,
+                };
+            }
+            Cmd::Conflicts => self.show_conflicts = !self.show_conflicts,
+            Cmd::ForgetList => self.forget_command(arg),
+            Cmd::Lists if arg.is_empty() => self.manage_lists(),
+            Cmd::ListBackups if arg.is_empty() => self.open_collection_backups(),
+            Cmd::ExportListBackup => {
+                let parts = arg.split_once(char::is_whitespace);
+                if let Some((backup, destination)) = parts.filter(|(_, p)| !p.trim().is_empty()) {
+                    return Outcome::ManageList(ListAction::ExportBackup {
+                        backup: backup.into(),
+                        destination: destination.trim().into(),
+                    });
+                }
+                self.message = Some(cmd.usage());
+            }
+            Cmd::Recover => self.recover_command(arg),
+            Cmd::Errors => {
+                self.show_errors = !self.show_errors;
+                self.errors_scroll = 0;
+            }
+            Cmd::List => match self.opened_by(arg) {
+                Some(id) => self.open(View::List(id)),
+                None => self.message = Some(format!("unknown list: {arg}")),
+            },
+            Cmd::ForceSync | Cmd::Discover | Cmd::Lists | Cmd::ListBackups => {
+                self.message = Some(cmd.usage());
+            }
+        }
+        Outcome::Continue
+    }
+}
+
+/// Whether a command gets `arg` as it is written: the line is trimmed before it is read, and
+/// control characters are not typed.
+fn arrives(arg: &str) -> bool {
+    arg.trim() == arg && !arg.contains(char::is_control)
+}
+
+/// A list written by its id, with the name it goes by.
+fn by_id(name: &str, id: String) -> Choice {
+    let shown = if name == id {
+        id.clone()
+    } else {
+        format!("{name} ({id})")
+    };
+    Choice { shown, written: id }
+}

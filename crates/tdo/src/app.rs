@@ -1,7 +1,9 @@
 //! TUI application state and vim-style keys. No terminal here: the renderer reads the public
 //! fields and the terminal loop feeds `handle_key` / `tick`.
 
+mod command;
 mod drawn;
+mod hint;
 mod list_move;
 mod lists;
 mod lookup;
@@ -11,13 +13,12 @@ mod search;
 mod structure;
 mod sync_activity;
 mod sync_state;
-mod taghint;
 pub use drawn::{Drawn, WriteTarget};
+pub(crate) use hint::Offer;
 pub use lookup::{DaemonLookup, FileLookup, Lookup};
 pub use recovery::{Confirmation, RecoveryPanel};
 pub use sync_activity::SyncActivity;
 pub use sync_state::ClientSync;
-pub(crate) use taghint::TagOffer;
 
 pub use list_move::ListMove;
 pub use lists::{CollectionBackups, ListAction, ListCompletion, server_values};
@@ -284,8 +285,8 @@ pub struct App {
     pub(crate) conflict_hidden: Cell<bool>,
     /// The same for the selected list of the preserved lists panel.
     pub(crate) backup_hidden: Cell<bool>,
-    /// The tag the last frame offered to complete with `Tab`.
-    pub(crate) tag_offer: RefCell<Option<TagOffer>>,
+    /// What the last frame offered to complete with `Tab`.
+    pub(crate) offer: RefCell<Option<Offer>>,
 }
 
 /// The `based_on` of an app that has not seen a snapshot.
@@ -368,7 +369,7 @@ impl App {
             own_queued: HashMap::new(),
             conflict_hidden: Cell::new(false),
             backup_hidden: Cell::new(false),
-            tag_offer: RefCell::new(None),
+            offer: RefCell::new(None),
             details_max: Cell::new(0),
             rows_hidden: Cell::new(false),
         };
@@ -523,6 +524,8 @@ impl App {
 
     /// Swap in a freshly loaded snapshot, keeping the cursor on the same UID if it survives.
     pub fn reload(&mut self, s: Snapshot) {
+        // What it was offered from is gone.
+        self.offer.replace(None);
         let newly_archived = match &self.view {
             View::List(id) => {
                 !self.snapshot.config.list_prefs(id).archived && s.config.list_prefs(id).archived
@@ -633,6 +636,7 @@ impl App {
 
     /// Store a freshly read sync summary and keep the overlay cursor in range.
     pub fn set_sync(&mut self, s: Option<ClientSync>) {
+        self.offer.replace(None);
         self.sync = s;
         let n = self.conflicts().len();
         self.conflict_cursor = self.conflict_cursor.min(n.saturating_sub(1));
@@ -1739,84 +1743,10 @@ impl App {
                 self.close_prompt();
                 return self.run_command(line.trim());
             }
+            KeyCode::Tab if k.modifiers.is_empty() => self.complete_command(),
             _ => {
                 lineedit::edit(&mut self.input, &mut self.input_caret, k);
             }
-        }
-        Outcome::Continue
-    }
-
-    fn run_command(&mut self, line: &str) -> Outcome {
-        let (cmd, arg) = match line.split_once(char::is_whitespace) {
-            Some((c, a)) => (c, a.trim()),
-            None => (line, ""),
-        };
-        if !matches!(cmd, "list-backups" | "export-list-backup") {
-            self.collection_backups = None;
-        }
-        match cmd {
-            "" => {}
-            "q" | "quit" => return Outcome::Quit,
-            "sync" if !arg.is_empty() => match arg {
-                "on" => return Outcome::SyncSwitch(true),
-                "off" => return Outcome::SyncSwitch(false),
-                _ => self.message = Some("usage: :sync [on|off]".into()),
-            },
-            "sync" | "sync!" => {
-                if cmd == "sync!" && arg.is_empty() {
-                    self.message = Some("usage: :sync! <list>".into());
-                } else {
-                    let force_delete = (cmd == "sync!").then(|| arg.to_string());
-                    return Outcome::Sync {
-                        force_delete,
-                        discover: false,
-                    };
-                }
-            }
-            "discover" if arg.is_empty() => {
-                return Outcome::Sync {
-                    force_delete: None,
-                    discover: true,
-                };
-            }
-            "discover" => self.message = Some("usage: :discover".into()),
-            "conflicts" => self.show_conflicts = !self.show_conflicts,
-            "forget-list" => self.forget_command(arg),
-            "lists" if arg.is_empty() => self.manage_lists(),
-            "lists" => self.message = Some("usage: :lists".into()),
-            "list-backups" if arg.is_empty() => self.open_collection_backups(),
-            "list-backups" => self.message = Some("usage: :list-backups".into()),
-            "export-list-backup" => {
-                if let Some((backup, destination)) = arg
-                    .split_once(char::is_whitespace)
-                    .filter(|(_, p)| !p.trim().is_empty())
-                {
-                    return Outcome::ManageList(ListAction::ExportBackup {
-                        backup: backup.into(),
-                        destination: destination.trim().into(),
-                    });
-                }
-                self.message = Some("usage: :export-list-backup <backup-id> <directory>".into());
-            }
-            "recover" => self.recover_command(arg),
-            "errors" => {
-                self.show_errors = !self.show_errors;
-                self.errors_scroll = 0;
-            }
-            "list" => {
-                let want = arg.to_lowercase();
-                let found = self.snapshot.collections.iter().find(|c| {
-                    c.display_name
-                        .as_deref()
-                        .is_some_and(|n| n.to_lowercase() == want)
-                        || c.id.to_lowercase() == want
-                });
-                match found.map(|c| c.id.clone()) {
-                    Some(id) => self.open(View::List(id)),
-                    None => self.message = Some(format!("unknown list: {arg}")),
-                }
-            }
-            other => self.message = Some(format!("unknown command: {other}")),
         }
         Outcome::Continue
     }

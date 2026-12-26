@@ -1,4 +1,5 @@
-//! The line of existing tags under the card's Tags row and the query line (tag hints design).
+//! The line of what can be typed next: under a row of the card and the query line, and behind
+//! a command (tag hints and completion designs).
 
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;

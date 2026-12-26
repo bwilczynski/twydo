@@ -4,12 +4,12 @@
 mod card;
 pub(crate) mod conflicts;
 mod details;
+mod hint;
 mod listcard;
 mod picker;
 mod recovery;
 mod sidebar;
 mod status;
-mod taghint;
 mod tasks;
 mod theme;
 
@@ -57,7 +57,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     .areas(main);
 
     // What is drawn now says what `Tab` completes.
-    app.tag_offer.replace(None);
+    app.offer.replace(None);
     sidebar::render(f, side, app);
     let card_in_place = tasks::render(f, mid, app);
     if details_w > 0 {
