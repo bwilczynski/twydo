@@ -1325,7 +1325,7 @@ impl App {
     fn form_key(&mut self, k: KeyEvent) -> Outcome {
         let today = self.now.date_naive();
         let work_days = self.snapshot.config.work_days.clone();
-        if k.code == KeyCode::Tab && k.modifiers.is_empty() && self.complete_card_tag() {
+        if k.code == KeyCode::Tab && k.modifiers.is_empty() && self.complete_card() {
             return Outcome::Continue;
         }
         let Some(form) = self.form.as_mut() else {

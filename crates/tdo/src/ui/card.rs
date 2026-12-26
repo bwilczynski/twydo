@@ -9,7 +9,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph};
-use twydo_core::form::{FieldRow, TagHint};
+use twydo_core::form::{FieldRow, NameHint};
 use twydo_core::model::fields::{Per, Unclear};
 use twydo_core::model::tags::shown;
 use unicode_segmentation::UnicodeSegmentation;
@@ -50,6 +50,12 @@ const ROW_HINTS: [&str; 4] = [
 ];
 /// A row whose kind means nothing on this task.
 const PLAIN_ROW_HINTS: [&str; 2] = [" Ctrl-s save · Ctrl-x remove ", " Ctrl-x remove "];
+/// The same while `Tab` puts in the field name shown first under "+ field".
+const COMPLETE_ADD_HINTS: [&str; 3] = [
+    " Enter value · Tab complete · Esc cancel ",
+    " Tab complete · Esc cancel ",
+    " Tab complete ",
+];
 const ADD_HINTS: &str = " Enter value · Ctrl-s save · Esc cancel ";
 /// `Enter` on an empty "+ field" saves.
 const EMPTY_ADD_HINTS: &str = " Enter save · Ctrl-s save · Esc cancel ";
@@ -259,16 +265,17 @@ fn tags_row(e: &EditForm, focused: bool, column: usize, w: usize) -> Line<'stati
     Line::from(line)
 }
 
-/// The line under the focused Tags row, and whether `Tab` completes the first tag on it.
+/// The line under the focused Tags row or "+ field", where a name is a `what`, and whether
+/// `Tab` completes the first name on it.
 /// The names are separated as in the row: a name here may hold any other mark.
-fn hint_line(hint: &TagHint, w: usize, completes: bool) -> (Line<'static>, bool) {
+fn hint_line(hint: &NameHint, what: &str, w: usize, completes: bool) -> (Line<'static>, bool) {
     let say = |text: &str| (Line::styled(truncate(text, w), dim()), false);
     match hint {
-        TagHint::Existing(names) => hint::line(names, ", ", w, false),
-        TagHint::Matches { names, .. } => hint::line(names, ", ", w, completes),
-        TagHint::NoTags => say("no tags yet"),
-        TagHint::New => say("new tag"),
-        TagHint::Nothing => say(""),
+        NameHint::Existing(names) => hint::line(names, ", ", w, false),
+        NameHint::Matches { names, .. } => hint::line(names, ", ", w, completes),
+        NameHint::NoneYet => say(&format!("no {what}s yet")),
+        NameHint::New => say(&format!("new {what}")),
+        NameHint::Nothing => say(""),
     }
 }
 
@@ -403,7 +410,7 @@ fn body_with(
     e: &EditForm,
     w: usize,
     room: HelpRoom,
-    hint: Option<&(TagHint, Option<Offer>)>,
+    hint: Option<&(NameHint, Option<Offer>)>,
 ) -> Option<Body> {
     let today = app.now.date_naive();
     let work_days = &app.snapshot.config.work_days;
@@ -484,13 +491,20 @@ fn body_with(
     let row = out.len();
     out.push(tags_row(e, on_tags, column, w));
     let mut offer = None;
-    if let Some((hint, offered)) = hint {
-        let (line, completes) = hint_line(hint, vw, offered.is_some());
+    // The hint, under the row at `row` that has just been drawn.
+    let mut hint_under = |out: &mut Vec<Line<'static>>, row: usize, what: &str| {
+        let Some((hint, offered)) = hint else {
+            return;
+        };
+        let (line, completes) = hint_line(hint, what, vw, offered.is_some());
         let mut spans = vec![Span::raw(" ".repeat(column))];
         spans.extend(line.spans);
         offer = offered.clone().filter(|_| completes).map(|o| (row + 1, o));
         out.push(Line::from(spans));
-        (focus, value_at) = (row..row + 2, row);
+    };
+    if on_tags {
+        hint_under(&mut out, row, "tag");
+        (focus, value_at) = (row..out.len(), row);
     }
     for (i, row) in e.custom.rows.iter().enumerate() {
         let focused = e.spot() == Spot::Row(i);
@@ -505,10 +519,12 @@ fn body_with(
         let mut l = vec![label(ADD, column, focused)];
         let adding = &e.custom.adding;
         l.extend(value(adding, focused.then(|| e.caret()), "", vw));
-        if focused {
-            (focus, value_at) = (out.len()..out.len() + 1, out.len());
-        }
+        let row = out.len();
         out.push(Line::from(l));
+        if focused {
+            hint_under(&mut out, row, "field");
+            (focus, value_at) = (row..out.len(), row);
+        }
     }
 
     let mut notes = e.notes.lines();
@@ -568,6 +584,7 @@ fn block(e: &EditForm, width: u16, completes: bool) -> Block<'static> {
             }
             Spot::Row(_) => fitting(&PLAIN_ROW_HINTS, width),
             Spot::Add if e.custom.adding.trim().is_empty() => EMPTY_ADD_HINTS,
+            Spot::Add if completes => fitting(&COMPLETE_ADD_HINTS, width),
             Spot::Add => ADD_HINTS,
             Spot::Tags if completes => fitting(&COMPLETE_HINTS, width),
             Spot::Builtin(_) | Spot::Tags => HINTS,

@@ -798,6 +798,165 @@ fn status_shows_synced_ago_pending_and_conflicts() {
     assert!(status_line(&render(&mut a, 140, 20)).contains("just now"));
 }
 
+/// "Task 0" under the cursor and others, each with fields of these names.
+fn field_app(tasks: &[&[&str]]) -> (tempfile::TempDir, App) {
+    let files: Vec<(String, String)> = tasks
+        .iter()
+        .enumerate()
+        .map(|(i, names)| {
+            let lines = names.iter().map(|n| field_line(n, "OCCURRENCE", "secret"));
+            let extra =
+                format!("DUE;VALUE=DATE:202611{:02}\r\n", 10 + i) + &lines.collect::<String>();
+            let (uid, title) = (format!("t{i}"), format!("Task {i}"));
+            (format!("t{i}.ics"), todo(&uid, &title, &extra))
+        })
+        .collect();
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(n, c)| (n.as_str(), c.as_str()))
+        .collect();
+    let dir = vdir_with(&files);
+    let mut a = App::new(snapshot_at(dir.path()), now());
+    a.view = View::All;
+    (dir, a)
+}
+
+const FIELDS: [&[&str]; 4] = [
+    &["Supplier"],
+    &["Amount", "Invoice no", "supplier"],
+    &["Amount", "Invoice date"],
+    &["amount", "Invoice date"],
+];
+
+/// The card of "Task 0" with the keys on "+ field".
+fn adding(a: &mut App) {
+    press(a, 'F');
+    a.form.as_mut().unwrap().set_spot(Spot::Add);
+}
+
+fn add_hint(a: &mut App) -> String {
+    hint_below(&text(&render(a, 120, 30)), "│ │ + field")
+}
+
+fn adding_text(a: &App) -> String {
+    a.form.as_ref().unwrap().custom.adding.clone()
+}
+
+#[test]
+fn a_new_field_lists_the_names_other_tasks_use_and_tab_completes_one() {
+    let (_dir, mut a) = field_app(&FIELDS);
+    adding(&mut a);
+    // The most used first; the card has Supplier already.
+    assert_eq!(add_hint(&mut a), "Amount, Invoice date, Invoice no");
+    type_keys(&mut a, "NO");
+    let t = text(&render(&mut a, 120, 30));
+    let hint = hint_below(&t, "│ │ + field");
+    assert!(
+        hint.starts_with("Invoice no ") && hint.ends_with(" Tab"),
+        "{t}"
+    );
+    assert!(t.contains("Enter value · Tab complete"), "{t}");
+    let status = t.lines().last().unwrap();
+    assert!(
+        status.contains("Tab complete  Enter or : to the value"),
+        "{t}"
+    );
+    tab(&mut a);
+    assert_eq!(
+        (adding_text(&a).as_str(), spot(&a)),
+        ("Invoice no", Spot::Add)
+    );
+    assert_eq!(add_hint(&mut a), "");
+    // Enter goes on to the value, which is empty and for this time only.
+    hit(&mut a, KeyCode::Enter);
+    let form = a.form.as_ref().unwrap();
+    assert_eq!(form.spot(), Spot::Row(1));
+    let row = &form.custom.rows[1];
+    assert_eq!((row.name.as_str(), row.value.as_str()), ("Invoice no", ""));
+    assert_eq!(row.per, Some(twydo_core::model::Per::Occurrence));
+}
+
+#[test]
+fn a_new_field_says_what_its_name_would_be() {
+    let (_dir, mut a) = field_app(&FIELDS);
+    for (typed, hint) in [
+        ("Colour", "new field"),
+        ("amount", ""),
+        ("supplier", ""),
+        ("suppl", "new field"),
+        ("a=b", ""),
+    ] {
+        adding(&mut a);
+        type_keys(&mut a, typed);
+        assert_eq!(add_hint(&mut a), hint, "{typed}");
+        tab(&mut a);
+        assert_eq!(adding_text(&a), typed);
+        assert_ne!(spot(&a), Spot::Add, "{typed}");
+        a.form = None;
+        a.mode = Mode::Normal;
+    }
+    let (_dir, mut a) = field_app(&[&[]]);
+    adding(&mut a);
+    assert_eq!(add_hint(&mut a), "no fields yet");
+    // With nothing typed Tab goes on, as before.
+    tab(&mut a);
+    assert_ne!(spot(&a), Spot::Add);
+}
+
+#[test]
+fn a_field_name_that_cannot_be_added_is_not_offered() {
+    let long = "n".repeat(31);
+    let (_dir, mut a) = field_app(&[&[], &["ok name", &long]]);
+    adding(&mut a);
+    assert_eq!(add_hint(&mut a), "ok name");
+}
+
+#[test]
+fn a_new_field_completes_only_a_name_the_last_frame_showed_whole() {
+    let name = "Reference of the supplier";
+    let (_dir, mut a) = field_app(&[&[], &[name]]);
+    let (mut some, mut none) = (false, false);
+    for (w, h) in [
+        (120, 30),
+        (60, 30),
+        (44, 30),
+        (36, 30),
+        (24, 30),
+        (120, 9),
+        (120, 6),
+        (120, 4),
+    ] {
+        adding(&mut a);
+        type_keys(&mut a, "ref");
+        let t = text(&render(&mut a, w, h));
+        let whole = t.lines().any(|l| l.contains(name) && l.contains(" Tab "));
+        tab(&mut a);
+        assert_eq!(adding_text(&a) == name, whole, "{w}x{h}:\n{t}");
+        some |= whole;
+        none |= !whole;
+        a.form = None;
+        a.mode = Mode::Normal;
+    }
+    assert!(some && none);
+}
+
+#[test]
+fn the_card_keeps_its_height_while_a_field_is_named() {
+    let (_dir, mut a) = field_app(&FIELDS);
+    adding(&mut a);
+    let bottom = |a: &mut App| {
+        let t = text(&render(a, 120, 30));
+        t.lines()
+            .position(|l| l.contains("╰ Enter "))
+            .unwrap_or_else(|| panic!("{t}"))
+    };
+    let at = bottom(&mut a);
+    for c in "Invoice notes".chars() {
+        press(&mut a, c);
+        assert_eq!(bottom(&mut a), at, "after {c:?}");
+    }
+}
+
 #[test]
 fn status_shows_emptied_list() {
     use twydo_core::sync::status::CollState;
@@ -4437,8 +4596,13 @@ const PAYS: [&str; 4] = ["", "pay later,parents", "pay later,Paid", "home"];
 
 /// The line under the card's Tags row.
 fn card_hint(screen: &str) -> String {
+    hint_below(screen, "│ │ Tags")
+}
+
+/// The line under the card's row that starts with `label`.
+fn hint_below(screen: &str, label: &str) -> String {
     let rows: Vec<&str> = screen.lines().collect();
-    let at = rows.iter().position(|l| l.contains("│ │ Tags")).unwrap();
+    let at = rows.iter().position(|l| l.contains(label)).unwrap();
     let inside = rows[at + 1].split("│ │").nth(1).unwrap();
     inside
         .split("│ │")

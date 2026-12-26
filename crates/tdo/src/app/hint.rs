@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use twydo_core::form::TagHint;
+use twydo_core::form::NameHint;
 use twydo_core::model::nameindex::NameIndex;
 use twydo_core::search::completion_at;
 
@@ -41,23 +41,27 @@ pub(crate) struct LineHint {
 }
 
 impl App {
-    fn tag_index(&self) -> NameIndex {
-        NameIndex::tags(self.snapshot.tasks.iter().map(|t| t.tags.as_slice()))
-    }
-
-    /// The hint of the card's Tags row while it has the keys.
-    pub(crate) fn card_hint(&self, e: &EditForm) -> Option<(TagHint, Option<Offer>)> {
-        if e.spot() != Spot::Tags {
-            return None;
-        }
-        let text = &e.tags.text;
-        let caret = e.caret().byte(text);
-        let hint = e.tags.hint(caret, &self.tag_index());
+    /// The hint of the card's Tags row or "+ field" while it has the keys.
+    pub(crate) fn card_hint(&self, e: &EditForm) -> Option<(NameHint, Option<Offer>)> {
+        let tasks = &self.snapshot.tasks;
+        let caret = |text: &str| e.caret().byte(text);
+        let (text, hint) = match e.spot() {
+            Spot::Tags => {
+                let index = NameIndex::tags(tasks.iter().map(|t| t.tags.as_slice()));
+                let text = &e.tags.text;
+                (text, e.tags.hint(caret(text), &index))
+            }
+            Spot::Add => {
+                let index = NameIndex::fields(tasks);
+                (&e.custom.adding, e.custom.hint(&index))
+            }
+            _ => return None,
+        };
         let asking = e.discarding || e.due_question.is_some();
         let offer = match &hint {
-            TagHint::Matches { names, at } if !asking => Some(Offer {
+            NameHint::Matches { names, at } if !asking => Some(Offer {
                 text: text.clone(),
-                caret,
+                caret: caret(text),
                 at: at.clone(),
                 with: names[0].clone(),
             }),
@@ -85,12 +89,12 @@ impl App {
     }
 
     /// `Tab` on the card. `false` when the last frame offered nothing to complete.
-    pub(super) fn complete_card_tag(&mut self) -> bool {
+    pub(super) fn complete_card(&mut self) -> bool {
         let offer = self.offer.take();
         let Some((offer, form)) = offer.zip(self.form.as_mut()) else {
             return false;
         };
-        form.spot() == Spot::Tags && form.complete_tag(|text, caret| offer.take(text, caret))
+        form.complete(|text, caret| offer.take(text, caret))
     }
 
     /// `Tab` in the query line; the same.

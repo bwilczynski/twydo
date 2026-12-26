@@ -7,7 +7,7 @@ use chrono::NaiveDate;
 
 use twydo_core::config::Config;
 use twydo_core::edit::Change;
-use twydo_core::form::{TagDraft, TagHint};
+use twydo_core::form::{NameHint, TagDraft};
 use twydo_core::model::nameindex::NameIndex;
 use twydo_core::model::{Status, Task};
 use twydo_core::search::{self, TagTerm, tag_term_at};
@@ -146,20 +146,20 @@ fn draft(text: &str) -> TagDraft {
 }
 
 /// The hint with the cursor at the `|` in `marked`.
-fn hint(marked: &str, index: &NameIndex) -> TagHint {
+fn hint(marked: &str, index: &NameIndex) -> NameHint {
     let caret = marked.find('|').unwrap();
     draft(&marked.replacen('|', "", 1)).hint(caret, index)
 }
 
-fn matches(names: &[&str], at: std::ops::Range<usize>) -> TagHint {
-    TagHint::Matches {
+fn matches(names: &[&str], at: std::ops::Range<usize>) -> NameHint {
+    NameHint::Matches {
         names: names.iter().map(|n| n.to_string()).collect(),
         at,
     }
 }
 
-fn existing(names: &[&str]) -> TagHint {
-    TagHint::Existing(names.iter().map(|n| n.to_string()).collect())
+fn existing(names: &[&str]) -> NameHint {
+    NameHint::Existing(names.iter().map(|n| n.to_string()).collect())
 }
 
 #[test]
@@ -184,23 +184,23 @@ fn the_card_hints_about_the_name_at_the_cursor() {
     );
     // A comma ends the name before it.
     assert_eq!(hint("par|,home", &i), matches(&["parents"], 0..3));
-    assert_eq!(hint("par,|home", &i), TagHint::Nothing);
+    assert_eq!(hint("par,|home", &i), NameHint::Nothing);
     // The whole name counts, not only what is before the cursor.
-    assert_eq!(hint("pa|id", &i), TagHint::Nothing);
+    assert_eq!(hint("pa|id", &i), NameHint::Nothing);
     assert_eq!(hint(" p|ar ", &i), matches(&["parents"], 1..4));
     // A whole name says nothing, also when the row has it twice.
-    assert_eq!(hint("paid, PAID|", &i), TagHint::Nothing);
-    assert_eq!(hint("xyz|", &i), TagHint::New);
-    assert_eq!(hint("##xyz|", &i), TagHint::Nothing);
-    assert_eq!(hint("|", &index(&[])), TagHint::NoTags);
-    assert_eq!(hint("x|", &index(&[])), TagHint::New);
+    assert_eq!(hint("paid, PAID|", &i), NameHint::Nothing);
+    assert_eq!(hint("xyz|", &i), NameHint::New);
+    assert_eq!(hint("##xyz|", &i), NameHint::Nothing);
+    assert_eq!(hint("|", &index(&[])), NameHint::NoneYet);
+    assert_eq!(hint("x|", &index(&[])), NameHint::New);
 }
 
 #[test]
 fn a_cursor_inside_or_behind_the_text_is_no_name() {
     let i = index(&[&["é"]]);
-    assert_eq!(draft("é").hint(1, &i), TagHint::Nothing);
-    assert_eq!(draft("é").hint(9, &i), TagHint::Nothing);
+    assert_eq!(draft("é").hint(1, &i), NameHint::Nothing);
+    assert_eq!(draft("é").hint(9, &i), NameHint::Nothing);
 }
 
 #[test]
@@ -238,7 +238,7 @@ fn a_name_put_in_the_row_is_the_tag_that_is_saved() {
         "home,  #\"pay\"| , x",
         "home,a|",
     ] {
-        let TagHint::Matches { names, at } = hint(marked, &i) else {
+        let NameHint::Matches { names, at } = hint(marked, &i) else {
             panic!("{marked}");
         };
         let mut text = marked.replacen('|', "", 1);

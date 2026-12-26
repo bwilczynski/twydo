@@ -25,6 +25,8 @@ const SEARCH_HINTS: &str = "j/k move  x done  o new  f query  / filter  : cmd  ?
 const PLAIN_HINTS: &str = "Tab next field  Enter save  Esc cancel";
 const COMPLETE_HINTS: &str = "Tab complete  Enter save  Esc cancel";
 
+const COMPLETE_ADD_HINTS: &str = "Tab complete  Enter or : to the value  Esc cancel";
+
 /// The keys of the card's focused spot.
 fn card_hints(form: &EditForm) -> &'static str {
     match form.spot() {
@@ -149,7 +151,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
         ),
         Mode::Insert => {
             let hint = match &app.form {
-                Some(_) if app.offer.borrow().is_some() => COMPLETE_HINTS,
+                Some(form) if app.offer.borrow().is_some() => match form.spot() {
+                    Spot::Add => COMPLETE_ADD_HINTS,
+                    _ => COMPLETE_HINTS,
+                },
                 Some(form) => card_hints(form),
                 None => PLAIN_HINTS,
             };

@@ -2,12 +2,14 @@
 //! the changes a save writes for them, and what a rebase carries. A "this time" edit never
 //! reaches another occurrence.
 
+use super::NameHint;
 use super::{Form, Rebased};
 use crate::edit::Change;
 use crate::model::Task;
 use crate::model::fields::{
     CustomField, MAX_FIELDS, Per, Unclear, check_name, check_value, same_name, tied_to_occurrence,
 };
+use crate::model::nameindex::NameIndex;
 
 /// One field on the card.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,6 +148,34 @@ impl CustomFields {
         rows.map(FieldRow::typed_text)
             .chain(adding.map(str::to_string))
             .collect()
+    }
+
+    /// The hint for the name typed after "+ field". Names the card has already are not offered.
+    pub fn hint(&self, index: &NameIndex) -> NameHint {
+        let typed = self.adding.trim();
+        if typed.is_empty() && index.is_empty() {
+            return NameHint::NoneYet;
+        }
+        if !typed.is_empty() && index.has(typed) {
+            return NameHint::Nothing;
+        }
+        let taken = |name: &str| self.rows.iter().any(|r| same_name(&r.name, name));
+        let found = index.matching(typed).into_iter();
+        let names: Vec<String> = found
+            .filter_map(|e| e.writable.clone())
+            .filter(|name| !taken(name))
+            .collect();
+        if typed.is_empty() {
+            return NameHint::Existing(names);
+        }
+        if !names.is_empty() {
+            let at = 0..self.adding.len();
+            return NameHint::Matches { names, at };
+        }
+        match check_name(typed) {
+            Ok(name) if !taken(&name) => NameHint::New,
+            _ => NameHint::Nothing,
+        }
     }
 
     /// Removals first: they make room under the limit, and a removed name may be added again.
