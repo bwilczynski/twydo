@@ -44,6 +44,12 @@ enum Command {
         #[arg(long, action = clap::ArgAction::Help)]
         help: Option<bool>,
     },
+    /// List the tags that exist, with the number of tasks that have each
+    Tags {
+        /// Print JSON for scripts
+        #[arg(long)]
+        json: bool,
+    },
     /// Write operations on tasks (scriptable)
     Op {
         #[command(subcommand)]
@@ -248,6 +254,11 @@ fn main() {
             let target =
                 tdo::client::Target::from_flags(cli.vdir.as_deref(), cli.socket.as_deref());
             std::process::exit(cli::query::run(&target, query))
+        }
+        Command::Tags { json } => {
+            let target =
+                tdo::client::Target::from_flags(cli.vdir.as_deref(), cli.socket.as_deref());
+            std::process::exit(cli::tags::run(&target, json))
         }
         Command::ExportJson => {
             let target =

@@ -235,6 +235,19 @@ tag in both is refused. One command is one write and removes before it adds. Add
 there or removing one that is not does nothing: when nothing else would change, `tdo` prints
 `no changes`, writes nothing and exits 0. Tags need no `--occurrence`.
 
+`tdo tags` lists the tags that exist, the most used first, each with the number of tasks that
+[`#tag`](#search) finds, completed ones included:
+
+```
+$ tdo tags
+12  #invoice
+ 4  #"pay later"
+```
+
+`tdo tags --json` is for scripts: `{"schema": 1, "healthy": true, "problems": [], "tags": [{"name":
+"invoice", "tasks": 12}]}`. `healthy`, `problems` and the exit codes are those of
+[`tdo query`](#tdo-query). Without `--json`, problems go to stderr.
+
 In `tdo export-json` and [`tdo query`](#tdo-query), each task has `tags`, a list of the names as
 stored, empty when it has none. They have no `#` of the list's form; a `#` that another program
 stored stays. [data-model.md](data-model.md#tags) has the storage.

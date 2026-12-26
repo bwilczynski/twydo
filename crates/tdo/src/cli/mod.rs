@@ -11,6 +11,7 @@ pub mod op;
 pub mod query;
 pub mod service;
 pub mod sync;
+pub mod tags;
 
 use std::path::Path;
 
