@@ -4225,3 +4225,301 @@ fn details_shows_all_tags() {
     let body = details_body(&mut a, 150);
     assert!(!body.iter().any(|l| l.starts_with("Tags")), "{body:#?}");
 }
+
+/// Tasks with these tags, "bill" with the first ones under the cursor.
+fn tag_app(tasks: &[&str]) -> (tempfile::TempDir, App) {
+    let files: Vec<(String, String)> = tasks
+        .iter()
+        .enumerate()
+        .map(|(i, tags)| {
+            let line = match *tags {
+                "" => String::new(),
+                t => format!("CATEGORIES:{t}\r\n"),
+            };
+            let due = format!("DUE;VALUE=DATE:202611{:02}\r\n", 10 + i);
+            (
+                format!("t{i}.ics"),
+                todo(&format!("t{i}"), &format!("Task {i}"), &(due + &line)),
+            )
+        })
+        .collect();
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(n, c)| (n.as_str(), c.as_str()))
+        .collect();
+    let dir = vdir_with(&files);
+    let mut a = App::new(snapshot_at(dir.path()), now());
+    a.view = View::All;
+    (dir, a)
+}
+
+const PAYS: [&str; 4] = ["", "pay later,parents", "pay later,Paid", "home"];
+
+/// The line under the card's Tags row.
+fn card_hint(screen: &str) -> String {
+    let rows: Vec<&str> = screen.lines().collect();
+    let at = rows.iter().position(|l| l.contains("│ │ Tags")).unwrap();
+    let inside = rows[at + 1].split("│ │").nth(1).unwrap();
+    inside
+        .split("│ │")
+        .next()
+        .unwrap()
+        .split(" │")
+        .next()
+        .unwrap()
+        .trim()
+        .to_string()
+}
+
+fn tab(a: &mut App) {
+    press_key(a, KeyCode::Tab, KeyModifiers::NONE);
+}
+
+fn tags_text(a: &App) -> String {
+    a.form.as_ref().unwrap().tags.text.clone()
+}
+
+fn spot(a: &App) -> Spot {
+    a.form.as_ref().unwrap().spot()
+}
+
+#[test]
+fn the_tags_row_lists_existing_tags_and_tab_completes_one() {
+    let (_dir, mut a) = tag_app(&PAYS);
+    press(&mut a, '#');
+    let t = text(&render(&mut a, 120, 30));
+    assert_eq!(card_hint(&t), "pay later, home, Paid, parents", "{t}");
+    assert!(t.contains("Ctrl-s save · Tab next"), "{t}");
+
+    type_keys(&mut a, "home, pa");
+    let t = text(&render(&mut a, 120, 30));
+    let hint = card_hint(&t);
+    assert!(
+        hint.starts_with("pay later, Paid, parents ") && hint.ends_with(" Tab"),
+        "{t}"
+    );
+    assert!(t.contains("Ctrl-s save · Tab complete"), "{t}");
+    assert!(t.lines().last().unwrap().contains("Tab complete"), "{t}");
+
+    tab(&mut a);
+    assert_eq!(tags_text(&a), "home, pay later");
+    assert_eq!(spot(&a), Spot::Tags);
+    let t = marked_text(&render(&mut a, 120, 30));
+    assert!(t.contains("home, pay later[ ]"), "{t}");
+    assert_eq!(card_hint(&t), "", "{t}");
+    assert!(t.contains("Tab next"), "{t}");
+    // The name is whole now, so Tab goes on.
+    tab(&mut a);
+    assert_ne!(spot(&a), Spot::Tags);
+    assert_eq!(tags_text(&a), "home, pay later");
+}
+
+#[test]
+fn tab_completes_the_name_the_cursor_is_in() {
+    let (_dir, mut a) = tag_app(&PAYS);
+    press(&mut a, '#');
+    type_keys(&mut a, "par, x");
+    for _ in 0..4 {
+        press_key(&mut a, KeyCode::Left, KeyModifiers::NONE);
+    }
+    render(&mut a, 120, 30);
+    tab(&mut a);
+    assert_eq!(tags_text(&a), "parents, x");
+    press(&mut a, '!');
+    assert_eq!(tags_text(&a), "parents!, x");
+}
+
+#[test]
+fn the_tags_row_says_when_a_name_is_new() {
+    let (_dir, mut a) = tag_app(&PAYS);
+    press(&mut a, '#');
+    type_keys(&mut a, "pya");
+    assert_eq!(card_hint(&text(&render(&mut a, 120, 30))), "new tag");
+    tab(&mut a);
+    assert_eq!(
+        (tags_text(&a).as_str(), spot(&a) == Spot::Tags),
+        ("pya", false)
+    );
+
+    let (_dir, mut a) = tag_app(&[""]);
+    press(&mut a, '#');
+    assert_eq!(card_hint(&text(&render(&mut a, 120, 30))), "no tags yet");
+}
+
+#[test]
+fn enter_saves_a_part_of_a_tag_as_typed() {
+    let (_dir, mut a) = tag_app(&PAYS);
+    press(&mut a, '#');
+    type_keys(&mut a, "pay");
+    render(&mut a, 120, 30);
+    let o = a.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(
+        format!("{o:?}").contains("AddTag { name: \"pay\" }"),
+        "{o:?}"
+    );
+}
+
+#[test]
+fn the_card_keeps_its_height_while_a_tag_is_typed() {
+    let (_dir, mut a) = tag_app(&PAYS);
+    press(&mut a, '#');
+    let bottom = |a: &mut App| {
+        let t = text(&render(a, 120, 30));
+        t.lines().position(|l| l.contains("Ctrl-s save")).unwrap()
+    };
+    let at = bottom(&mut a);
+    for c in "pay later, zz".chars() {
+        press(&mut a, c);
+        assert_eq!(bottom(&mut a), at, "after {c:?}");
+    }
+}
+
+#[test]
+fn tab_completes_only_a_tag_the_last_frame_showed_whole() {
+    let (_dir, mut a) = tag_app(&["", "payment for the garden east"]);
+    press(&mut a, '#');
+    type_keys(&mut a, "pay");
+    for (w, h) in [
+        (120, 30),
+        (60, 30),
+        (40, 30),
+        (24, 30),
+        (120, 12),
+        (120, 8),
+        (120, 5),
+        (120, 4),
+    ] {
+        let t = text(&render(&mut a, w, h));
+        let whole = t.contains("payment for the garden east");
+        let marked = t
+            .lines()
+            .any(|l| l.contains("payment") && l.contains(" Tab "));
+        assert_eq!(whole, marked, "{w}x{h}:\n{t}");
+        let mut b = a.form.clone().unwrap();
+        std::mem::swap(a.form.as_mut().unwrap(), &mut b);
+        tab(&mut a);
+        let done = tags_text(&a) == "payment for the garden east";
+        assert_eq!(done, whole, "{w}x{h}:\n{t}");
+        assert_eq!(spot(&a) == Spot::Tags, whole, "{w}x{h}");
+        a.form = Some(b);
+        a.form.as_mut().unwrap().set_spot(Spot::Tags);
+    }
+}
+
+#[test]
+fn a_text_changed_since_the_last_frame_is_not_completed() {
+    let (_dir, mut a) = tag_app(&PAYS);
+    press(&mut a, '#');
+    type_keys(&mut a, "pa");
+    render(&mut a, 120, 30);
+    press(&mut a, 'r');
+    tab(&mut a);
+    assert_eq!(
+        (tags_text(&a).as_str(), spot(&a) == Spot::Tags),
+        ("par", false)
+    );
+}
+
+#[test]
+fn the_query_line_lists_tags_with_counts_and_tab_completes_one() {
+    let (_dir, mut a) = tag_app(&PAYS);
+    typing(&mut a, "is:open #");
+    let rows = tasks_rows(&render(&mut a, 120, 30));
+    assert_eq!(
+        rows[1].trim(),
+        "#\"pay later\" 2 · #home 1 · #Paid 1 · #parents 1",
+        "{rows:#?}"
+    );
+    tab(&mut a);
+    assert_eq!(a.query.text, "is:open #");
+
+    type_keys(&mut a, "pa");
+    let rows = tasks_rows(&render(&mut a, 120, 30));
+    assert!(
+        rows[1].contains("  #\"pay later\" 2 · #Paid 1"),
+        "{rows:#?}"
+    );
+    assert!(rows[1].ends_with(" Tab"), "{rows:#?}");
+    tab(&mut a);
+    assert_eq!(a.query.text, "is:open #\"pay later\"");
+    assert_eq!((a.mode, a.query.error.as_deref()), (Mode::Query, None));
+    let t = text(&render(&mut a, 120, 30));
+    assert!(
+        t.contains("Task 1") && t.contains("Task 2") && !t.contains("Task 3"),
+        "{t}"
+    );
+    // Whole: nothing to list, and Tab does nothing.
+    let rows = tasks_rows(&render(&mut a, 120, 30));
+    assert_eq!(rows[1], "", "{rows:#?}");
+    tab(&mut a);
+    assert_eq!(a.query.text, "is:open #\"pay later\"");
+}
+
+#[test]
+fn a_query_without_a_tag_to_offer_keeps_its_notice_or_error() {
+    let (_dir, mut a) = tag_app(&PAYS);
+    typing(&mut a, "#pya");
+    let rows = tasks_rows(&render(&mut a, 120, 30));
+    assert!(
+        rows[1].contains("no task has a tag named \"pya\""),
+        "{rows:#?}"
+    );
+    typing(&mut a, "tag:none");
+    let rows = tasks_rows(&render(&mut a, 120, 30));
+    assert_eq!(rows[1], "", "{rows:#?}");
+    // Once the cursor leaves the term, its error is back.
+    typing(&mut a, "is:open # ");
+    let rows = tasks_rows(&render(&mut a, 120, 30));
+    assert!(rows[1].contains("# needs a tag name"), "{rows:#?}");
+    // A line that has lost the keys shows no hint.
+    typing(&mut a, "#pa");
+    hit(&mut a, KeyCode::Enter);
+    let rows = tasks_rows(&render(&mut a, 120, 30));
+    assert!(
+        rows[1].contains("no task has a tag named \"pa\""),
+        "{rows:#?}"
+    );
+}
+
+#[test]
+fn a_pane_without_the_line_under_the_query_completes_nothing() {
+    let (_dir, mut a) = tag_app(&PAYS);
+    typing(&mut a, "#pa");
+    let t = text(&render(&mut a, 120, 6));
+    assert!(!t.contains("#Paid"), "{t}");
+    tab(&mut a);
+    assert_eq!(a.query.text, "#pa");
+}
+
+#[test]
+fn the_footer_says_what_tab_does_at_any_width() {
+    let (_dir, mut a) = tag_app(&PAYS);
+    press(&mut a, '#');
+    type_keys(&mut a, "pai");
+    for w in 20..=130 {
+        let t = text(&render(&mut a, w, 30));
+        let mut b = a.form.clone().unwrap();
+        tab(&mut a);
+        let done = tags_text(&a) == "Paid";
+        std::mem::swap(a.form.as_mut().unwrap(), &mut b);
+        let footer = t.lines().find(|l| l.contains("╰ ") && l.contains("Tab "));
+        let says = footer.is_some_and(|l| l.contains("Tab complete"));
+        assert_eq!(done, says, "{w}:\n{t}");
+    }
+}
+
+#[test]
+fn a_tag_with_a_dot_does_not_look_like_two() {
+    let shown = |tags: &[&str]| {
+        let (dir, mut a) = tag_app(tags);
+        press(&mut a, '#');
+        type_keys(&mut a, "pa");
+        let hint = card_hint(&text(&render(&mut a, 120, 30)));
+        drop(dir);
+        hint
+    };
+    let one = shown(&["", "paid · parents"]);
+    let two = shown(&["", "paid,parents"]);
+    assert!(one.starts_with("paid · parents "), "{one}");
+    assert!(two.starts_with("paid, parents "), "{two}");
+}

@@ -286,6 +286,11 @@ NEXT 7 DAYS                                            1
 - **Typing.** Results change with every key. `Enter` or `Esc` goes to the results and keeps the query;
   `f` returns to the line. An empty line shows example queries. A query that finds nothing says
   `No tasks found`, with a notice if there is one.
+- **Tags.** While the cursor is in a tag term such as `#pa` or `tag:pa`, the line under the query lists
+  the existing tags it fits, each with the number of tasks that have it: `#"pay later" 4 · #paid 2`.
+  While `Tab` stands at the end of that line, the key puts in the first, with quotes if it needs them;
+  otherwise it does nothing. The list takes the place of an error or notice until the name is whole or
+  the cursor leaves it. The search itself takes only whole tags. A very short pane has no such line.
 - **A wrong or unfinished query** shows its error under the line and keeps the last good results,
   dimmed; no key acts on them. `Enter` does nothing. `Esc` puts the last good query back and goes to
   its results. If that one is wrong by now too (its list was deleted, say), `Esc` empties the line.
@@ -373,7 +378,8 @@ A task's [custom fields](#custom-fields) are rows before Notes, after Tags.
 
 A subtask has no List field because it lives in its parent's list. It otherwise has the same task fields.
 
-- `Tab` / `Shift-Tab` (or `↓` / `↑`) move between fields; `Enter` saves (on List and Notes it
+- `Tab` / `Shift-Tab` (or `↓` / `↑`) move between fields (in Tags, `Tab` first
+  [completes](#tags) a name); `Enter` saves (on List and Notes it
   opens the picker or the editor), `Ctrl-s` saves from any field.
 - `Esc` cancels and writes nothing. An unchanged card closes at once. If you changed anything
   (the list too), or a new task has a title, the footer asks
@@ -480,9 +486,18 @@ fields. `#` in the Tasks or Details pane opens the card on it.
 
 ```
 │ │ Alert     none                                │ │
-│ │ Tags      invoice, pay later█                 │ │
+│ │ Tags      invoice, pa█                        │ │
+│ │           pay later, paid, parents        Tab │ │
 │ │ Notes     —                                   │ │
 ```
+
+- **Existing tags** are listed under the row while it has focus: the most used first, and once you type,
+  those that start with the name at the cursor, then those that contain it. While `Tab` stands at the
+  end of that line, the key replaces the name with the first tag. Otherwise it goes to the next field,
+  as when the name is whole, fits no tag, or the first tag does not fit on the line; the footer says
+  which. Under a name no task has yet, the line says `new tag`.
+- To make a new tag that is part of another, such as `pay` beside `pay later`, press `Enter`, leave the
+  row with `↓`, or type a comma: only `Tab` completes.
 
 - Type the names separated by commas, also inside quotes. A `#` before a name is dropped, and after
   it a name may be quoted as the list shows it: `#"pay later"` is `pay later`. A `#` in a title

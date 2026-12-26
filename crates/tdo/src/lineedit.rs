@@ -29,6 +29,11 @@ impl Caret {
         }
     }
 
+    /// The byte offset of the cursor in `text`.
+    pub fn byte(self, text: &str) -> usize {
+        byte(text, self.index(text))
+    }
+
     /// `At(i)`, or `End` when `i` is the end of `text`.
     fn at(i: usize, text: &str) -> Caret {
         if i >= text.chars().count() {
@@ -187,6 +192,13 @@ pub fn insert(text: &mut String, caret: &mut Caret, s: &str) {
     let i = snap(&bounds(text), caret.index(text));
     text.insert_str(byte(text, i), s);
     *caret = settle(text, i + s.chars().count());
+}
+
+/// Put `with` in place of the bytes `at` and leave the cursor after it.
+pub fn replace(text: &mut String, caret: &mut Caret, at: std::ops::Range<usize>, with: &str) {
+    let end = text[..at.start].chars().count() + with.chars().count();
+    text.replace_range(at, with);
+    *caret = settle(text, end);
 }
 
 /// The cells a grapheme takes as the terminal draws it.

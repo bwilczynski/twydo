@@ -13,7 +13,9 @@ use twydo_core::recur::parse_strict;
 use twydo_core::views::{DateGroup, Row, View, date_group, group_label};
 use unicode_width::UnicodeWidthStr;
 
-use super::{bar_color, card, dim, list_name, pad, pane_block, theme, truncate, view_name};
+use super::{
+    bar_color, card, dim, list_name, pad, pane_block, taghint, theme, truncate, view_name,
+};
 use crate::app::{App, Mode, NewRow, Pane};
 use crate::lineedit;
 
@@ -130,6 +132,11 @@ pub(super) fn under_query(app: &App) -> Option<(String, Style)> {
     }
 }
 
+fn indented(mut line: Line<'static>, by: usize) -> Line<'static> {
+    line.spans.insert(0, Span::raw(" ".repeat(by)));
+    line
+}
+
 /// Draw the query line, and what goes under it, on top of `area`; return the rows left.
 fn query_head(f: &mut Frame, area: Rect, app: &App) -> Rect {
     let typing = app.mode == Mode::Query;
@@ -151,7 +158,13 @@ fn query_head(f: &mut Frame, area: Rect, app: &App) -> Rect {
         line.push(Span::raw(truncate(&app.query.text, width)));
     }
     let mut lines = vec![Line::from(line)];
-    if let Some((text, style)) = under_query(app).filter(|_| taken == 2) {
+    if taken == 2
+        && let Some(hint) = app.query_hint()
+    {
+        let (line, completes) = taghint::line(&hint.names, " · ", width, hint.offer.is_some());
+        app.tag_offer.replace(hint.offer.filter(|_| completes));
+        lines.push(indented(line, 2));
+    } else if let Some((text, style)) = under_query(app).filter(|_| taken == 2) {
         lines.push(Line::styled(truncate(&text, area.width as usize), style));
     }
     let head = Rect {

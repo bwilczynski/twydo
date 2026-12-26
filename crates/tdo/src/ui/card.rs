@@ -9,15 +9,17 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph};
-use twydo_core::form::FieldRow;
+use twydo_core::form::{FieldRow, TagHint};
 use twydo_core::model::fields::{Per, Unclear};
 use twydo_core::model::tags::shown;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use super::conflicts::shown_name;
-use super::{bar_color, dim, flatten, label_column, list_name, overlay_rect, pad, theme, truncate};
-use crate::app::App;
+use super::{
+    bar_color, dim, flatten, label_column, list_name, overlay_rect, pad, taghint, theme, truncate,
+};
+use crate::app::{App, TagOffer};
 use crate::form::{EditForm, Field, Spot};
 use crate::lineedit::{self, Caret};
 
@@ -32,6 +34,11 @@ const LEAST_VALUE: usize = 8;
 const ADD: &str = "+ field";
 const TAGS_HINT: &str = "separated by commas";
 const HINTS: &str = " Ctrl-s save · Tab next · Esc cancel ";
+const COMPLETE_HINTS: [&str; 3] = [
+    " Ctrl-s save · Tab complete · Esc cancel ",
+    " Tab complete · Esc cancel ",
+    " Tab complete ",
+];
 /// The footer on a field with format help; `?` comes first so a narrow card keeps it.
 const HELP_HINTS: &str = " ? help · Ctrl-s save · Tab next · Esc cancel ";
 /// The footer on a field row, longest first as [`DUE_QUESTION`]; `Ctrl-x remove` stays.
@@ -252,6 +259,19 @@ fn tags_row(e: &EditForm, focused: bool, column: usize, w: usize) -> Line<'stati
     Line::from(line)
 }
 
+/// The line under the focused Tags row, and whether `Tab` completes the first tag on it.
+/// The names are separated as in the row: a name here may hold any other mark.
+fn hint_line(hint: &TagHint, w: usize, completes: bool) -> (Line<'static>, bool) {
+    let say = |text: &str| (Line::styled(truncate(text, w), dim()), false);
+    match hint {
+        TagHint::Existing(names) => taghint::line(names, ", ", w, false),
+        TagHint::Matches { names, .. } => taghint::line(names, ", ", w, completes),
+        TagHint::NoTags => say("no tags yet"),
+        TagHint::New => say("new tag"),
+        TagHint::Nothing => say(""),
+    }
+}
+
 /// One custom field: its value, and its kind or flaw at the right edge. A focused name that
 /// its column cuts is given in full above the value.
 fn custom_row(
@@ -308,6 +328,8 @@ struct Body {
     /// The one of them holding the value and the cursor.
     value: usize,
     error: Vec<Line<'static>>,
+    /// The line of `lines` that shows a tag to complete, and that tag.
+    offer: Option<(usize, TagOffer)>,
 }
 
 impl Body {
@@ -323,11 +345,12 @@ impl Body {
     }
 
     /// The lines to draw in `room` rows: all of them, or the fields scrolled by the least
-    /// that shows the focused one, above the error.
-    fn fit(mut self, room: usize, w: usize) -> Vec<Line<'static>> {
+    /// that shows the focused one, above the error. With them the tag to complete, when its
+    /// line is among them.
+    fn fit(mut self, room: usize, w: usize) -> (Vec<Line<'static>>, Option<TagOffer>) {
         if self.len() <= room {
             self.lines.append(&mut self.error);
-            return self.lines;
+            return (self.lines, self.offer.map(|(_, offer)| offer));
         }
         let above = self.above_error(room);
         let below = room - above;
@@ -342,7 +365,9 @@ impl Body {
         let skip = self.focus.end.saturating_sub(above).min(self.value);
         let mut out: Vec<Line> = self.lines.into_iter().skip(skip).take(above).collect();
         out.append(&mut self.error);
-        out
+        let seen = skip..skip + above;
+        let offer = self.offer.filter(|(at, _)| seen.contains(at));
+        (out, offer.map(|(_, offer)| offer))
     }
 }
 
@@ -354,7 +379,8 @@ fn body(app: &App, e: &EditForm, w: usize, rows: usize) -> Body {
     let room = rows.saturating_sub(2);
     let scrolls = e.custom.show_add || !e.custom.rows.is_empty();
     let helps = [HelpRoom::Table, HelpRoom::Compact, HelpRoom::Note];
-    let with = |help| body_with(app, e, w, help);
+    let hint = app.card_hint(e);
+    let with = |help| body_with(app, e, w, help, hint.as_ref());
     helps
         .into_iter()
         .filter_map(with)
@@ -372,7 +398,13 @@ fn body(app: &App, e: &EditForm, w: usize, rows: usize) -> Body {
 /// The card's content for text width `w`, one line per shown field (plus previews, the
 /// format help, wrapped names and the error); `None` when `room` cannot hold the help
 /// without cutting it.
-fn body_with(app: &App, e: &EditForm, w: usize, room: HelpRoom) -> Option<Body> {
+fn body_with(
+    app: &App,
+    e: &EditForm,
+    w: usize,
+    room: HelpRoom,
+    hint: Option<&(TagHint, Option<TagOffer>)>,
+) -> Option<Body> {
     let today = app.now.date_naive();
     let work_days = &app.snapshot.config.work_days;
     let fields = e.fields();
@@ -449,10 +481,17 @@ fn body_with(app: &App, e: &EditForm, w: usize, room: HelpRoom) -> Option<Body> 
     }
 
     let on_tags = e.spot() == Spot::Tags;
-    if on_tags {
-        (focus, value_at) = (out.len()..out.len() + 1, out.len());
-    }
+    let row = out.len();
     out.push(tags_row(e, on_tags, column, w));
+    let mut offer = None;
+    if let Some((hint, offered)) = hint {
+        let (line, completes) = hint_line(hint, vw, offered.is_some());
+        let mut spans = vec![Span::raw(" ".repeat(column))];
+        spans.extend(line.spans);
+        offer = offered.clone().filter(|_| completes).map(|o| (row + 1, o));
+        out.push(Line::from(spans));
+        (focus, value_at) = (row..row + 2, row);
+    }
     for (i, row) in e.custom.rows.iter().enumerate() {
         let focused = e.spot() == Spot::Row(i);
         let start = out.len();
@@ -493,6 +532,7 @@ fn body_with(app: &App, e: &EditForm, w: usize, room: HelpRoom) -> Option<Body> 
         focus,
         value: value_at,
         error: error.map(|l| Line::styled(l, theme::overdue())).collect(),
+        offer,
     })
 }
 
@@ -509,7 +549,7 @@ fn fitting(texts: &[&'static str], width: u16) -> &'static str {
 }
 
 /// The card's frame, `width` cells wide.
-fn block(e: &EditForm, width: u16) -> Block<'static> {
+fn block(e: &EditForm, width: u16, completes: bool) -> Block<'static> {
     let footer = if e.due_question.is_some() {
         Span::styled(fitting(&DUE_QUESTION, width), theme::accent())
     } else if e.discarding {
@@ -529,6 +569,7 @@ fn block(e: &EditForm, width: u16) -> Block<'static> {
             Spot::Row(_) => fitting(&PLAIN_ROW_HINTS, width),
             Spot::Add if e.custom.adding.trim().is_empty() => EMPTY_ADD_HINTS,
             Spot::Add => ADD_HINTS,
+            Spot::Tags if completes => fitting(&COMPLETE_HINTS, width),
             Spot::Builtin(_) | Spot::Tags => HINTS,
         };
         Span::styled(hints, dim())
@@ -541,33 +582,50 @@ fn block(e: &EditForm, width: u16) -> Block<'static> {
 }
 
 /// The card's lines for text width `w` in at most `rows` rows, borders included.
+/// The tag they offer to complete goes to the app, for the next key.
 fn lines(app: &App, e: &EditForm, w: usize, rows: usize) -> Vec<Line<'static>> {
-    body(app, e, w, rows).fit(rows.saturating_sub(2), w)
+    let (lines, offer) = body(app, e, w, rows).fit(rows.saturating_sub(2), w);
+    app.tag_offer.replace(offer);
+    lines
 }
 
 /// The card in place, at `rect` (from [`height`]).
 pub(super) fn render(f: &mut Frame, rect: Rect, app: &App, e: &EditForm) {
+    let lines = lines(app, e, text_width(rect.width), rect.height as usize);
+    let completes = app.tag_offer.borrow().is_some();
     f.render_widget(Clear, rect);
     f.render_widget(
-        Paragraph::new(lines(app, e, text_width(rect.width), rect.height as usize))
-            .block(block(e, rect.width)),
+        Paragraph::new(lines).block(block(e, rect.width, completes)),
         rect,
     );
 }
 
-/// The fallback: the same card centred over the screen, titled.
-pub(super) fn render_overlay(f: &mut Frame, area: Rect, app: &App, e: &EditForm) {
+/// The fallback, laid out: the same card centred over the screen, titled.
+pub(super) struct Centred {
+    rect: Rect,
+    content: Paragraph<'static>,
+}
+
+/// Lay the card out over `area`.
+pub(super) fn overlay(area: Rect, app: &App, e: &EditForm) -> Centred {
     let width = OVERLAY_WIDTH.min(area.width.saturating_sub(2)).max(1);
     let lines = lines(app, e, text_width(width), area.height as usize);
+    let completes = app.tag_offer.borrow().is_some();
     let rect = overlay_rect(area, width, lines.len() as u16 + 2);
     let title = if e.uid.is_some() {
         " Edit task "
     } else {
         " New task "
     };
-    f.render_widget(Clear, rect);
-    f.render_widget(
-        Paragraph::new(lines).block(block(e, rect.width).title(title)),
+    Centred {
         rect,
-    );
+        content: Paragraph::new(lines).block(block(e, rect.width, completes).title(title)),
+    }
+}
+
+impl Centred {
+    pub(super) fn render(&self, f: &mut Frame) {
+        f.render_widget(Clear, self.rect);
+        f.render_widget(&self.content, self.rect);
+    }
 }

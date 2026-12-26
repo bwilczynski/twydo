@@ -9,6 +9,7 @@ mod picker;
 mod recovery;
 mod sidebar;
 mod status;
+mod taghint;
 mod tasks;
 mod theme;
 
@@ -23,7 +24,6 @@ use twydo_core::views::Snapshot;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{App, CollectionBackups, ListPicker, Pane};
-use crate::form::EditForm;
 use crate::listform::ListForm;
 
 /// The narrowest and widest the Details pane gets.
@@ -56,19 +56,27 @@ pub fn draw(f: &mut Frame, app: &App) {
     ])
     .areas(main);
 
+    // What is drawn now says what `Tab` completes.
+    app.tag_offer.replace(None);
     sidebar::render(f, side, app);
     let card_in_place = tasks::render(f, mid, app);
     if details_w > 0 {
         details::render(f, right, app);
     }
+    // Before the status line, which says what `Tab` does on it.
+    let card = app.form.as_ref().filter(|_| !card_in_place);
+    let card = card.map(|e| card::overlay(area, app, e));
     status::render(f, bottom, app, tasks::rows_inside(mid));
     for overlay in overlays(app) {
         match overlay {
             Overlay::Help => render_help(f, area, &app.snapshot),
             Overlay::Errors => render_errors(f, area, app),
             Overlay::Conflicts => conflicts::render(f, area, app),
-            Overlay::Card(e) if !card_in_place => card::render_overlay(f, area, app, e),
-            Overlay::Card(_) => {}
+            Overlay::Card => {
+                if let Some(card) = &card {
+                    card.render(f);
+                }
+            }
             Overlay::Picker(p) => picker::render(f, area, app, p),
             Overlay::ListForm(form) => listcard::render(f, area, form),
             Overlay::Backups(panel) => listcard::backups(f, area, panel),
@@ -82,7 +90,7 @@ enum Overlay<'a> {
     Help,
     Errors,
     Conflicts,
-    Card(&'a EditForm),
+    Card,
     Picker(&'a ListPicker),
     ListForm(&'a ListForm),
     Backups(&'a CollectionBackups),
@@ -97,7 +105,7 @@ fn overlays(app: &App) -> Vec<Overlay<'_>> {
         app.show_help.then_some(Overlay::Help),
         app.show_errors.then_some(Overlay::Errors),
         app.show_conflicts.then_some(Overlay::Conflicts),
-        app.form.as_ref().map(Overlay::Card),
+        app.form.is_some().then_some(Overlay::Card),
         app.picker.as_ref().map(Overlay::Picker),
         app.list_form.as_ref().map(Overlay::ListForm),
         app.collection_backups.as_ref().map(Overlay::Backups),
