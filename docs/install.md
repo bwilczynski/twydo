@@ -41,6 +41,29 @@ it needs no Python interpreter. List operations (create, rename, recolour, delet
 new lists) are CalDAV requests the daemon sends itself, with the `[sync]` username, the output
 of `password_command` and `ca_file`.
 
+## Shell completion
+
+`tdo completions <zsh|bash|fish>` prints the completion script. Load it at shell start, so that it always
+fits the installed `tdo`:
+
+```sh
+eval "$(tdo completions zsh)"     # ~/.zshrc, after compinit
+eval "$(tdo completions bash)"    # ~/.bashrc
+tdo completions fish | source     # ~/.config/fish/completions/tdo.fish
+```
+
+After an upgrade, open a new shell. `Tab` completes subcommands, flags, fixed values and paths, and for
+`tdo op` also:
+
+- list ids (`add --list`, `move --to`, `reparent --list`), in zsh and fish with the list's name beside them. The
+  shell compares what is typed with the id, so press `Tab` on the empty value to choose by name;
+- tags (`--tag`, `--remove-tag`), the most used first.
+
+Lists and tags come from the daemon if it is running. `Tab` never starts or restarts it, and waits
+half a second at most; without it, or with `--vdir` or `--socket` on the line, there are no lists and tags. (fish does
+not pass on what stands behind the cursor.) Bash inserts names and paths unquoted, so
+there those with spaces or special characters are left out. fish is not tested yet.
+
 ## Try it without your data
 
 From a clone, generate a vdir of made-up tasks with today's dates and open it:

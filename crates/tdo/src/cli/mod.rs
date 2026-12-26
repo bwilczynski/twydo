@@ -1,5 +1,6 @@
 //! Non-interactive subcommands and the helpers they share.
 
+pub mod completions;
 pub mod config;
 pub mod conflicts;
 pub mod daemon;

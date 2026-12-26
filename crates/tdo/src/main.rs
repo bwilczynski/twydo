@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use tdo::{cli, term};
 
 /// How long the TUI waits for the daemon's first snapshot before it opens empty.
@@ -50,6 +50,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Print the completion script of a shell, e.g. eval "$(tdo completions zsh)"
+    Completions { shell: cli::completions::Shell },
     /// Write operations on tasks (scriptable)
     Op {
         #[command(subcommand)]
@@ -140,6 +142,7 @@ enum Switch {
 }
 
 fn main() {
+    cli::completions::answer(Cli::command);
     let cli = Cli::parse_from(cli::gateway::separate_push_text(
         std::env::args_os().collect(),
     ));
@@ -260,6 +263,7 @@ fn main() {
                 tdo::client::Target::from_flags(cli.vdir.as_deref(), cli.socket.as_deref());
             std::process::exit(cli::tags::run(&target, json))
         }
+        Command::Completions { shell } => std::process::exit(cli::completions::print(shell)),
         Command::ExportJson => {
             let target =
                 tdo::client::Target::from_flags(cli.vdir.as_deref(), cli.socket.as_deref());
