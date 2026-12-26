@@ -23,6 +23,7 @@ const SIDEBAR_HINTS: &str =
 const SEARCH_HINTS: &str = "j/k move  x done  o new  f query  / filter  : cmd  ? help";
 
 const PLAIN_HINTS: &str = "Tab next field  Enter save  Esc cancel";
+const COMPLETE_HINTS: &str = "Tab complete  Enter save  Esc cancel";
 
 /// The keys of the card's focused spot.
 fn card_hints(form: &EditForm) -> &'static str {
@@ -147,7 +148,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
             Some("?/Esc hide help  Tab next field  Enter save".into()),
         ),
         Mode::Insert => {
-            let hint = app.form.as_ref().map_or(PLAIN_HINTS, card_hints);
+            let hint = match &app.form {
+                Some(_) if app.tag_offer.borrow().is_some() => COMPLETE_HINTS,
+                Some(form) => card_hints(form),
+                None => PLAIN_HINTS,
+            };
             ("INSERT", Some(hint.to_string()))
         }
     };

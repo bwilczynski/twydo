@@ -7,7 +7,7 @@ mod fields;
 mod tags;
 
 pub use fields::{CustomFields, FieldRow};
-pub use tags::TagDraft;
+pub use tags::{TagDraft, TagHint};
 
 use crate::alertinput;
 use crate::dateinput::{self, input_text, local_parts};

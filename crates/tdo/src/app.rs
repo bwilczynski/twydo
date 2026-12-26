@@ -11,11 +11,13 @@ mod search;
 mod structure;
 mod sync_activity;
 mod sync_state;
+mod taghint;
 pub use drawn::{Drawn, WriteTarget};
 pub use lookup::{DaemonLookup, FileLookup, Lookup};
 pub use recovery::{Confirmation, RecoveryPanel};
 pub use sync_activity::SyncActivity;
 pub use sync_state::ClientSync;
+pub(crate) use taghint::TagOffer;
 
 pub use list_move::ListMove;
 pub use lists::{CollectionBackups, ListAction, ListCompletion, server_values};
@@ -23,7 +25,7 @@ pub use newrow::NewRow;
 pub use search::QueryState;
 pub use twydo_core::views::{SidebarEntry, default_list, inbox_list, sidebar};
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use chrono::DateTime;
@@ -282,6 +284,8 @@ pub struct App {
     pub(crate) conflict_hidden: Cell<bool>,
     /// The same for the selected list of the preserved lists panel.
     pub(crate) backup_hidden: Cell<bool>,
+    /// The tag the last frame offered to complete with `Tab`.
+    pub(crate) tag_offer: RefCell<Option<TagOffer>>,
 }
 
 /// The `based_on` of an app that has not seen a snapshot.
@@ -364,6 +368,7 @@ impl App {
             own_queued: HashMap::new(),
             conflict_hidden: Cell::new(false),
             backup_hidden: Cell::new(false),
+            tag_offer: RefCell::new(None),
             details_max: Cell::new(0),
             rows_hidden: Cell::new(false),
         };
@@ -1316,6 +1321,9 @@ impl App {
     fn form_key(&mut self, k: KeyEvent) -> Outcome {
         let today = self.now.date_naive();
         let work_days = self.snapshot.config.work_days.clone();
+        if k.code == KeyCode::Tab && k.modifiers.is_empty() && self.complete_card_tag() {
+            return Outcome::Continue;
+        }
         let Some(form) = self.form.as_mut() else {
             return Outcome::Continue;
         };

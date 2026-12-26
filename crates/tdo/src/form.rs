@@ -346,6 +346,20 @@ impl EditForm {
         FormAction::None
     }
 
+    /// Let `complete` put a tag into the Tags row, and pass on whether it did.
+    pub(crate) fn complete_tag(
+        &mut self,
+        complete: impl FnOnce(&mut String, &mut Caret) -> bool,
+    ) -> bool {
+        let mut caret = self.caret();
+        let done = complete(&mut self.form.tags.text, &mut caret);
+        if done {
+            self.caret = (Spot::Tags, caret);
+            self.error = None;
+        }
+        done
+    }
+
     /// Run `edit` on the focused spot's text, if it has one, or say why it takes none.
     fn edit_text(&mut self, edit: impl FnOnce(&mut String, &mut Caret)) {
         let (spot, mut caret) = (self.spot(), self.caret());

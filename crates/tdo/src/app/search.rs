@@ -147,6 +147,11 @@ impl App {
         match k.code {
             KeyCode::Enter if self.query.error.is_none() => self.mode = Mode::Normal,
             KeyCode::Enter => {}
+            KeyCode::Tab if k.modifiers.is_empty() => {
+                if self.complete_query_tag() {
+                    self.query_changed();
+                }
+            }
             KeyCode::Esc => {
                 if self.query.error.is_some() {
                     self.restore_good_query();
