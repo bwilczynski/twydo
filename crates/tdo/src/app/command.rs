@@ -3,10 +3,10 @@
 
 use std::ops::Range;
 
-use twydo_core::views::{SidebarEntry, View, list_name, sidebar};
+use twydo_core::views::{View, list_name, lists_in_order};
 use twydo_daemon::protocol::methods::WireCollState;
 
-use super::hint::Offer;
+use super::hint::{LineHint, Offer};
 use super::{App, ListAction, Mode, Outcome};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,13 +68,6 @@ impl Cmd {
     }
 }
 
-/// What the `:` line lists behind the typed text.
-pub(crate) struct CommandHint {
-    pub names: Vec<String>,
-    /// `Tab` puts in the first.
-    pub offer: Option<Offer>,
-}
-
 /// One thing to choose from: how it is listed and what is written for it.
 struct Choice {
     shown: String,
@@ -103,7 +96,7 @@ fn matching(choices: Vec<Choice>, typed: &str) -> Vec<Choice> {
 
 impl App {
     /// The hint of the `:` line, for the part of it the cursor is in.
-    pub(crate) fn command_hint(&self) -> Option<CommandHint> {
+    pub(crate) fn command_hint(&self) -> Option<LineHint> {
         if self.mode != Mode::Command {
             return None;
         }
@@ -115,7 +108,7 @@ impl App {
             .map_or(text.len(), |i| start + i);
         if start == text.len() {
             let names = COMMANDS.iter().map(|(cmd, ..)| cmd.form()).collect();
-            return Some(CommandHint { names, offer: None });
+            return Some(LineHint { names, offer: None });
         }
         if caret < start {
             return None;
@@ -128,7 +121,7 @@ impl App {
     }
 
     /// Commands for the name at `at`.
-    fn name_hint(&self, at: Range<usize>, caret: usize) -> Option<CommandHint> {
+    fn name_hint(&self, at: Range<usize>, caret: usize) -> Option<LineHint> {
         let typed = &self.input[at.clone()];
         let lower = typed.to_lowercase();
         // Something behind the name separates it already.
@@ -160,7 +153,7 @@ impl App {
     }
 
     /// What `cmd` takes, for the argument at `at`.
-    fn argument_hint(&self, cmd: Cmd, at: Range<usize>, caret: usize) -> Option<CommandHint> {
+    fn argument_hint(&self, cmd: Cmd, at: Range<usize>, caret: usize) -> Option<LineHint> {
         let typed = &self.input[at.clone()];
         let choices = match cmd {
             Cmd::List => self.list_choices(|name| self.opened_by(name)),
@@ -176,7 +169,7 @@ impl App {
             _ => return None,
         };
         if choices.is_empty() && !matches!(cmd, Cmd::List | Cmd::ForgetList) {
-            return Some(CommandHint {
+            return Some(LineHint {
                 names: vec![cmd.form()],
                 offer: None,
             });
@@ -199,7 +192,7 @@ impl App {
         at: Range<usize>,
         caret: usize,
         completes: bool,
-    ) -> Option<CommandHint> {
+    ) -> Option<LineHint> {
         let first = choices.first()?;
         let offer = completes.then(|| Offer {
             text: self.input.clone(),
@@ -208,31 +201,7 @@ impl App {
             with: first.written.clone(),
         });
         let names = choices.into_iter().map(|c| c.shown).collect();
-        Some(CommandHint { names, offer })
-    }
-
-    /// Every list id: the sidebar's order, then the hidden and archived ones.
-    fn ordered_lists(&self) -> Vec<String> {
-        let shown = sidebar(&self.snapshot);
-        let mut out: Vec<String> = shown
-            .into_iter()
-            .filter_map(|e| match e {
-                SidebarEntry::Item(View::List(id)) => Some(id),
-                _ => None,
-            })
-            .collect();
-        let mut rest: Vec<_> = self
-            .snapshot
-            .collections
-            .iter()
-            .filter(|c| !out.contains(&c.id))
-            .collect();
-        rest.sort_by_cached_key(|c| {
-            let name = list_name(&self.snapshot, &c.id).to_lowercase();
-            (c.order.is_none(), c.order, name, c.id.clone())
-        });
-        out.extend(rest.into_iter().map(|c| c.id.clone()));
-        out
+        Some(LineHint { names, offer })
     }
 
     /// The lists, each by the name with which `read` finds it, else by its id. One that neither
@@ -240,7 +209,7 @@ impl App {
     fn list_choices(&self, read: impl Fn(&str) -> Option<String>) -> Vec<Choice> {
         let finds =
             |written: &str, id: &str| arrives(written) && read(written).as_deref() == Some(id);
-        self.ordered_lists()
+        lists_in_order(&self.snapshot)
             .into_iter()
             .filter_map(|id| {
                 let name = list_name(&self.snapshot, &id);
@@ -269,7 +238,7 @@ impl App {
                 Some(WireCollState::EmptiedLocal | WireCollState::EmptiedRemote)
             )
         };
-        self.ordered_lists()
+        lists_in_order(&self.snapshot)
             .into_iter()
             .filter(emptied)
             .filter(|id| arrives(id))

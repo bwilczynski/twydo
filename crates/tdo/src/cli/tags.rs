@@ -2,7 +2,7 @@
 //! counted from the answer to a query.
 
 use serde::Serialize;
-use twydo_core::model::tagindex::TagIndex;
+use twydo_core::model::nameindex::NameIndex;
 use twydo_core::model::tags::shown;
 
 use super::query::{ask, print};
@@ -34,7 +34,7 @@ pub fn run(target: &Target, json: bool) -> i32 {
         Ok(a) => a,
         Err(code) => return code,
     };
-    let index = TagIndex::of(answer.tasks.iter().map(|t| t.tags.as_slice()));
+    let index = NameIndex::tags(answer.tasks.iter().map(|t| t.tags.as_slice()));
     if json {
         let tags = index.entries().iter().map(|e| Tag {
             name: &e.name,

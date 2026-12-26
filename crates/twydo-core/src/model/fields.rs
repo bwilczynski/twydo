@@ -71,10 +71,11 @@ pub struct CustomField {
 
 /// Whether two names are one: case and surrounding space do not count.
 pub fn same_name(a: &str, b: &str) -> bool {
-    key(a) == key(b)
+    name_key(a) == name_key(b)
 }
 
-fn key(name: &str) -> String {
+/// What [`same_name`] compares.
+pub(crate) fn name_key(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
@@ -152,7 +153,7 @@ pub(crate) fn read_fields(todo: &Component) -> Vec<CustomField> {
         .collect();
     let mut uses: HashMap<String, usize> = HashMap::new();
     for (_, name) in &found {
-        *uses.entry(key(name)).or_default() += 1;
+        *uses.entry(name_key(name)).or_default() += 1;
     }
     found
         .into_iter()
@@ -163,7 +164,7 @@ pub(crate) fn read_fields(todo: &Component) -> Vec<CustomField> {
                 Some(Unclear::Kind)
             } else if check_name(name).is_err() {
                 Some(Unclear::Name)
-            } else if uses[&key(name)] > 1 {
+            } else if uses[&name_key(name)] > 1 {
                 Some(Unclear::Duplicate)
             } else if check_value(&value).is_err() {
                 Some(Unclear::Value)

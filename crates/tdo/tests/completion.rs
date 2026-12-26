@@ -1,4 +1,4 @@
-//! The hint line and `Tab` on the `:` line (completion design). All content is synthetic.
+//! The hint line and `Tab` on the `:` line and in the query line (completion design). All content is synthetic.
 
 mod common;
 
@@ -406,4 +406,70 @@ fn the_typed_command_does_not_move_when_the_hint_goes() {
         type_keys(&mut a, &c.to_string());
         assert_eq!(at(&mut a), start, "after {c:?}");
     }
+}
+
+/// `query` typed into a fresh Search line.
+fn search(a: &mut App, query: &str) {
+    type_keys(a, "f");
+    a.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    type_keys(a, query);
+}
+
+/// The line under the query, and whether `Tab` stands at its end.
+fn under_query(a: &mut App, w: u16) -> (String, bool) {
+    let buf = render(a, w, 24);
+    let corners: Vec<u16> = (0..w).filter(|&x| buf[(x, 0)].symbol() == "╭").collect();
+    let end = *corners.get(2).unwrap_or(&w);
+    let cells = (corners[1] + 1..end - 1).map(|x| buf[(x, 2)].symbol());
+    let line = cells.collect::<String>().trim().to_string();
+    match line.strip_suffix(" Tab") {
+        Some(names) => (names.trim_end().to_string(), true),
+        None => (line, false),
+    }
+}
+
+#[test]
+fn the_query_line_completes_a_filter_and_then_its_value() {
+    let (_dir, mut a) = app(&LISTS, &[]);
+    search(&mut a, "is:open li");
+    assert_eq!(under_query(&mut a, 120), ("list:".into(), true));
+    hit(&mut a, KeyCode::Tab);
+    assert_eq!(a.query.text, "is:open list:");
+    // The values are listed at once, over the error of the unfinished term.
+    assert!(a.query.error.is_some());
+    let (names, tab) = under_query(&mut a, 160);
+    assert_eq!(
+        names,
+        "Bills 0 · Birthdays 0 · \"Pay bills\" 0 · \"Zebra bin\" 0"
+    );
+    assert!(!tab);
+    hit(&mut a, KeyCode::Tab);
+    assert_eq!(a.query.text, "is:open list:");
+
+    type_keys(&mut a, "pay");
+    assert_eq!(under_query(&mut a, 120), ("\"Pay bills\" 0".into(), true));
+    hit(&mut a, KeyCode::Tab);
+    assert_eq!(a.query.text, "is:open list:\"Pay bills\"");
+    assert_eq!((a.query.error.as_deref(), a.mode), (None, Mode::Query));
+    assert_eq!(under_query(&mut a, 120), (String::new(), false));
+}
+
+#[test]
+fn an_error_is_back_once_nothing_can_be_completed() {
+    let (_dir, mut a) = app(&LISTS, &[]);
+    search(&mut a, "due:to");
+    assert_eq!(under_query(&mut a, 120), ("today · tomorrow".into(), true));
+    search(&mut a, "due:tox");
+    let (line, tab) = under_query(&mut a, 120);
+    assert!(line.contains("can't read date") && !tab, "{line}");
+}
+
+#[test]
+fn a_word_searches_the_same_with_and_without_its_hint() {
+    let (_dir, mut a) = app(&LISTS, &[]);
+    search(&mut a, "li");
+    assert!(under_query(&mut a, 120).1);
+    hit(&mut a, KeyCode::Enter);
+    assert_eq!(a.query.text, "li");
+    assert_eq!((a.query.error.as_deref(), a.mode), (None, Mode::Normal));
 }

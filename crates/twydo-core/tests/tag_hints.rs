@@ -8,26 +8,26 @@ use chrono::NaiveDate;
 use twydo_core::config::Config;
 use twydo_core::edit::Change;
 use twydo_core::form::{TagDraft, TagHint};
-use twydo_core::model::tagindex::TagIndex;
+use twydo_core::model::nameindex::NameIndex;
 use twydo_core::model::{Status, Task};
 use twydo_core::search::{self, TagTerm, tag_term_at};
 use twydo_core::vdir::{Collection, LoadReport};
 use twydo_core::views::Snapshot;
 
-fn index(tasks: &[&[&str]]) -> TagIndex {
+fn index(tasks: &[&[&str]]) -> NameIndex {
     let tasks: Vec<Vec<String>> = tasks
         .iter()
         .map(|tags| tags.iter().map(|t| t.to_string()).collect())
         .collect();
-    TagIndex::of(tasks.iter().map(Vec::as_slice))
+    NameIndex::tags(tasks.iter().map(Vec::as_slice))
 }
 
-fn listed(index: &TagIndex) -> Vec<(&str, usize)> {
+fn listed(index: &NameIndex) -> Vec<(&str, usize)> {
     let entries = index.entries().iter();
     entries.map(|e| (e.name.as_str(), e.tasks)).collect()
 }
 
-fn matching(index: &TagIndex, typed: &str) -> Vec<String> {
+fn matching(index: &NameIndex, typed: &str) -> Vec<String> {
     let found = index.matching(typed);
     found.into_iter().map(|e| e.name.clone()).collect()
 }
@@ -122,7 +122,7 @@ fn counts_are_the_tasks_the_search_finds() {
         task("c", Status::Cancelled, &["pay later", "pay\nlater"]),
         task("d", Status::Open, &[]),
     ]);
-    let i = TagIndex::of(snap.tasks.iter().map(|t| t.tags.as_slice()));
+    let i = NameIndex::tags(snap.tasks.iter().map(|t| t.tags.as_slice()));
     assert_eq!(i.entries().len(), 2);
     for e in i.entries() {
         let query = twydo_core::model::tags::shown(&e.name);
@@ -146,7 +146,7 @@ fn draft(text: &str) -> TagDraft {
 }
 
 /// The hint with the cursor at the `|` in `marked`.
-fn hint(marked: &str, index: &TagIndex) -> TagHint {
+fn hint(marked: &str, index: &NameIndex) -> TagHint {
     let caret = marked.find('|').unwrap();
     draft(&marked.replacen('|', "", 1)).hint(caret, index)
 }

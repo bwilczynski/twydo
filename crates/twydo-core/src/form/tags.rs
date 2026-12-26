@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use crate::edit::Change;
 use crate::model::Task;
-use crate::model::tagindex::{TagIndex, key};
+use crate::model::nameindex::{NameIndex, key};
 use crate::model::tags::{check_tag, same_tag, shown, typed_name};
 
 /// The card's tags, beside its other fields.
@@ -92,7 +92,7 @@ impl TagDraft {
 
     /// The hint for the name the cursor is in, at byte `caret` of the text: the one before a
     /// comma it stands on. Names in the row already are not offered again.
-    pub fn hint(&self, caret: usize, index: &TagIndex) -> TagHint {
+    pub fn hint(&self, caret: usize, index: &NameIndex) -> TagHint {
         if !self.text.is_char_boundary(caret) {
             return TagHint::Nothing;
         }

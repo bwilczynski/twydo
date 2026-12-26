@@ -508,6 +508,25 @@ pub fn sidebar_in(collections: &[Collection], config: &Config) -> Vec<SidebarEnt
     out
 }
 
+/// Every list id: those of the [`sidebar`] in its order, then the hidden and archived ones.
+pub fn lists_in_order(snap: &Snapshot) -> Vec<String> {
+    let entries = sidebar(snap).into_iter();
+    let mut out: Vec<String> = entries
+        .filter_map(|e| match e {
+            SidebarEntry::Item(View::List(id)) => Some(id),
+            _ => None,
+        })
+        .collect();
+    let lists = snap.collections.iter();
+    let mut rest: Vec<_> = lists.filter(|c| !out.contains(&c.id)).collect();
+    rest.sort_by_cached_key(|c| {
+        let name = list_name(snap, &c.id).to_lowercase();
+        (c.order.is_none(), c.order, name, c.id.clone())
+    });
+    out.extend(rest.into_iter().map(|c| c.id.clone()));
+    out
+}
+
 /// The visible list ids of the heading (a group or "Lists") that shows `id`, in display
 /// order. `None` for the Inbox at the top, a hidden or archived list, or an unknown id.
 pub fn heading_lists(snap: &Snapshot, id: &str) -> Option<Vec<String>> {

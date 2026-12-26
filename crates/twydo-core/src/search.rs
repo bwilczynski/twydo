@@ -1,6 +1,10 @@
 //! The search query (search design, section 4): how its text is read, and which tasks of a
 //! [`Snapshot`] it finds. Both are pure; nothing here touches a file.
 
+mod complete;
+
+pub use complete::{Choice, Completion, TagTerm, completion_at, tag_term_at};
+
 use std::ops::Range;
 
 use chrono::{DateTime, NaiveDate};
@@ -8,7 +12,7 @@ use chrono_tz::Tz;
 
 use crate::dateinput::parse_day;
 use crate::model::fields::{CustomField, same_name};
-use crate::model::tags::{same_tag, shown};
+use crate::model::tags::same_tag;
 use crate::model::{Status, Task};
 use crate::views::{Expansion, Snapshot, build_search, list_name, local_day};
 
@@ -44,7 +48,7 @@ struct Term {
     test: Test,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Test {
     /// In the title, the notes or a field value.
     Text(String),
@@ -63,7 +67,7 @@ enum Test {
     Due(Due),
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Due {
     None,
     Before(NaiveDate),
@@ -107,17 +111,7 @@ impl Hits {
 /// Read `text` against the lists and fields of `snap`. `Ok(None)` is an empty query; `Err` is
 /// the message that says what to write instead.
 pub fn parse(text: &str, snap: &Snapshot, today: NaiveDate) -> Result<Option<Query>, String> {
-    let mut parser = Parser {
-        rest: text.trim_start(),
-        snap,
-        today,
-        terms: Vec::new(),
-        asked: Vec::new(),
-        len: text.len(),
-        tags: Vec::new(),
-        unclosed: None,
-        at_term: false,
-    };
+    let mut parser = Parser::new(text, snap, today);
     parser.run()?;
     if parser.terms.is_empty() {
         return Ok(None);
@@ -134,58 +128,6 @@ pub fn parse(text: &str, snap: &Snapshot, today: NaiveDate) -> Result<Option<Que
         sensitive,
         notices,
     }))
-}
-
-/// The name of a tag term in a query, finished or not.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TagTerm {
-    /// The name as the search reads it, blank when none is typed yet.
-    pub name: String,
-    /// The bytes of the query it takes, with its quotes.
-    pub at: Range<usize>,
-    quoted: bool,
-    /// Written as `tag:…`, not `#…`.
-    filter: bool,
-}
-
-impl TagTerm {
-    /// Whether this is `tag:none`, the filter for tasks without tags.
-    pub fn is_untagged(&self) -> bool {
-        self.filter && !self.quoted && self.name.eq_ignore_ascii_case("none")
-    }
-
-    /// What to write at [`TagTerm::at`] to ask for `tag`. Quotes stay: the next term may
-    /// start right after them.
-    pub fn completed(&self, tag: &str) -> String {
-        let name = shown(tag)[1..].to_string();
-        let bare = !name.starts_with('"');
-        if bare && (self.quoted || (self.filter && name.eq_ignore_ascii_case("none"))) {
-            quote(&name)
-        } else {
-            name
-        }
-    }
-}
-
-/// The tag term whose name byte `caret` of `text` is in or right behind. The rest of the query
-/// may be wrong.
-pub fn tag_term_at(text: &str, caret: usize, snap: &Snapshot, today: NaiveDate) -> Option<TagTerm> {
-    let mut parser = Parser {
-        rest: text.trim_start(),
-        snap,
-        today,
-        terms: Vec::new(),
-        asked: Vec::new(),
-        len: text.len(),
-        tags: Vec::new(),
-        unclosed: None,
-        at_term: false,
-    };
-    parser.scan();
-    parser
-        .tags
-        .into_iter()
-        .find(|t| (t.at.start..=t.at.end).contains(&caret))
 }
 
 impl Query {
@@ -232,10 +174,7 @@ impl Query {
             Test::Field { name, value } => fields_named(task, name)
                 .filter_map(value_of)
                 .any(|v| contains(v, value)),
-            // A value that cannot be read still counts as one.
-            Test::Has(name) => {
-                fields_named(task, name).any(|f| f.value.is_none() || value_of(f).is_some())
-            }
+            Test::Has(name) => fields_named(task, name).any(has_value),
             Test::Tag(name) => has_tag(task, name),
             Test::Untagged => task.tags.is_empty(),
             Test::Status(status) => task.status == *status,
@@ -259,6 +198,11 @@ impl Query {
 /// A field's value, when it can be read and holds more than spaces.
 fn value_of(field: &CustomField) -> Option<&str> {
     field.value.as_deref().filter(|v| !v.trim().is_empty())
+}
+
+/// Whether `has:` counts `field`: a value that cannot be read is one too.
+fn has_value(field: &CustomField) -> bool {
+    field.value.is_none() || value_of(field).is_some()
 }
 
 /// The fields of `task` called `name`; a blank name names none.
@@ -293,15 +237,57 @@ struct Parser<'a> {
     asked: Vec<Asked>,
     /// The bytes of the whole text.
     len: usize,
-    /// The tag terms met so far, also one that turned out wrong.
-    tags: Vec<TagTerm>,
+    /// The names and values met so far that can be completed, also one that turned out wrong.
+    slots: Vec<Slot>,
     /// What an open quote holds, when the text ended before it was closed.
     unclosed: Option<String>,
     /// The last term was wrong for want of a value, and `rest` starts with the next term.
     at_term: bool,
 }
 
+/// What a completable part of the query is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlotKind {
+    /// The name in `#…`.
+    Tag,
+    /// The name in `tag:…`.
+    TagFilter,
+    Is,
+    Due,
+    List,
+    Has,
+    /// The name behind `field.`, with no colon yet.
+    Field,
+    /// A word of text, which may be the start of a filter.
+    Word,
+}
+
+/// One completable part of the query, finished or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Slot {
+    kind: SlotKind,
+    /// As the search reads it, blank when none is typed yet.
+    name: String,
+    /// The bytes of the query it takes, with its quotes.
+    at: Range<usize>,
+    quoted: bool,
+}
+
 impl<'a> Parser<'a> {
+    fn new(text: &'a str, snap: &'a Snapshot, today: NaiveDate) -> Parser<'a> {
+        Parser {
+            rest: text.trim_start(),
+            snap,
+            today,
+            terms: Vec::new(),
+            asked: Vec::new(),
+            len: text.len(),
+            slots: Vec::new(),
+            unclosed: None,
+            at_term: false,
+        }
+    }
+
     /// Meet every term, going on after a wrong one. An open quote takes the rest of the text.
     fn scan(&mut self) {
         while !self.rest.is_empty() && self.unclosed.is_none() {
@@ -321,8 +307,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Note the tag name `rest` starts with, before it is read and maybe refused.
-    fn note_tag(&mut self, filter: bool) {
+    /// Note the name or value `rest` starts with, before it is read and maybe refused.
+    fn note(&mut self, kind: SlotKind) {
         let start = self.len - self.rest.len();
         let quoted = self.rest.starts_with('"');
         let (name, end) = if quoted {
@@ -339,11 +325,11 @@ impl<'a> Parser<'a> {
             let name = first_word(self.rest);
             (name.to_string(), start + name.len())
         };
-        self.tags.push(TagTerm {
+        self.slots.push(Slot {
+            kind,
             name,
             at: start..end,
             quoted,
-            filter,
         });
     }
 
@@ -429,6 +415,7 @@ impl<'a> Parser<'a> {
         if word.ends_with(')') {
             return Err(BRACKETS.to_string());
         }
+        self.note(SlotKind::Word);
         self.rest = &start[word.len()..];
         Ok(Test::Text(word.to_string()))
     }
@@ -436,7 +423,7 @@ impl<'a> Parser<'a> {
     /// The term `#…`, with `after` the text behind the `#`.
     fn hashed(&mut self, after: &'a str) -> Result<Test, String> {
         self.rest = after;
-        self.note_tag(false);
+        self.note(SlotKind::Tag);
         let name = if after.starts_with('"') {
             self.quoted()?
         } else {
@@ -477,8 +464,12 @@ impl<'a> Parser<'a> {
         let start = self.rest;
         if start[PREFIX.len()..].starts_with('"') {
             self.rest = &start[PREFIX.len()..];
+            self.note(SlotKind::Field);
             let name = self.quoted()?;
             let written = &start[..start.len() - self.rest.len()];
+            if self.rest.starts_with(':') {
+                self.slots.pop();
+            }
             return match self.rest.strip_prefix(':') {
                 Some(rest) => {
                     self.rest = rest;
@@ -488,6 +479,9 @@ impl<'a> Parser<'a> {
             };
         }
         let Some(colon) = word[PREFIX.len()..].find(':') else {
+            self.rest = &start[PREFIX.len()..];
+            self.note(SlotKind::Field);
+            self.rest = start;
             return Ok(None);
         };
         if colon == 0 {
@@ -504,6 +498,7 @@ impl<'a> Parser<'a> {
         let attached = !self.rest.is_empty() && !self.rest.starts_with(char::is_whitespace);
         match name.to_lowercase().as_str() {
             "is" => {
+                self.note(SlotKind::Is);
                 let needs = format!("a value right after the colon; use {IS_VALUES}");
                 let value = self.filter_value(name, &needs)?;
                 Ok(match value.to_lowercase().as_str() {
@@ -517,6 +512,7 @@ impl<'a> Parser<'a> {
                 })
             }
             "has" => {
+                self.note(SlotKind::Has);
                 let needs = "a field name right after the colon";
                 let field = self.filter_value(name, needs)?;
                 if field.trim().is_empty() {
@@ -530,7 +526,7 @@ impl<'a> Parser<'a> {
                 Ok(Test::Has(field))
             }
             "tag" => {
-                self.note_tag(true);
+                self.note(SlotKind::TagFilter);
                 let quoted = self.rest.starts_with('"');
                 let needs = "a tag name or none right after the colon";
                 let value = self.filter_value(name, needs)?;
@@ -541,11 +537,13 @@ impl<'a> Parser<'a> {
                 }
             }
             "list" => {
+                self.note(SlotKind::List);
                 let needs = "a list name or id right after the colon";
                 let value = self.filter_value(name, needs)?;
                 self.list(&value).map(Test::List)
             }
             "due" => {
+                self.note(SlotKind::Due);
                 let needs = "a date or none right after the colon";
                 let value = self.filter_value(name, needs)?;
                 self.due(&value).map(Test::Due)
