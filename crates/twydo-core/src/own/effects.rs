@@ -418,15 +418,16 @@ impl Cx<'_> {
 
     /// The rank a new subtask of `members`' parent takes, and the sibling that sets it.
     fn next_rank(&self, members: &[usize]) -> Result<(i64, Option<usize>), Blocked> {
+        // A subtask without a number is shown as if it had 0.
         let top = self
             .live(members)
             .into_iter()
-            .filter_map(|j| self.task(j).order.map(|o| (o, j)))
+            .map(|j| (self.task(j).order.unwrap_or(0), j))
             .max_by_key(|&(o, _)| o);
         match top {
             None => Ok((1, None)),
             Some((o, j)) => match o.checked_add(1) {
-                Some(n) => Ok((n, Some(j))),
+                Some(n) => Ok((n, self.task(j).order.is_some().then_some(j))),
                 None => refuse(RANK_OVERFLOW),
             },
         }
