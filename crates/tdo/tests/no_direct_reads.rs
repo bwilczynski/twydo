@@ -34,6 +34,8 @@ fn allowed(rel: &str, pattern: &str) -> bool {
         "cli/config/init.rs" | "cli/config/write.rs" => pattern == "fs::read",
         // `tdo import` reads the two configurations; the state work is in twydo-core.
         "cli/import.rs" | "cli/sync.rs" => pattern == "Config::load",
+        // `tdo backup extract` works without a daemon and must keep out of live data.
+        "cli/backup.rs" => pattern == "Config::load",
         "cli/conflicts.rs" => pattern == "resolve_config",
         "client/mod.rs" | "cli/service.rs" => pattern == "resolve_config",
         _ => false,

@@ -167,6 +167,8 @@ If the file still holds what the edit replaced, an unresolved conflict exists fo
 did not sync cleanly, the entry stays pending instead, and every run warns
 `tdo: warning: <path> changed before its edit synced; the edit stays pending`.
 
+When a [backup](backup.md) is due, the sync waits for it, for at most 30 seconds.
+
 ## Conflicts
 
 `tdo status` and `tdo conflicts` list unresolved ones. `tdo conflicts show <id>` prints both
@@ -521,6 +523,7 @@ Lock order is always run lock, vdir lock, conflicts lock.
   entry, writes of that entry that were already applied to the vdir stay. Every other write of it
   becomes a `journal` conflict: one that collides with a newer version, and one that was never
   applied (its remote side is then the unchanged file), so keeping local finishes it.
+  [Backups](backup.md#checking-that-backups-work) made until those conflicts are resolved name the tasks concerned.
 - **Deletes without an etag.** vdirsyncer sends deletes to Synology without an etag
   (`Deleting an item with no etag`), and the iPhone may show a one-off "Remote server returned an
   invalid task reference during incremental sync" on its next refresh; a retry succeeds and the data

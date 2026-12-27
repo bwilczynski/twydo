@@ -80,6 +80,11 @@ enum Command {
         #[arg(long, conflicts_with_all = ["switch", "background"])]
         discover: bool,
     },
+    /// Make, search and check backups of your tasks
+    Backup {
+        #[command(subcommand)]
+        command: cli::backup::BackupCommand,
+    },
     /// Check desktop reminders
     Notify {
         #[command(subcommand)]
@@ -226,6 +231,11 @@ fn main() {
                 &force_delete,
                 discover,
             ))
+        }
+        Command::Backup { command } => {
+            let target =
+                tdo::client::Target::from_flags(cli.vdir.as_deref(), cli.socket.as_deref());
+            std::process::exit(cli::backup::run(&target, command))
         }
         Command::Notify {
             command: NotifyCommand::Test,

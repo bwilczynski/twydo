@@ -1,6 +1,7 @@
 //! Twydo terminal app: library half of the `tdo` binary.
 
 pub mod app;
+pub mod backups;
 pub mod cli;
 pub mod client;
 pub mod editor;
