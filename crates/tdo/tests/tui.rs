@@ -742,6 +742,197 @@ fn file_of(env: &TestEnv, name: &str) -> String {
     fs::read_to_string(env.vdir().join(format!("inbox/{name}.ics"))).unwrap()
 }
 
+/// A finished checklist, cloned from Done: applied at once, or queued behind a sync.
+#[test]
+fn c_clones_a_finished_checklist_and_goes_to_it() {
+    use twydo_daemon::server::lane::LongKind;
+    let finished = [
+        (
+            "a",
+            task_with(
+                "uid-a",
+                "Trip",
+                "STATUS:COMPLETED\r\nCOMPLETED:20300102T080000Z\r\n",
+            ),
+        ),
+        (
+            "s",
+            task_with(
+                "uid-s",
+                "Passport",
+                "RELATED-TO;RELTYPE=PARENT:uid-a\r\nSTATUS:COMPLETED\r\n\
+                 COMPLETED:20300101T080000Z\r\n",
+            ),
+        ),
+    ];
+    for queued in [false, true] {
+        let (env, daemon, mut app, mut session) = on_all(&finished);
+        app.view = twydo_core::views::View::Done;
+        assert_eq!(selected_title(&app).as_deref(), Some("Trip"));
+        let sync = queued.then(|| daemon.hold_long(LongKind::Test));
+        step(&mut app, &mut session, Some(key('c')), now());
+        let said = app.message.clone().unwrap();
+        assert!(
+            said.starts_with("cloned: \"Trip\" and 1 item · u to undo"),
+            "{said}"
+        );
+        assert_eq!(said.contains("queued"), queued, "{said}");
+        pump(&mut app, &mut session, "the clone selected", |a| {
+            a.selected()
+                .is_some_and(|i| a.snapshot.tasks[i].uid != "uid-a")
+        });
+        assert_eq!(app.view, twydo_core::views::View::List("inbox".into()));
+        assert_eq!(selected_title(&app).as_deref(), Some("Trip"));
+        let i = app.selected().unwrap();
+        assert_eq!(app.snapshot.children(i).len(), 1);
+        assert_eq!(app.snapshot.is_pending(i), queued);
+        drop(sync);
+        pump(&mut app, &mut session, "the clone written", |a| {
+            a.selected().is_some_and(|i| !a.snapshot.is_pending(i))
+        });
+        assert_eq!(app.snapshot.tasks.len(), 4);
+        step(&mut app, &mut session, Some(key('u')), now());
+        assert_eq!(app.snapshot.tasks.len(), 2, "{:?}", app.message);
+        assert!(file_of(&env, "a").contains("STATUS:COMPLETED"));
+    }
+}
+
+fn done_at(uid: &str, title: &str, day: u32) -> String {
+    let stamp = format!("STATUS:COMPLETED\r\nCOMPLETED:203001{day:02}T080000Z\r\n");
+    task_with(uid, title, &stamp)
+}
+
+/// Done with "Trip" above "Another", and an open "Unrelated" with a due, on the row of "Trip".
+fn on_done() -> (TestEnv, DaemonHandle, App, Session) {
+    let (env, daemon, mut app, session) = on_all(&[
+        ("a", done_at("uid-a", "Trip", 2)),
+        ("b", done_at("uid-b", "Another", 1)),
+        ("c", task_with("uid-c", "Unrelated", "")),
+    ]);
+    app.view = twydo_core::views::View::Done;
+    assert_eq!(selected_title(&app).as_deref(), Some("Trip"));
+    (env, daemon, app, session)
+}
+
+fn change_trip(env: &TestEnv) {
+    let text = done_at("uid-a", "Trip", 2).replace("END:VTODO", "LOCATION:Here\r\nEND:VTODO");
+    fs::write(env.vdir().join("inbox/a.ics"), text).unwrap();
+}
+
+/// The clone opened its list, then its original changed: the cursor goes back, and the line no
+/// longer offers an undo, which would take back another write.
+#[test]
+fn a_refused_clone_takes_back_the_cursor_and_the_undo_hint() {
+    use twydo_core::views::View;
+    use twydo_daemon::server::lane::LongKind;
+    let (env, daemon, mut app, mut session) = on_done();
+    let sync = daemon.hold_long(LongKind::Test);
+    step(&mut app, &mut session, Some(key('c')), now());
+    pump(&mut app, &mut session, "the pending clone", |a| {
+        a.view == View::List("inbox".into())
+    });
+    change_trip(&env);
+    pump(&mut app, &mut session, "the way back", |a| {
+        a.view == View::Done
+    });
+    assert_eq!(selected_title(&app).as_deref(), Some("Trip"));
+    drop(sync);
+    pump(&mut app, &mut session, "the refusal", |a| {
+        a.message
+            .as_deref()
+            .is_some_and(|m| m.contains("Not saved"))
+    });
+    assert_eq!(
+        app.message.as_deref(),
+        Some("Not saved: \"Trip\" changed on another device")
+    );
+    assert_eq!(app.view, View::Done);
+}
+
+#[test]
+fn a_refused_clone_leaves_a_user_who_went_on_where_they_are() {
+    use twydo_core::views::View;
+    use twydo_daemon::server::lane::LongKind;
+    let (env, daemon, mut app, mut session) = on_done();
+    let _sync = daemon.hold_long(LongKind::Test);
+    step(&mut app, &mut session, Some(key('c')), now());
+    pump(&mut app, &mut session, "the pending clone", |a| {
+        a.view == View::List("inbox".into())
+    });
+    step(&mut app, &mut session, Some(key('k')), now());
+    change_trip(&env);
+    pump(&mut app, &mut session, "the clone gone", |a| {
+        a.snapshot.tasks.len() == 3
+    });
+    assert_eq!(app.view, View::List("inbox".into()));
+}
+
+/// Queues a clone of "Trip" that `app` waits for: its link has the row, `app` has not seen it.
+fn clone_unseen(env: &TestEnv, app: &mut App, session: &Session) {
+    let (mut other, mut second) = open(env);
+    other.view = twydo_core::views::View::Done;
+    step(&mut other, &mut second, Some(key('c')), now());
+    let pending = |a: &App| (0..a.snapshot.tasks.len()).find(|&i| a.snapshot.is_pending(i));
+    pump(&mut other, &mut second, "the pending clone", |a| {
+        pending(a).is_some()
+    });
+    let uid = other.snapshot.tasks[pending(&other).unwrap()].uid.clone();
+    let revision = other.snapshot_based_on.revision;
+    await_link(session, "the pending clone", |b| b.revision >= revision);
+    app.follow_clone(uid);
+    assert_eq!(app.view, twydo_core::views::View::Done);
+}
+
+/// The key was meant for the view on screen, not for the one the clone would open.
+#[test]
+fn a_key_that_comes_with_the_pending_clone_stays_in_its_view() {
+    use twydo_core::views::View;
+    use twydo_daemon::server::lane::LongKind;
+    let (env, daemon, mut app, mut session) = on_done();
+    let _sync = daemon.hold_long(LongKind::Test);
+    clone_unseen(&env, &mut app, &session);
+    step(&mut app, &mut session, Some(key('j')), now());
+    assert_eq!(app.view, View::Done);
+    assert_eq!(selected_title(&app).as_deref(), Some("Another"));
+}
+
+/// Some terminals report that `c` was let go: that is not a new key.
+#[test]
+fn letting_go_of_c_does_not_stop_the_cursor() {
+    use ratatui::crossterm::event::KeyEventKind;
+    use twydo_core::views::View;
+    use twydo_daemon::server::lane::LongKind;
+    let let_go = || {
+        let k = KeyEvent::new_with_kind(
+            KeyCode::Char('c'),
+            KeyModifiers::NONE,
+            KeyEventKind::Release,
+        );
+        Some(Event::Key(k))
+    };
+    let (env, daemon, mut app, mut session) = on_done();
+    let _sync = daemon.hold_long(LongKind::Test);
+    clone_unseen(&env, &mut app, &session);
+    step(&mut app, &mut session, let_go(), now());
+    assert_eq!(app.view, View::List("inbox".into()));
+    // Nor does it forget the way back.
+    step(&mut app, &mut session, let_go(), now());
+    change_trip(&env);
+    pump(&mut app, &mut session, "the way back", |a| {
+        a.view == View::Done
+    });
+}
+
+#[test]
+fn c_is_dropped_when_a_sync_removed_the_selected_task() {
+    let (env, _daemon, mut app, mut session) = on_all(&two_tasks());
+    fs::remove_file(env.vdir().join("inbox/a.ics")).unwrap();
+    published_unseen(&env, &session, |a| a.snapshot.tasks.len() == 1);
+    step(&mut app, &mut session, Some(key('c')), now());
+    assert_eq!(app.message.as_deref(), Some(CHANGED));
+    assert_eq!(app.snapshot.tasks.len(), 1);
+}
+
 #[test]
 fn x_is_dropped_when_a_sync_removed_the_selected_task() {
     let (env, _daemon, mut app, mut session) = on_all(&two_tasks());

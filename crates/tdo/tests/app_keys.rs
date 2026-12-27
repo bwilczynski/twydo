@@ -2267,26 +2267,77 @@ fn row_editing_keys_and_paste() {
 }
 
 #[test]
-fn c_then_other_key_cancels() {
+fn c_clones_at_once_and_leaves_no_prefix_behind() {
     let mut a = app();
     select(&mut a, "Call the dentist");
-    a.handle_key(key('c'));
-    assert_eq!(a.handle_key(key('j')), Outcome::Continue);
-    // The pending `c` is gone: a lone `p` does nothing.
+    let uid = selected_uid(&a);
+    for _ in 0..2 {
+        let op = write_op(a.handle_key(key('c')));
+        assert_eq!(op, Op::Clone { uid: uid.clone() });
+    }
     assert_eq!(a.handle_key(key('p')), Outcome::Continue);
 }
 
 #[test]
-fn c_is_ignored_under_overlay() {
+fn c_does_nothing_in_the_sidebar_or_under_an_overlay() {
     let mut a = app();
     select(&mut a, "Call the dentist");
     a.handle_key(key('?'));
-    a.handle_key(key('c'));
-    assert_eq!(a.handle_key(key('p')), Outcome::Continue);
+    assert_eq!(a.handle_key(key('c')), Outcome::Continue);
+    let mut a = app();
+    a.focus = Pane::Sidebar;
+    assert_eq!(a.handle_key(key('c')), Outcome::Continue);
 }
 
-/// A plain task with an item shows as a project but its file declares a task: `ct` would
-/// write only new stamps, so it says so instead; `cp` writes the declared type.
+/// `report` with an open clone, "u-clone", of the task called `title`.
+fn with_clone_of(title: &str) -> twydo_core::vdir::LoadReport {
+    let mut r = report();
+    let mut t = r.tasks.iter().find(|t| t.summary == title).unwrap().clone();
+    t.uid = "u-clone".into();
+    t.path = t.path.with_file_name("u-clone.ics");
+    t.status = twydo_core::model::Status::Open;
+    (t.completed, t.due, t.start) = (None, None, None);
+    r.tasks.push(t);
+    r
+}
+
+#[test]
+fn the_cursor_goes_to_the_clone_in_its_view_or_its_list() {
+    let mut a = app();
+    type_str(&mut a, ":list inbox");
+    a.handle_key(code(KeyCode::Enter));
+    let view = a.view.clone();
+    select(&mut a, "Call the dentist");
+    a.reload(snapshot_of(with_clone_of("Call the dentist")));
+    a.follow_clone("u-clone".into());
+    assert_eq!(selected_uid(&a), "u-clone");
+    assert_eq!(a.view, view, "the list shows it");
+
+    // Done does not show an open task.
+    a.handle_key(key('4'));
+    assert_eq!(a.view, View::Done);
+    a.follow_clone("u-clone".into());
+    assert_eq!(a.view, view);
+    assert_eq!(selected_uid(&a), "u-clone");
+}
+
+#[test]
+fn a_clone_that_arrives_late_is_followed_unless_a_key_came_first() {
+    for moved_on in [false, true] {
+        let mut a = app();
+        a.handle_key(key('4'));
+        a.follow_clone("u-clone".into());
+        assert_eq!(a.view, View::Done, "nothing moves before the row is there");
+        if moved_on {
+            a.handle_key(key('j'));
+        }
+        a.reload(snapshot_of(with_clone_of("Call the dentist")));
+        assert_eq!(a.view == View::Done, moved_on);
+        if !moved_on {
+            assert_eq!(selected_uid(&a), "u-clone");
+        }
+    }
+}
 
 #[test]
 fn list_completion_keeps_its_row_and_reopen_follows_the_task() {

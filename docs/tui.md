@@ -117,6 +117,7 @@ These act when the Tasks or Details pane has focus.
 | `t` / `T` | due today / tomorrow (a timed due keeps its time; on a repeating task, [only this occurrence](#due-keys-on-a-repeating-task)) |
 | `]` / `[` | due one day later / earlier (no due date: counts from today) |
 | `}` / `{` | due one week later / earlier |
+| `c` | [clone](#cloning-a-task) the task with its subtasks |
 | `dd` | delete |
 | `u` / `Ctrl-r` | undo / redo the last write of this session |
 | `m` | choose a destination: another list, or (`↳`) an eligible parent in the same list (an open, writable top-level task, not the current parent). Parents are offered only to an open, writable task without subtasks; to put a task under a parent in another list, move it there first. On a subtask, its own list moves it back to the top level and another list moves it there alone. A read-only task opens no picker. `j`/`k` or arrows navigate, typing filters (`/` starts a filter with j/k; the filter is a [text field](#editing-text)), `Enter` chooses, `Esc` cancels. Moving a parent moves its subtasks with it |
@@ -142,6 +143,20 @@ meant for a card, picker or question that has just closed does nothing. Your own
 for a sync does not count when it appears, so `]]]` keeps working; anything else that changed with it
 does. On a terminal too short to show the selected conflict or preserved list, the keys that choose it
 do nothing.
+
+### Cloning a task
+
+`c` makes a new, open task from the selected one, with all its subtasks open and without dates, repeat or
+alerts ([what is kept](tasks.md#cloning)). It works on open, completed and cancelled tasks and does not
+ask. So a finished checklist is used again like this: `f`, search for `#travel`, select it, `c`, and
+edit the clone.
+
+- The cursor goes to the clone. When the view does not show it, as in Done or in a search for completed tasks,
+  its list opens. `f` goes back to the search.
+- During a sync the clone waits like any other change. The cursor goes to it when its row arrives, unless you
+  pressed a key meanwhile.
+- `u` removes the clone with its subtasks.
+- In `:conflicts`, `c` keeps the current version, as before.
 
 ### Due keys on a repeating task
 

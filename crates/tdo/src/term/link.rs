@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use twydo_core::edit::Op;
 use twydo_core::filters::Change as FilterChange;
 use twydo_core::lists::{ListRequest, ListResult, ListState};
 use twydo_core::views::Snapshot;
@@ -139,6 +140,8 @@ pub enum Update {
         result: Result<String, String>,
         /// The write waits behind a running sync; its pending row comes later.
         queued: bool,
+        /// The UID of the clone the write makes, queued or not.
+        cloned: Option<String>,
     },
     /// A sync ended ([`sync_message`]), or the answer to `SetAuto` or `Resolve`.
     SyncDone(String),
@@ -403,6 +406,7 @@ impl Thread {
                     why
                 }),
                 queued: false,
+                cloned: None,
             }),
             Command::Sync { .. } | Command::SetAuto(_) | Command::Resolve { .. } => {
                 self.send(Update::SyncDone(why))
@@ -810,10 +814,12 @@ impl Thread {
                         Ok(())
                     }
                 });
+                let cloned = matches!(i.write.request, Request::Apply(Op::Clone { .. }));
                 self.send(Update::Written {
                     seq,
                     result: Ok(crate::write::result_text(&r)),
                     queued: r.outcome == WriteOutcome::Queued,
+                    cloned: r.created.filter(|_| cloned).map(|c| c.uid),
                 });
                 fetched.map_err(Lost::Failed)
             }
@@ -842,6 +848,7 @@ impl Thread {
                     seq: i.seq,
                     result: Err(write::refusal_text(&e, |uid| held.titles.get(uid).cloned())),
                     queued: false,
+                    cloned: None,
                 });
                 Ok(())
             }
@@ -850,6 +857,7 @@ impl Thread {
                     seq: i.seq,
                     result: Err(m),
                     queued: false,
+                    cloned: None,
                 });
                 Ok(())
             }
@@ -864,6 +872,7 @@ impl Thread {
                             seq,
                             result: Err(NO_ANSWER.to_string()),
                             queued: false,
+                            cloned: None,
                         });
                         NO_ANSWER.to_string()
                     }
@@ -990,6 +999,7 @@ impl Thread {
                 seq,
                 result: write::recover_outcome(state),
                 queued: false,
+                cloned: None,
             }),
             Job::Restore => self.send(Update::Restore(restore::ended(state))),
             Job::List(action) => {

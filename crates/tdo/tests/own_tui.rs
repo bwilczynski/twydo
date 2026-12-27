@@ -196,25 +196,6 @@ fn a_on_the_orphan_is_refused() {
 }
 
 #[test]
-fn type_keys_are_refused() {
-    let mut a = app_on("views");
-    press(&mut a, "3");
-    select(&mut a, "parent");
-    for k in ["ct", "cp", "cc"] {
-        let o = press(&mut a, k);
-        assert_eq!(o, Outcome::Continue, "{k}");
-        assert_eq!(
-            a.message.as_deref(),
-            Some("the new format has no task types"),
-            "{k}"
-        );
-        a.message = None;
-    }
-    // The pending `c` is gone: the next key is a plain key again.
-    assert_eq!(press(&mut a, "j"), Outcome::Continue);
-}
-
-#[test]
 fn indent_under_a_plain_task() {
     let (_dir, mut a) = family(&[("alpha", None), ("beta", None), ("gamma", Some("beta"))]);
     open_work(&mut a);
