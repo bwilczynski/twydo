@@ -347,7 +347,7 @@ fn one_pass(
         manifest = Manifest::default();
     }
     manifest.storage = bound;
-    let empty = |m: &Manifest| m.lists.is_empty() && m.held.is_empty();
+    let empty = |m: &Manifest| m.lists.is_empty() && m.held.is_empty() && m.known.is_empty();
     let held = manifest.held_only();
     let consumed = if empty(&held) {
         remove_durable(&Manifest::path(state))

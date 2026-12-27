@@ -8,5 +8,6 @@ pub mod extract;
 pub mod find;
 pub mod keeper;
 pub mod overview;
+pub mod restore;
 pub mod retention;
 pub mod store;

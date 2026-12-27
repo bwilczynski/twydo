@@ -1,7 +1,7 @@
 # Task backups and restore
 
 Date: 2026-12-27. Issue: [#23](https://github.com/bwilczynski/twydo/issues/23). Status:
-approved on 2026-12-27; stage 1 is built, see [backup.md](../../backup.md).
+approved on 2026-12-27; stages 1 and 2 are built, see [backup.md](../../backup.md).
 
 The user asked for automatic backups, so that tasks can be restored if something bad happens to them.
 
@@ -345,7 +345,9 @@ Tasks are matched by UID **and** path (list and file name). The first row that f
 - **Not text:** the backup or the current file is not UTF-8. Journal entries store text, so the current
   bytes could not be kept for undo. A file cut in the middle of a character is such a case; use
   `extract` (section 10). Raw bytes in the journal are left for later.
-- **Failed hash:** blocks that family, not the rest. A bad manifest blocks the whole backup.
+- **Failed hash:** the file is left out and named. Which task and family it held cannot be known, so the
+  others are restored; only a subtask whose parent is lost this way is blocked. A bad manifest blocks the
+  whole backup.
 
 A blocked family does not stop others, and is listed in the preview.
 
@@ -439,7 +441,11 @@ Twydo goes on by itself. For backups the result matters:
   them. Whether the emptying was meant is the user's decision, described in sync.md. `--to` another
   list stays possible.
 
-A restore also refuses a list held as emptied *here*. If the server empties a list after a restore wrote
+A list held as emptied *here* is the mass removal of local files the user named first, so it can be
+restored, but only whole: every file the last sync knew in it must come back. With only some of them there,
+the list no longer counts as emptied, and the next sync would delete the others on the server. What the
+last sync knew is kept through failed syncs for this purpose only; if it is lost, nothing is restored to the
+list. Undoing such a restore puts the list back to *emptied here*, never to emptied on purpose. If the server empties a list after a restore wrote
 to it, the unsynced restore keeps the list held, so the restored tasks are not deleted.
 
 Sending the surviving local files of a held list back to the server is worth having. It changes sync's own
@@ -510,9 +516,9 @@ schema test decides. The forgotten-list and deleted-list backups stay as they ar
 Each stage can be released by itself. Stage 1 should come first and soon: backups only help with damage
 that happens after they exist. The user's main cases need stages 1 to 3; stage 4 can wait.
 
-**To measure in stage 2:** the journal is read in full on every write. An entry with several hundred tasks
-stays there for 30 days after its sync. If that slows saving noticeably, split large restores at family
-borders and accept several undo steps.
+**Measured in stage 2:** the journal is read in full on every write, and an entry with several hundred tasks
+stays there for 30 days after its sync. After a restore of 500 tasks a save takes about as long as before
+(145 ms against 132 ms in a debug build), so a restore stays one operation.
 
 ## 13. Tests
 

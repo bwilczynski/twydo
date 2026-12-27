@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use twydo_core::backup::keeper::{Brief, Warning};
 use twydo_core::backup::overview::Entry;
+use twydo_core::backup::restore::Selection;
 use twydo_core::backup::store::Affected;
 
 /// The backups in short, part of `status.get`.
@@ -109,4 +110,23 @@ pub struct BackupDismissParams {
 pub struct BackupSettleParams {
     /// An operation from `backup.status` `unclear`.
     pub operation: String,
+}
+
+/// `backup.preview`: what a restore would do, without doing it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RestorePreviewParams {
+    /// A backup id, or `latest`.
+    pub id: String,
+    pub selection: Selection,
+}
+
+/// `backup.restore`: starts the job that carries out a preview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RestoreParams {
+    pub request_id: String,
+    /// The previewed backup's id.
+    pub id: String,
+    pub selection: Selection,
+    /// The preview's: if a restore would now do something else, it is refused.
+    pub digest: String,
 }

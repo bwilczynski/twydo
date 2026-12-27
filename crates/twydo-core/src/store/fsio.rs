@@ -48,6 +48,16 @@ pub fn create_dirs_durable(dir: &Path) -> io::Result<()> {
 /// in the same directory, the temp file is fsynced, renamed over `path`, and
 /// the directory is fsynced. A crash leaves either the old or the new content.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_if(path, bytes, || Ok(()))
+}
+
+/// [`write_atomic`], unless `check` fails. It runs last, right before the rename: getting the
+/// bytes to the disk can take a while, and other programs do not know the lock.
+pub fn write_atomic_if<E: From<io::Error>>(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
     let dir = parent_of(path)?;
     let name = path.file_name().ok_or_else(|| {
         io::Error::new(
@@ -68,8 +78,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
+        check()?;
         fs::rename(&tmp, path)?;
-        sync_dir(dir)
+        Ok(sync_dir(dir)?)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -176,5 +187,18 @@ mod tests {
         let file = tmp.path().join("f");
         fs::write(&file, "x").unwrap();
         assert!(create_dirs_durable(&file.join("g")).is_err());
+    }
+
+    #[test]
+    fn a_file_that_changes_while_the_new_one_is_written_stays() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("f");
+        let done = write_atomic_if(&file, b"mine", || {
+            fs::write(&file, "theirs")?;
+            Err(io::Error::other("changed"))
+        });
+        assert!(done.is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "theirs");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 }

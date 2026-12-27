@@ -1,0 +1,447 @@
+//! Restoring missing tasks through the daemon: preview, one job, undo, retries and crashes.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use common::{Fixture, TestDaemon, edit_title, empty, submit, todo_ics, wait_event};
+use serde_json::json;
+use twydo_core::backup::overview::Entry;
+use twydo_core::backup::restore::Preview;
+use twydo_core::backup::store::Reason;
+use twydo_core::store::journal::Journal;
+use twydo_daemon::client::Client;
+use twydo_daemon::protocol::backup::BackupMade;
+use twydo_daemon::protocol::events::Event;
+use twydo_daemon::protocol::jobs::{JobResult, JobStarted, JobState, JobView};
+use twydo_daemon::protocol::methods::WriteOutcome;
+
+const BOUND: Duration = Duration::from_secs(10);
+
+fn fx() -> Fixture {
+    let names: Vec<String> = (0..12).map(|i| format!("u{i}")).collect();
+    let tasks: Vec<_> = names
+        .iter()
+        .map(|n| ("c1", n.as_str(), n.as_str(), None))
+        .collect();
+    Fixture::new(&tasks)
+}
+
+fn files(fx: &Fixture) -> BTreeMap<String, Vec<u8>> {
+    let dir = fs::read_dir(fx.vdir().join("c1")).unwrap();
+    dir.map(|e| e.unwrap().path())
+        .map(|p| {
+            (
+                p.file_name().unwrap().to_string_lossy().into_owned(),
+                fs::read(&p).unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn client(td: &TestDaemon) -> Client {
+    let c = td.client();
+    let _: serde_json::Value = c.call("events.subscribe", empty()).unwrap();
+    c
+}
+
+fn make(c: &Client) -> String {
+    let m: BackupMade = c.call("backup.create", empty()).unwrap();
+    m.entry.id
+}
+
+fn preview(c: &Client, id: &str) -> Preview {
+    c.call(
+        "backup.preview",
+        json!({"id": id, "selection": {"all": true}}),
+    )
+    .unwrap()
+}
+
+fn params(rid: &str, p: &Preview) -> serde_json::Value {
+    json!({"request_id": rid, "id": p.backup, "selection": {"all": true}, "digest": p.digest})
+}
+
+fn finished(c: &Client, job: &str) -> JobState {
+    let is_it = |e: &Event| matches!(e, Event::JobFinished { job_id, .. } if job_id == job);
+    match wait_event(c, BOUND, is_it) {
+        Event::JobFinished { state, .. } => state,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn restore(c: &Client, p: &Preview) -> JobState {
+    let j: JobStarted = c
+        .call("backup.restore", params(&c.next_request_id(), p))
+        .unwrap();
+    finished(c, &j.job_id)
+}
+
+fn restored(s: JobState) -> (String, usize) {
+    match s {
+        JobState::Finished {
+            result: JobResult::Restored { op_id, tasks, .. },
+        } => (op_id, tasks),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn failure(s: JobState) -> String {
+    match s {
+        JobState::Failed { message, .. } => message,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn lose(fx: &Fixture, n: usize) {
+    for i in 0..n {
+        fx.remove(&format!("c1/u{i}.ics"));
+    }
+}
+
+fn reasons(c: &Client) -> Vec<Reason> {
+    let l: Vec<Entry> = c.call("backup.list", empty()).unwrap();
+    l.into_iter().filter_map(|e| e.reason).collect()
+}
+
+#[test]
+fn a_restore_backs_up_first_brings_everything_back_and_can_be_undone() {
+    let fx = fx();
+    let before = files(&fx);
+    let td = TestDaemon::start(&fx);
+    let c = client(&td);
+    let id = make(&c);
+    lose(&fx, 9);
+    let lost = files(&fx);
+    let p = preview(&c, "latest");
+    assert_eq!(
+        (&p.backup, p.items.iter().filter(|i| i.restore).count()),
+        (&id, 9)
+    );
+    assert_eq!(files(&fx), lost, "a preview writes nothing");
+    let (op, n) = restored(restore(&c, &p));
+    assert_eq!(n, 9);
+    assert_eq!(files(&fx), before);
+    assert_eq!(reasons(&c), [Reason::BeforeRestore, Reason::Manual]);
+    let snap: serde_json::Value = c.call("snapshot.get", empty()).unwrap();
+    assert_eq!(snap["tasks"].as_array().unwrap().len(), 12);
+    // Another program's session undoes it, by its id.
+    let other = td.client();
+    let _: serde_json::Value = other
+        .call(
+            "journal.revert",
+            json!({"op_id": op, "session": other.session().unwrap(), "request_id": other.next_request_id()}),
+        )
+        .unwrap();
+    assert_eq!(files(&fx), lost);
+}
+
+#[test]
+fn a_change_since_the_preview_stops_the_restore() {
+    let fx = fx();
+    let td = TestDaemon::start(&fx);
+    let c = client(&td);
+    let id = make(&c);
+    lose(&fx, 3);
+    let p = preview(&c, &id);
+    fx.write("c1/u0.ics", &todo_ics("other", "Other", None));
+    let lost = files(&fx);
+    assert!(failure(restore(&c, &p)).contains("changed since the preview"));
+    assert_eq!(files(&fx), lost);
+    assert_eq!(reasons(&c), [Reason::Manual], "not even a backup");
+}
+
+#[test]
+fn a_change_during_the_safety_backup_stops_the_restore() {
+    let fx = fx();
+    let vdir = fx.vdir();
+    let td = TestDaemon::start_with(&fx, move |o| {
+        o.test_point = Some(Arc::new(move |p: &str| {
+            if p == "restore:saved" {
+                fs::write(vdir.join("c1/u0.ics"), todo_ics("other", "Other", None)).unwrap();
+            }
+        }));
+    });
+    let c = client(&td);
+    let id = make(&c);
+    lose(&fx, 3);
+    let p = preview(&c, &id);
+    assert!(failure(restore(&c, &p)).contains("changed since the preview"));
+    assert!(!fx.vdir().join("c1/u1.ics").exists());
+}
+
+#[test]
+fn the_same_request_restores_once_and_a_new_one_finds_nothing_to_do() {
+    let fx = fx();
+    let td = TestDaemon::start(&fx);
+    let c = client(&td);
+    let id = make(&c);
+    lose(&fx, 3);
+    let p = preview(&c, &id);
+    let send = |c: &Client| -> JobStarted { c.call("backup.restore", params("same", &p)).unwrap() };
+    let first = send(&c).job_id;
+    let (op, _) = restored(finished(&c, &first));
+    // The connection was lost and the client asks again.
+    let c = client(&td);
+    assert_eq!(send(&c).job_id, first);
+    let v: JobView = c.call("job.get", json!({"job_id": first})).unwrap();
+    assert_eq!(restored(v.state).0, op);
+    assert_eq!(Journal::open(&fx.state()).unwrap().list().unwrap().len(), 1);
+    let p = preview(&c, &id);
+    assert!(p.items.iter().all(|i| !i.restore));
+    assert!(failure(restore(&c, &p)).contains("nothing to restore"));
+}
+
+/// A daemon whose restores stop at `point` until the second flag is cleared; the first tells
+/// that one is there.
+fn held_at(fx: &Fixture, point: &'static str) -> (TestDaemon, Arc<AtomicBool>, Arc<AtomicBool>) {
+    let (at, hold) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(true)),
+    );
+    let (reached, gate) = (Arc::clone(&at), Arc::clone(&hold));
+    let td = TestDaemon::start_with(fx, move |o| {
+        o.test_point = Some(Arc::new(move |p: &str| {
+            if p == point {
+                reached.store(true, Ordering::SeqCst);
+                while gate.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }));
+    });
+    (td, at, hold)
+}
+
+fn until(what: &str, f: impl Fn() -> bool) {
+    let end = Instant::now() + BOUND;
+    while !f() {
+        assert!(Instant::now() < end, "{what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_backup_asked_for_during_a_restore_does_not_hold_it_up() {
+    let fx = fx();
+    let (td, at, hold) = held_at(&fx, "restore:read");
+    let c = client(&td);
+    let id = make(&c);
+    lose(&fx, 3);
+    let p = preview(&c, &id);
+    let j: JobStarted = c.call("backup.restore", params("r", &p)).unwrap();
+    until("the restore", || at.load(Ordering::SeqCst));
+    let e = td
+        .client()
+        .call::<_, BackupMade>("backup.create", empty())
+        .unwrap_err();
+    assert!(e.to_string().contains("restore is running"), "{e}");
+    hold.store(false, Ordering::SeqCst);
+    assert_eq!(restored(finished(&c, &j.job_id)).1, 3);
+}
+
+#[test]
+fn an_edit_during_a_restore_is_queued_and_applied_after_it() {
+    let fx = fx();
+    let (td, at, hold) = held_at(&fx, "restore:saved");
+    let c = client(&td);
+    let id = make(&c);
+    lose(&fx, 3);
+    let p = preview(&c, &id);
+    let j: JobStarted = c.call("backup.restore", params("r", &p)).unwrap();
+    until("the restore", || at.load(Ordering::SeqCst));
+    let other = td.client();
+    assert_eq!(
+        submit(&other, edit_title("u5", "Edited")).unwrap().outcome,
+        WriteOutcome::Queued
+    );
+    hold.store(false, Ordering::SeqCst);
+    assert_eq!(restored(finished(&c, &j.job_id)).1, 3);
+    until("the edit", || fx.read("c1/u5.ics").contains("Edited"));
+}
+
+#[test]
+fn without_a_safety_backup_nothing_is_restored() {
+    let fx = fx();
+    let td = TestDaemon::start_with(&fx, |o| o.backup_wait = Duration::from_millis(50));
+    let c = client(&td);
+    let id = make(&c);
+    lose(&fx, 3);
+    let p = preview(&c, &id);
+    let store = fx
+        .config()
+        .state_dir()
+        .join("backups")
+        .join(fx.state().file_name().unwrap());
+    let lock = fs::File::open(store.join(".lock")).unwrap();
+    // Shared: the backup can still be read, but none can be written.
+    lock.lock_shared().unwrap();
+    assert!(failure(restore(&c, &p)).contains("nothing was restored"));
+    assert!(!fx.vdir().join("c1/u0.ics").exists());
+    // The daemon is not stuck.
+    assert_eq!(
+        submit(&c, edit_title("u5", "Edited")).unwrap().outcome,
+        WriteOutcome::Applied
+    );
+    lock.unlock().unwrap();
+}
+
+#[test]
+fn a_restore_of_hundreds_of_tasks_is_one_operation() {
+    let names: Vec<String> = (0..600).map(|i| format!("u{i}")).collect();
+    let tasks: Vec<_> = names
+        .iter()
+        .map(|n| ("c1", n.as_str(), n.as_str(), None))
+        .collect();
+    let fx = Fixture::new(&tasks);
+    let before = files(&fx);
+    let td = TestDaemon::start(&fx);
+    let c = client(&td);
+    let id = make(&c);
+    let begun = Instant::now();
+    submit(&c, edit_title("u5", "Earlier")).unwrap();
+    println!("a save before takes {:?}", begun.elapsed());
+    fx.write("c1/u5.ics", std::str::from_utf8(&before["u5.ics"]).unwrap());
+    lose(&fx, 500);
+    let p = preview(&c, &id);
+    let begun = Instant::now();
+    assert_eq!(restored(restore(&c, &p)).1, 500);
+    println!("restored 500 of 600 in {:?}", begun.elapsed());
+    assert_eq!(files(&fx), before);
+    let begun = Instant::now();
+    submit(&c, edit_title("u5", "Edited")).unwrap();
+    println!("a save afterwards takes {:?}", begun.elapsed());
+    let begun = Instant::now();
+    submit(&c, edit_title("u5", "Again")).unwrap();
+    println!("the next one takes {:?}", begun.elapsed());
+}
+
+/// Sets the job's record back to running and its operation back to prepared, with one of its
+/// files not written yet: what a crash in the middle of the restore leaves.
+fn cut_off(fx: &Fixture, job: &str, op: Option<&str>) {
+    let edit = |path: std::path::PathBuf, f: &dyn Fn(&mut serde_json::Value)| {
+        let mut v = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        f(&mut v);
+        fs::write(&path, v.to_string()).unwrap();
+    };
+    edit(fx.state().join(format!("daemon/jobs/{job}.json")), &|v| {
+        let v = if v.get("view").is_some() {
+            &mut v["view"]
+        } else {
+            v
+        };
+        v["state"] = json!({"state": "running"});
+        v.as_object_mut().unwrap().remove("ended");
+    });
+    if let Some(op) = op {
+        edit(fx.state().join(format!("journal/{op}.json")), &|v| {
+            assert_eq!(v["stage"], "applied");
+            v["stage"] = json!("prepared");
+        });
+        fx.remove("c1/u1.ics");
+    }
+}
+
+#[test]
+fn a_restore_cut_off_in_the_middle_is_finished_at_the_next_start() {
+    let fx = fx();
+    let before = files(&fx);
+    let (p, job, op) = {
+        let td = TestDaemon::start(&fx);
+        let c = client(&td);
+        let id = make(&c);
+        lose(&fx, 3);
+        let p = preview(&c, &id);
+        let j: JobStarted = c.call("backup.restore", params("r", &p)).unwrap();
+        let op = restored(finished(&c, &j.job_id)).0;
+        (p, j.job_id, op)
+    };
+    cut_off(&fx, &job, Some(&op));
+    let td = TestDaemon::start(&fx);
+    let c = client(&td);
+    let j: JobStarted = c.call("backup.restore", params("r", &p)).unwrap();
+    assert_eq!(j.job_id, job);
+    let v: JobView = c.call("job.get", json!({"job_id": job})).unwrap();
+    assert_eq!(restored(v.state), (op, 3));
+    assert_eq!(files(&fx), before);
+}
+
+#[test]
+fn a_restore_cut_off_before_it_wrote_anything_says_so() {
+    let fx = fx();
+    let job = {
+        let td = TestDaemon::start(&fx);
+        let c = client(&td);
+        let id = make(&c);
+        let p = preview(&c, &id);
+        let j: JobStarted = c.call("backup.restore", params("r", &p)).unwrap();
+        failure(finished(&c, &j.job_id));
+        j.job_id
+    };
+    cut_off(&fx, &job, None);
+    let td = TestDaemon::start(&fx);
+    let v: JobView = td.client().call("job.get", json!({"job_id": job})).unwrap();
+    assert_eq!(v.state, JobState::Interrupted);
+}
+
+#[test]
+fn a_backup_folder_that_does_not_answer_ends_the_restore_and_not_the_daemon() {
+    let fx = fx();
+    let td = TestDaemon::start_with(&fx, |o| o.backup_wait = Duration::from_millis(50));
+    let c = client(&td);
+    let id = make(&c);
+    lose(&fx, 3);
+    let p = preview(&c, &id);
+    let store = fx
+        .config()
+        .state_dir()
+        .join("backups")
+        .join(fx.state().file_name().unwrap());
+    let lock = fs::File::open(store.join(".lock")).unwrap();
+    lock.lock().unwrap();
+    assert!(failure(restore(&c, &p)).contains("does not answer"));
+    let again = json!({"id": id, "selection": {"all": true}});
+    assert!(c.call::<_, Preview>("backup.preview", again).is_err());
+    let edit = submit(&c, edit_title("u5", "Edited")).unwrap();
+    assert_eq!(edit.outcome, WriteOutcome::Applied);
+    let t = Instant::now();
+    drop(td);
+    assert!(t.elapsed() < BOUND);
+    lock.unlock().unwrap();
+}
+
+#[test]
+fn a_restore_the_disk_stopped_says_that_it_goes_on_and_how_to_take_it_back() {
+    let fx = fx();
+    let before = files(&fx);
+    let td = TestDaemon::start(&fx);
+    let c = client(&td);
+    let id = make(&c);
+    lose(&fx, 3);
+    let p = preview(&c, &id);
+    // Writing the second file fails.
+    let in_the_way = fx.vdir().join("c1/.u1.ics.tdo-tmp");
+    fs::create_dir(&in_the_way).unwrap();
+    let why = failure(restore(&c, &p));
+    assert!(
+        why.contains("not finished") && why.contains("tdo op undo "),
+        "{why}"
+    );
+    fs::remove_dir(&in_the_way).unwrap();
+    // Any later write finishes it first.
+    submit(&c, edit_title("u5", "Edited")).unwrap();
+    let now = files(&fx);
+    assert_eq!(now["u1.ics"], before["u1.ics"]);
+    let op = why.split("tdo op undo ").nth(1).unwrap();
+    let op = op.split_whitespace().next().unwrap();
+    let e = Journal::open(&fx.state())
+        .unwrap()
+        .get(op)
+        .unwrap()
+        .unwrap();
+    assert_eq!(e.writes.len(), 3);
+}

@@ -692,6 +692,7 @@ fn startup(
                 .set_stuck(report.stuck.into_iter().map(|(id, _)| id).collect());
             Ok(())
         }),
+        Box::new(|shared| backup::end_interrupted(shared).map_err(|e| e.to_string())),
         Box::new(|shared| {
             shared
                 .publisher
@@ -977,6 +978,7 @@ fn stop_jobs(shared: &Shared) {
             logged = true;
             let kind = match kind {
                 Some(lane::LongKind::List) => "list",
+                Some(lane::LongKind::Restore) => "restore",
                 Some(lane::LongKind::Test) => "test",
                 _ => "sync",
             };

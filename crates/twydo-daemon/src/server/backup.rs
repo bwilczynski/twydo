@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -22,16 +22,23 @@ use twydo_core::backup::compare::{Filter, Side, diff};
 use twydo_core::backup::find::{FindResult, find};
 use twydo_core::backup::keeper::{Keeper, Outcome, is_unusable};
 use twydo_core::backup::overview::{self, Entry};
+use twydo_core::backup::restore::{self, Now, Plan, Source};
 use twydo_core::backup::store::{Draft, Manifest, Reason, Store};
-use twydo_core::store::{Locked, WriteError};
+use twydo_core::store::journal::RequestRef;
+use twydo_core::store::journal::{Journal, RecoveryReport, Stage};
+use twydo_core::store::{Ctx, Locked, WriteError, Writer};
 
-use super::Shared;
+use super::jobs::NotStarted;
+use super::lane::LongKind;
 use super::writes;
+use super::{ConnState, Shared};
 use crate::protocol::backup::{
     BackupBrief, BackupDiffParams, BackupDismissParams, BackupFindParams, BackupInitResult,
-    BackupMade, BackupSettleParams, BackupStatus, BackupVerifyParams,
+    BackupMade, BackupSettleParams, BackupStatus, BackupVerifyParams, RestoreParams,
+    RestorePreviewParams,
 };
 use crate::protocol::events::Cause;
+use crate::protocol::jobs::{JobKind, JobResult, JobState};
 use crate::protocol::rpc::{ErrorKind, RpcError};
 
 /// How often the thread looks at the clock.
@@ -52,6 +59,8 @@ enum Ask {
     /// What startup has just read, however lately another backup failed.
     Held,
     Now(Sender<Result<Manifest, String>>),
+    /// What a restore has read before it changes anything.
+    Save(Box<Draft>, Sender<Result<Manifest, String>>),
     Init(Sender<Result<PathBuf, String>>),
 }
 
@@ -258,16 +267,10 @@ fn carry_out(shared: &Arc<Shared>, ask: Ask) {
             }
         }
         Ask::Now(reply) => {
-            let made = keeper(shared).and_then(|k| {
-                let dir = folder(shared);
-                write_held(shared, k, dir.as_deref())?;
-                let draft = read(shared, Reason::Manual)?;
-                match save(shared, k, dir.as_deref(), draft)? {
-                    Outcome::Made(m) => Ok(*m),
-                    Outcome::Unchanged => Err("nothing was written".into()),
-                }
-            });
-            let _ = reply.send(made);
+            let _ = reply.send(make(shared, || read(shared, Reason::Manual)));
+        }
+        Ask::Save(draft, reply) => {
+            let _ = reply.send(make(shared, || Ok(*draft)));
         }
         Ask::Init(reply) => {
             let done = keeper(shared)
@@ -286,6 +289,21 @@ fn carry_out(shared: &Arc<Shared>, ask: Ask) {
     shared.request_status_refresh();
 }
 
+/// A backup somebody waits for, after the one that is still held.
+fn make(
+    shared: &Arc<Shared>,
+    draft: impl FnOnce() -> Result<Draft, String>,
+) -> Result<Manifest, String> {
+    let k = keeper(shared)?;
+    let dir = folder(shared);
+    let dir = dir.as_deref();
+    write_held(shared, k, dir)?;
+    match save(shared, k, dir, draft()?)? {
+        Outcome::Made(m) => Ok(*m),
+        Outcome::Unchanged => Err("nothing was written".into()),
+    }
+}
+
 /// The automatic backup; a failure is recorded, and logged when it is news.
 fn check(shared: &Arc<Shared>, k: &Keeper) -> Result<(), String> {
     // Read once: the configuration can change meanwhile, and a failure is about one folder.
@@ -298,7 +316,11 @@ fn check(shared: &Arc<Shared>, k: &Keeper) -> Result<(), String> {
         if !shared.is_ready() || wrote && !due {
             return Ok(());
         }
-        let draft = read(shared, Reason::Auto)?;
+        let draft = match read(shared, Reason::Auto) {
+            // Still due, so the next look makes it; the restore has its own backup.
+            Err(e) if e == RESTORING => return Ok(()),
+            read => read?,
+        };
         save(shared, k, dir, draft).map(|_| ())
     })();
     if let Err(e) = &done
@@ -365,8 +387,40 @@ fn save_held(
     Ok(made)
 }
 
+/// Runs `f` under the exclusive vdir lock, or `None` if another program holds that.
+fn once_locked<T>(
+    w: &Writer,
+    f: impl Fn(&Locked<'_>) -> Result<T, String>,
+) -> Option<Result<T, String>> {
+    match w.lock(TRY_LOCK) {
+        Ok(Some(locked)) => Some(f(&locked)),
+        Ok(None) | Err(WriteError::Busy) => None,
+        Err(e) => Some(Err(e.to_string())),
+    }
+}
+
+/// A restore waits for the backup thread, so that must not wait for the restore.
+const RESTORING: &str = "a restore is running; try again when it is done";
+const LOCKED: &str = "the task folder stayed locked by another program";
+
+/// [`under_lock`] for a job that holds the lane.
+fn under_lock_in_job<T>(
+    shared: &Arc<Shared>,
+    f: impl Fn(&Locked<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    let end = Instant::now() + VDIR_WAIT;
+    loop {
+        match writes::with_gate(shared, |w| once_locked(w, &f)).map_err(|e| e.message)? {
+            Some(r) => return r,
+            None if Instant::now() < end => std::thread::sleep(TRY_LOCK),
+            None => return Err(LOCKED.into()),
+        }
+    }
+}
+
 /// Runs `f` under the lane and the exclusive vdir lock. Waits for a running sync or list
-/// change, and for another program for at most [`VDIR_WAIT`], letting the lane go between.
+/// change (the backup thread, which drains, not for a restore), and for another program for at
+/// most [`VDIR_WAIT`], letting the lane go between.
 fn under_lock<T>(
     shared: &Arc<Shared>,
     drain: bool,
@@ -374,17 +428,16 @@ fn under_lock<T>(
 ) -> Result<T, String> {
     let end = Instant::now() + VDIR_WAIT;
     loop {
-        let lane = shared.lane.write_waiting();
+        let lane = shared
+            .lane
+            .write_waiting_unless(|k| drain && k == LongKind::Restore)
+            .map_err(|_| RESTORING.to_string())?;
         let drained = if drain {
             writes::drain_passes(shared)
         } else {
             Vec::new()
         };
-        let got = writes::with_vdir(shared, &lane, |w| match w.lock(TRY_LOCK) {
-            Ok(Some(locked)) => Some(f(&locked)),
-            Ok(None) | Err(WriteError::Busy) => None,
-            Err(e) => Some(Err(e.to_string())),
-        });
+        let got = writes::with_vdir(shared, &lane, |w| once_locked(w, &f));
         drop(lane);
         if drain {
             writes::finish_drain(shared, drained);
@@ -392,7 +445,7 @@ fn under_lock<T>(
         match got.map_err(|e| e.message)? {
             Some(r) => return r,
             None if Instant::now() < end => std::thread::sleep(TRY_LOCK),
-            None => return Err("the task folder stayed locked by another program".into()),
+            None => return Err(LOCKED.into()),
         }
     }
 }
@@ -409,18 +462,22 @@ fn read(shared: &Arc<Shared>, reason: Reason) -> Result<Draft, String> {
         Ok((draft, recovered))
     })?;
     if let Some(r) = recovered {
-        if !shared.publisher.recovery_deferred() {
-            let stuck = r.stuck.into_iter().map(|(id, _)| id).collect();
-            shared.publisher.set_stuck(stuck);
-        }
-        if !r.resumed.is_empty()
-            && let Err(e) = shared.publisher.reload(Cause::Recovery, Vec::new())
-        {
-            eprintln!("tdo daemon: reload after recovery failed: {e}");
-        }
+        note_recovery(shared, r);
     }
     draft.version = shared.version.clone();
     Ok(draft)
+}
+
+fn note_recovery(shared: &Shared, r: RecoveryReport) {
+    if !shared.publisher.recovery_deferred() {
+        let stuck = r.stuck.into_iter().map(|(id, _)| id).collect();
+        shared.publisher.set_stuck(stuck);
+    }
+    if !r.resumed.is_empty()
+        && let Err(e) = shared.publisher.reload(Cause::Recovery, Vec::new())
+    {
+        eprintln!("tdo daemon: reload after recovery failed: {e}");
+    }
 }
 
 fn note_unclear(shared: &Shared, locked: &Locked<'_>) {
@@ -447,7 +504,7 @@ pub(super) fn at_startup(shared: &Arc<Shared>) {
         Ok(Some(locked)) => {
             capture(&locked, Reason::Upgrade, shared.clock.now()).map_err(|e| e.to_string())
         }
-        Ok(None) => Err("the task folder stayed locked by another program".into()),
+        Ok(None) => Err(LOCKED.into()),
         Err(e) => Err(e.to_string()),
     };
     let missed = |why: &str| {
@@ -686,4 +743,202 @@ pub fn settle(shared: &Arc<Shared>, p: BackupSettleParams) -> Result<Value, RpcE
     })
     .map_err(refused)?;
     Ok(json!({}))
+}
+
+fn plan(
+    shared: &Shared,
+    src: &Source,
+    now: &Now,
+    sel: &restore::Selection,
+) -> Result<Plan, String> {
+    let tz = shared.publisher.config().tz();
+    restore::plan(src, now, sel, shared.clock.now(), tz)
+}
+
+fn read_now(locked: &Locked<'_>) -> Result<Now, String> {
+    let w = locked.writer();
+    Now::read(w.vdir(), w.state_dir()).map_err(|e| e.to_string())
+}
+
+pub fn preview(shared: &Arc<Shared>, p: RestorePreviewParams) -> Result<Value, RpcError> {
+    let src = read_source(shared, store(shared)?, &p.id).map_err(refused)?;
+    let now = under_lock(shared, false, read_now).map_err(refused)?;
+    let plan = plan(shared, &src, &now, &p.selection).map_err(refused)?;
+    answer(plan.preview)
+}
+
+/// How many times the wait of a sync a restore gives its safety backup: 2 minutes.
+const SAFETY: u32 = 4;
+
+pub fn restore(
+    shared: &Arc<Shared>,
+    conn: &ConnState,
+    p: RestoreParams,
+) -> Result<Value, RpcError> {
+    let session = conn.session.lock().unwrap().clone();
+    let rid = p.request_id.clone();
+    let request = RequestRef {
+        session: session.clone().unwrap_or_default(),
+        request_id: rid.clone(),
+    };
+    let kind = JobKind::Restore;
+    shared.start_job_with(&rid, session.as_deref(), kind, LongKind::Restore, || {
+        // Not recorded: the disk with the backups may be back at the next try.
+        let store = store(shared).map_err(NotStarted::Unrecorded)?;
+        Ok(Box::new(move |shared: &Arc<Shared>| {
+            carry_out_restore(shared, &store, &p, request)
+                .map_err(|m| RpcError::refused(ErrorKind::Blocked, m))
+        }))
+    })
+}
+
+/// The job (design, section 8.4). It holds the lane; the vdir lock only while it reads, and
+/// again from the last check to the end of the commit, never while the backup disk is in use.
+fn carry_out_restore(
+    shared: &Arc<Shared>,
+    store: &Store,
+    p: &RestoreParams,
+    request: RequestRef,
+) -> Result<JobResult, String> {
+    let src = read_source(shared, store.clone(), &p.id)?;
+    let as_previewed = |now: &Now| {
+        let plan = plan(shared, &src, now, &p.selection)?;
+        if plan.preview.digest != p.digest {
+            return Err("your tasks changed since the preview; look again".to_string());
+        }
+        if plan.writes.is_empty() {
+            return Err("there is nothing to restore".into());
+        }
+        Ok(plan)
+    };
+    let drained = writes::drain_passes(shared);
+    writes::finish_drain(shared, drained);
+    let (recovered, read) = under_lock_in_job(shared, |locked| {
+        let recovered = locked.recover().map_err(|e| e.to_string())?;
+        if let Some((id, why)) = recovered.stuck.first() {
+            let why = format!("operation {id} is unfinished ({why}); recover or abandon it first");
+            return Ok((recovered, Err(why)));
+        }
+        let read = read_now(locked).and_then(|now| {
+            as_previewed(&now)?;
+            capture(locked, Reason::BeforeRestore, shared.clock.now()).map_err(|e| e.to_string())
+        });
+        Ok((recovered, read))
+    })?;
+    note_recovery(shared, recovered);
+    let mut draft = read?;
+    // Making room for it must not cost the backup in use.
+    draft.keeps = Some(src.backup.manifest.id.clone());
+    draft.version = shared.version.clone();
+    shared.test_point("restore:read");
+    let saved = save_first(shared, draft)
+        .map_err(|e| format!("no backup could be made first, so nothing was restored: {e}"))?;
+    shared.test_point("restore:saved");
+    let cfg = shared.publisher.config();
+    let (op_id, tasks) = under_lock_in_job(shared, |locked| {
+        let plan = as_previewed(&read_now(locked)?)?;
+        let ctx = Ctx {
+            now: Utc::now(),
+            request: Some(request.clone()),
+            config: &cfg,
+        };
+        let id = restore::commit(locked, &plan, &ctx)
+            .map_err(|e| not_finished(shared, &request, e.to_string()))?;
+        Ok((id, plan.writes.len()))
+    })?;
+    shared.test_point("restore:committed");
+    writes::publish_applied(shared, Some(&op_id), &[]);
+    eprintln!("tdo daemon: restored {tasks} tasks from {}", p.id);
+    Ok(JobResult::Restored {
+        op_id,
+        tasks,
+        backup: Some(saved.id),
+    })
+}
+
+/// Why a commit failed. Once it is in the journal, recovery carries it out as soon as it can.
+fn not_finished(shared: &Shared, request: &RequestRef, why: String) -> String {
+    let entry = Journal::existing(&shared.state_dir)
+        .and_then(|j| j.by_request(&request.request_id).ok().flatten())
+        .filter(|e| e.stage == Stage::Prepared);
+    match entry {
+        Some(e) => format!(
+            "the restore is not finished: {why}. Twydo goes on with it at the next change or sync; \
+             to take it back then: tdo op undo {}",
+            e.id
+        ),
+        None => why,
+    }
+}
+
+/// Reads the backup in a thread of its own: a disk that hangs must not hold up the caller, who
+/// may hold the lane, for longer than the wait for the safety backup.
+fn read_source(shared: &Shared, store: Store, id: &str) -> Result<Source, String> {
+    let (tx, rx) = channel();
+    let id = id.to_string();
+    std::thread::spawn(move || {
+        let _ = tx.send(Source::read(&store, &id).map_err(|e| e.to_string()));
+    });
+    answer_of(shared, &rx)
+}
+
+/// Waits for work on the backup folder, but not for one that hangs.
+fn answer_of<T>(shared: &Shared, rx: &Receiver<Result<T, String>>) -> Result<T, String> {
+    let end = Instant::now() + shared.backups.wait * SAFETY;
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left.min(Duration::from_millis(100))) {
+            Ok(r) => return r,
+            Err(RecvTimeoutError::Timeout) if shared.is_stopping() => {
+                return Err("the daemon is shutting down".into());
+            }
+            Err(RecvTimeoutError::Timeout) if left.is_zero() => {
+                return Err("the backup folder does not answer".into());
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err("the daemon is shutting down".into());
+            }
+        }
+    }
+}
+
+/// Has the backup thread write `draft`.
+fn save_first(shared: &Shared, draft: Draft) -> Result<Manifest, String> {
+    let (tx, rx) = channel();
+    shared.backups.ask(Ask::Save(Box::new(draft), tx));
+    answer_of(shared, &rx)
+}
+
+/// Startup, after recovery: a restore cut off by a crash was carried out if the journal has it.
+pub(super) fn end_interrupted(shared: &Shared) -> io::Result<()> {
+    for view in shared.jobs.unfinished(JobKind::Restore)? {
+        let entry = match (&view.request_id, Journal::existing(&shared.state_dir)) {
+            (Some(rid), Some(j)) => j.by_request(rid)?,
+            _ => None,
+        };
+        let state = match entry {
+            Some(e) if e.stage == Stage::Prepared => JobState::Failed {
+                kind: ErrorKind::Blocked,
+                message: format!(
+                    "the restore was cut off and operation {} is unfinished; recover or abandon it",
+                    e.id
+                ),
+            },
+            Some(e) if e.stage == Stage::Abandoned => JobState::Failed {
+                kind: ErrorKind::Blocked,
+                message: format!("the restore was cut off and operation {} abandoned", e.id),
+            },
+            Some(e) => JobState::Finished {
+                result: JobResult::Restored {
+                    tasks: e.writes.len(),
+                    op_id: e.id,
+                    backup: None,
+                },
+            },
+            None => JobState::Interrupted,
+        };
+        shared.jobs.set_state(&view.job_id, state)?;
+    }
+    Ok(())
 }

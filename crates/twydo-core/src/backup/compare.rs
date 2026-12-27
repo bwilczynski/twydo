@@ -207,7 +207,8 @@ fn others(source: &[u8]) -> Vec<String> {
     out
 }
 
-fn parent(source: &[u8]) -> Option<String> {
+/// The parent's UID as written.
+pub(super) fn parent(source: &[u8]) -> Option<String> {
     let cal = crate::ical::parse(source).ok()?;
     let todo = crate::model::own::master_todo(&cal)?;
     crate::model::own::parent_links(todo).into_iter().next()
@@ -281,19 +282,38 @@ fn moved_key(t: &Task) -> Option<(String, String)> {
     Some((format!("{:?}", t.created.as_ref()?), t.summary.clone()))
 }
 
-/// The tasks of `after` that may be `before`'s under a new UID, by the old UID.
-pub fn maybe_moved<'a>(before: &LoadReport, after: &'a LoadReport) -> HashMap<String, &'a Task> {
-    let (old, new) = (by_uid(before), by_uid(after));
-    let mut fresh: HashMap<(String, String), Vec<&'a Task>> = HashMap::new();
+/// The tasks of `after` whose UID is new, by what a move keeps.
+fn fresh<'a>(
+    before: &LoadReport,
+    after: &'a LoadReport,
+) -> HashMap<(String, String), Vec<&'a Task>> {
+    let old = by_uid(before);
+    let mut out: HashMap<(String, String), Vec<&Task>> = HashMap::new();
     for t in after
         .tasks
         .iter()
         .filter(|t| !old.contains_key(t.uid.as_str()))
     {
         if let Some(k) = moved_key(t) {
-            fresh.entry(k).or_default().push(t);
+            out.entry(k).or_default().push(t);
         }
     }
+    out
+}
+
+/// The UIDs of all tasks of `before` that a new one of `after` may stand for, also when it can
+/// stand for only one of them.
+pub(super) fn may_have_moved(before: &LoadReport, after: &LoadReport) -> HashSet<String> {
+    let fresh = fresh(before, after);
+    let moved = |t: &&Task| moved_key(t).is_some_and(|k| fresh.contains_key(&k));
+    let tasks = before.tasks.iter().filter(moved);
+    tasks.map(|t| t.uid.clone()).collect()
+}
+
+/// The tasks of `after` that may be `before`'s under a new UID, by the old UID.
+fn maybe_moved<'a>(before: &LoadReport, after: &'a LoadReport) -> HashMap<String, &'a Task> {
+    let new = by_uid(after);
+    let mut fresh = fresh(before, after);
     let mut out = HashMap::new();
     for t in before
         .tasks

@@ -2603,7 +2603,8 @@
           "list_reconcile",
           "list_export",
           "list_forget",
-          "list_recover"
+          "list_recover",
+          "restore"
         ],
         "type": "string",
         "x-open": true
@@ -2802,6 +2803,36 @@
               "type",
               "applied",
               "message"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "`backup.restore` put `tasks` tasks back as operation `op_id`.",
+            "properties": {
+              "backup": {
+                "description": "The backup made just before; absent when a crash came between.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "op_id": {
+                "type": "string"
+              },
+              "tasks": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "restored",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "op_id",
+              "tasks"
             ],
             "type": "object"
           }
@@ -4332,6 +4363,188 @@
           "message"
         ],
         "type": "object"
+      },
+      "RestoreItem": {
+        "properties": {
+          "added": {
+            "description": "Not in the selection, but in the family of a task that is.",
+            "type": "boolean"
+          },
+          "list": {
+            "description": "The list's name.",
+            "type": "string"
+          },
+          "path": {
+            "description": "`<collection>/<file>`.",
+            "type": "string"
+          },
+          "restore": {
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/RestoreState"
+          },
+          "title": {
+            "type": "string"
+          },
+          "uid": {
+            "type": "string"
+          },
+          "why": {
+            "description": "Why it is blocked.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "state",
+          "uid",
+          "title",
+          "list",
+          "path",
+          "restore"
+        ],
+        "type": "object"
+      },
+      "RestoreParams": {
+        "description": "`backup.restore`: starts the job that carries out a preview.",
+        "properties": {
+          "digest": {
+            "description": "The preview's: if a restore would now do something else, it is refused.",
+            "type": "string"
+          },
+          "id": {
+            "description": "The previewed backup's id.",
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/RestoreSelection"
+          }
+        },
+        "required": [
+          "request_id",
+          "id",
+          "selection",
+          "digest"
+        ],
+        "type": "object"
+      },
+      "RestorePreview": {
+        "properties": {
+          "backup": {
+            "type": "string"
+          },
+          "created": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "damaged": {
+            "description": "Files of the backup that are damaged: which task and family they were is unknown.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "digest": {
+            "description": "Stands for everything the plan relied on.",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RestoreItem"
+            },
+            "type": "array"
+          },
+          "reminders": {
+            "description": "How many of the tasks can remind again of a time that has passed.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "repeats": {
+            "description": "Repeating tasks with completed copies made since the backup.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "unreadable": {
+            "description": "Chosen files that no reader understood when they were backed up, and that differ now.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "backup",
+          "created",
+          "digest",
+          "items",
+          "reminders"
+        ],
+        "type": "object"
+      },
+      "RestorePreviewParams": {
+        "description": "`backup.preview`: what a restore would do, without doing it.",
+        "properties": {
+          "id": {
+            "description": "A backup id, or `latest`.",
+            "type": "string"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/RestoreSelection"
+          }
+        },
+        "required": [
+          "id",
+          "selection"
+        ],
+        "type": "object"
+      },
+      "RestoreSelection": {
+        "description": "What to restore: exactly one of the three.",
+        "properties": {
+          "all": {
+            "type": "boolean"
+          },
+          "list": {
+            "description": "A collection id or a unique list name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tasks": {
+            "description": "UIDs.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "RestoreState": {
+        "description": "What a task of the backup is now (design, section 8.1).",
+        "enum": [
+          "blocked",
+          "same",
+          "unidentified",
+          "read_only",
+          "moved_on",
+          "changed",
+          "elsewhere",
+          "maybe_moved",
+          "missing"
+        ],
+        "type": "string",
+        "x-open": true
       },
       "RetiredBackupView": {
         "description": "A preserved (forgotten) list.",
@@ -7304,6 +7517,44 @@
             "$ref": "#/components/schemas/BackupChecked"
           },
           "type": "array"
+        }
+      },
+      "x-lifecycle": false
+    },
+    {
+      "name": "backup.preview",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/RestorePreviewParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/RestorePreview"
+        }
+      },
+      "x-lifecycle": false
+    },
+    {
+      "name": "backup.restore",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/RestoreParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/JobStarted"
         }
       },
       "x-lifecycle": false

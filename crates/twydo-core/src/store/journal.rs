@@ -8,7 +8,10 @@ use std::path::{Component, Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::fsio::{VdirLock, remove_durable, sync_dir, write_atomic};
+use super::fsio::{VdirLock, remove_durable, sync_dir, write_atomic, write_atomic_if};
+
+/// The kind of an entry that brings tasks back from a backup.
+pub const RESTORE: &str = "restore";
 
 /// Current journal entry format.
 pub const FORMAT: u32 = 1;
@@ -90,8 +93,8 @@ pub struct FamilyGuard {
     pub collection: String,
     pub parent_uid: String,
     pub loaded: BTreeSet<String>,
-    /// Standard and internal JSON parent identities, retained after parent removal.
-    /// Text edits also include held member identities to reject new owners/descendants.
+    /// More parents of the same list guarded with the same loaded paths: one guard for all of
+    /// them keeps the entry of a large restore small.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub parent_aliases: BTreeSet<String>,
 }
@@ -429,18 +432,32 @@ pub(super) fn newly_joined<C: std::borrow::Borrow<crate::ical::Calendar>>(
     parse: impl FnOnce() -> Option<C>,
 ) -> bool {
     !f.loaded.contains(rel)
-        && parse().is_none_or(|cal| crate::model::own::joins_family(cal.borrow(), &f.parent_uid))
+        && parse().is_none_or(|cal| {
+            std::iter::once(&f.parent_uid)
+                .chain(&f.parent_aliases)
+                .any(|p| crate::model::own::joins_family(cal.borrow(), p))
+        })
 }
 
-/// Reject resources newly joined to a recorded family. Call under the vdir lock.
-pub(super) fn check_family(vdir: &Path, f: &FamilyGuard) -> Result<(), ApplyError> {
-    if f.parent_uid.is_empty() {
-        return Err(ApplyError::InvalidPath("empty family parent UID".into()));
+/// Reject resources newly joined to one of the recorded families. Call under the vdir lock.
+/// One pass over the files, however many families there are.
+pub(super) fn check_families<'a>(
+    vdir: &Path,
+    families: impl IntoIterator<Item = &'a FamilyGuard>,
+) -> Result<(), ApplyError> {
+    let families: Vec<&FamilyGuard> = families.into_iter().collect();
+    if families.is_empty() {
+        return Ok(());
+    }
+    for f in &families {
+        if f.parent_uid.is_empty() {
+            return Err(ApplyError::InvalidPath("empty family parent UID".into()));
+        }
+        let expected_dir = resolve(vdir, &f.collection)?;
+        fs::read_dir(expected_dir)?;
     }
     // Membership references can arrive in another list too. They are malformed,
     // but must still prevent a stale operation from orphaning or bypassing them.
-    let expected_dir = resolve(vdir, &f.collection)?;
-    fs::read_dir(expected_dir)?;
     for collection in fs::read_dir(vdir)? {
         let dir = collection?.path();
         if !dir.is_dir() {
@@ -457,7 +474,7 @@ pub(super) fn check_family(vdir: &Path, f: &FamilyGuard) -> Result<(), ApplyErro
                 collection,
                 path.file_name().unwrap().to_string_lossy()
             );
-            if f.loaded.contains(&rel) {
+            if families.iter().all(|f| f.loaded.contains(&rel)) {
                 continue;
             }
             let bytes = match fs::read(&path) {
@@ -467,8 +484,12 @@ pub(super) fn check_family(vdir: &Path, f: &FamilyGuard) -> Result<(), ApplyErro
             };
             // Parse before comparing links: valid folding can split a parent UID
             // across physical lines. An unreadable resource cannot be excluded from
-            // this family safely, so it also refuses the operation.
-            if newly_joined(f, &rel, || crate::ical::parse(&bytes).ok()) {
+            // a family safely, so it also refuses the operation.
+            let cal = crate::ical::parse(&bytes).ok();
+            if families
+                .iter()
+                .any(|f| newly_joined(f, &rel, || cal.as_ref()))
+            {
                 return Err(ApplyError::Conflict { path: rel });
             }
         }
@@ -539,12 +560,11 @@ pub(super) fn check_create_identities(vdir: &Path, e: &Entry) -> Result<(), Appl
 /// already equals `after` it is skipped; if it equals `before` it becomes
 /// `after` (written atomically, or removed when `after` is `None`); otherwise
 /// the entry fails with `Conflict`. Every write is checked before any is
-/// made, so a conflict leaves the vdir untouched.
+/// made, so a conflict leaves the vdir untouched, unless another program changes a file while
+/// the others are written: then those already written stay.
 pub fn apply_entry(vdir: &Path, e: &Entry) -> Result<(), ApplyError> {
     check_create_identities(vdir, e)?;
-    for family in e.family.iter().chain(&e.families) {
-        check_family(vdir, family)?;
-    }
+    check_families(vdir, e.family.iter().chain(&e.families))?;
     for (rel, content) in &e.holds {
         let path = resolve(vdir, rel)?;
         if read_opt(&path)?.as_deref() != Some(content.as_bytes()) {
@@ -573,9 +593,21 @@ pub fn apply_entry(vdir: &Path, e: &Entry) -> Result<(), ApplyError> {
     }
     for (w, path) in e.writes.iter().zip(todo) {
         let Some(path) = path else { continue };
+        // Hundreds of files take a while, and other programs do not know the lock.
+        let unchanged = || {
+            if same(&read_opt(&path)?, &w.before) {
+                return Ok(());
+            }
+            Err(ApplyError::Conflict {
+                path: w.path.clone(),
+            })
+        };
         match &w.after {
-            Some(after) => write_atomic(&path, after.as_bytes())?,
-            None => remove_durable(&path)?,
+            Some(after) => write_atomic_if(&path, after.as_bytes(), unchanged)?,
+            None => {
+                unchanged()?;
+                remove_durable(&path)?
+            }
         }
     }
     Ok(())

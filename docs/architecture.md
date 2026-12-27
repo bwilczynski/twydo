@@ -139,7 +139,7 @@ The repository is a Cargo workspace.
 | `store` | Pure planning, one writer, a durable queue and journal, and per-session undo and redo |
 | `import` | Frozen account snapshot, conversion, verification and restartable upload |
 | `sync` | The sync runner around vdirsyncer: output parsing, the conflict hook and store, reconciliation, status and backoff |
-| `backup` | Backup stores: capture, writing, checking, retention, comparison, extraction |
+| `backup` | Backup stores: capture, writing, checking, retention, comparison, extraction, and the restore planner |
 | `config` | `config.toml` |
 
 **`twydo-daemon`**: the wire protocol (types and the generated schema), the server (the vdir

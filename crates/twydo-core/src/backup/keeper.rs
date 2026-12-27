@@ -573,7 +573,7 @@ impl Keeper {
             eprintln!("tdo daemon: {e}");
             let _ = self.failed(configured, &e, now);
         }
-        if let Err(e) = self.prune(&store, now) {
+        if let Err(e) = self.prune(&store, now, draft.keeps.as_deref()) {
             eprintln!("tdo daemon: cannot remove old backups: {e}");
         }
         Ok(Outcome::Made(Box::new(made)))
@@ -675,7 +675,7 @@ impl Keeper {
         })
     }
 
-    fn prune(&self, store: &Store, now: DateTime<Utc>) -> io::Result<()> {
+    fn prune(&self, store: &Store, now: DateTime<Utc>, keep: Option<&str>) -> io::Result<()> {
         let all: Vec<Manifest> = store
             .list()?
             .into_iter()
@@ -686,6 +686,7 @@ impl Keeper {
             .warnings
             .into_iter()
             .filter_map(|w| w.protects)
+            .chain(keep.map(str::to_string))
             .collect();
         let p = plan(&all, now, self.tz, &pins, &mut |id| {
             Health::of(&store.read(id))
