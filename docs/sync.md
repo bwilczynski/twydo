@@ -235,10 +235,12 @@ vdirsyncer refuses to sync a list that became empty on either side until it is t
   `applied the emptied list "<name>" on the server`.
 - **Emptied on the server.** A list the server emptied is applied here the same way when
   nothing local would be lost. The runner reruns it with `--force-delete` only if all of these
-  hold: the run did not find every list (two or more) emptied on the server, which looks like a
-  server problem rather than a deliberate clean-up; the list has no unresolved conflict; no
-  pending journal entry writes to it; the manifest has a record of it; and every task file now
-  in the list is in that record. A foreground run prints
+  hold: the run finished without errors of its own; another list that had synced before is well,
+  or this is the only list, because a server where every list is empty or fails looks broken
+  rather than cleaned up; no earlier run held the list for that reason, unless it has synced
+  since, so creating a new list changes nothing; the list has no unresolved conflict; no pending
+  journal entry writes to it; the manifest has a record of it; and every task file now in the list
+  is in that record. A foreground run prints
   `applied the list "<name>" emptied on the server`.
 - **Anything else** is never forced: whatever fails the checks above, local files that vanished
   some other way (even if Twydo deleted some of the others), or a list Twydo has not synced yet.
@@ -252,9 +254,9 @@ vdirsyncer refuses to sync a list that became empty on either side until it is t
 
 The record of a list is only as good as the last sync that wrote it:
 
-- A sync that fails for a list (an error in it, or a run that timed out or printed errors of its
-  own) drops the list's record, since it may have downloaded tasks the record lacks. The list is
-  not forced automatically until the next clean sync of it records it again. A list reported as
+- A sync that fails for a list (an error in it, or a run that timed out, was killed, failed without
+  saying why or printed errors of its own) drops the list's record, since it may have downloaded
+  tasks the record lacks. The list is not forced automatically until the next clean sync of it records it again. A list reported as
   emptied keeps its record: vdirsyncer transfers nothing in it. The runner captures this
   record before applying post-sync queued edits, so deleting the final task from the queue
   retains the evidence needed to send that deletion automatically on the next pass.
@@ -508,7 +510,7 @@ read; do not edit them while a sync runs.
 | `sync/running.json` | exists while vdirsyncer runs (and after a killed daemon, until the next daemon start reaps it): `runner_pid`, `runner_start`, `child_pgid` (vdirsyncer's process group, `null` between calls), `child_start`, `started` |
 | `sync/last_stop` | when the last stop was asked for (RFC 3339); a run begun before it does not start vdirsyncer |
 | `sync/stop` | the daemon's request to stop the running sync (`sync.stop`, or a shutdown during a sync) and to start none meanwhile; the requester withdraws it once its save is done, and one older than 30 s is stale and ignored |
-| `sync/manifest.json` | `lists`: per list, the task files (`<list>/<file>.ics`) the vdir held after the last sync in which the list counted; `held`: the lists emptied on the server whose record is kept until they sync again; the evidence for forcing an emptied list. `known`: the files of lists whose last sync was not clean; only a [restore](backup.md) asks for it, to bring a vanished list back whole |
+| `sync/manifest.json` | `lists`: per list, the task files (`<list>/<file>.ics`) the vdir held after the last sync in which the list counted; `held`: the lists emptied on the server whose record is kept until they sync again; the evidence for forcing an emptied list. `all_emptied`: the lists found emptied on the server while no other list that had synced before was well there, and not synced since, which are never forced automatically; two or more lists that 0.11.0 or earlier held count as such. `known`: the files of lists whose last sync was not clean; only a [restore](backup.md) asks for it, to bring a vanished list back whole |
 | `sync/hook.log` | one JSON line per hook call of the current run; the runner sets `TWYDO_SYNC_HOOKLOG` (`TWYDO_SYNC_VDIR` and `TWYDO_SYNC_STORAGE`, the bound storage format) for vdirsyncer |
 | `conflicts/<id>/conflict.json` | the record: `uid`, `collection`, `path`, `kind`, `held`, `vdir_holds`, `detected`, `state`, `choice`, `resolved` |
 | `conflicts/<id>/local.ics`, `remote.ics` | the two versions as plain `.ics`; a missing file means that side deleted the task |

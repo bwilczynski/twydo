@@ -2462,6 +2462,260 @@ fn held_when_every_list_emptied() {
     }
 }
 
+/// A server that lost everything stays suspect when a new list on it syncs well.
+#[test]
+fn lists_emptied_all_at_once_stay_held_beside_a_new_list() {
+    let mut fx = Fx::new("");
+    synced_once(&mut fx);
+    let both = ["c1", "Twydo test"];
+    let assert_held = |r: &twydo_core::sync::run::RunReport| {
+        for c in both {
+            let reason = r.held_emptied.get(c).map(|h| h.reason.clone());
+            assert_eq!(reason, Some(HeldReason::EveryListEmptied), "{c}: {r:?}");
+        }
+        assert!(r.auto_forced.is_empty(), "{r:?}");
+    };
+    emptying_fake(&fx, "emptied-remote-all.txt");
+    assert_held(&run(&fx.cfg, &manual(), now()).unwrap());
+
+    // A run that does not get to them, and says nothing about them.
+    let cmd = PathBuf::from(&fx.cfg.sync.as_ref().unwrap().command);
+    write_script(
+        &cmd,
+        "printf 'Syncing twydo/c3\\nerror: Connection refused\\n' >&2\nexit 1",
+    );
+    assert!(
+        run(&fx.cfg, &manual(), now()).unwrap().transient.is_some(),
+        "the run failed"
+    );
+
+    let calls = fx.path("calls-with-new-list");
+    write_script(
+        &cmd,
+        &format!(
+            "echo \"$*\" >> '{calls}'\n\
+             if [ \"$2\" = --force-delete ]; then {clean}; \
+             else {empty}; echo 'Syncing twydo/c3' >&2; fi\nexit 0",
+            calls = calls.display(),
+            clean = cat_fixture("clean.txt"),
+            empty = cat_fixture("emptied-remote-all.txt"),
+        ),
+    );
+    for _ in 0..2 {
+        assert_held(&run(&fx.cfg, &manual(), now()).unwrap());
+    }
+    assert!(!forced(&calls));
+
+    // The user's own word, or a sync that finds them well, ends it.
+    let explicit = RunOptions {
+        force_delete: both.map(String::from).to_vec(),
+        ..manual()
+    };
+    let r = run(&fx.cfg, &explicit, now()).unwrap();
+    assert!(r.held_emptied.is_empty(), "{r:?}");
+    assert!(Manifest::load(&fx.state()).unwrap().all_emptied.is_empty());
+}
+
+/// A fake whose ordinary pass runs `body` and whose forced pass is clean; the calls go to the
+/// returned file.
+fn scripted_fake(fx: &Fx, name: &str, body: &str) -> PathBuf {
+    let calls = fx.path(name);
+    write_script(
+        Path::new(&fx.cfg.sync.as_ref().unwrap().command),
+        &format!(
+            "echo \"$*\" >> '{}'\nif [ \"$2\" = --force-delete ]; then {}; exit 0; fi\n{body}",
+            calls.display(),
+            cat_fixture("clean.txt"),
+        ),
+    );
+    calls
+}
+
+/// A server on which `c1` and `Twydo test` are empty and a new list syncs well.
+fn both_empty_beside_a_new_list(fx: &Fx) -> PathBuf {
+    let body = format!(
+        "{}\necho 'Syncing twydo/c3' >&2\nexit 1",
+        cat_fixture("emptied-remote-all.txt")
+    );
+    scripted_fake(fx, "calls-beside-a-new-list", &body)
+}
+
+fn assert_server_suspect(r: &twydo_core::sync::run::RunReport, lists: &[&str]) {
+    for c in lists {
+        let reason = r.held_emptied.get(*c).map(|h| h.reason.clone());
+        assert_eq!(reason, Some(HeldReason::EveryListEmptied), "{c}: {r:?}");
+    }
+    assert!(r.auto_forced.is_empty(), "{r:?}");
+}
+
+/// A run cut short after it named a list says nothing about it: vdirsyncer names a list
+/// before it looks at it.
+#[test]
+fn a_killed_sync_does_not_end_the_hold_of_a_list_it_only_named() {
+    // By a signal, by one that a wrapper script reports, and with no word on why it failed.
+    for end in ["kill -9 $$", "exit 137", "exit 1"] {
+        let mut fx = Fx::new("");
+        synced_once(&mut fx);
+        emptying_fake(&fx, "emptied-remote-all.txt");
+        run(&fx.cfg, &manual(), now()).unwrap();
+
+        let body = format!("echo 'Syncing twydo/c1' >&2\n{end}");
+        scripted_fake(&fx, "calls-killed", &body);
+        let r = run(&fx.cfg, &manual(), now()).unwrap();
+        assert!(r.transient.is_some(), "{end}: {r:?}");
+
+        let calls = both_empty_beside_a_new_list(&fx);
+        let r = run(&fx.cfg, &manual(), now()).unwrap();
+        assert!(!forced(&calls), "{end}");
+        assert_server_suspect(&r, &["c1", "Twydo test"]);
+    }
+}
+
+/// An emptied list is no clean-up while no other list was seen well, whatever stopped the run
+/// from seeing them.
+#[test]
+fn an_emptied_list_is_held_when_no_other_list_was_seen_well() {
+    let c1 = cat_fixture("emptied-remote.txt").replace("cat ", "grep -v 'Syncing twydo/Twydo' ");
+    let other = "echo 'Syncing twydo/Twydo test' >&2";
+    for (end, timeout) in [
+        (
+            format!("{other}\necho 'error: twydo/Twydo test: Cannot connect' >&2\nexit 1"),
+            60,
+        ),
+        ("echo 'critical: Connection refused' >&2\nexit 1".into(), 60),
+        (format!("{other}\nkill -9 $$"), 60),
+        (format!("{other}\nsleep 30"), 1),
+    ] {
+        let mut fx = Fx::new("");
+        synced_once(&mut fx);
+        fx.sync_mut().timeout_secs = timeout;
+        let calls = scripted_fake(&fx, "calls-partial", &format!("{c1}\n{end}"));
+        let r = run(&fx.cfg, &manual(), now()).unwrap();
+        assert!(!forced(&calls), "{end}");
+        assert!(r.transient.is_some(), "{end}: {r:?}");
+        assert_server_suspect(&r, &["c1"]);
+
+        fx.sync_mut().timeout_secs = 60;
+        let calls = both_empty_beside_a_new_list(&fx);
+        let r = run(&fx.cfg, &manual(), now()).unwrap();
+        assert!(!forced(&calls), "{end}");
+        assert_server_suspect(&r, &["c1"]);
+    }
+}
+
+/// Errors of the run's own leave open what it saw; a later clean run decides.
+#[test]
+fn an_emptied_list_is_not_applied_by_a_run_with_errors_of_its_own() {
+    let mut fx = Fx::new("");
+    synced_once(&mut fx);
+    let body = format!(
+        "{}\nprintf 'Syncing twydo/c3\\nerror: Connection refused\\n' >&2\nexit 1",
+        cat_fixture("emptied-remote.txt")
+    );
+    let calls = scripted_fake(&fx, "calls-with-error", &body);
+    let r = run(&fx.cfg, &manual(), now()).unwrap();
+    assert!(!forced(&calls));
+    assert!(r.auto_forced.is_empty(), "{r:?}");
+    assert!(r.transient.is_some(), "{r:?}");
+
+    let calls = emptying_fake(&fx, "emptied-remote.txt");
+    let r = run(&fx.cfg, &manual(), now()).unwrap();
+    assert!(forced(&calls));
+    assert_eq!(r.auto_forced_remote, ["c1"]);
+}
+
+/// A list named right before an error is no proof that the server is well, and neither is a
+/// list that was never synced before.
+#[test]
+fn a_new_list_is_no_proof_that_the_server_is_well() {
+    let mut fx = Fx::new("");
+    synced_once(&mut fx);
+    let only_c1 =
+        cat_fixture("emptied-remote.txt").replace("cat ", "grep -v 'Syncing twydo/Twydo' ");
+    let body = format!(
+        "{only_c1}\nprintf 'Syncing twydo/Twydo test\\nerror: Connection refused\\n' >&2\nexit 1"
+    );
+    let calls = scripted_fake(&fx, "calls-refused", &body);
+    run(&fx.cfg, &manual(), now()).unwrap();
+    assert!(!forced(&calls));
+
+    let calls = both_empty_beside_a_new_list(&fx);
+    for _ in 0..2 {
+        let r = run(&fx.cfg, &manual(), now()).unwrap();
+        assert!(!forced(&calls));
+        assert_server_suspect(&r, &["c1", "Twydo test"]);
+    }
+}
+
+/// vdirsyncer that fails without a word may have stopped before the upload.
+#[test]
+fn a_failure_without_a_word_confirms_no_edit() {
+    let fx = Fx::new("echo 'Syncing twydo/c1' >&2\nexit 1");
+    let (b, a) = (task("u1", "before"), task("u1", "after"));
+    let id = "20261101T090000Z-00000001";
+    apply(&fx, &applied(id, &[("c1/u1.ics", Some(&b), Some(&a))]));
+    let r = run(&fx.cfg, &manual(), now()).unwrap();
+    let said = r.transient.as_deref().unwrap_or_default();
+    assert!(said.contains("exited with"), "{r:?}");
+    assert!(matches!(
+        r.collections.get("c1"),
+        Some(CollState::Error { .. })
+    ));
+    assert!(!synced(&fx, id));
+}
+
+/// Forcing one of the lists says nothing about the others.
+#[test]
+fn forcing_one_list_keeps_the_others_held() {
+    let mut fx = Fx::new("");
+    synced_once(&mut fx);
+    emptying_fake(&fx, "emptied-remote-all.txt");
+    run(&fx.cfg, &manual(), now()).unwrap();
+    let body = format!(
+        "{}\nexit 0",
+        cat_fixture("emptied-remote-all.txt").replace("cat ", "grep 'Twydo test' ")
+    );
+    write_script(
+        Path::new(&fx.cfg.sync.as_ref().unwrap().command),
+        &format!("echo 'Syncing twydo/c1' >&2\n{body}"),
+    );
+    let explicit = RunOptions {
+        force_delete: vec!["c1".into()],
+        ..manual()
+    };
+    run(&fx.cfg, &explicit, now()).unwrap();
+    let marked = Manifest::load(&fx.state()).unwrap().all_emptied;
+    assert_eq!(marked.into_iter().collect::<Vec<_>>(), ["Twydo test"]);
+
+    let calls = both_empty_beside_a_new_list(&fx);
+    let r = run(&fx.cfg, &manual(), now()).unwrap();
+    let forced_calls = fs::read_to_string(&calls).unwrap();
+    assert!(!forced_calls.contains("Twydo test"), "{forced_calls}");
+    assert_eq!(
+        r.held_emptied.get("Twydo test").map(|h| h.reason.clone()),
+        Some(HeldReason::EveryListEmptied)
+    );
+}
+
+/// 0.11.0 held lists without a word on why.
+#[test]
+fn lists_held_together_by_an_earlier_version_are_not_forced_after_an_upgrade() {
+    let mut fx = Fx::new("");
+    synced_once(&mut fx);
+    emptying_fake(&fx, "emptied-remote-all.txt");
+    run(&fx.cfg, &manual(), now()).unwrap();
+    let path = Manifest::path(&fx.state());
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(old.as_object_mut().unwrap().remove("all_emptied").is_some());
+    assert_eq!(old["held"].as_array().unwrap().len(), 2);
+    fs::write(&path, old.to_string()).unwrap();
+
+    let calls = both_empty_beside_a_new_list(&fx);
+    let r = run(&fx.cfg, &manual(), now()).unwrap();
+    assert!(!forced(&calls));
+    assert_server_suspect(&r, &["c1", "Twydo test"]);
+}
+
 #[test]
 fn local_emptying_not_by_twydo_is_held() {
     let mut fx = Fx::new("");

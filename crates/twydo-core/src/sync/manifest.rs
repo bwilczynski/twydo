@@ -23,6 +23,10 @@ pub struct Manifest {
     pub lists: BTreeMap<String, Vec<String>>,
     /// Lists emptied on the server whose record is kept until a run syncs them again.
     pub held: BTreeSet<String>,
+    /// Lists found emptied on the server by a run that saw no list well there, which looks
+    /// like a server that lost its data. A list that syncs well beside them later does not make
+    /// that a clean-up, so none of them is forced automatically until a run syncs it again.
+    pub all_emptied: BTreeSet<String>,
     /// For lists whose last run was not clean: the files of the last clean one, and those
     /// seen since. The server may still have each of them. It only says what must come back
     /// with a list that vanished here (task backups design, section 9), never what may be
@@ -42,6 +46,9 @@ enum OnDisk {
         lists: BTreeMap<String, Vec<String>>,
         #[serde(default)]
         held: BTreeSet<String>,
+        /// Absent in files of 0.11.0 and earlier.
+        #[serde(default)]
+        all_emptied: Option<BTreeSet<String>>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         known: BTreeMap<String, Vec<String>>,
         #[serde(default, skip_serializing_if = "StorageFormat::is_legacy")]
@@ -64,10 +71,17 @@ impl Manifest {
                 Ok(OnDisk::Current {
                     lists,
                     held,
+                    all_emptied,
                     known,
                     storage,
                 }) => Ok(Manifest {
                     lists,
+                    // An earlier version did not say why. Several at once may be a server that
+                    // lost its data.
+                    all_emptied: all_emptied.unwrap_or_else(|| match held.len() {
+                        0 | 1 => BTreeSet::new(),
+                        _ => held.clone(),
+                    }),
                     held,
                     known,
                     storage,
@@ -75,6 +89,7 @@ impl Manifest {
                 Ok(OnDisk::Plain(lists)) => Ok(Manifest {
                     lists,
                     held: BTreeSet::new(),
+                    all_emptied: BTreeSet::new(),
                     known: BTreeMap::new(),
                     storage: StorageFormat::Legacy,
                 }),
@@ -91,6 +106,7 @@ impl Manifest {
         let on_disk = OnDisk::Current {
             lists: self.lists.clone(),
             held: self.held.clone(),
+            all_emptied: Some(self.all_emptied.clone()),
             known: self.known.clone(),
             storage: self.storage,
         };
@@ -133,6 +149,7 @@ impl Manifest {
                 .map(|(c, f)| (c.clone(), f.clone()))
                 .collect(),
             held: self.held.clone(),
+            all_emptied: self.all_emptied.clone(),
             storage: self.storage,
         }
     }
@@ -145,9 +162,11 @@ impl Manifest {
     /// and killed runs. vdirsyncer transfers nothing in an emptied list, and whatever a run
     /// that got further downloads into it is a file the record lacks, which holds the list.
     ///
-    /// Otherwise, when the run's reach is unknown (`uncertain`: it timed out or printed
-    /// errors of its own), every entry is dropped except those of `EmptiedLocal`
-    /// collections. When it is known, `Ok` and `Conflict` collections are re-listed and
+    /// The mark `all_emptied` ends the same way, but only after a run whose reach is known.
+    ///
+    /// Otherwise, when the run's reach is unknown (`uncertain`: it timed out, was killed,
+    /// printed errors of its own or failed without a word), every entry is dropped except those
+    /// of `EmptiedLocal` collections. When it is known, `Ok` and `Conflict` collections are re-listed and
     /// `Error` ones dropped: a failed run may have downloaded tasks the old listing lacks.
     /// `EmptiedLocal` and `EmptiedRemote` keep their entry: vdirsyncer stops on an emptied
     /// collection before it transfers anything in it.
@@ -158,6 +177,11 @@ impl Manifest {
         uncertain: bool,
     ) -> io::Result<()> {
         self.remember(vdir, states, uncertain)?;
+        // A run cut short may name a list it did not finish.
+        if !uncertain {
+            self.all_emptied
+                .retain(|c| !matches!(states.get(c), Some(CollState::Ok | CollState::Conflict)));
+        }
         self.held = self
             .lists
             .keys()
@@ -489,6 +513,21 @@ mod tests {
         let held = m.held_only();
         assert_eq!(held.lists.keys().collect::<Vec<_>>(), ["c2"]);
         assert_eq!(held.held, m.held);
+    }
+
+    #[test]
+    fn several_lists_held_by_an_earlier_version_count_as_emptied_all_at_once() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("sync")).unwrap();
+        let load = |text: &str| {
+            fs::write(Manifest::path(d.path()), text).unwrap();
+            Manifest::load(d.path()).unwrap().all_emptied
+        };
+        let both = r#"{"lists": {"c1": [], "c2": []}, "held": ["c1", "c2"]"#;
+        assert_eq!(load(&format!("{both}}}")).len(), 2);
+        assert!(load(r#"{"lists": {"c1": []}, "held": ["c1"]}"#).is_empty());
+        // This version says so itself.
+        assert!(load(&format!("{both}, \"all_emptied\": []}}")).is_empty());
     }
 
     #[test]
