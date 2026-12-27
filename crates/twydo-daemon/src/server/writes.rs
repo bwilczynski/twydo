@@ -1006,6 +1006,7 @@ fn state_of(shared: &Shared, op_id: &str) -> Result<OpState, RpcError> {
     if let Some(e) = journal.by_queue_id(op_id).map_err(internal)? {
         return entry_state(shared, e);
     }
+    shared.test_point("op:journal-read");
     if let Some(q) = Queue::existing(&shared.state_dir)
         && let Ok(Some(found)) = q.state(op_id)
     {
@@ -1019,6 +1020,10 @@ fn state_of(shared: &Shared, op_id: &str) -> Result<OpState, RpcError> {
         });
     }
     if is_queue_id(op_id) {
+        // A drain since the first look has written the entry before it let go of the item.
+        if let Some(e) = journal.by_queue_id(op_id).map_err(internal)? {
+            return entry_state(shared, e);
+        }
         // Only an undo removes an item; its record may have been pruned since.
         return Ok(OpState::Cancelled);
     }
