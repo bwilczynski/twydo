@@ -6,8 +6,9 @@ use std::collections::HashMap;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use twydo_core::filters::{Change, Filter};
 use twydo_core::search::{Hits, parse};
-use twydo_core::views::{Counts, Expansion, SidebarEntry, Snapshot, View, hit_counts};
+use twydo_core::views::{Counts, Expansion, SidebarEntry, View, hit_counts};
 
+use super::list_move::{MoveKey, move_key};
 use super::{App, Confirmation, Mode, Outcome, Pane};
 use crate::filterform::{FilterForm, FilterFormAction};
 use crate::lineedit::Caret;
@@ -49,21 +50,120 @@ pub struct FilterResults {
     sent: Option<Change>,
 }
 
-/// `entries` with the filters under their heading, after Search.
-pub(super) fn with_filters(mut entries: Vec<SidebarEntry>, snap: &Snapshot) -> Vec<SidebarEntry> {
-    let names = snap.config.filters.list.iter().map(|f| f.name.clone());
-    let items: Vec<_> = names.map(|n| SidebarEntry::Item(View::Filter(n))).collect();
-    let search = SidebarEntry::Item(View::Search);
-    if !items.is_empty()
-        && let Some(at) = entries.iter().position(|e| *e == search)
-    {
-        let heading = SidebarEntry::Heading("Filters".into());
-        entries.splice(at + 1..at + 1, std::iter::once(heading).chain(items));
+/// A filter being moved among the others.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilterMove {
+    pub name: String,
+    /// The filters as they were when the mode started.
+    pub expected: Vec<Filter>,
+    /// Their names in the moved order.
+    pub order: Vec<String>,
+    /// The order has been sent and its result has not arrived.
+    pub busy: bool,
+}
+
+impl FilterMove {
+    fn unmoved(&self) -> bool {
+        self.expected.iter().map(|f| &f.name).eq(&self.order)
     }
-    entries
 }
 
 impl App {
+    /// `entries` with the filters under their heading, after Search. A move shows its own order
+    /// for as long as the filters are the ones it moves.
+    pub(super) fn with_filters(&self, mut entries: Vec<SidebarEntry>) -> Vec<SidebarEntry> {
+        let filters = &self.snapshot.config.filters.list;
+        let mut names: Vec<_> = filters.iter().map(|f| f.name.clone()).collect();
+        if let Some(mv) = &self.filter_move
+            && mv.order.len() == names.len()
+            && names.iter().all(|n| mv.order.contains(n))
+        {
+            names.clone_from(&mv.order);
+        }
+        let search = SidebarEntry::Item(View::Search);
+        if !names.is_empty()
+            && let Some(at) = entries.iter().position(|e| *e == search)
+        {
+            let heading = SidebarEntry::Heading("Filters".into());
+            let items = names
+                .into_iter()
+                .map(|n| SidebarEntry::Item(View::Filter(n)));
+            entries.splice(at + 1..at + 1, std::iter::once(heading).chain(items));
+        }
+        entries
+    }
+
+    /// `m` on a filter in the sidebar.
+    pub(super) fn start_filter_move(&mut self, name: String) {
+        let expected = self.snapshot.config.filters.list.clone();
+        self.message = None;
+        self.filter_move = Some(FilterMove {
+            name,
+            order: expected.iter().map(|f| f.name.clone()).collect(),
+            expected,
+            busy: false,
+        });
+    }
+
+    pub(super) fn filter_move_key(&mut self, k: KeyEvent) -> Outcome {
+        if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
+            return Outcome::Quit;
+        }
+        let mv = self.filter_move.as_mut().expect("filter move");
+        if mv.busy {
+            return Outcome::Continue;
+        }
+        match move_key(&mut mv.order, &mv.name, k, &mut self.pending) {
+            MoveKey::Moved => self.cursor_on_filter(),
+            MoveKey::Save if !mv.unmoved() => {
+                let change = Change::Reorder {
+                    expected: mv.expected.clone(),
+                    names: mv.order.clone(),
+                };
+                let out = self.send_filter_change(change);
+                if let (Outcome::ManageFilter(_), Some(mv)) = (&out, self.filter_move.as_mut()) {
+                    mv.busy = true;
+                }
+                return out;
+            }
+            MoveKey::Cancel | MoveKey::Save => self.end_filter_move(),
+        }
+        Outcome::Continue
+    }
+
+    /// Put the sidebar cursor on the filter being moved, if it is there.
+    fn cursor_on_filter(&mut self) {
+        let Some(mv) = &self.filter_move else { return };
+        let view = View::Filter(mv.name.clone());
+        if let Some(at) = self.sidebar_items().iter().position(|v| *v == view) {
+            self.sidebar_cursor = at;
+        }
+    }
+
+    /// Leave move mode with the cursor on the filter, where the config has it.
+    fn end_filter_move(&mut self) {
+        let Some(mv) = self.filter_move.take() else {
+            return;
+        };
+        let items = self.sidebar_items();
+        let view = View::Filter(mv.name);
+        let at = items.iter().position(|v| *v == view);
+        let last = items.len().saturating_sub(1);
+        self.sidebar_cursor = at.unwrap_or(self.sidebar_cursor.min(last));
+    }
+
+    /// After a reload: a move of filters that changed meanwhile is cancelled; one waiting for
+    /// its save keeps waiting.
+    pub(super) fn recheck_filter_move(&mut self) {
+        let filters = &self.snapshot.config.filters.list;
+        if let Some(mv) = &self.filter_move
+            && !mv.busy
+            && mv.expected != *filters
+        {
+            self.end_filter_move();
+            self.message = Some("filters changed; move cancelled".into());
+        }
+    }
     /// Find the tasks of every filter in the current snapshot.
     pub(super) fn run_filters(&mut self) {
         let today = self.today();
@@ -259,12 +359,24 @@ impl App {
         // Another card may have been opened since a filter was deleted: that one goes on.
         let card = self.filter_form.as_mut().filter(|f| f.busy);
         match (change, result) {
+            (Change::Reorder { expected, names }, result) => {
+                let moved = names.iter().map(|n| expected.iter().find(|f| f.name == *n));
+                let kept = filters.iter().map(Some).eq(moved);
+                let message = match result {
+                    Ok(()) if kept => None,
+                    Ok(()) => Some("filter order saved, but changed again meanwhile".into()),
+                    Err(e) => Some(e.why),
+                };
+                self.end_filter_move();
+                match message {
+                    Some(m) => self.message = Some(m),
+                    None => self.notice("Filter order saved"),
+                }
+            }
             (_, Err(e)) => match card {
                 Some(form) => form.failed(e, filters),
                 None => self.message = Some(e.why),
             },
-            // Nothing sends one yet.
-            (Change::Reorder { .. }, Ok(())) => {}
             (Change::Delete(f), Ok(())) if filters.iter().any(|o| o.name == f.name) => {
                 self.message = Some(format!("filter {:?} deleted, but added again", f.name));
             }

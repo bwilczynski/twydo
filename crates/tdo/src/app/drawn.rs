@@ -38,7 +38,7 @@ enum Owner {
     QueryLine,
     /// The `/` or `:` line.
     Prompt,
-    ListMove,
+    Move,
     Conflicts,
     Sidebar,
     /// The task rows, or the Details of the selected one.
@@ -201,8 +201,8 @@ impl App {
             Owner::Prompt
         } else if self.recovery.is_some() || self.collection_backups.is_some() {
             Owner::Panel
-        } else if self.list_move.is_some() {
-            Owner::ListMove
+        } else if self.list_move.is_some() || self.filter_move.is_some() {
+            Owner::Move
         } else if self.show_conflicts {
             Owner::Conflicts
         } else if self.focus == Pane::Sidebar {

@@ -50,6 +50,9 @@ fn item_line(app: &App, i: usize, view: &View, width: usize) -> Line<'static> {
                 " "
             }),
         ],
+        View::Filter(name) if app.filter_move.as_ref().is_some_and(|m| m.name == *name) => {
+            vec![Span::raw("⌕↕")]
+        }
         View::Search | View::Filter(_) => vec![Span::raw("⌕ ")],
         _ if current => vec![Span::raw("◷ ")],
         _ => vec![Span::raw("  ")],

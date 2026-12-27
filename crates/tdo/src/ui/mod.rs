@@ -327,7 +327,11 @@ const HELP: &[(&str, &str, bool)] = &[
         false,
     ),
     ("m", "choose a list or parent (type to filter)", false),
-    ("m", "move the list within its heading (sidebar)", false),
+    (
+        "m",
+        "move the list or filter within its heading (sidebar)",
+        false,
+    ),
     (
         ">>  <<",
         "indent / outdent in list views (evidence gated)",
