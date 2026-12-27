@@ -12,6 +12,7 @@ use crate::conflicts::field_differences;
 use crate::dateinput::local_parts;
 use crate::details::{alert_lines, repeat_text};
 use crate::ical::value::IcalDateTime;
+use crate::model::fields::Per;
 use crate::model::{Status, Task};
 use crate::vdir::LoadReport;
 
@@ -252,10 +253,20 @@ pub fn fields(a: &Task, a_src: &[u8], b: &Task, b_src: &[u8], tz: Tz) -> Vec<Fie
         String::from_utf8_lossy(b_src),
     );
     for f in field_differences(&x, &y) {
+        let side = |text: Option<String>, per: Option<Per>| match per {
+            Some(per) => text.map(|t| format!("{t} ({})", per.words())),
+            None => text,
+        };
+        let (before, after) = (side(f.local, f.local_per), side(f.remote, f.remote_per));
+        // Of a kind Twydo does not know, both read the same: only that they differ is said.
+        let (before, after) = match before == after {
+            true => (None, None),
+            false => (before, after),
+        };
         out.push(FieldChange {
             name: f.name,
-            before: f.local,
-            after: f.remote,
+            before,
+            after,
         });
     }
     if a_src != b_src && (out.is_empty() || others(a_src) != others(b_src)) {
