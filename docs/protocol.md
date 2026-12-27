@@ -137,7 +137,12 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   `backup.verify` may be `latest`.
   `backup.create` and `backup.init` answer when they are done, which may be after a running sync; sending
   `backup.create` again makes another backup. `status.get` has `backup`: the last backup and check, the
-  `error` that keeps backups from being made and `warnings` about sudden losses. Paired phones and display
+  `error` that keeps backups from being made and `warnings` about sudden losses.
+- `backup.preview` (`{id, selection}`, with `selection` one of `{tasks: [uid]}`, `{list}` or `{all: true}`)
+  says what a restore would do and returns a `digest` of everything it relied on. `backup.restore`
+  (`{request_id, id, selection, digest}`) is a job that does it, or fails when the digest would now be another. It
+  finishes with a `restored` result: the `op_id` for `journal.revert`, and how many `tasks`. Edits made while
+  it runs are queued. A job cut off by a crash ends as `restored` when recovery finished its operation. Paired phones and display
   devices cannot call these methods. They are additions to generation 8.
 - `tasks.form` uses the daemon's form parser for edits and new tasks. Pass exactly one of `uid`
   or `new` (`{collection, parent?, due?}`), optional `initial` and `opened` from when the form was

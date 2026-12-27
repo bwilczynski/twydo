@@ -15,7 +15,7 @@ use std::path::{Component, Path, PathBuf};
 use super::status::CollState;
 use crate::config::StorageFormat;
 use crate::store::fsio::write_atomic;
-use crate::store::journal::Entry;
+use crate::store::journal::{Entry, RESTORE};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Manifest {
@@ -23,6 +23,11 @@ pub struct Manifest {
     pub lists: BTreeMap<String, Vec<String>>,
     /// Lists emptied on the server whose record is kept until a run syncs them again.
     pub held: BTreeSet<String>,
+    /// For lists whose last run was not clean: the files of the last clean one, and those
+    /// seen since. The server may still have each of them. It only says what must come back
+    /// with a list that vanished here (task backups design, section 9), never what may be
+    /// deleted.
+    pub known: BTreeMap<String, Vec<String>>,
     /// The storage format the evidence was recorded under (absent on disk means legacy).
     /// Evidence from the other format authorizes no automatic force-delete.
     pub storage: StorageFormat,
@@ -37,6 +42,8 @@ enum OnDisk {
         lists: BTreeMap<String, Vec<String>>,
         #[serde(default)]
         held: BTreeSet<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        known: BTreeMap<String, Vec<String>>,
         #[serde(default, skip_serializing_if = "StorageFormat::is_legacy")]
         storage: StorageFormat,
     },
@@ -57,15 +64,18 @@ impl Manifest {
                 Ok(OnDisk::Current {
                     lists,
                     held,
+                    known,
                     storage,
                 }) => Ok(Manifest {
                     lists,
                     held,
+                    known,
                     storage,
                 }),
                 Ok(OnDisk::Plain(lists)) => Ok(Manifest {
                     lists,
                     held: BTreeSet::new(),
+                    known: BTreeMap::new(),
                     storage: StorageFormat::Legacy,
                 }),
                 Err(e) => Err(io::Error::new(io::ErrorKind::InvalidData, e)),
@@ -81,6 +91,7 @@ impl Manifest {
         let on_disk = OnDisk::Current {
             lists: self.lists.clone(),
             held: self.held.clone(),
+            known: self.known.clone(),
             storage: self.storage,
         };
         let mut json = serde_json::to_string_pretty(&on_disk).map_err(io::Error::other)?;
@@ -100,35 +111,21 @@ impl Manifest {
             if !plain_name(coll) {
                 continue;
             }
-            let mut files = Vec::new();
-            match fs::read_dir(vdir.join(coll)) {
-                Ok(dir) => {
-                    for d in dir {
-                        let d = d?;
-                        let Some(name) = d.file_name().to_str().map(str::to_string) else {
-                            continue;
-                        };
-                        if name.starts_with('.') || !name.ends_with(".ics") {
-                            continue;
-                        }
-                        if d.file_type()?.is_file() {
-                            files.push(format!("{coll}/{name}"));
-                        }
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
-            }
-            files.sort();
-            self.lists.insert(coll.to_string(), files);
+            self.lists.insert(coll.to_string(), listing(vdir, coll)?);
         }
         Ok(())
     }
 
     /// Only the held records: what a run keeps on disk while vdirsyncer runs, so that a run
-    /// that never reaches its update loses every record but those.
+    /// that never reaches its update loses every record but those. The others are still
+    /// `known`.
     pub fn held_only(&self) -> Manifest {
+        let mut known = self.known.clone();
+        for (c, f) in &self.lists {
+            known.entry(c.clone()).or_insert_with(|| f.clone());
+        }
         Manifest {
+            known,
             lists: self
                 .lists
                 .iter()
@@ -160,6 +157,7 @@ impl Manifest {
         states: &BTreeMap<String, CollState>,
         uncertain: bool,
     ) -> io::Result<()> {
+        self.remember(vdir, states, uncertain)?;
         self.held = self
             .lists
             .keys()
@@ -190,6 +188,40 @@ impl Manifest {
         )
     }
 
+    /// Keeps in `known` the lists that this run did not sync cleanly.
+    fn remember(
+        &mut self,
+        vdir: &Path,
+        states: &BTreeMap<String, CollState>,
+        uncertain: bool,
+    ) -> io::Result<()> {
+        let mut known = std::mem::take(&mut self.known);
+        for (c, files) in &self.lists {
+            known.entry(c.clone()).or_insert_with(|| files.clone());
+        }
+        for (c, files) in known {
+            let clean = matches!(states.get(&c), Some(CollState::Ok | CollState::Conflict));
+            if clean && !uncertain {
+                continue;
+            }
+            // What the run brought before it failed.
+            let mut all: BTreeSet<String> = files.into_iter().collect();
+            if plain_name(&c) {
+                all.extend(listing(vdir, &c)?);
+            }
+            self.known.insert(c, all.into_iter().collect());
+        }
+        Ok(())
+    }
+
+    /// The files of `coll` that the server may still have and Twydo did not remove (see
+    /// [`Manifest::emptied_by`] for `pending`); `None` when that is not known.
+    pub fn expected(&self, coll: &str, pending: &[Entry]) -> Option<BTreeSet<String>> {
+        let files = self.known.get(coll).or(self.lists.get(coll))?;
+        let there = files.iter().filter(|f| !removed_by(f, pending));
+        Some(there.cloned().collect())
+    }
+
     /// Whether `pending` (in commit order, as [`crate::store::journal::Journal::pending`]
     /// returns it) accounts for `coll` being empty: the manifest lists at least one file
     /// for it, and the last pending write to each of them removed it. No entry for the
@@ -198,14 +230,7 @@ impl Manifest {
         let Some(files) = self.lists.get(coll) else {
             return false;
         };
-        !files.is_empty()
-            && files.iter().all(|f| {
-                pending
-                    .iter()
-                    .flat_map(|e| &e.writes)
-                    .rfind(|w| &w.path == f)
-                    .is_some_and(|w| w.after.is_none())
-            })
+        !files.is_empty() && files.iter().all(|f| removed_by(f, pending))
     }
 
     /// Whether every `.ics` file now in `vdir/coll` (plain files, not dot-files: the
@@ -239,6 +264,50 @@ impl Manifest {
             Err(e) => Err(e),
         }
     }
+}
+
+/// Whether the last pending write to `file` removed it. A restore that was undone counts for
+/// nothing, neither of the two: the file is gone for the reason it was gone before.
+fn removed_by(file: &str, pending: &[Entry]) -> bool {
+    let mut undone: BTreeSet<&str> = BTreeSet::new();
+    for e in pending.iter().rev() {
+        let Some(w) = e.writes.iter().rfind(|w| w.path == file) else {
+            continue;
+        };
+        if undone.contains(e.id.as_str()) {
+            continue;
+        }
+        match &e.inverse_of {
+            Some(restore) if e.kind == RESTORE && w.after.is_none() => {
+                undone.insert(restore);
+            }
+            _ => return w.after.is_none(),
+        }
+    }
+    false
+}
+
+/// The task files of list `coll` as `<coll>/<file>`, sorted; none without its directory.
+fn listing(vdir: &Path, coll: &str) -> io::Result<Vec<String>> {
+    let dir = match fs::read_dir(vdir.join(coll)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        r => r?,
+    };
+    let mut files = Vec::new();
+    for d in dir {
+        let d = d?;
+        let Some(name) = d.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if name.starts_with('.') || !name.ends_with(".ics") {
+            continue;
+        }
+        if d.file_type()?.is_file() {
+            files.push(format!("{coll}/{name}"));
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 fn plain_name(s: &str) -> bool {

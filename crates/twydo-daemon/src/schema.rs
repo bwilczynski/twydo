@@ -16,7 +16,7 @@ use crate::protocol::admin::{
 };
 use crate::protocol::backup::{
     BackupDiffParams, BackupDismissParams, BackupFindParams, BackupInitResult, BackupMade,
-    BackupSettleParams, BackupStatus, BackupVerifyParams,
+    BackupSettleParams, BackupStatus, BackupVerifyParams, RestoreParams, RestorePreviewParams,
 };
 use crate::protocol::events::{EventEnvelope, Heartbeat, Missed};
 use crate::protocol::filters::{
@@ -40,6 +40,7 @@ use crate::protocol::wire::WireSnapshot;
 use twydo_core::backup::compare::Diff;
 use twydo_core::backup::find::FindResult;
 use twydo_core::backup::overview::{Checked, Entry};
+use twydo_core::backup::restore::Preview;
 
 /// An empty params or result object.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -172,6 +173,18 @@ pub const METHODS: &[MethodSpec] = &[
         false,
         of::<BackupVerifyParams>,
         of::<Vec<Checked>>,
+    ),
+    m(
+        "backup.preview",
+        false,
+        of::<RestorePreviewParams>,
+        of::<Preview>,
+    ),
+    m(
+        "backup.restore",
+        false,
+        of::<RestoreParams>,
+        of::<JobStarted>,
     ),
     m(
         "backup.dismiss",

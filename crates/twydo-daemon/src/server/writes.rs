@@ -75,6 +75,10 @@
 //!   the reload. Taking a session mutex under the long lane is safe: a holder of a session
 //!   mutex never waits for a long job (task writes get `LongBusy` at once; the waiting writes
 //!   take no session mutex).
+//! - a restore ([`super::backup::restore`]): the drain passes, then the vdir lock, let go while
+//!   it waits for the backup thread to write what it read, then the vdir lock again for the last
+//!   check and the commit; then the publisher (`reload`). The backup thread takes neither lane
+//!   nor vdir lock for that, and does not wait for the lane while a restore holds it.
 //! - the job records' `JobStore.lock`: a leaf, held around one record's read-modify-write.
 //!
 //! When the job lets the lane go, its drain hook ([`drain_queue`]) runs while the lane is
@@ -474,7 +478,7 @@ fn finish_drained_after_failure(shared: &Shared, drained: Vec<Drained>) {
 /// Accepted for now: if an outside process takes the vdir lock between our commit and this
 /// reload, the reload (and so the applied reply, or the release of the lane after a drain)
 /// waits for it to be released.
-fn publish_applied(shared: &Shared, entry: Option<&str>, drained: &[Drained]) -> u64 {
+pub(super) fn publish_applied(shared: &Shared, entry: Option<&str>, drained: &[Drained]) -> u64 {
     let mut uids = Vec::new();
     if let Ok(j) = Journal::open(&shared.state_dir) {
         let ids = drained

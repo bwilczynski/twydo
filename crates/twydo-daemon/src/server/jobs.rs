@@ -186,7 +186,8 @@ impl JobStore {
     pub fn interrupt_unfinished(&self) -> io::Result<usize> {
         let mut n = 0;
         for r in self.all()? {
-            if !r.view.state.is_final() {
+            // A restore may have been carried out: recovery tells (`backup::end_interrupted`).
+            if !r.view.state.is_final() && r.view.kind != JobKind::Restore {
                 // A record that cannot be rewritten is logged; the others are still marked.
                 match self.set_state(&r.view.job_id, JobState::Interrupted) {
                     Ok(_) => n += 1,
@@ -198,6 +199,14 @@ impl JobStore {
             }
         }
         Ok(n)
+    }
+
+    /// The records of `kind` that have not ended.
+    pub fn unfinished(&self, kind: JobKind) -> io::Result<Vec<JobView>> {
+        let all = self.all()?.into_iter().map(|r| r.view);
+        Ok(all
+            .filter(|v| v.kind == kind && !v.state.is_final())
+            .collect())
     }
 
     /// Removes the ended records that ended (or, without an end, were created) before

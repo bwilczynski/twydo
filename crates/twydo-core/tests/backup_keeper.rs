@@ -637,3 +637,22 @@ fn a_name_the_backup_disk_does_not_take_makes_the_draft_unusable() {
     // Or it would hold up every later backup.
     assert!(twydo_core::backup::keeper::is_unusable(&e), "{e}");
 }
+
+#[test]
+fn a_backup_in_use_outlives_the_one_made_meanwhile() {
+    let env = Env::new();
+    let k = env.keeper();
+    let mut all = vec![];
+    for h in 0..3 {
+        let at = t0() + Duration::hours(h);
+        let d = draft(Reason::Auto, at, 20 - h as usize);
+        all.push(made(k.save(None, d, at).unwrap()));
+    }
+    let now = t0() + Duration::days(4);
+    let mut d = draft(Reason::BeforeRestore, now, 18);
+    d.keeps = Some(all[1].clone());
+    made(k.save(None, d, now).unwrap());
+    let left = ids(&env.default());
+    assert!(left.contains(&all[1]), "{left:?}");
+    assert!(!left.contains(&all[0]), "the others go as always");
+}

@@ -148,6 +148,8 @@ pub fn dispatch(
         "backup.find" => super::backup::find_tasks(shared, parse(params)?),
         "backup.diff" => super::backup::compare(shared, parse(params)?),
         "backup.verify" => super::backup::verify(shared, parse(params)?),
+        "backup.preview" => super::backup::preview(shared, parse(params)?),
+        "backup.restore" => super::backup::restore(shared, conn, parse(params)?),
         "backup.dismiss" => super::backup::dismiss(shared, parse(params)?),
         "backup.settle" => super::backup::settle(shared, parse(params)?),
         "input.parse" => super::admin::input_parse(shared, parse(params)?),

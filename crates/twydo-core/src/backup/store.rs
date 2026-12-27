@@ -143,6 +143,8 @@ pub struct Draft {
     pub drop: Option<String>,
     /// The new backup's sequence is higher than this, also after the newest ones were deleted.
     pub after: u64,
+    /// A backup in use: making this one does not remove it.
+    pub keeps: Option<String>,
 }
 
 impl Draft {
@@ -157,6 +159,7 @@ impl Draft {
             incomplete: Vec::new(),
             drop: None,
             after: 0,
+            keeps: None,
         }
     }
 }
@@ -695,10 +698,19 @@ impl Store {
 
     /// Reads and checks backup `id` completely.
     pub fn read(&self, id: &str) -> io::Result<Verified> {
+        self.read_with(id, &mut |_, e| Err(e))
+    }
+
+    /// [`Store::read`], with a say about each file that fails (see [`read_backup`]).
+    pub fn read_with(
+        &self,
+        id: &str,
+        bad: &mut dyn FnMut(&str, io::Error) -> io::Result<()>,
+    ) -> io::Result<Verified> {
         check_id(id)?;
         let _lock = self.read_lock();
         self.check_id_on_disk()?;
-        let v = match read_backup(&self.dir.join(id), &mut |_, e| Err(e)) {
+        let v = match read_backup(&self.dir.join(id), bad) {
             Err(e) => {
                 self.still_there(&e)?;
                 return Err(e);

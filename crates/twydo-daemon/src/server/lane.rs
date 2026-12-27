@@ -10,6 +10,7 @@ use std::sync::{Condvar, Mutex};
 pub enum LongKind {
     Sync,
     List,
+    Restore,
     Test,
 }
 
@@ -86,12 +87,27 @@ impl Lane {
     /// cannot be queued (`conflicts.resolve`, the journal methods). Take it holding no session
     /// mutex; see the lock order in `writes.rs`.
     pub fn write_waiting(&self) -> WriteGuard<'_> {
+        self.write_waiting_unless(|_| false)
+            .expect("no job is refused")
+    }
+
+    /// [`Lane::write_waiting`], except that it does not wait for a long job `f` names: that one
+    /// waits for the caller.
+    pub fn write_waiting_unless(
+        &self,
+        f: impl Fn(LongKind) -> bool,
+    ) -> Result<WriteGuard<'_>, LongBusy> {
         let mut h = self.holder.lock().unwrap();
-        while *h != Holder::Free {
-            h = self.cv.wait(h).unwrap();
+        loop {
+            match *h {
+                Holder::Free => {
+                    *h = Holder::Write;
+                    return Ok(WriteGuard { lane: self });
+                }
+                Holder::Long(kind) if f(kind) => return Err(LongBusy(kind)),
+                _ => h = self.cv.wait(h).unwrap(),
+            }
         }
-        *h = Holder::Write;
-        WriteGuard { lane: self }
     }
 
     /// Takes the token for a long job, waiting until it is free.

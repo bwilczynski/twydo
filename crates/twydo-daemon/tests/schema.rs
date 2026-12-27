@@ -243,6 +243,7 @@ fn every_open_enum_reads_an_unknown_value() {
             "JobResult",
             "JobState",
             "OpState",
+            "RestoreState",
             "SectionKey",
             "SyncOutcome",
             "SyncReason",

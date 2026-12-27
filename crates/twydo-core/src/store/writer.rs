@@ -333,9 +333,8 @@ impl Locked<'_> {
         for (rel, source) in &p.holds {
             self.writer.check_holds(rel, Some(source))?;
         }
-        for f in p.family.iter().chain(&p.families) {
-            self.writer.check_family(f)?;
-        }
+        self.writer
+            .check_families(p.family.iter().chain(&p.families))?;
         let mut entry = p.entry;
         entry.notices = p.notices;
         entry.id = new_op_id(now);
@@ -372,9 +371,7 @@ impl Locked<'_> {
             w.check_holds(&write.path, write.after.as_deref())?;
         }
         let (family, families) = revert_guards(&e);
-        for family in family.iter().chain(&families) {
-            w.check_family(family)?;
-        }
+        w.check_families(family.iter().chain(&families))?;
         for (rel, content) in &e.holds {
             w.check_holds(rel, Some(content))?;
         }
@@ -683,10 +680,13 @@ fn changes_membership(e: &Entry) -> bool {
 }
 
 impl Writer {
-    /// Refuse with [`WriteError::Stale`] (naming the file) if the parent's list now holds an
-    /// item of the parent that was not loaded. The caller holds the lock.
-    pub(super) fn check_family(&self, f: &super::journal::FamilyGuard) -> Result<(), WriteError> {
-        super::journal::check_family(&self.vdir, f).map_err(|err| match err {
+    /// Refuse with [`WriteError::Stale`] (naming the file) if a list now holds an item of one
+    /// of the parents that was not loaded. The caller holds the lock.
+    pub(super) fn check_families<'a>(
+        &self,
+        families: impl IntoIterator<Item = &'a super::journal::FamilyGuard>,
+    ) -> Result<(), WriteError> {
+        super::journal::check_families(&self.vdir, families).map_err(|err| match err {
             super::journal::ApplyError::Conflict { path } => {
                 WriteError::Stale(self.vdir.join(path))
             }

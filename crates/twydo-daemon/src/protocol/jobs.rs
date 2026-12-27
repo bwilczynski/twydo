@@ -42,6 +42,7 @@ pub enum JobKind {
     ListExport,
     ListForget,
     ListRecover,
+    Restore,
     /// A value this client does not know: a newer daemon sent it. Never sent by the daemon
     /// this client was built with; see "Unknown values" in the daemon spec §6.2.
     #[serde(other)]
@@ -126,6 +127,14 @@ pub enum JobResult {
         op_id: Option<String>,
         applied: bool,
         message: String,
+    },
+    /// `backup.restore` put `tasks` tasks back as operation `op_id`.
+    Restored {
+        op_id: String,
+        tasks: usize,
+        /// The backup made just before; absent when a crash came between.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backup: Option<String>,
     },
     /// A value this client does not know: a newer daemon sent it. Never sent by the daemon
     /// this client was built with; see "Unknown values" in the daemon spec §6.2.
