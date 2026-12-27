@@ -25,6 +25,7 @@ use twydo_core::sync::resolve::Keep;
 use twydo_core::views::Snapshot;
 use twydo_daemon::protocol::admin::WireKeep;
 use twydo_daemon::protocol::methods::ConfigStatus;
+use twydo_daemon::server::sessions::QUEUED;
 
 use crate::app::{App, ClientSync, Outcome, Pane, SYNC_DONE};
 use crate::ui;
@@ -342,8 +343,14 @@ fn show_refusals(app: &mut App, session: &mut Session) {
     }
     let (ids, mut shown): (Vec<String>, Vec<String>) = session.unshown.drain(..).unzip();
     session.link.send(Command::Ack(ids));
-    shown.extend(app.message.take().filter(|m| m != SYNC_DONE));
+    shown.extend(app.message.take().filter(|m| outlives_refusal(m)));
     app.message = Some(shown.join(" \u{b7} "));
+}
+
+/// Whether `message` still holds when a queued write was refused. What was said when a write
+/// queued does not: its `u to undo` would undo another one.
+fn outlives_refusal(message: &str) -> bool {
+    message != SYNC_DONE && !message.contains(QUEUED)
 }
 
 fn apply(app: &mut App, session: &mut Session, update: Update) {
@@ -413,7 +420,7 @@ fn status_update(app: &mut App, session: &mut Session, status: ClientSync) {
             let mut shown = notes.clone();
             // Refusals about to be shown keep what the line said.
             if session.unshown.len() > before {
-                shown.extend(app.message.take().filter(|m| m != SYNC_DONE));
+                shown.extend(app.message.take().filter(|m| outlives_refusal(m)));
             }
             app.message = Some(shown.join(" \u{b7} "));
         }

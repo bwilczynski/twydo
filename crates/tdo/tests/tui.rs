@@ -207,6 +207,8 @@ fn refusals_are_shown_once_and_acknowledged() {
     pump(&mut app, &mut session, "the refusal", |a| {
         a.message.as_deref().is_some_and(|m| m.contains(refusal))
     });
+    // Without what was said when it queued: "u to undo" would undo an older write now.
+    assert_eq!(app.message.as_deref(), Some(refusal));
     // The loop acknowledged it: the daemon's status no longer lists it.
     let c = env.connect(&env.socket());
     let end = Instant::now() + BOUND;
