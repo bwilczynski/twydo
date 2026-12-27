@@ -98,6 +98,12 @@ pub enum OpCommand {
         #[arg(long, help = WAIT_HELP)]
         wait: bool,
     },
+    /// Make a new open task from a task, with its subtasks and without dates
+    Clone {
+        uid: String,
+        #[arg(long, help = WAIT_HELP)]
+        wait: bool,
+    },
     /// Delete a task
     Delete {
         uid: String,
@@ -676,6 +682,10 @@ fn run_inner(target: &Target, cmd: OpCommand) -> Result<(), Failure> {
         OpCommand::Reopen { uid, wait: w } => {
             wait = w;
             Op::Reopen { uid }
+        }
+        OpCommand::Clone { uid, wait: w } => {
+            wait = w;
+            Op::Clone { uid }
         }
         OpCommand::Delete { uid, all, wait: w } => {
             wait = w;

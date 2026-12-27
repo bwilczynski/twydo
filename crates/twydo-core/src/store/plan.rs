@@ -36,6 +36,8 @@ pub(super) fn plan_in(
     let plan = planned.plan;
     let notices = planned.notices;
     let holds = plan.holds;
+    // The originals of a clone are checked at the commit only: undo and redo check what the
+    // entry holds, and must not depend on them.
     let entry = Entry {
         format: FORMAT,
         id: new_op_id(now),
@@ -57,9 +59,13 @@ pub(super) fn plan_in(
     };
     Ok(Prepared {
         entry,
-        holds,
+        holds: holds.into_iter().chain(plan.sources).collect(),
         family: None,
-        families: plan.families,
+        families: plan
+            .families
+            .into_iter()
+            .chain(plan.source_families)
+            .collect(),
         notices,
     })
 }
@@ -78,6 +84,10 @@ pub(super) struct Plan {
     /// Loaded files the op reads but does not write (`rel`, loaded bytes): a family member
     /// left as it is. Each must still hold its bytes when the entry is applied.
     pub(super) holds: Vec<(String, String)>,
+    /// The originals of a clone, and their family: as `holds` and `families`, but checked only
+    /// when the entry is committed.
+    pub(super) sources: Vec<(String, String)>,
+    pub(super) source_families: Vec<FamilyGuard>,
 }
 
 /// The loaded resource an operation targets.

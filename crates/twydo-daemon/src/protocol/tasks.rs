@@ -8,6 +8,7 @@ use twydo_core::edit::Op;
 use twydo_core::form::{Field, FormBasis, FormValues};
 use twydo_core::model::CustomField;
 
+use super::op::ReceivedOp;
 use super::views::{RowList, SubtaskCount};
 use twydo_core::views::FamilyFacts;
 
@@ -162,6 +163,7 @@ pub struct TasksFormResult {
     /// The form these values make: on `changed_since`, the rebased one.
     pub form: FormState,
     /// The write, when every field reads and something would change.
+    #[schemars(with = "Option<ReceivedOp>")]
     pub op: Option<Op>,
     /// Why `op` is none (`no changes`, `title must not be empty`, ...).
     pub error: Option<String>,
@@ -181,6 +183,7 @@ pub struct TasksFormResult {
 /// The write that moves the due of one occurrence only.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct OnceSave {
+    #[schemars(with = "ReceivedOp")]
     pub op: Op,
     /// what the editor would write differently from what was typed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

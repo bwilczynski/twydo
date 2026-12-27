@@ -22,11 +22,13 @@ use crate::model::own::{
 use crate::model::repeat::{End, RRule};
 use crate::recur::{self, DayEdit};
 
+mod clone;
 mod complete;
 mod family;
 mod fields;
 mod tags;
 
+pub use clone::cloned;
 pub use complete::{Repeated, complete, complete_repeating, reopen, reopen_ended};
 pub use family::{
     advance_member, complete_in_place, moved, moved_alone, parent_step, remap_references,

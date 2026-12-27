@@ -54,8 +54,28 @@ the repeat semantics. Reopening a completed occurrence reopens it without advanc
 
 Moving a task to another list gives it a new UID and updates family links. Moving a parent moves
 its subtasks. Deleting a parent deletes its family after confirmation when open subtasks exist.
+
 Undo and recovery preserve exact file bytes for changes outside the operation and guard against
 stale family membership.
+
+## Cloning
+
+Cloning makes a new task from an existing one, open, with all its subtasks open: for a checklist you
+use again, such as one for travel. The original stays as it is. `tdo op clone <uid>`
+does it.
+
+- **Kept:** list, title, notes, tags, subtasks in their order, "every time" custom fields, the names of
+  "this time" fields, and properties Twydo does not know.
+- **Cleared:** due, start, repeat, alerts and the values of "this time" fields.
+- Completed and cancelled subtasks are cloned as open ones. The completed copies that a repeating
+  subtask has left are not cloned beside it. If only such copies are left of a subtask, the latest is.
+- A finished round of a repeating checklist can be cloned too. The clone does not repeat.
+- A subtask is cloned alone, after its open and completed siblings, under the same parent.
+
+A clone is refused, with nothing written, when the task or one of its subtasks is
+[read-only](data-model.md#read-only-resources) for another reason than being cancelled, when its subtasks
+are unclear (a third level), when a task file in any list cannot be read, or when the original changed
+before the clone was written, for example in a sync it waited for. Undo removes the whole clone.
 
 ## Repeats
 

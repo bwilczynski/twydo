@@ -121,6 +121,7 @@ pub(super) fn plan(
         Op::Delete { .. } => w.delete()?,
         Op::Complete { uid } => w.complete(uid)?,
         Op::Reopen { uid } => w.reopen(uid)?,
+        Op::Clone { .. } => w.clone_family()?,
     }
     w.renumber()?;
     w.finish()
@@ -140,7 +141,8 @@ struct Work<'a> {
     created: Option<String>,
     /// The UID allocated for the completed copy of a repeating task.
     copy: Option<String>,
-    /// The UIDs allocated for the copies of its members, which hang from `copy`.
+    /// The UIDs allocated for the copies of its members, which hang from `copy`, or for the
+    /// subtasks of a clone, which hang from `created`.
     member_copies: Vec<String>,
     /// Members the entry reads but leaves as they are.
     held: Vec<usize>,
@@ -279,6 +281,34 @@ impl Work<'_> {
         Ok(())
     }
 
+    /// The clone of the target, then those of its subtasks, numbered in their order.
+    fn clone_family(&mut self) -> Result<(), WriteError> {
+        self.kind = "clone";
+        let uid = |i: usize| self.snap.tasks[i].uid.clone();
+        let map: BTreeMap<String, String> = self
+            .fx
+            .cloned
+            .iter()
+            .map(|m| (uid(m.idx), new_uid()))
+            .collect();
+        for (n, m) in self.fx.cloned.iter().enumerate() {
+            let t = self.planner.target(self.snap, &uid(m.idx))?;
+            let new = map[&uid(m.idx)].clone();
+            let rank = match n {
+                0 => self.fx.new_rank,
+                n => Some(i64::try_from(n).map_err(|_| invariant())?),
+            };
+            let cal = edit::cloned(&t.cal, &map, rank, self.now)?;
+            self.writes.push(create(&t.collection, &new, &cal)?);
+            self.uids.push(new.clone());
+            match n {
+                0 => self.created = Some(new),
+                _ => self.member_copies.push(new),
+            }
+        }
+        Ok(())
+    }
+
     /// Delete the target and every member of it, whatever its state.
     fn delete(&mut self) -> Result<(), WriteError> {
         self.kind = "delete";
@@ -394,9 +424,18 @@ impl Work<'_> {
                 holds.push(held);
             }
         }
-        let families = self.guards(&holds)?;
+        let families = self.guards(&self.fx.heads, &holds)?;
+        let mut sources = Vec::new();
+        let cloned = self.fx.cloned.iter().map(|m| &m.idx);
+        for &i in cloned.chain(&self.fx.passed_over) {
+            let uid = &self.snap.tasks[i].uid;
+            sources.push(self.planner.target(self.snap, uid)?.hold());
+        }
+        let source_families = self.guards(self.fx.cloned_head.as_slice(), &sources)?;
         Ok(OwnPlan {
             plan: Plan {
+                sources,
+                source_families,
                 families,
                 kind: self.kind,
                 uids: self.uids,
@@ -409,7 +448,11 @@ impl Work<'_> {
 
     /// One guard per family head. The member set covers the held and the written paths too,
     /// so the entry's own files never count as newcomers.
-    fn guards(&self, holds: &[(String, String)]) -> Result<Vec<FamilyGuard>, WriteError> {
+    fn guards(
+        &self,
+        heads: &[Head],
+        holds: &[(String, String)],
+    ) -> Result<Vec<FamilyGuard>, WriteError> {
         let covered: BTreeSet<String> = self
             .writes
             .iter()
@@ -417,7 +460,7 @@ impl Work<'_> {
             .chain(holds.iter().map(|h| h.0.clone()))
             .collect();
         let mut out = Vec::new();
-        for head in &self.fx.heads {
+        for head in heads {
             out.push(match head {
                 Head::Existing { uid, members } => {
                     let mut loaded = covered.clone();
@@ -442,31 +485,14 @@ impl Work<'_> {
                     collection,
                 } => {
                     let uid = self.created.clone().ok_or_else(invariant)?;
-                    FamilyGuard {
-                        collection: collection.clone(),
-                        loaded: BTreeSet::from([format!(
-                            "{collection}/{}",
-                            crate::edit::file_name(&uid)
-                        )]),
-                        parent_uid: uid,
-                        parent_aliases: BTreeSet::new(),
-                    }
+                    self.allocated(collection, uid)
                 }
                 Head::Allocated {
                     slot: Slot::Copy,
                     collection,
                 } => {
                     let uid = self.copy.clone().ok_or_else(invariant)?;
-                    let loaded = std::iter::once(&uid)
-                        .chain(&self.member_copies)
-                        .map(|u| format!("{collection}/{}", crate::edit::file_name(u)))
-                        .collect();
-                    FamilyGuard {
-                        collection: collection.clone(),
-                        loaded,
-                        parent_uid: uid,
-                        parent_aliases: BTreeSet::new(),
-                    }
+                    self.allocated(collection, uid)
                 }
                 Head::Allocated {
                     slot: Slot::Moved(_),
@@ -486,6 +512,20 @@ impl Work<'_> {
             });
         }
         Ok(out)
+    }
+
+    /// The guard of a new head and the members written with it.
+    fn allocated(&self, collection: &str, uid: String) -> FamilyGuard {
+        let loaded = std::iter::once(&uid)
+            .chain(&self.member_copies)
+            .map(|u| format!("{collection}/{}", crate::edit::file_name(u)))
+            .collect();
+        FamilyGuard {
+            collection: collection.to_owned(),
+            loaded,
+            parent_uid: uid,
+            parent_aliases: BTreeSet::new(),
+        }
     }
 }
 

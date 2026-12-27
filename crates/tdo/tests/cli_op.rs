@@ -531,6 +531,42 @@ fn write_checklist(env: &Env) {
 }
 
 #[test]
+fn clone_prints_the_operation_and_its_undo_removes_it() {
+    let env = Env::new();
+    write_checklist(&env);
+    let before = list_files(&env);
+    let o = env.op(&["clone", "cl-p"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(op_id_ok(&out(&o)), "stdout was {:?}", out(&o));
+    assert_eq!(list_files(&env).len(), before.len() + 1);
+    let o = env.op(&["undo", out(&o).trim()]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(list_files(&env), before);
+
+    let o = env.op(&["clone", "nothing"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("task not found"), "{}", err(&o));
+}
+
+/// The clone waits for a sync, and `--wait` for the clone.
+#[test]
+fn clone_waits_behind_a_sync() {
+    use twydo_daemon::server::lane::LongKind;
+    let env = Env::new();
+    write_checklist(&env);
+    let d = env.in_process_daemon();
+    let before = list_files(&env).len();
+    let lock = d.hold_long(LongKind::Test);
+    let child = env.spawn_op(&["clone", "cl-p", "--wait"]);
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(list_files(&env).len(), before);
+    drop(lock);
+    let o = child.wait_with_output().unwrap();
+    assert!(op_id_ok(&out(&o)), "{} {}", out(&o), err(&o));
+    assert_eq!(list_files(&env).len(), before + 1);
+}
+
+#[test]
 fn add_item_under_checklist() {
     let env = Env::new();
     write_checklist(&env);

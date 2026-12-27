@@ -5,6 +5,7 @@ pub mod filters;
 pub mod jobs;
 pub mod lists;
 pub mod methods;
+pub mod op;
 pub mod query;
 pub mod reports;
 pub mod rpc;

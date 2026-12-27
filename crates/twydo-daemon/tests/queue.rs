@@ -421,6 +421,49 @@ fn op_get_follows_a_queued_op_to_its_outcome() {
     assert_eq!(op_get(&c, None, Some(&rid)), by_id);
 }
 
+/// The client moves its cursor to the UID, so the answer names it before the row is shown.
+#[test]
+fn every_answer_about_a_clone_names_it() {
+    let fx = Fixture::new(&[
+        ("inbox", "u1", "One", None),
+        ("inbox", "s1", "Step", Some("u1")),
+    ]);
+    let td = TestDaemon::start(&fx);
+    let (c, other) = (td.client(), td.client());
+    let clone = || Op::Clone { uid: "u1".into() };
+    let send = |c: &Client, rid: &str| common::submit_at(c, common::based(c), rid, clone());
+    let titled = |uid: &str| {
+        let s = snapshot(&c);
+        let t = s.tasks.iter().find(|t| t.task.uid == uid);
+        t.map(|t| (t.task.summary.clone(), t.rev.clone()))
+    };
+    let applied = send(&c, "C1").unwrap().created.expect("applied");
+    assert_eq!(
+        titled(&applied.uid),
+        Some(("One".into(), applied.rev.clone()))
+    );
+
+    let job = td.handle().hold_long(LongKind::Test);
+    let queued = send(&c, "C2").unwrap();
+    assert_eq!(queued.outcome, WriteOutcome::Queued);
+    let mine = queued.created.expect("queued");
+    let theirs = send(&other, "C3").unwrap().created.expect("queued");
+    assert_ne!(mine.uid, theirs.uid, "two clones of one task");
+    let again = send(&c, "C2").unwrap().created;
+    assert_eq!(again, Some(mine.clone()), "asked again while queued");
+    drop(job);
+    snapshot_until(&c, "both clones", |s| {
+        let there = |uid: &str| s.tasks.iter().any(|t| t.task.uid == uid && !t.pending);
+        there(&mine.uid) && there(&theirs.uid)
+    });
+    assert_eq!(titled(&mine.uid), Some(("One".into(), mine.rev.clone())));
+    drop(td);
+    let td = TestDaemon::start(&fx);
+    let again = send(&td.client(), "C2").unwrap();
+    assert_eq!(again.message, "already applied");
+    assert_eq!(again.created, Some(mine), "asked again after a restart");
+}
+
 #[test]
 fn an_outside_lock_at_drain_leaves_items_for_the_next_drain() {
     let fx = fx();
