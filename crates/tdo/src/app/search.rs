@@ -46,6 +46,11 @@ impl App {
         let (snap, now) = (&self.snapshot, self.now);
         match self.view {
             View::Search => build_search(snap, &self.query.hits, now, self.expansion()),
+            View::Filter(_) => {
+                let none = Hits::default();
+                let hits = self.open_found().map_or(&none, |f| &f.hits);
+                build_search(snap, hits, now, self.expansion())
+            }
             _ => build_view(snap, &self.view, now, self.expansion()),
         }
     }
@@ -55,6 +60,9 @@ impl App {
         let (snap, now) = (&self.snapshot, self.now);
         match self.view {
             View::Search => search_nested_count(snap, &self.query.hits, now, idx),
+            View::Filter(_) => self
+                .open_found()
+                .map_or(0, |f| search_nested_count(snap, &f.hits, now, idx)),
             _ => nested_count(snap, &self.view, now, idx),
         }
     }
@@ -63,6 +71,7 @@ impl App {
     pub fn expansion(&self) -> &Expansion {
         match self.view {
             View::Search => &self.query.expansion,
+            View::Filter(_) => &self.filters.expansion,
             _ => &self.expansion,
         }
     }
@@ -70,6 +79,7 @@ impl App {
     pub(super) fn expansion_mut(&mut self) -> &mut Expansion {
         match self.view {
             View::Search => &mut self.query.expansion,
+            View::Filter(_) => &mut self.filters.expansion,
             _ => &mut self.expansion,
         }
     }

@@ -3,6 +3,7 @@
 
 mod command;
 mod drawn;
+mod filters;
 mod hint;
 mod list_move;
 mod lists;
@@ -20,6 +21,7 @@ pub use recovery::{Confirmation, RecoveryPanel};
 pub use sync_activity::SyncActivity;
 pub use sync_state::ClientSync;
 
+pub use filters::{FilterResults, Found};
 pub use list_move::ListMove;
 pub use lists::{CollectionBackups, ListAction, ListCompletion, server_values};
 pub use newrow::NewRow;
@@ -219,6 +221,8 @@ pub struct App {
     pub expansion: Expansion,
     /// The query of the Search view and its results.
     pub query: QueryState,
+    /// What the saved filters found.
+    pub filters: FilterResults,
     pub mode: Mode,
     /// The text being typed in Search or Command mode.
     pub input: String,
@@ -336,6 +340,7 @@ impl App {
             sidebar_cursor: 0,
             expansion: Expansion::default(),
             query: QueryState::default(),
+            filters: FilterResults::default(),
             mode: Mode::Normal,
             input: String::new(),
             input_caret: Caret::End,
@@ -373,6 +378,7 @@ impl App {
             details_max: Cell::new(0),
             rows_hidden: Cell::new(false),
         };
+        app.run_filters();
         // The Inbox may come before Today in the sidebar.
         app.sync_sidebar();
         app
@@ -400,9 +406,10 @@ impl App {
     /// order, those without one after, by display name. The renderer draws exactly this, so
     /// navigation follows what is shown. While a list is being moved, its heading shows the
     /// order being moved, as long as the heading still holds exactly those lists. Search, which
-    /// only the TUI has, follows Done.
+    /// only the TUI has, follows Done, and the saved filters follow Search.
     pub fn sidebar_entries(&self) -> Vec<SidebarEntry> {
-        search::with_search_entry(self.with_move_overlay(sidebar(&self.snapshot)))
+        let lists = self.with_move_overlay(sidebar(&self.snapshot));
+        filters::with_filters(search::with_search_entry(lists), &self.snapshot)
     }
 
     /// The selectable sidebar entries, in display order; `sidebar_cursor` indexes this.
@@ -503,6 +510,7 @@ impl App {
         self.now = now;
         if self.today() != day {
             self.run_query();
+            self.run_filters();
         }
         self.restore(uid.clone());
         if self.selected_uid() != uid {
@@ -549,6 +557,7 @@ impl App {
         self.snapshot = s;
         // The results are indexes into the snapshot: before anything reads a row.
         self.run_query();
+        self.run_filters();
         self.follow_queued();
         // The row under a pending `d`, `g` or `x` may have changed: the second key starts afresh.
         self.drop_pending();
@@ -564,6 +573,7 @@ impl App {
         {
             self.view = View::Today;
         }
+        self.leave_lost_filter();
         // The sidebar cursor follows the open view. A view missing from the sidebar keeps the
         // cursor on the entry it was on, so the next move steps from where it is drawn.
         let items = self.sidebar_items();
@@ -727,6 +737,7 @@ impl App {
             self.view = view;
             self.cursor = 0;
             self.search = None;
+            self.filters.expansion = Expansion::default();
         }
     }
 
@@ -915,6 +926,7 @@ impl App {
         // Borrowed beside the snapshot, so not through `expansion_mut`.
         let expansion = match self.view {
             View::Search => &mut self.query.expansion,
+            View::Filter(_) => &mut self.filters.expansion,
             _ => &mut self.expansion,
         };
         expansion.toggle(&self.snapshot, &self.view, i);

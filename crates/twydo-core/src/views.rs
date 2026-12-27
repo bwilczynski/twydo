@@ -359,6 +359,9 @@ pub enum View {
     /// The results of a query. Its tasks come from [`Hits`], so only [`build_search`] and
     /// [`search_nested_count`] show any; the sidebar of this module never lists it.
     Search,
+    /// The results of a saved filter, by its name: the tasks and the layout of [`View::Search`]
+    /// for its query. The sidebar of this module never lists it either.
+    Filter(String),
 }
 
 /// The Next N Days view the sidebar shows.
@@ -567,6 +570,7 @@ pub fn view_name(snap: &Snapshot, view: &View) -> String {
         View::NextDays(n) => format!("Next {n} Days"),
         View::List(id) => list_name(snap, id),
         View::Search => "Search".into(),
+        View::Filter(name) => name.clone(),
     }
 }
 
@@ -736,7 +740,7 @@ fn eligible(s: &Snapshot, idx: usize, v: &View, c: &Clock) -> bool {
                 && c.when(t.due.as_ref())
                     .is_some_and(|w| (w.date() - c.today).num_days() < i64::from(*n))
         }
-        View::Search => false,
+        View::Search | View::Filter(_) => false,
     }
 }
 
@@ -903,7 +907,7 @@ fn plan(s: &Snapshot, v: &View) -> Plan {
     match v {
         View::Today => flat(Key::Field(SortField::Due), true),
         View::Done => flat(Key::Completed, false),
-        View::Search => flat(Key::Field(SortField::Due), false),
+        View::Search | View::Filter(_) => flat(Key::Field(SortField::Due), false),
         View::All | View::NextDays(_) => Plan {
             key: Key::Field(Sort::default().field),
             descending: Sort::default().descending,
@@ -987,7 +991,7 @@ impl Expansion {
 fn flat_child(s: &Snapshot, v: &View, c: &Clock, k: usize) -> bool {
     let t = &s.tasks[k];
     match v {
-        View::Search => true,
+        View::Search | View::Filter(_) => true,
         View::Done => t.status == Status::Completed,
         _ => t.status == Status::Open && !c.future_start(t),
     }
@@ -1004,7 +1008,9 @@ fn group_of(s: &Snapshot, v: &View, plan: &Plan, c: &Clock, idx: usize) -> DateG
         (_, Key::Field(SortField::Title | SortField::Creation) | Key::Completed) => {
             DateGroup::Ungrouped
         }
-        (View::Search, _) if s.tasks[idx].status != Status::Open => DateGroup::Done,
+        (View::Search | View::Filter(_), _) if s.tasks[idx].status != Status::Open => {
+            DateGroup::Done
+        }
         (_, Key::Field(f)) => group_by(s, idx, c, *v == View::Today, f),
     }
 }
@@ -1079,7 +1085,7 @@ impl<'a> Layout<'a> {
         let (s, c, plan) = (self.s, &self.c, &self.plan);
         let mut top: Vec<usize> = (0..s.tasks.len()).filter(|&i| self.is_root(i)).collect();
         top.sort_by(|&a, &b| {
-            if *self.v == View::Search {
+            if matches!(self.v, View::Search | View::Filter(_)) {
                 search_order(s, c, a, b)
             } else if plan.tree {
                 let a_done = s.tasks[a].status == Status::Completed;
@@ -1183,17 +1189,23 @@ pub fn build_search(
     expansion: &Expansion,
 ) -> ViewResult {
     let layout = search_layout(s, hits, now);
+    ViewResult {
+        groups: layout.groups(expansion),
+        counts: hit_counts(s, hits, now),
+    }
+}
+
+/// The counts of the open tasks among `hits`, which must come from `s`.
+pub fn hit_counts(s: &Snapshot, hits: &Hits, now: DateTime<Tz>) -> Counts {
+    let clock = Clock::new(now);
     let mut counts = Counts::default();
     for (i, t) in s.tasks.iter().enumerate() {
         if hits.contains(i) && t.status == Status::Open {
             counts.total += 1;
-            counts.due_or_overdue += usize::from(layout.c.due_or_overdue(t));
+            counts.due_or_overdue += usize::from(clock.due_or_overdue(t));
         }
     }
-    ViewResult {
-        groups: layout.groups(expansion),
-        counts,
-    }
+    counts
 }
 
 /// [`nested_count`] for the Search view over `hits`.

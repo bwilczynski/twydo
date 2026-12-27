@@ -383,8 +383,8 @@ pub fn list(shared: &Arc<Shared>) -> Result<Value, RpcError> {
                             },
                             None,
                         ),
-                        // Search is the TUI's own: a client never gets a view it does not know.
-                        View::Search => return None,
+                        // The TUI's own: a client never gets a view it does not know.
+                        View::Search | View::Filter(_) => return None,
                     };
                     ViewsEntry::View(ViewsListItem {
                         view: params,
