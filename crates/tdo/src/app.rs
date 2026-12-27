@@ -5,6 +5,7 @@ mod backups;
 mod command;
 mod drawn;
 mod filters;
+mod find;
 mod hint;
 mod list_move;
 mod lists;
@@ -76,6 +77,8 @@ impl Pane {
 pub enum Mode {
     Normal,
     Search,
+    /// The `/` prompt of the sidebar, which narrows its entries.
+    Find,
     Command,
     /// The query line of the Search view.
     Query,
@@ -244,7 +247,11 @@ pub struct App {
     /// What the saved filters found.
     pub filters: FilterResults,
     pub mode: Mode,
-    /// The text being typed in Search or Command mode.
+    /// The entry selected among the matches in Find mode.
+    found: Option<View>,
+    /// `Enter` in Find mode opened nothing, because its match was no longer the one on screen.
+    find_changed: bool,
+    /// The text being typed in Search, Find or Command mode.
     pub input: String,
     /// The cursor in `input`.
     pub input_caret: Caret,
@@ -299,6 +306,8 @@ pub struct App {
     pub(crate) details_max: Cell<u16>,
     /// The last frame had no room for a task row; the renderer sets it on each draw.
     pub(crate) rows_hidden: Cell<bool>,
+    /// The last frame had no room for a sidebar row.
+    pub(crate) sidebar_hidden: Cell<bool>,
     /// A task being completed. Keep the cursor's row on the next reload
     /// instead of following its UID into Done or to the next occurrence's date.
     /// Cleared by [`App::write_refused`]: after a refused write the task is still open.
@@ -370,6 +379,8 @@ impl App {
             query: QueryState::default(),
             filters: FilterResults::default(),
             mode: Mode::Normal,
+            found: None,
+            find_changed: false,
             input: String::new(),
             input_caret: Caret::End,
             search: None,
@@ -406,6 +417,7 @@ impl App {
             offer: RefCell::new(None),
             details_max: Cell::new(0),
             rows_hidden: Cell::new(false),
+            sidebar_hidden: Cell::new(false),
         };
         app.run_filters();
         // The Inbox may come before Today in the sidebar.
@@ -617,6 +629,7 @@ impl App {
         self.recheck_list_move();
         self.recheck_filter_move();
         self.follow_moved_list();
+        self.recheck_found();
         // Reopening a detached Done child can nest it beneath a collapsed parent.
         // Reveal its ancestors before restoring the cursor to the reopened task.
         if was_completed
@@ -861,6 +874,7 @@ impl App {
                 self.search_key(k);
                 Outcome::Continue
             }
+            Mode::Find => self.find_key(k),
             Mode::Command => self.command_key(k),
             Mode::Query => self.query_key(k),
             Mode::Insert => Outcome::Continue,
@@ -1048,6 +1062,7 @@ impl App {
                     self.open(v.clone());
                 }
             }
+            '/' if self.focus == Pane::Sidebar => self.open_find(),
             '/' => {
                 self.open_prompt(Mode::Search);
                 self.search = None;
@@ -1661,8 +1676,12 @@ impl App {
             self.row_paste(text);
         } else if self.mode == Mode::Query {
             self.query_paste(text);
-        } else if matches!(self.mode, Mode::Search | Mode::Command) {
+        } else if matches!(self.mode, Mode::Search | Mode::Find | Mode::Command) {
+            let before = self.input.len();
             lineedit::insert(&mut self.input, &mut self.input_caret, &one_line(text));
+            if self.mode == Mode::Find && self.input.len() != before {
+                self.find_edited();
+            }
             if self.mode == Mode::Search {
                 self.search = Some(self.input.clone());
                 self.cursor = 0;

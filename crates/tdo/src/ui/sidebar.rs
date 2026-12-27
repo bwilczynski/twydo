@@ -8,11 +8,8 @@ use ratatui::widgets::Paragraph;
 use twydo_core::views::{View, counts};
 use unicode_width::UnicodeWidthStr;
 
-use super::{bar_color, pad, pane_block, theme, truncate, view_name};
+use super::{bar_color, dim, pad, pane_block, theme, truncate, view_name};
 use crate::app::{App, Pane, SidebarEntry};
-
-/// One sidebar line, with the index into `App::sidebar_items` when it is selectable.
-type Entry = (Line<'static>, Option<usize>);
 
 fn divider(label: &str, width: usize, focused: bool) -> Line<'static> {
     let head = format!("─ {label} ");
@@ -20,7 +17,7 @@ fn divider(label: &str, width: usize, focused: bool) -> Line<'static> {
     Line::styled(format!("{head}{fill}"), theme::heading(focused))
 }
 
-fn item_line(app: &App, i: usize, view: &View, width: usize) -> Line<'static> {
+fn item_line(app: &App, view: &View, selected: bool, width: usize) -> Line<'static> {
     let snap = &app.snapshot;
     let filter = match view {
         View::Filter(name) => Some(app.filter_counts(name)),
@@ -71,50 +68,39 @@ fn item_line(app: &App, i: usize, view: &View, width: usize) -> Line<'static> {
     if current {
         style = style.add_modifier(Modifier::BOLD);
     }
-    if app.focus == Pane::Sidebar && i == app.sidebar_cursor {
+    if app.focus == Pane::Sidebar && selected {
         style = style.patch(theme::selection());
     }
     Line::from(spans).style(style)
-}
-
-/// The lines of [`App::sidebar_entries`], in its order: headings become dividers and each
-/// view carries its index into `App::sidebar_items`.
-fn entries(app: &App, width: usize) -> Vec<Entry> {
-    let mut i = 0;
-    app.sidebar_entries()
-        .into_iter()
-        .map(|e| match e {
-            SidebarEntry::Heading(label) => {
-                (divider(&label, width, app.focus == Pane::Sidebar), None)
-            }
-            SidebarEntry::Item(view) => {
-                let line = item_line(app, i, &view, width);
-                i += 1;
-                (line, Some(i - 1))
-            }
-        })
-        .collect()
 }
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let block = pane_block("Views".into(), app, Pane::Sidebar);
     let inner = block.inner(area);
     f.render_widget(block, area);
-    if inner.width == 0 || inner.height == 0 {
+    app.sidebar_hidden
+        .set(inner.width == 0 || inner.height == 0);
+    if app.sidebar_hidden.get() {
         return;
     }
-    let all = entries(app, inner.width as usize);
+    let width = inner.width as usize;
+    let (entries, selected) = app.shown_sidebar();
+    if entries.is_empty() {
+        f.render_widget(Paragraph::new(Line::styled("No matches", dim())), inner);
+        return;
+    }
+    let is_selected =
+        |e: &SidebarEntry| matches!(e, SidebarEntry::Item(v) if Some(v) == selected.as_ref());
     let h = inner.height as usize;
-    let sel = all
+    let sel = entries.iter().position(is_selected).unwrap_or(0);
+    let lines: Vec<Line> = entries
         .iter()
-        .position(|(_, i)| *i == Some(app.sidebar_cursor))
-        .unwrap_or(0);
-    let offset = (sel + 1).saturating_sub(h);
-    let lines: Vec<Line> = all
-        .into_iter()
-        .skip(offset)
+        .skip((sel + 1).saturating_sub(h))
         .take(h)
-        .map(|(l, _)| l)
+        .map(|e| match e {
+            SidebarEntry::Heading(label) => divider(label, width, app.focus == Pane::Sidebar),
+            SidebarEntry::Item(view) => item_line(app, view, is_selected(e), width),
+        })
         .collect();
     f.render_widget(Paragraph::new(lines), inner);
 }

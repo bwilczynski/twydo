@@ -12,10 +12,11 @@ use twydo_core::model::{Status, Task};
 use twydo_core::views::{Row, Snapshot};
 
 use super::backups::PanelSeen;
+use super::find::Seen;
 use super::{App, BEHIND_OVERLAY, Mode, Outcome, Pane};
 use crate::write::Request;
 
-const VIEW_CHANGED: &str = "the view changed; check the selection and try again";
+pub(super) const VIEW_CHANGED: &str = "the view changed; check the selection and try again";
 /// The keys that write, edit or open the selected task, besides Enter.
 const ROW_KEYS: &str = "x tT[]{}dm><airAFoOJK#";
 /// The keys whose effect also depends on the rows next to the selected one.
@@ -89,6 +90,8 @@ pub struct Drawn {
     filter: Option<Filter>,
     /// What of the backups panel keys would act on.
     backups: Option<PanelSeen>,
+    /// The entry the sidebar's `/` prompt would open.
+    found: Option<Seen>,
 }
 
 /// What a queued write is expected to change on its task's row.
@@ -251,6 +254,7 @@ impl App {
                 None => self.filter_at_hand().cloned(),
             },
             backups: self.panel_seen(),
+            found: self.found_seen(),
         }
     }
 
@@ -291,6 +295,7 @@ impl App {
                 (Owner::Panel, KeyCode::Enter | KeyCode::Char('r' | 'R' | 'y' | 'u')) => {
                     drawn.backups != current.backups
                 }
+                (Owner::Prompt, KeyCode::Enter) => drawn.found != current.found,
                 (Owner::Rows, KeyCode::Char('f')) => filter_changed,
                 (Owner::Rows, KeyCode::Enter) => row_changed(drawn, &current, false),
                 (Owner::Rows, KeyCode::Char(c)) if ROW_KEYS.contains(c) => {
@@ -314,7 +319,11 @@ impl App {
                 self.y_came();
             }
             self.drop_pending();
-            self.message = Some(VIEW_CHANGED.into());
+            if self.mode == Mode::Find {
+                self.find_changed = true;
+            } else {
+                self.message = Some(VIEW_CHANGED.into());
+            }
             return Outcome::Continue;
         }
         self.handle_key(k)
