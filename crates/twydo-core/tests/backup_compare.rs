@@ -162,7 +162,23 @@ fn a_custom_field_of_unknown_kind_never_shows_its_value() {
     );
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].0, "Pin");
+    assert_eq!((&got[0].1, &got[0].2), (&None, &None));
     assert!(!format!("{got:?}").contains("secret"));
+}
+
+#[test]
+fn a_custom_field_that_only_changed_its_kind_says_so() {
+    let got = fields(
+        "X-TWYDO-FIELD;X-NAME=Amount;X-PER=SERIES:10\r\n",
+        "X-TWYDO-FIELD;X-NAME=Amount;X-PER=OCCURRENCE:10\r\n",
+    );
+    let s = |t: &str| Some(t.to_string());
+    let want = (
+        "Amount".to_string(),
+        s("10 (every time)"),
+        s("10 (this time)"),
+    );
+    assert_eq!(got, [want]);
 }
 
 #[test]
