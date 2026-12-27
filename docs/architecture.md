@@ -93,6 +93,14 @@ reconnects when it is back and says `daemon restarted`.
   minutes, and is reported as `status.notifier_error`; a panic in a pass is reported and retried
   the same way. The thread never writes a
   task file, and neither it nor the status names a task title.
+- **Backups.** One thread, in `server/backup.rs`, makes the [backups](backup.md). It reads the vdir into
+  memory under the lane and the exclusive vdir lock, after recovery and the drain, and lets both go before
+  it writes to the backup folder, so a slow disk holds up nothing. The job runner waits for a check that is
+  due before it takes the lane for a sync, for at most 30 seconds; every way a sync starts goes through
+  there. The first start of a version reads the vdir before recovery instead, as the version before left
+  it. `twydo-core::backup` holds the rest: the store and its hashes, what is in doubt, retention, sudden
+  losses, comparison and reading a store without a daemon. What the daemon remembers between runs is in
+  `<state>/backup/`: `state.json`, and `settled.json` for abandoned operations no longer in doubt.
 - **Outside changes.** The daemon's file watcher notices files changed behind its back (a
   vdirsyncer run, a hand edit), so a change shows up after a short delay.
 - **Upgrades.** A client that is newer than the running daemon asks it to stop once it is
@@ -131,6 +139,7 @@ The repository is a Cargo workspace.
 | `store` | Pure planning, one writer, a durable queue and journal, and per-session undo and redo |
 | `import` | Frozen account snapshot, conversion, verification and restartable upload |
 | `sync` | The sync runner around vdirsyncer: output parsing, the conflict hook and store, reconciliation, status and backoff |
+| `backup` | Backup stores: capture, writing, checking, retention, comparison, extraction |
 | `config` | `config.toml` |
 
 **`twydo-daemon`**: the wire protocol (types and the generated schema), the server (the vdir

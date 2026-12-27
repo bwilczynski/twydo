@@ -42,6 +42,14 @@ print(path)
 PY
 }
 
+# Refuses a path outside the test data.
+inside() {
+  python3 -I -c 'import os, sys
+root, path = map(os.path.realpath, sys.argv[1:])
+sys.exit(not path.startswith(root + os.sep))' "$data" "$1" ||
+    die "$1 would leave the test setup; use a folder in target/try"
+}
+
 # Waits until no daemon holds the test data. `daemon stop` returns once the socket is gone, which
 # is before a daemon has finished its last write.
 wait_unlocked() {
@@ -106,15 +114,26 @@ done
 if [[ $# -gt 0 ]]; then
   [[ -z "$reset$prepare" ]] || die "--reset and --prepare take no command"
   case "$1" in
-    op | export-json | query | status | tags | tui) ;;
+    backup | op | export-json | query | status | tags | tui) ;;
     daemon)
       case "$#:${2:-}" in
         2:ping | 2:status | 2:stop) ;;
         *) die "only 'daemon ping', 'daemon status' and 'daemon stop' run here" ;;
       esac
       ;;
-    *) die "'$1' does not run here; use op, export-json, query, status, tags, tui or daemon" ;;
+    *) die "'$1' does not run here; use backup, op, export-json, query, status, tags, tui or daemon" ;;
   esac
+  if [[ "$1" == backup ]]; then
+    # These name folders, which only here are made-up tasks.
+    folder=
+    for arg in "$@"; do
+      case "$folder:$arg" in
+        1:*) inside "$arg" ;;
+        :--from=* | :--out=*) inside "${arg#*=}" ;;
+      esac
+      [[ "$arg" == --from || "$arg" == --out ]] && folder=1 || folder=
+    done
+  fi
   for arg in "$@"; do
     case "$arg" in
       --vdir | --vdir=* | --socket | --socket=* | --config | --config=*)

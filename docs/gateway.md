@@ -37,6 +37,8 @@ gateway together. Everything it keeps is under the volume `/data`.
    `data` must be writable by it.
 4. `docker compose up -d`.
 
+The daemon in the container makes its own [backups](backup.md), under `/data` with the rest.
+
 The first release publishes the package private: the repository owner makes the GHCR package
 public once (package settings, change visibility) before others can pull it.
 

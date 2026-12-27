@@ -269,12 +269,20 @@ class TryTest(unittest.TestCase):
             "query --socket=/x",
             "query --config /x",
             "tags --vdir /x",
+            "backup list --from /x",
+            "backup extract --from=/x --out target/try/new",
+            "backup extract --from target/try/b --out /x",
+            "backup extract --out target/try/../x",
             "--reset op",
             "nonsense",
         ):
             with self.subTest(line):
                 self.run_try(*line.split(), code=2)
         self.assertEqual(self.calls(), [])
+
+    def test_backup_folders_inside_the_test_data(self):
+        self.run_try("--prepare")
+        self.run_try("backup", "extract", "--from", "target/try/b", "--out=target/try/new")
 
     def test_failed_build_changes_nothing(self):
         self.run_try()

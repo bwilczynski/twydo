@@ -64,6 +64,7 @@ in the TUI for every key.
 | [The TUI](docs/tui.md) | the screen and every key |
 | [How tasks behave](docs/tasks.md) | subtasks, repeats, views, dates, search and alerts |
 | [Sync](docs/sync.md) | vdirsyncer setup, `tdo sync`, conflicts and recovery |
+| [Backups](docs/backup.md) | automatic backups, and getting a lost task back |
 | [Import](docs/import.md) | prepare, run, resume, and roll back the account migration |
 | [Compatibility history](docs/compatibility.md) | retired 2Do compatibility and historical evidence |
 | [Configuration](docs/config.md) | every key |

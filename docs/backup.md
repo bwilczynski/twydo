@@ -1,0 +1,112 @@
+# Backups
+
+Twydo makes backups of your tasks by itself. Sync already keeps copies on the server and on your
+other devices, but it also carries a mistake to all of them within minutes. A backup is a copy that
+sync does not touch.
+
+Putting tasks back is done by hand for now: [copy the files out](#taking-tasks-out-of-a-backup). The
+design and the planned `tdo backup restore` are in the
+[design](superpowers/specs/2026-12-27-task-backups-design.md).
+
+## When backups are made
+
+| Reason | When |
+|---|---|
+| `auto` | Checked every hour while the daemon runs, and before the first sync after a start or a wake from sleep when the last check is over an hour old. Written only when something changed |
+| `upgrade` | When a version of Twydo starts for the first time, before it changes any task file. If that fails, a warning says that this version started without one |
+| `manual` | `tdo backup now` |
+
+This needs no setup and also works without `[sync]`. Each device backs up its own copy, the
+[gateway's container](gateway.md) included.
+
+A sync waits at most 30 seconds for a backup that is due, then goes on without it. A backup that
+fails is tried again after 5 minutes, then ever later, up to an hour. Saving a task never waits for
+the backup folder.
+
+## What is kept
+
+A backup is removed only when none of these keeps it:
+
+- every `auto` backup of the last 48 hours;
+- one `auto` backup for each of the last 30 days, and of the last 12 months, that have one;
+- the newest 3 `upgrade` backups, and all of them for 30 days;
+- every `manual` backup, until you delete its folder;
+- the newest backup, and the newest one with tasks in it and nothing in doubt;
+- a backup from before a [sudden loss](#when-many-tasks-are-suddenly-gone).
+
+So a deleted task stays in backups for up to about a year. Backups are **not encrypted**; the folder
+is readable only by your user.
+
+## Finding a lost task
+
+```sh
+tdo backup find "water filter"      # which backup has it last
+tdo backup list                     # all backups, newest first
+tdo backup diff <id>                # what changed since that backup
+tdo backup diff <id> --against latest --list Home
+```
+
+- `find` searches titles and notes, ignoring case. `--versions` lists every version of each task it
+  found, newest first, with the first and last backup that has it.
+- `diff` names tasks that are `missing`, `added`, `changed`, `maybe moved` (gone, while a new task has the
+  same title and creation time) or `unreadable`. `--list` and `--task <uid>` narrow it.
+- `latest` stands for the newest backup. `now`, `list`, `find`, `diff`, `status` and
+  `verify` take `--json`.
+
+## Taking tasks out of a backup
+
+```sh
+tdo backup extract --from <backup folder> --out <new folder>
+```
+
+`tdo backup status` prints the folder that holds the backups; each is a folder in it, named by its id. `--list`
+or `--task <uid>` takes only those. The files are copied exactly as they were. The new folder appears
+only when everything is there and checked. Twydo refuses a place inside your tasks, its state or
+the backups.
+
+This needs no daemon, no configuration and no network, so it also works when Twydo itself is broken. With
+`--from`, so do `list`, `find`, `verify` and `diff --against`.
+
+- A damaged file stops the extraction. `--skip-damaged` takes the rest, names what it left out, also in
+  a file `SKIPPED`, and exits with 1.
+- Without any `tdo`: run `sha256sum -c SHA256SUMS` in the backup's folder. The `.ics` files under `data/`
+  are ordinary iCalendar, one task each, for any program that reads that.
+
+To put a task back, copy its `.ics` file into its list's folder in the vdir while no file has that
+name. The daemon sees it and the next sync uploads it. Some servers may refuse a task whose id they have
+seen deleted; this has not been tested.
+
+## When many tasks are suddenly gone
+
+Each new backup is compared with the one before. Twydo warns when a list is missing or a list of 5 or
+more tasks became empty, when at least 5 tasks and 20% of all are gone, or 50 tasks, and when 5
+or more tasks can no longer be read or edited. `tdo status` and `:errors` show the warning, and the last
+good backup from before is kept. If the loss is right, for example after a clean-up, run
+`tdo backup dismiss <id>` with the id in the warning.
+
+Slow losses do not warn.
+
+## Checking that backups work
+
+`tdo status` shows the last backup, and why there is none when they fail. The TUI shows it in `:errors`, and
+in the status line once no check has gone well for a day. `tdo backup status` shows more:
+
+- where the backups are, how many and how large they are, and when the next check is;
+- what is **in doubt**. When a crash or a conflict leaves an operation half done, backups are still made, but
+  marked incomplete, with the task files concerned. They stop being marked once its conflicts are resolved. For
+  an operation dropped with `tdo op abandon`, look at the tasks and then run
+  `tdo backup settle <operation>`;
+- which backups are **damaged**. `tdo backup verify` reads them all again and exits with 1 if one is.
+  Delete a damaged backup's folder by hand. One that only *cannot be read now* may be fine: look at its disk
+  first.
+
+## Another folder
+
+By default backups are in `<state_dir>/backups/<vdir id>/`, on the same disk as your tasks. To use another
+disk, set [`[backup] dir`](config.md#backup) and run `tdo backup init` once. Twydo never creates that folder
+by itself, so a disk that is not mounted gives an error instead of backups in the wrong place. After
+a backup folder was lost, `tdo backup init` starts a new one.
+
+For copies in another place, point your usual backup program at the folder. If a vdir's state was removed,
+Twydo does not know its old backup folder any more: it starts a new one beside it and leaves the old one
+alone.

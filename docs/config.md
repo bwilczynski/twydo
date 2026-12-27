@@ -207,6 +207,16 @@ as it is (for example `cannot deliver reminders: <why>` or `cannot save reminder
 until a later attempt succeeds. The text never names a task. When reminders are sent and when
 they are not is described in [tasks.md](tasks.md#desktop-reminders).
 
+## `[backup]`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `true` | Make [backups](backup.md) automatically. When `false`, `tdo backup now` and the other commands still work. |
+| `dir` | absolute path | `<state_dir>/backups/<vdir id>` | The backup folder. A leading `~` expands to `$HOME`. Twydo never creates it by itself: run `tdo backup init` once. |
+
+Changes to this table apply to the running daemon at once. A `tdo` older than this table rejects a
+configuration that has it, so upgrade every machine before adding it to a shared one.
+
 ## `[[groups]]`
 
 | Key | Type | Default | Meaning |

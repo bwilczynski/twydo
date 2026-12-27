@@ -17,6 +17,7 @@ use twydo_daemon::protocol::wire::WireSnapshot;
 
 use super::conflicts::kind_words;
 use super::{EXIT_ERROR, op};
+use crate::backups;
 use crate::client::{self, CLI_TIMEOUT, Target};
 
 pub(super) const CLIENT: &str = "tdo-sync";
@@ -333,6 +334,19 @@ pub fn status(target: &Target) -> i32 {
     warn_stuck_journal(&client);
     if let Some(e) = &st.notifier_error {
         println!("{e}");
+    }
+    if let Some(b) = &st.backup {
+        let (now, tz) = (Utc::now(), snap.config.tz());
+        if let Some(last) = &b.last {
+            println!(
+                "last backup: {} ({})",
+                backups::when(last.created, now, tz),
+                backups::count(last.tasks as usize, "task")
+            );
+        }
+        for p in backups::problems(b, now, tz) {
+            println!("{p}");
+        }
     }
     let Some(sync) = &st.sync else {
         return error(&NOT_CONFIGURED);
