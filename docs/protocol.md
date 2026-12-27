@@ -141,7 +141,9 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
 - `backup.preview` (`{id, selection}`, with `selection` one of `{tasks: [uid]}`, `{list}` or `{all: true}`)
   says what a restore would do and returns a `digest` of everything it relied on. `backup.restore`
   (`{request_id, id, selection, digest}`) is a job that does it, or fails when the digest would now be another. It
-  finishes with a `restored` result: the `op_id` for `journal.revert`, and how many `tasks`. Edits made while
+  finishes with a `restored` result: the `op_id` for `journal.revert`, and how many `tasks`. It is also a step
+  for `op.undo` of the calling session. An item of the preview that replaces a task has `fields`: each difference with
+  the task as it is now (`before`) and as it would be (`after`). Edits made while
   it runs are queued. A job cut off by a crash ends as `restored` when recovery finished its operation. Paired phones and display
   devices cannot call these methods. They are additions to generation 8.
 - `tasks.form` uses the daemon's form parser for edits and new tasks. Pass exactly one of `uid`

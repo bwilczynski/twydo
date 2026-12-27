@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::capture::{EVERYTHING, read_vdir};
-use super::compare::{Side, list_id, may_have_moved, parent};
+use super::compare::{FieldChange, Side, fields, list_id, may_have_moved, parent};
 use super::overview::resolve;
 use super::store::{Store, Verified, sha256};
 use crate::config::StorageFormat;
@@ -177,6 +177,10 @@ pub struct Item {
     /// Why it is blocked, or what is wrong with it now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// What a restore changes in a task that is there now: `before` is the task as it is,
+    /// `after` as it was in the backup. The digest covers it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<FieldChange>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -854,15 +858,20 @@ pub fn plan(
         .filter(|t| named.contains(&t.uid) || picked.contains(&t.uid))
         .map(|t| {
             let (state, why) = p.states[&t.uid].clone();
+            let restore = write.contains(&t.uid);
+            let now = p.after.tasks.iter().find(|n| restore && n.uid == t.uid);
             Item {
                 state,
                 uid: t.uid.clone(),
                 title: t.summary.clone(),
                 list: p.before.list_name(&t.collection),
                 path: rel(t),
-                restore: write.contains(&t.uid),
+                restore,
                 added: !named.contains(&t.uid),
                 why,
+                fields: now.map_or_else(Vec::new, |n| {
+                    fields(n, &p.after.sources[&n.path], t, p.source(&t.uid), tz)
+                }),
             }
         })
         .collect();
