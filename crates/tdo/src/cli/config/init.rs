@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value};
 use twydo_core::config::expand_tilde;
+use twydo_core::configfile;
 use twydo_core::store::{create_missing_vdir, missing_vdir};
 
 use super::prompt::Prompter;
-use super::write::{home_relative, write_through};
+use super::write::home_relative;
 
 const DEFAULT_VDIR: &str = "~/.local/share/twydo/vdir";
 const Q_VDIR: &str = "Vdir";
@@ -191,11 +192,12 @@ pub fn run(
     args: &InitArgs,
     p: &mut dyn Prompter,
 ) -> Result<PathBuf, InitError> {
-    let mut doc: DocumentMut = match fs::read_to_string(path) {
-        Ok(t) => t.parse()?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => DocumentMut::new(),
+    let before = match fs::read_to_string(path) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
+    let mut doc: DocumentMut = before.as_deref().unwrap_or_default().parse()?;
     if doc.is_empty() {
         doc["storage"] = Item::Table(Table::new());
         doc["storage"]["format"] = toml_edit::value("new");
@@ -314,7 +316,9 @@ pub fn run(
 
     // Checked again: the vdir may have gone while the questions were open.
     create_missing_vdir(&state_dir, &vdir_path).map_err(InitError::Vdir)?;
-    write_through(path, &doc.to_string())?;
+    // Refused when the file changed while the questions were open.
+    let expected = before.as_deref().map(str::as_bytes);
+    configfile::write(path, expected, &doc.to_string())?;
     Ok(path.to_path_buf())
 }
 
@@ -458,6 +462,33 @@ mod tests {
             assert!(e.init(&mut Script::say(&["", "n"])).is_err());
             assert_eq!(e.text(), text);
         }
+    }
+
+    #[test]
+    fn a_change_made_while_the_questions_are_open_is_kept() {
+        /// Adds a comment to the file while its question is open.
+        struct Meanwhile(PathBuf);
+        impl Prompter for Meanwhile {
+            fn interactive(&self) -> bool {
+                true
+            }
+            fn line(&mut self, _: &str, _: Option<&str>) -> io::Result<Option<String>> {
+                let text = fs::read_to_string(&self.0)?;
+                fs::write(&self.0, text + "# meanwhile\n")?;
+                Ok(Some(String::new()))
+            }
+            fn confirm(&mut self, _: &str, _: bool) -> io::Result<Option<bool>> {
+                Ok(Some(false))
+            }
+        }
+        let e = Env::new();
+        e.existing(WITH_SYNC);
+        let state = e.dir.path().join("state");
+        let args = InitArgs::default();
+        let mut p = Meanwhile(e.cfg());
+        let refused = run(&e.cfg(), &e.home(), &state, None, &args, &mut p).unwrap_err();
+        assert_eq!(refused.to_string(), configfile::CHANGED);
+        assert_eq!(e.text(), format!("{WITH_SYNC}# meanwhile\n"));
     }
 
     #[test]

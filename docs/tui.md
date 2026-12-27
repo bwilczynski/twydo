@@ -206,7 +206,7 @@ A refusal retains the card input. Pending saves offer **Check pending save** and
 **Keep server values**; these inspect the recorded target without repeating a write.
 
 **Archive on this desktop** is a separate action: it saves no pending name/color edits
-and works offline. Unfinished or unreadable tasks require confirmation. Use `:lists`
+and works offline. It changes `archived` in `config.toml`, also through a symlink. Unfinished or unreadable tasks require confirmation. Use `:lists`
 to unarchive. An archived selected list returns to Today. Other running Twydo windows
 reload the saved list preferences while retaining active card input.
 

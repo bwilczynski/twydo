@@ -114,13 +114,40 @@ fn archive_retains_private_config_permissions() {
 
 #[cfg(unix)]
 #[test]
-fn archive_refuses_symlinked_config_or_collection() {
+fn archive_writes_through_a_symlinked_config() {
     use std::os::unix::fs::symlink;
     let (d, vdir, path) = setup();
     let before = fs::read(&path).unwrap();
-    let alias = d.path().join("alias.toml");
-    symlink(&path, &alias).unwrap();
-    assert!(prefs::set_archived(&alias, &vdir, "dots.id", true, &before).is_err());
+    let home = d.path().join("home");
+    fs::create_dir(&home).unwrap();
+    let alias = home.join("config.toml");
+    symlink("../config.toml", &alias).unwrap();
+    prefs::set_archived(&alias, &vdir, "dots.id", true, &before).unwrap();
+    assert_eq!(
+        fs::read_link(&alias).unwrap(),
+        std::path::Path::new("../config.toml")
+    );
+    assert!(Config::load(&path).unwrap().list_prefs("dots.id").archived);
+}
+
+#[test]
+fn archive_keeps_windows_line_endings() {
+    let (_d, vdir, path) = setup();
+    let text = fs::read_to_string(&path).unwrap().replace('\n', "\r\n");
+    fs::write(&path, &text).unwrap();
+    prefs::set_archived(&path, &vdir, "dots.id", true, text.as_bytes()).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        text.replace("archived = false", "archived = true")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn archive_refuses_a_symlinked_collection() {
+    use std::os::unix::fs::symlink;
+    let (_d, vdir, path) = setup();
+    let before = fs::read(&path).unwrap();
     symlink(vdir.join("dots.id"), vdir.join("alias")).unwrap();
     assert!(prefs::set_archived(&path, &vdir, "alias", true, &before).is_err());
     assert_eq!(fs::read(path).unwrap(), before);

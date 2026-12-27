@@ -359,12 +359,21 @@ impl Config {
             path: path.to_path_buf(),
             source,
         })?;
-        check_removed_sync_keys(path, &text)?;
-        let mut table: toml::Table =
-            toml::from_str(&text).map_err(|source| ConfigError::Parse {
-                path: path.to_path_buf(),
-                source,
-            })?;
+        Self::parse(path, &text, old)
+    }
+
+    /// The configuration `text` holds, by the rules of [`Config::load`]; `path` is only named
+    /// in errors.
+    pub(crate) fn from_text(path: &Path, text: &str) -> Result<Config, ConfigError> {
+        Self::parse(path, text, false)
+    }
+
+    fn parse(path: &Path, text: &str, old: bool) -> Result<Config, ConfigError> {
+        check_removed_sync_keys(path, text)?;
+        let mut table: toml::Table = toml::from_str(text).map_err(|source| ConfigError::Parse {
+            path: path.to_path_buf(),
+            source,
+        })?;
         if old {
             table.remove("writes");
         } else if table.contains_key("writes") {
