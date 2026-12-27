@@ -1,10 +1,11 @@
 //! Shared fixtures: a vdir of synthetic tasks in a tempdir.
 #![allow(dead_code)]
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -20,11 +21,68 @@ use twydo_daemon::protocol::rpc::{ErrorData, ErrorKind};
 use twydo_daemon::protocol::wire::{WireSnapshot, WireTask};
 use twydo_daemon::server::notifier::Sink;
 use twydo_daemon::server::schedule::Clock;
-use twydo_daemon::server::{Daemon, DaemonHandle, DaemonOptions};
+use twydo_daemon::server::{Daemon, DaemonHandle, DaemonOptions, TestPoint};
 
 use twydo_core::config::{Config, Group, ListPrefs, Sort, SortField, SyncConfig};
 use twydo_core::vdir;
 use twydo_core::views::Snapshot;
+
+const POINT_BOUND: Duration = Duration::from_secs(10);
+
+/// Test points at which the daemon's threads wait while armed.
+#[derive(Default)]
+pub struct Points {
+    state: Mutex<(HashSet<String>, HashSet<String>)>,
+    cv: Condvar,
+}
+
+impl Points {
+    /// Never poisoned for the daemon's sake: a panic in its threads would hang the teardown of
+    /// a test that is already failing.
+    fn lock(&self) -> MutexGuard<'_, (HashSet<String>, HashSet<String>)> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn hook(self: &Arc<Self>) -> TestPoint {
+        let points = Arc::clone(self);
+        Arc::new(move |name: &str| {
+            let mut g = points.lock();
+            if !g.0.contains(name) {
+                return;
+            }
+            g.1.insert(name.to_string());
+            points.cv.notify_all();
+            // Bounded, so a failing test cannot hold the daemon's teardown.
+            drop(
+                points
+                    .cv
+                    .wait_timeout_while(g, POINT_BOUND, |g| g.0.contains(name))
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+        })
+    }
+
+    pub fn arm(&self, name: &str) {
+        let mut g = self.lock();
+        g.0.insert(name.to_string());
+        g.1.remove(name);
+    }
+
+    pub fn release(&self, name: &str) {
+        self.lock().0.remove(name);
+        self.cv.notify_all();
+    }
+
+    pub fn wait(&self, name: &str) {
+        let timed_out = self
+            .cv
+            .wait_timeout_while(self.lock(), POINT_BOUND, |g| !g.1.contains(name))
+            .unwrap_or_else(PoisonError::into_inner)
+            .1
+            .timed_out();
+        assert!(!timed_out, "never reached {name}");
+    }
+}
 
 pub struct Fixture {
     tmp: tempfile::TempDir,

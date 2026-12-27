@@ -108,6 +108,15 @@ fn views_list_allowed_for_both_roles() {
 }
 
 #[test]
+fn changing_filters_is_refused_for_both_roles() {
+    for role in [Role::Phone, Role::Display] {
+        for method in ["create", "update", "delete", "reorder"] {
+            assert_refused(run(role, &format!("filters.{method}"), Some(json!({}))));
+        }
+    }
+}
+
+#[test]
 fn settings_get_allowed_for_phone() {
     let (m, p) = run(Role::Phone, "settings.get", Some(json!({"x": 1}))).unwrap();
     assert_eq!(m, "settings.get");

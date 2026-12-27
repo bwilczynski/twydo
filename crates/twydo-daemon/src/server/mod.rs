@@ -6,6 +6,7 @@ pub mod bus;
 pub mod config;
 pub mod conn;
 pub mod dispatch;
+mod filters;
 pub mod jobs;
 pub mod lane;
 pub mod lists;

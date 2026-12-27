@@ -12,7 +12,6 @@ use std::path::Path;
 use twydo_core::config::Config;
 
 use super::Shared;
-use crate::protocol::events::Cause;
 use crate::protocol::methods::ConfigStatus;
 
 /// The binding settings of `new` that differ from `bound`, in a fixed order.
@@ -59,37 +58,60 @@ fn read(shared: &Shared, seen: &Option<Vec<u8>>) -> Option<Result<Vec<u8>, Strin
 pub fn changed(shared: &Shared) {
     // Held throughout, so two calls never apply out of order.
     let mut seen = shared.config_seen.lock().unwrap();
-    let status = match read(shared, &seen) {
-        None => return,
-        Some(Ok(bytes)) => {
-            if seen.as_ref() == Some(&bytes) {
-                return;
-            }
-            *seen = Some(bytes);
-            apply(shared)
-        }
+    match read(shared, &seen) {
+        None => {}
+        Some(Ok(bytes)) => take(shared, &mut seen, bytes),
         Some(Err(message)) => {
             // Forget the bytes: the same good bytes coming back must be evaluated again to
             // clear the error.
             *seen = None;
-            ConfigStatus {
+            let status = ConfigStatus {
                 error: Some(message),
                 restart_needed: Vec::new(),
-            }
+            };
+            shared.publisher.set_config_status(status);
+            shared.publisher.refresh_status();
         }
-    };
+    }
+}
+
+/// Changes the file with `write`, which returns its new text, and applies that text: no other
+/// change of this daemon comes between the two, and one made by hand since then follows when the
+/// watcher sees it. Returns the status and a revision with the change.
+pub fn change<E>(
+    shared: &Shared,
+    write: impl FnOnce() -> Result<String, E>,
+) -> Result<(ConfigStatus, u64), E> {
+    let mut seen = shared.config_seen.lock().unwrap();
+    let bytes = write()?.into_bytes();
+    shared.test_point("config:written");
+    take(shared, &mut seen, bytes);
+    let publisher = &shared.publisher;
+    Ok((publisher.config_status(), publisher.current().0))
+}
+
+/// Applies the file's `bytes` unless they are the ones applied last.
+fn take(shared: &Shared, seen: &mut Option<Vec<u8>>, bytes: Vec<u8>) {
+    if seen.as_ref() == Some(&bytes) {
+        return;
+    }
+    let status = apply(shared, &bytes);
+    *seen = Some(bytes);
     shared.publisher.set_config_status(status);
     shared.publisher.refresh_status();
 }
 
-/// Loads the file and applies it; returns the status to report.
-fn apply(shared: &Shared) -> ConfigStatus {
+/// Applies the file's `bytes`; returns the status to report.
+fn apply(shared: &Shared, bytes: &[u8]) -> ConfigStatus {
     let path = &shared.instance.config;
-    let mut loaded = match Config::load(path) {
+    let loaded = std::str::from_utf8(bytes)
+        .map_err(|e| format!("cannot read config {}: {e}", path.display()))
+        .and_then(|text| Config::from_text(path, text).map_err(|e| e.to_string()));
+    let mut loaded = match loaded {
         Ok(c) => c,
         Err(e) => {
             return ConfigStatus {
-                error: Some(e.to_string()),
+                error: Some(e),
                 restart_needed: Vec::new(),
             };
         }
@@ -108,8 +130,8 @@ fn apply(shared: &Shared) -> ConfigStatus {
     live.work_days = shared.cfg.work_days.clone();
     live.storage = shared.cfg.storage;
     if live != shared.publisher.config() {
-        shared.publisher.set_config(live);
-        if let Err(e) = shared.publisher.reload(Cause::Config, Vec::new()) {
+        shared.test_point("config");
+        if let Err(e) = shared.publisher.reconfigure(live) {
             eprintln!("tdo daemon: reload after a configuration change failed: {e}");
         }
         // After the reload: the notifier plans on the snapshot it published.

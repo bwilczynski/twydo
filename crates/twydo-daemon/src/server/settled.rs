@@ -138,7 +138,7 @@ pub fn read(shared: &Shared) -> Settled {
 }
 
 /// The live configuration and what the daemon says about its file, taken together. Never
-/// blocks: a reload holds `config_seen` while it waits for the vdir.
+/// blocks: a change being applied holds `config_seen`.
 fn configuration(shared: &Shared, deadline: Instant) -> Option<(Config, ConfigStatus)> {
     loop {
         let seen = match shared.config_seen.try_lock() {

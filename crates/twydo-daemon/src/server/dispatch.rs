@@ -163,6 +163,10 @@ pub fn dispatch(
             shared.bus.unsubscribe(conn.id);
             Ok(json!({}))
         }
+        "filters.create" => super::filters::create(shared, parse(params)?),
+        "filters.update" => super::filters::update(shared, parse(params)?),
+        "filters.delete" => super::filters::delete(shared, parse(params)?),
+        "filters.reorder" => super::filters::reorder(shared, parse(params)?),
         "views.list" => super::views::list(shared),
         "views.get" => super::views::get(shared, parse(params)?),
         "settings.get" => super::settings::get(shared),

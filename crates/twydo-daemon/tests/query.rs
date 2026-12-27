@@ -6,13 +6,13 @@ mod common;
 use std::collections::HashSet;
 use std::fs;
 use std::process::Command;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use common::{
-    FakeClock, Fixture, TestDaemon, edit_title, empty, kind, project, queue_op, snapshot, submit,
-    task, todo_ics, undo, wait_event,
+    FakeClock, Fixture, Points, TestDaemon, edit_title, empty, kind, project, queue_op, snapshot,
+    submit, task, todo_ics, undo, wait_event,
 };
 use serde_json::{Value, json};
 use twydo_core::config::Config;
@@ -30,70 +30,15 @@ use twydo_daemon::protocol::events::Event;
 use twydo_daemon::protocol::methods::{StatusView, WriteOutcome};
 use twydo_daemon::protocol::rpc::ErrorKind;
 use twydo_daemon::protocol::sync::SyncReason;
+use twydo_daemon::server::DaemonOptions;
 use twydo_daemon::server::lane::LongKind;
 use twydo_daemon::server::settled::{Settled, problem};
-use twydo_daemon::server::{DaemonOptions, TestPoint};
 
 const BOUND: Duration = Duration::from_secs(10);
 const QUEUE_READ: &str = "settled: queue read";
 
 fn fx() -> Fixture {
     Fixture::new(&[("inbox", "u1", "One", None), ("inbox", "u2", "Two", None)])
-}
-
-/// Test points at which the daemon's threads wait while armed.
-#[derive(Default)]
-struct Points {
-    state: Mutex<(HashSet<String>, HashSet<String>)>,
-    cv: Condvar,
-}
-
-impl Points {
-    /// Never poisoned for the daemon's sake: a panic in its threads would hang the teardown of
-    /// a test that is already failing.
-    fn lock(&self) -> MutexGuard<'_, (HashSet<String>, HashSet<String>)> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn hook(self: &Arc<Self>) -> TestPoint {
-        let points = Arc::clone(self);
-        Arc::new(move |name: &str| {
-            let mut g = points.lock();
-            if !g.0.contains(name) {
-                return;
-            }
-            g.1.insert(name.to_string());
-            points.cv.notify_all();
-            // Bounded, so a failing test cannot hold the daemon's teardown.
-            drop(
-                points
-                    .cv
-                    .wait_timeout_while(g, BOUND, |g| g.0.contains(name))
-                    .unwrap_or_else(PoisonError::into_inner),
-            );
-        })
-    }
-
-    fn arm(&self, name: &str) {
-        let mut g = self.lock();
-        g.0.insert(name.to_string());
-        g.1.remove(name);
-    }
-
-    fn release(&self, name: &str) {
-        self.lock().0.remove(name);
-        self.cv.notify_all();
-    }
-
-    fn wait(&self, name: &str) {
-        let timed_out = self
-            .cv
-            .wait_timeout_while(self.lock(), BOUND, |g| !g.1.contains(name))
-            .unwrap_or_else(PoisonError::into_inner)
-            .1
-            .timed_out();
-        assert!(!timed_out, "never reached {name}");
-    }
 }
 
 /// A daemon that does not watch the vdir, so only its own steps publish, with test points.
@@ -335,6 +280,32 @@ fn drained_edit_before_its_publish() {
     assert!(s.pending.is_empty(), "{:?}", s.pending);
     points.release("drained");
     points.release("overlay");
+}
+
+#[test]
+fn a_configuration_change_does_not_bring_back_a_task_as_it_was_before_a_drained_edit() {
+    let fx = fx();
+    let (td, points) = start(&fx);
+    let c = td.client();
+    points.arm("drain");
+    let lock = VdirLock::shared(&fx.state()).unwrap();
+    let r = submit(&c, edit_title("u1", "Renamed")).unwrap();
+    assert_eq!(r.outcome, WriteOutcome::Queued);
+    until("the edit is never shown", || {
+        published_title(&td, "u1") == "Renamed"
+    });
+    points.arm("drained");
+    drop(lock);
+    points.release("drain");
+    // In the file and out of the queue, but not loaded again.
+    points.wait("drained");
+    let mut cfg = td.handle().publisher_for_test().config();
+    cfg.week_start = chrono::Weekday::Sun;
+    td.handle().publisher_for_test().reconfigure(cfg).unwrap();
+    let (_, now) = td.handle().publisher_for_test().current();
+    assert_eq!(now.snap.config.week_start, chrono::Weekday::Sun);
+    assert_eq!(published_title(&td, "u1"), "Renamed");
+    points.release("drained");
 }
 
 #[test]
@@ -841,20 +812,37 @@ fn changed_time_zone_waits_for_a_restart() {
 #[test]
 fn a_configuration_still_being_applied_is_not_waited_for() {
     let fx = fx();
+    let (td, points) = start(&fx);
+    points.arm("config");
+    fs::write(
+        fx.instance().config,
+        config_toml(&fx, "week_start = \"sun\""),
+    )
+    .unwrap();
+    points.wait("config");
+    let t = Instant::now();
+    let problems = settled(&td).problems;
+    points.release("config");
+    assert_eq!(problems, [problem::CONFIG_BUSY]);
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+}
+
+#[test]
+fn a_configuration_change_does_not_wait_for_a_locked_task_folder() {
+    let fx = fx();
     let (td, _points) = start(&fx);
-    // The reload of the changed configuration waits for the vdir, and keeps it to itself.
+    // As a running sync holds it.
     let _lock = VdirLock::exclusive(&fx.state()).unwrap();
     fs::write(
         fx.instance().config,
         config_toml(&fx, "week_start = \"sun\""),
     )
     .unwrap();
-    until("the configuration is never applied", || {
-        td.handle().publisher_for_test().config().week_start == chrono::Weekday::Sun
+    until("the configuration is never published", || {
+        let (_, now) = td.handle().publisher_for_test().current();
+        now.snap.config.week_start == chrono::Weekday::Sun
     });
-    let t = Instant::now();
-    assert_eq!(settled(&td).problems, [problem::CONFIG_BUSY]);
-    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    assert_eq!(settled(&td).problems, [problem::LOCKED]);
 }
 
 /// Damage done to the state of a running daemon, and the sentence it must give.
