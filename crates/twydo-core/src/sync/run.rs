@@ -145,7 +145,7 @@ impl std::fmt::Display for HeldReason {
             HeldReason::LocalOnlyFiles => "tasks here that the server never had",
             HeldReason::QueuedEdits => "edits here not yet synced",
             HeldReason::Conflict => "unresolved conflict",
-            HeldReason::EveryListEmptied => "every list came back empty",
+            HeldReason::EveryListEmptied => "the server may have lost its data",
         })
     }
 }
@@ -347,7 +347,9 @@ fn one_pass(
         manifest = Manifest::default();
     }
     manifest.storage = bound;
-    let empty = |m: &Manifest| m.lists.is_empty() && m.held.is_empty() && m.known.is_empty();
+    let empty = |m: &Manifest| {
+        m.lists.is_empty() && m.held.is_empty() && m.all_emptied.is_empty() && m.known.is_empty()
+    };
     let held = manifest.held_only();
     let consumed = if empty(&held) {
         remove_durable(&Manifest::path(state))
@@ -472,20 +474,30 @@ fn one_pass(
     };
     let mut out = parse(PAIR, &ran.stderr);
     report.forced.extend(force.iter().cloned());
+    let mut seen = coll_states(&out, &[], LOCAL_STORAGE);
+    let first_cut_short = cut_short(&ran.outcome, &seen);
+    if let Some(message) = first_cut_short {
+        not_finished(&mut seen, message);
+    }
     // Local emptied by Twydo itself: rerun forced, once, still under the shared lock.
     let auto = auto_force(
         &out,
+        &seen,
+        first_cut_short.is_none() && out.unattributed.is_empty(),
         &pending,
         &manifest,
         &cfg.vdir,
         ConflictStore::existing_as(state, cfg.storage.format)?,
         force,
     )?;
+    let suspect = |h: &HeldEmptied| h.reason == HeldReason::EveryListEmptied;
+    let lists = auto.held.iter().filter(|(_, h)| suspect(h));
+    manifest.all_emptied.extend(lists.map(|(c, _)| c.clone()));
     report.held_emptied.extend(auto.held);
     let both: Vec<String> = auto.local.iter().chain(&auto.remote).cloned().collect();
     // Lists whose forced second pass ran; reported as applied only once the pass left them Ok.
     let mut second_pass = Vec::new();
-    if !both.is_empty() && matches!(ran.outcome, Outcome::Exited(_)) {
+    if !both.is_empty() && first_cut_short.is_none() {
         // The forced pass replaces the first pass's report on these lists, so a forced pass
         // that fails would leave no sign that the server emptied them: hold their records
         // now, in memory and on disk (the pass may be killed), or they could never be
@@ -504,8 +516,8 @@ fn one_pass(
         ran.outcome = second.outcome;
         second_pass = both;
     }
-    // (Selected lists get no second pass when the first one did not exit: they are neither
-    // held nor applied, and keep their emptied state.)
+    // (Selected lists get no second pass when the first one was cut short: they are neither held
+    // nor applied, and keep their emptied state.)
     // Not after a failed sync: a failure that repeats (no password, no network) would make
     // metasync wait the same way while writers still wait for the lock.
     let sync_failed = || {
@@ -523,21 +535,9 @@ fn one_pass(
     drop(shared);
 
     let mut collections = coll_states(&out, &hook, LOCAL_STORAGE);
-    let killed = match ran.outcome {
-        Outcome::TimedOut => Some("sync timed out"),
-        Outcome::Stopped => Some("sync stopped"),
-        _ => None,
-    };
-    if let Some(message) = killed {
-        // A killed run may have stopped in the middle of any collection it reported,
-        // conflicted ones included (reconciliation counts those too).
-        for s in collections.values_mut() {
-            if matches!(s, CollState::Ok | CollState::Conflict) {
-                *s = CollState::Error {
-                    message: message.into(),
-                };
-            }
-        }
+    let cut_short = cut_short(&ran.outcome, &collections);
+    if let Some(message) = cut_short {
+        not_finished(&mut collections, message);
     }
 
     // A forced list counts as applied only when the pass that forced it did not fail for it.
@@ -574,7 +574,7 @@ fn one_pass(
         // Record the files the completed sync saw, before queued edits change them. In
         // particular, a queued deletion of the final task must not erase the evidence
         // needed to authorize force-delete on the next pass.
-        let uncertain = !out.unattributed.is_empty() || killed.is_some();
+        let uncertain = !out.unattributed.is_empty() || cut_short.is_some();
         if let Err(e) = manifest
             .update(&cfg.vdir, &collections, uncertain)
             .and_then(|()| manifest.save(state))
@@ -589,8 +589,9 @@ fn one_pass(
         let drained = drain_into(cfg, writer, &_excl, now, hold_queue, &mut report.warnings);
         // Not after a stopped or failed pass: a rerun would stop or fail the same way, and the
         // batch waiter covers those edits.
-        let failed =
-            pass_stopped || killed.is_some() || transient(sync, &ran, &out, &collections).is_some();
+        let failed = pass_stopped
+            || cut_short.is_some()
+            || transient(sync, &ran, &out, &collections).is_some();
         if !last_pass
             && !failed
             && drained
@@ -775,19 +776,67 @@ struct AutoForce {
     held: BTreeMap<String, HeldEmptied>,
 }
 
-/// Collections to force-delete automatically, among those not forced explicitly.
+/// Why a run ended before vdirsyncer was done, if it did. Something else may kill it too
+/// (the system, short of memory); a shell reports that as 128 and the signal.
+fn killed(outcome: &Outcome) -> Option<&'static str> {
+    match outcome {
+        Outcome::TimedOut => Some("sync timed out"),
+        Outcome::Stopped => Some("sync stopped"),
+        Outcome::Exited(st) if st.code().is_none_or(|code| code > 128) => Some("sync was killed"),
+        Outcome::Exited(_) | Outcome::SpawnFailed(_) => None,
+    }
+}
+
+/// The state of the lists after a run that failed without a word on what went wrong.
+const UNEXPLAINED: &str = "sync failed without saying why";
+
+/// Whether vdirsyncer failed and nothing it printed says why.
+fn failed_unexplained(outcome: &Outcome, states: &BTreeMap<String, CollState>) -> bool {
+    let silent = |s: &CollState| match s {
+        CollState::Ok => true,
+        CollState::Error { message } => message == UNEXPLAINED,
+        _ => false,
+    };
+    matches!(outcome, Outcome::Exited(st) if !st.success()) && states.values().all(silent)
+}
+
+/// Why a run may not have got through the lists it named, if so.
+fn cut_short(outcome: &Outcome, states: &BTreeMap<String, CollState>) -> Option<&'static str> {
+    killed(outcome).or_else(|| failed_unexplained(outcome, states).then_some(UNEXPLAINED))
+}
+
+/// A run cut short may have stopped in the middle of any collection it reported, conflicted
+/// ones included (reconciliation counts those too): vdirsyncer names a collection first.
+fn not_finished(states: &mut BTreeMap<String, CollState>, message: &str) {
+    for s in states.values_mut() {
+        if matches!(s, CollState::Ok | CollState::Conflict) {
+            *s = CollState::Error {
+                message: message.into(),
+            };
+        }
+    }
+}
+
+/// Collections to force-delete automatically, among those not forced explicitly. `states` is
+/// what the run saw of each; `complete` is false when it was cut short or printed errors of its
+/// own, so that it may not have seen everything.
 ///
 /// Emptied on the local side: no unresolved conflict, and every file at the last counted
 /// run (the manifest) a pending entry removed (see [`Manifest::emptied_by`]). An emptied
 /// collection the journal does not fully account for (files removed by hand, a broken
 /// vdir, no Twydo sync yet) is held.
 ///
-/// Emptied on the server: not every collection of the run emptied (a server that lost
-/// everything is more likely broken), no unresolved conflict, no pending write in the
-/// list, a manifest record, and no file in the list that the record lacks. Then the force
-/// deletes only what the server already lost.
+/// Emptied on the server: another collection, one with a record from before, was well in the
+/// run (a server on which none is more likely broken than cleaned up, and a new one says
+/// nothing about the old; an only list, seen by a complete run, is taken at its word), nor did an earlier run find that of the list without a sync since (see
+/// [`Manifest::all_emptied`]), no unresolved conflict, no pending write in the list, a
+/// manifest record, and no file in the list that the record lacks. Then the force deletes
+/// only what the server already lost. A run that is not complete leaves it to the next one.
+#[allow(clippy::too_many_arguments)]
 fn auto_force(
     out: &SyncOutput,
+    states: &BTreeMap<String, CollState>,
+    complete: bool,
     pending: &[crate::store::journal::Entry],
     manifest: &Manifest,
     vdir: &Path,
@@ -798,8 +847,15 @@ fn auto_force(
         Some(store) => store.unresolved()?,
         None => Vec::new(),
     };
-    let states = coll_states(out, &[], LOCAL_STORAGE);
-    let every_list = states.len() >= 2 && states.values().all(|s| *s == CollState::EmptiedRemote);
+    let emptied = |s: &CollState| *s == CollState::EmptiedRemote;
+    let recorded = |c: &String| manifest.lists.contains_key(c) || manifest.known.contains_key(c);
+    let well: Vec<&String> = states
+        .iter()
+        .filter(|(_, s)| !emptied(s) && !matches!(s, CollState::Error { .. }))
+        .map(|(c, _)| c)
+        .collect();
+    let only_list = states.len() == 1 && complete;
+    let server_suspect = !only_list && !well.iter().any(|c| recorded(c));
     let mut auto = AutoForce {
         local: Vec::new(),
         remote: Vec::new(),
@@ -823,7 +879,10 @@ fn auto_force(
             } else {
                 HeldReason::NotEmptiedByTwydo
             }
-        } else if every_list {
+        } else if manifest.all_emptied.contains(c)
+            // Without any record there is nothing to tell a new list by; it is held for that.
+            || server_suspect && (well.is_empty() || recorded(c))
+        {
             HeldReason::EveryListEmptied
         } else if conflicted {
             HeldReason::Conflict
@@ -838,7 +897,9 @@ fn auto_force(
                 None => HeldReason::NoRecord,
                 Some(false) => HeldReason::LocalOnlyFiles,
                 Some(true) => {
-                    auto.remote.push(c.clone());
+                    if complete {
+                        auto.remote.push(c.clone());
+                    }
                     continue;
                 }
             }
@@ -888,10 +949,18 @@ fn transient(
                 sync.command, sync.timeout_secs
             ));
         }
+        Outcome::Exited(st) if killed(&ran.outcome).is_some() => {
+            return Some(format!("{} sync was killed ({st})", sync.command));
+        }
         Outcome::Exited(_) => {}
     }
     if let Some(line) = out.unattributed.first() {
         return Some(line.clone());
+    }
+    if let Outcome::Exited(st) = &ran.outcome
+        && failed_unexplained(&ran.outcome, collections)
+    {
+        return Some(format!("{} sync exited with {st}", sync.command));
     }
     if let Some((c, msg)) = collections.iter().find_map(|(c, s)| match s {
         CollState::Error { message } => Some((c, message)),
@@ -899,14 +968,7 @@ fn transient(
     }) {
         return Some(format!("{c}: {msg}"));
     }
-    match &ran.outcome {
-        Outcome::Exited(st)
-            if !st.success() && collections.values().all(|s| *s == CollState::Ok) =>
-        {
-            Some(format!("{} sync exited with {st}", sync.command))
-        }
-        _ => None,
-    }
+    None
 }
 
 /// Step 3: rolls Prepared entries forward. For a stuck entry, every write whose file does
