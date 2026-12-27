@@ -214,6 +214,23 @@ they are not is described in [tasks.md](tasks.md#desktop-reminders).
 | `name` | string | required | Group heading. |
 | `lists` | list of ids | `[]` | Lists shown under the group. Sets membership, not order: lists under a heading follow their synced order. |
 
+## `[[filters]]`
+
+Saved [searches](tasks.md#search), shown in the TUI sidebar in the order of the file.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `name` | string | required | What the sidebar shows. Not empty, on one line, and unique: `Bills` and `bills` are the same name. |
+| `query` | string | required | A search query. Whether it can be answered is checked when the filter is opened, not here. |
+
+An entry that breaks a rule of this table, or has another key, is left out, and `tdo status`, `tdo config check`
+and the TUI say why. The other filters still work. Of two equal names the first counts. Edits apply to the
+running daemon at once.
+
+**Upgrade `tdo` on every machine that shares this file before you add the first filter.** Versions up to 0.10.1
+refuse the whole file because of the unknown key: a running daemon keeps its old settings and reports an
+error, and it does not start again until it is upgraded.
+
 ## Example
 
 ```toml
@@ -230,4 +247,8 @@ sort = { field = "title", descending = false }
 [[groups]]
 name = "Home"
 lists = ["inbox", "personal"]
+
+[[filters]]
+name = "Missing amount"
+query = 'has:"invoices from" not has:amount is:open'
 ```

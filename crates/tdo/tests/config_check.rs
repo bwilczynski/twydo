@@ -365,3 +365,12 @@ fn read_only_state_dir_fails_generated_config() {
     let l = line(&out, "✗ generated config");
     assert!(l.contains("ermission denied"), "{l}");
 }
+
+#[test]
+fn a_filter_left_out_is_named_and_does_not_fail() {
+    let e = Env::new();
+    e.config("[[filters]]\nname = \"A\"\n");
+    let o = e.run();
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("filter 1 is left out: query is missing"));
+}

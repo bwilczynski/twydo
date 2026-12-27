@@ -2,16 +2,19 @@
 //! link stays and its target is replaced. Every writer takes one lock beside the path Twydo was
 //! given, so nothing appears in the dotfiles; two different links to one file do not share it.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::config::Config;
 use crate::store::fsio::sync_dir;
 
 /// Why a change planned on older bytes is refused.
 pub const CHANGED: &str = "configuration changed; reload and try again";
+/// How long a change waits for another one.
+const LOCK_WAIT: Duration = Duration::from_secs(3);
 const LOCK: &str = ".twydo-config.lock";
 const MAX_LINKS: usize = 40;
 
@@ -43,7 +46,8 @@ fn resolve(path: &Path) -> io::Result<PathBuf> {
     Err(io::Error::other("too many levels of symbolic links"))
 }
 
-/// Locks the configuration at `path` until the file is dropped.
+/// Locks the configuration at `path` until the file is dropped. A change takes a moment; one that
+/// takes longer than [`LOCK_WAIT`] is not waited for.
 fn lock(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
@@ -59,8 +63,20 @@ fn lock(path: &Path) -> io::Result<File> {
     if !file.metadata()?.is_file() {
         return Err(invalid("configuration lock is not a plain file"));
     }
-    file.lock()?;
-    Ok(file)
+    let end = Instant::now() + LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(TryLockError::WouldBlock) => {
+                let why = "another program is changing the configuration; try again";
+                return Err(io::Error::new(ErrorKind::TimedOut, why));
+            }
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+    }
 }
 
 /// The file a change was read from, to be replaced only while it is still that file.
@@ -111,13 +127,13 @@ impl Held {
         })
     }
 
-    /// Whether `path` still leads to the same file with the same bytes.
+    /// Whether `path` still leads to the same file with the same bytes and permissions.
     fn is_current(&self, path: &Path) -> io::Result<bool> {
         let now = Held::read(path)?;
         Ok(now.target == self.target
             && match (&self.file, &now.file) {
                 (None, None) => true,
-                (Some(a), Some(b)) => a.id == b.id && a.bytes == b.bytes,
+                (Some(a), Some(b)) => a.id == b.id && a.mode == b.mode && a.bytes == b.bytes,
                 _ => false,
             })
     }
@@ -308,6 +324,19 @@ mod tests {
         at_rename(move || fs::write(a, text).unwrap());
         assert!(e.add().is_err());
         assert_eq!(e.read("dots/a.toml"), new);
+    }
+
+    #[test]
+    fn permissions_changed_meanwhile_are_not_undone() {
+        let e = Env::new();
+        let a = e.at("dots/a.toml");
+        fs::set_permissions(&a, fs::Permissions::from_mode(0o644)).unwrap();
+        let before = e.read("dots/a.toml");
+        let path = a.clone();
+        at_rename(move || fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap());
+        assert_eq!(e.add().unwrap_err().to_string(), CHANGED);
+        assert_eq!(fs::metadata(&a).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(e.read("dots/a.toml"), before);
     }
 
     #[test]

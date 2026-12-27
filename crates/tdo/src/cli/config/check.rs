@@ -111,7 +111,9 @@ pub fn run(path: &Path) -> Report {
 
     let cfg = match Config::load(path) {
         Ok(c) => {
-            b.pass("config", path.display().to_string());
+            let warnings = c.warnings();
+            let hint = (!warnings.is_empty()).then(|| warnings.join("; "));
+            b.push("config", Status::Pass, path.display().to_string(), hint);
             c
         }
         Err(e) => {

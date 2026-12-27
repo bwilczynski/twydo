@@ -9,6 +9,8 @@ use chrono_tz::Tz;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::filters::Filters;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("cannot read {}: {source}", path.display())]
@@ -217,6 +219,10 @@ pub struct Config {
     pub lists: BTreeMap<String, ListPrefs>,
     #[serde(default)]
     pub groups: Vec<Group>,
+    /// Never on the wire here: an older client rejects the key. It travels as
+    /// `WireSnapshot.filters`.
+    #[serde(default, skip_serializing)]
+    pub filters: Filters,
     #[serde(default)]
     pub state_dir: Option<PathBuf>,
     #[serde(default)]
@@ -335,6 +341,7 @@ impl Config {
             default_list: None,
             lists: BTreeMap::new(),
             groups: Vec::new(),
+            filters: Filters::default(),
             state_dir: None,
             sync: None,
             daemon: DaemonPrefs::default(),
@@ -364,7 +371,7 @@ impl Config {
 
     /// The configuration `text` holds, by the rules of [`Config::load`]; `path` is only named
     /// in errors.
-    pub(crate) fn from_text(path: &Path, text: &str) -> Result<Config, ConfigError> {
+    pub fn from_text(path: &Path, text: &str) -> Result<Config, ConfigError> {
         Self::parse(path, text, false)
     }
 
@@ -447,10 +454,10 @@ impl Config {
         Ok(cfg)
     }
 
-    /// Non-fatal notes about the loaded configuration, for the user to see. None exist at
-    /// present; the method and the wire field stay.
+    /// Non-fatal notes about the loaded configuration, for the user to see: the filters left
+    /// out.
     pub fn warnings(&self) -> Vec<String> {
-        Vec::new()
+        self.filters.left_out.clone()
     }
 
     /// Configured zone, else the system zone, else UTC.
