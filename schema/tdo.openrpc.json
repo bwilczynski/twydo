@@ -543,6 +543,15 @@
               "null"
             ]
           },
+          "filters": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Filters"
+              }
+            ],
+            "description": "Never on the wire here: an older client rejects the key. It travels as\n`WireSnapshot.filters`.",
+            "writeOnly": true
+          },
           "groups": {
             "default": [],
             "items": {
@@ -1381,6 +1390,46 @@
         "required": [
           "field",
           "text"
+        ],
+        "type": "object"
+      },
+      "Filter": {
+        "description": "A named query. The query may be wrong; whoever runs it says so.",
+        "properties": {
+          "name": {
+            "description": "Trimmed, on one line and unique ignoring case.",
+            "type": "string"
+          },
+          "query": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "query"
+        ],
+        "type": "object"
+      },
+      "Filters": {
+        "description": "The filters of a configuration, in file order.",
+        "properties": {
+          "left_out": {
+            "description": "What to tell the user about each entry that cannot be used.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "list": {
+            "items": {
+              "$ref": "#/components/schemas/Filter"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "list",
+          "left_out"
         ],
         "type": "object"
       },

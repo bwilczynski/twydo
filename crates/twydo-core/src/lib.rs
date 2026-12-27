@@ -12,6 +12,7 @@ pub mod conflicts;
 pub mod dateinput;
 pub mod details;
 pub mod edit;
+pub mod filters;
 pub mod form;
 pub mod format;
 pub mod ical;

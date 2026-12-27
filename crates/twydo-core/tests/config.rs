@@ -363,3 +363,48 @@ fn storage_format_rejects_unknown_values_and_keys() {
     assert!(e.to_string().contains("2do"), "{e}");
     assert!(parse("vdir = \"/x\"\n[storage]\nother = 1").is_err());
 }
+
+#[test]
+fn a_bad_filter_is_left_out_with_a_warning_and_the_rest_load() {
+    let good = "[[filters]]\nname = \" Good \"\nquery = \"is:open\"\n";
+    for (bad, why) in [
+        ("name = \"X\"", "query is missing"),
+        ("query = \"x\"", "name is missing"),
+        ("name = false\nquery = \"x\"", "name must be a string"),
+        ("name = \"X\"\nquery = 7", "query must be a string"),
+        ("name = \"  \"\nquery = \"x\"", "must not be empty"),
+        ("name = \"a\\nb\"\nquery = \"x\"", "one line"),
+        ("name = \"GOOD\"\nquery = \"x\"", "is taken"),
+        ("name = \"X\"\nquery = \"x\"\ncolor = 1", "unknown key"),
+    ] {
+        let c = parse(&format!("vdir = \"/x\"\n{good}[[filters]]\n{bad}\n")).unwrap();
+        let names: Vec<_> = c.filters.list.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["Good"]);
+        let [warning] = &c.warnings()[..] else {
+            panic!("{:?}", c.warnings())
+        };
+        assert!(
+            warning.contains("filter 2") && warning.contains(why),
+            "{warning}"
+        );
+    }
+    let c = parse("vdir = \"/x\"\nfilters = 3\n").unwrap();
+    assert!(c.filters.list.is_empty() && c.warnings().len() == 1);
+}
+
+#[test]
+fn filters_keep_file_order_and_any_query() {
+    let c = parse(
+        "vdir = \"/x\"\n[[filters]]\nname = \"B\"\nquery = \"\"\n[[filters]]\nname = \"A\"\nquery = \"due<\"\n",
+    )
+    .unwrap();
+    let got: Vec<_> = c
+        .filters
+        .list
+        .iter()
+        .map(|f| (f.name.as_str(), f.query.as_str()))
+        .collect();
+    assert_eq!(got, [("B", ""), ("A", "due<")]);
+    assert!(c.warnings().is_empty());
+    assert!(serde_json::to_value(&c).unwrap().get("filters").is_none());
+}
