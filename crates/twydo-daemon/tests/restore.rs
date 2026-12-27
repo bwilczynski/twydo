@@ -387,6 +387,42 @@ fn a_refused_undo_by_name_leaves_the_restore_the_next_to_undo() {
 }
 
 #[test]
+fn a_queued_undo_that_is_applied_while_it_is_looked_up_is_not_called_cancelled() {
+    let fx = fx();
+    let points = Arc::<Points>::default();
+    let td = TestDaemon::start_with(&fx, |o| o.test_point = Some(points.hook()));
+    let (c, c2) = (client(&td), client(&td));
+    let id = make(&c);
+    fx.write("c1/u8.ics", &todo_ics("u8", "Outside", None));
+    lose(&fx, 3);
+    let (op, _) = restored(restore(&c, &preview(&c, &id)));
+    let job = long_job(&c2, &points, &id, "u8");
+    let r = revert(&c, &op);
+    points.arm("op:journal-read");
+    let state = std::thread::scope(|s| {
+        let (c3, item) = (client(&td), r.op_id.clone());
+        let asked = s.spawn(move || op_state(&c3, &item));
+        points.wait("op:journal-read");
+        points.release("restore:saved");
+        finished(&c2, &job);
+        until("the undo", || !fx.vdir().join("c1/u0.ics").exists());
+        // The item goes right after its entry is written.
+        let queue = fx.state().join("queue");
+        until("the drain", || {
+            fs::read_dir(&queue).is_ok_and(|d| {
+                d.flatten()
+                    .all(|e| !e.file_name().to_string_lossy().contains(&r.op_id))
+            })
+        });
+        points.release("op:journal-read");
+        asked.join().unwrap()
+    });
+    assert!(state.contains("applied"), "{state}");
+    let e = undo(&c).unwrap_err().to_string();
+    assert!(e.contains("nothing to undo"), "{e}");
+}
+
+#[test]
 fn without_a_safety_backup_nothing_is_restored() {
     let fx = fx();
     let td = TestDaemon::start_with(&fx, |o| o.backup_wait = Duration::from_millis(50));
