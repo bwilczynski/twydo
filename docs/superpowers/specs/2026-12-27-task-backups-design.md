@@ -1,7 +1,8 @@
 # Task backups and restore
 
 Date: 2026-12-27. Issue: [#23](https://github.com/bwilczynski/twydo/issues/23). Status:
-approved on 2026-12-27; stages 1 to 3 are built, see [backup.md](../../backup.md).
+approved on 2026-12-27; stages 1 to 3 are built, see [backup.md](../../backup.md). The details of stage 4
+([#259](https://github.com/bwilczynski/twydo/issues/259), section 8.5) were added and approved later that day.
 
 The user asked for automatic backups, so that tasks can be restored if something bad happens to them.
 
@@ -13,6 +14,9 @@ The user asked for automatic backups, so that tasks can be restored if something
 - The same flag may replace a task that can be read but not edited, when the backup's version is editable.
   This is an exception to the read-only rule of the [data model design](2026-12-09-own-data-model-design.md),
   for a restore only.
+- A restore into another list leaves tasks that still exist alone (8.5).
+- It also copies tasks that Twydo cannot edit, changing only their ids and links, as a move of a family
+  already does with its cancelled subtasks. They stay read-only.
 
 The points that most need a look are in [section 14](#14-main-choices).
 
@@ -400,13 +404,110 @@ rules, so a time in the last 24 hours can notify again. List names, colours and 
 ### 8.5 A list that no longer exists, or a new account
 
 If the list folder is gone, the restore refuses and asks for `--to <existing list>`, which works with
-`--list` or `--task`. The tasks get new UIDs with family links rewritten, as in `:recover`, because the old
-list may still exist on the server and come back. The new UID is a hash of the old one and the destination
-list, not random: repeating the restore, also from another backup, finds the first copy instead of
-making a second.
+`--list` or `--task`, not with `--all`. The tasks get new UIDs, because the old list may still exist on the
+server and come back.
 
-To rebuild on an empty account: create the lists, then run `restore <id> --list <old> --to <new>` for
-each. `--from <store>` reads another machine's store, or a copy of one, and never writes to it.
+```
+$ tdo backup restore 20261226T061544Z-91be07aa --list Home --to Recovered
+From yesterday 07:15, list Home, into Recovered:
+  restore      17 missing tasks
+  leave alone   3 still in your tasks (--task copies one anyway)
+```
+
+**The copy.** Its UID depends only on the old UID and the destination, and names the file:
+
+- SHA-256 of `twydo-restore-1`, a NUL byte, the old UID (trimmed), a NUL byte and the destination's list id, all
+  UTF-8. The first 16 bytes, with the version set to 8 and the variant bits set, are written as a UUID in
+  lower case. A test vector fixes this for good.
+- Every `UID` of a task in the file, and every reference to another task (`RELATED-TO` of any type,
+  `X-TWYDO-COPY-OF`), is replaced by that rule. `X-TWYDO-COPY-OF` is unescaped first and escaped again. All
+  other lines, the time stamps included, keep their bytes.
+
+The result depends on nothing but the old file and the destination. Repeating the restore, also from another
+backup, therefore finds the first copy instead of making a second, and a parent and a subtask restored in
+two steps still belong together. A history link (`X-TWYDO-COPY-OF`) may name a series that was not copied,
+or the other way round. Moves leave such links too, and nothing shown depends on them.
+
+**What each task is.** The first row that fits counts. The *copy* is looked for under its new UID and path;
+`--task` always takes the old UID.
+
+| Now | With `--to` |
+|---|---|
+| Blocked, see below | Never; the reason is shown |
+| The copy's path is taken by a file that cannot be read | *Unidentified*, as in 8.1: replaced with `--replace-damaged` |
+| The copy is in the destination | *Same*, *read-only now*, *moved on* or *changed*, as in 8.1 against the file that would be written, each with exactly the option it needs there. A task that was read-only in the backup replaces nothing, whatever the option |
+| The copy's UID is under another path | *Elsewhere*: left alone |
+| The task still exists under its old UID, in any list | Left alone. Copied when named with `--task`, or with `--list` when its list is held as emptied on the server (section 9), where the local files may be the last ones |
+| Maybe moved | Only when named with `--task` |
+| Missing | Restored |
+
+- A deleted copy brings no row of its own: the task is then what the rows below say, usually missing, so
+  restoring again brings it back.
+- *Maybe moved* stays the guess it is in 8.1: a copy that was moved on and renamed, or that has no creation
+  time, looks missing. Copies of other tasks in the backup do not count as moved ones, because a repeating
+  task and its completed copies can share title and creation time.
+- When surviving tasks are copied, the preview counts them apart, and names those that changed since the
+  backup: the copy is the old version, and the newer one stays where it is.
+- The warning about completed copies made since the backup (8.2) looks for them under both UIDs, does not count
+  those the backup has itself, and is also given when only completed copies are restored to a task that is
+  already there.
+- A task selection may cover several old lists. The preview names the list of each task.
+
+**Families** follow 8.2, in the destination. A subtask's parent is looked for there first: a copy that is there
+or is part of this restore is enough, also when the original still exists. Otherwise, if the original parent
+still exists, the subtask is blocked, because a family cannot span two lists. The reason names the two ways
+out: name both with `--task`, or restore without `--to` if the old list is still here. Surviving subtasks do
+not follow a parent unasked. Every relative that keeps a family out is in the preview with its reason, also
+when it was not selected. The guards of the journal entry use the new UIDs. A parent link between two lists of
+the backup makes no family here: such a subtask is blocked by its own fault and does not hold up the parent.
+
+**Blocked.** The rules of 8.3 are divided between the two places:
+
+| Place | What blocks |
+|---|---|
+| Backup | Marked incomplete, ambiguous UID, several tasks in one file, not text, lost parent |
+| Old UID and path | An unresolved conflict, or the UID in more than one file now, also with `--task`. A missing list, a reused file name and a held list do not: nothing is written there |
+| Destination | Another task at the copy's path, an ambiguous UID, not text, an unresolved conflict on the copy or its family, a bad result, a list held as emptied here or on the server |
+
+A task that was in the destination list in the backup is blocked too; it needs no `--to`. A task that was
+read-only in the backup is copied when missing, must be read-only for the same reason afterwards, and never
+replaces an existing file. The reason shown can hide a second fault, so its parent link is checked by itself: a
+subtask is blocked when its parent in the destination is a subtask now.
+
+**Undo** removes the copies and brings back what they replaced. The digest also covers the destination. If the
+copies were the only tasks of the destination and had synced, the list then counts as *emptied here*: it is
+emptied on the server only with `--force-delete`, as after any undone restore. `docs/backup.md` says so.
+
+**Another store.** `--from <store>` reads another machine's store, or a copy of one, with and without `--to`.
+
+- The daemon reads it, so the folder must be visible to the daemon's machine or container. The command sends
+  an absolute path; a folder the daemon cannot open is a clear error. Nothing is written to it, no lock
+  file either. Finding, opening and reading it all happen within the time limit of a restore.
+- `latest` means the newest backup in that store. The preview shows the folder and the exact backup id. The
+  digest covers the backup's manifest with the hash of every file, the resolved folder, and whether it is the
+  own store, so a change of any of them after the preview is refused.
+- The digest also covers the damaged and unreadable files the preview named, with and without `--from`. A read
+  error that is not a wrong hash or a missing file stops the restore: the disk may be going away.
+- The `before-restore` backup goes to this machine's own store. If `--from` leads to that one, also through a
+  link, the restore runs as it does without the option.
+- Paired phones cannot use it, like every backup method.
+
+**Names from a damaged backup.** When the `displayname` of any list in the backup is damaged, `--list` takes only
+ids, with and without `--to`: a name could otherwise stand for the wrong list. The error lists the ids.
+
+**To rebuild on an empty account:**
+
+1. Set up the account with a new, empty vdir.
+2. `tdo backup list --from <store>` shows the backups, and `tdo backup list <id> --from <store>` the lists of one:
+   id, name and number of tasks, empty lists included.
+3. Create the lists in the TUI. Names, colours and order are not restored.
+4. For each list: `tdo backup restore <id> --from <store> --list <old id> --to <new>`. Use the same backup for all.
+   Blocked tasks are always all named, with file and reason, also without `--verbose`.
+5. `tdo sync`, then compare the lists with step 2. `extract` gets out what was blocked.
+
+**Older daemons.** The new request fields are optional, and an older daemon would ignore them and preview
+something else. The preview therefore repeats the `--to` and `--from` it was asked for, and the command stops,
+also with `--yes` and `--dry-run`, when they are not the same. Without either option an older daemon is fine.
 
 ### 8.6 After a faulty release
 
@@ -441,6 +542,15 @@ Twydo goes on by itself. For backups the result matters:
   list and says that the tasks are still here. It does not suggest `--force-delete`, which would delete
   them. Whether the emptying was meant is the user's decision, described in sync.md. `--to` another
   list stays possible.
+
+**The hold must last.** Up to 0.11.0 the hold on lists that were all emptied at once is judged anew by every
+sync. One list that syncs well, such as a new one made to recover into, ends it, and the next sync deletes the
+local files of the others. Twydo therefore remembers which lists were held for this reason, in
+`sync/manifest.json`. Each stays held, also across restarts, failed syncs and new lists, until it syncs normally
+again or the user forces it with `--force-delete`. Only a list that still has a task from an earlier sync
+proves that the server is well, and a sync that was cut short or had errors of its own applies no emptied list. Where an
+earlier version held two or more lists without saying why, all of them count as held for this reason. This was
+a fault of its own, fixed before stage 4 (#269, #270).
 
 A list held as emptied *here* is the mass removal of local files the user named first, so it can be
 restored, but only whole: every file the last sync knew in it must come back. With only some of them there,
@@ -512,7 +622,7 @@ schema test decides. The forgotten-list and deleted-list backups stay as they ar
 | 1 | Capture, store, retention, drops, status; `now`, `list`, `find`, `diff`, `verify`, `extract` | Copies exist, and any task can be got out by hand |
 | 2 | Restore of missing tasks to their own list, with preview, undo and retry | The most common accident |
 | 3 | `--changed`, `--replace-damaged`, `--rewind` | Repair after a faulty release; the most delicate part |
-| 4 | `--to`, restore with `--from`, rebuilding on an empty account | Lost lists and servers |
+| 4 | `--to`, restore with `--from`, rebuilding on an empty account | Lost lists and servers. Commands only: the TUI panel does not offer it |
 
 Each stage can be released by itself. Stage 1 should come first and soon: backups only help with damage
 that happens after they exist. The user's main cases need stages 1 to 3; stage 4 can wait.
@@ -564,6 +674,23 @@ All use synthetic tasks, isolated directories and a fixed clock.
   answer: the retry with the same request id gives one restore.
 - A crash halfway plus an outside change gives the `journal` conflicts 8.4 describes.
 - Undo gives the exact bytes. `--to` twice, and from two backups, gives one copy.
+- `--to`: every row of both tables in 8.5, and each option alone, with the original gone and still there. An
+  edited, completed, unreadable or foreign file at the copy's place. The UID test vector, and UIDs with commas,
+  folded lines and other alphabets.
+- `--to` with families: restored in two steps; a parent copied before while its original survives; a surviving
+  parent; a cancelled subtask, and a parent Twydo cannot edit; a repeating task with its completed copies.
+- `--to` from a list held as emptied on the server, with a task edited since: the preview names it.
+- `--to`, undo and redo, before and after the first sync, with and without other tasks in the list.
+- A backup's cancelled task against an edited and against a cut-off copy: neither is replaced. The old UID in two
+  files now, one of them in a held list. A cancelled subtask whose parent became a subtask. A task with the
+  title and creation time of a deleted copy.
+- A file of an unrelated list that becomes unreadable after the preview, and a `--from` link that then leads to
+  the own store: nothing is written.
+- Two lists with one name, a damaged `displayname`, an empty list and more than ten blocked tasks.
+- `--from`: a store of another machine is byte for byte the same afterwards, and the safety backup is
+  in the own store. A missing folder, one that hangs and one that is no store are clear errors. A link to
+  the own store is an ordinary restore. A daemon
+  that ignores the new fields gets no restore.
 
 **End to end, with `twydo-testdav`, vdirsyncer and two vdirs**
 - Delete, sync, restore, sync: the task is back on the second device. Also when the deletion had not synced.
@@ -572,6 +699,8 @@ All use synthetic tasks, isolated directories and a fixed clock.
   server empties a list between a restore and its sync.
 - A restore racing an edit on the other device gives a conflict with both versions.
 - Several hundred tasks restored, with a sync timeout in the middle.
+- All lists emptied at once, then a new list created and one of the old ones copied into it: through several
+  syncs and a restart the others stay held with every byte, also of an edit newer than the backup.
 - **Faulty release drill:** a start under a new version number, then a stand-in for the fault that cuts,
   rewrites, completes and removes many tasks, some repeating or in families, and a sync that uploads it all
   to the second vdir. Follow 8.6 and compare both vdirs with the expected files, blocked ones included.
@@ -597,3 +726,6 @@ That needs one task in a test list and, under the repository's rules, the user's
 4. **48 hours, 30 days, 12 months.** A deleted task stays in backups for up to about a year,
    and longer in a protected or manual one.
 5. **Four stages**, with stage 4 last.
+6. **`--to` leaves surviving tasks alone** and copies read-only tasks with new ids (both decided by the
+   user).
+7. **Lists are created by hand** before a rebuild, and each is restored by its own command.
