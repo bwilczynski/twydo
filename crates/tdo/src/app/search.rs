@@ -2,7 +2,7 @@
 //! indexes into one snapshot, so every change of the snapshot or the day runs the query again.
 
 use chrono::NaiveDate;
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use twydo_core::search::{Hits, Query, parse};
 use twydo_core::views::{
     Expansion, View, ViewResult, build_search, build_view, nested_count, search_nested_count,
@@ -29,6 +29,8 @@ pub struct QueryState {
     pub error: Option<String>,
     /// Which parents show their other subtasks; Search shares none of this with other views.
     pub expansion: Expansion,
+    /// The saved filter the text came from: the name `Ctrl-s` offers.
+    pub filter: Option<String>,
 }
 
 /// `entries` with the Search entry after Done.
@@ -116,7 +118,10 @@ impl App {
     }
 
     /// The line's text changed: its results start afresh, with no filter over them.
-    fn query_changed(&mut self) {
+    pub(super) fn query_changed(&mut self) {
+        if self.query.text.is_empty() {
+            self.query.filter = None;
+        }
         self.search = None;
         self.cursor = 0;
         self.query.expansion = Expansion::default();
@@ -133,8 +138,11 @@ impl App {
         self.query.caret = Caret::End;
     }
 
-    /// `f`: the Search view with the keys in its line.
+    /// `f`: the Search view with the keys in its line; on a saved filter, with its query.
     pub(super) fn open_search(&mut self) {
+        if let Some(filter) = self.filter_at_hand().cloned() {
+            return self.search_from_filter(filter);
+        }
         self.open(View::Search);
         self.enter_query_line();
     }
@@ -157,6 +165,9 @@ impl App {
         match k.code {
             KeyCode::Enter if self.query.error.is_none() => self.mode = Mode::Normal,
             KeyCode::Enter => {}
+            KeyCode::Char('s') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.save_search();
+            }
             KeyCode::Tab if k.modifiers.is_empty() => {
                 if self.complete_query() {
                     self.query_changed();

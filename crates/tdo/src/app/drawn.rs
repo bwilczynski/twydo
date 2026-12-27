@@ -6,6 +6,7 @@ use chrono_tz::Tz;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use twydo_core::edit::{Change, Op};
+use twydo_core::filters::Filter;
 use twydo_core::ical::value::IcalDateTime;
 use twydo_core::model::{Status, Task};
 use twydo_core::views::{Row, Snapshot};
@@ -28,6 +29,7 @@ enum Owner {
     Question,
     Picker,
     ListForm,
+    FilterForm,
     Form,
     NewRow,
     /// The recovery or collection backups panel.
@@ -82,6 +84,8 @@ pub struct Drawn {
     row: Option<DrawnRow>,
     conflict: Option<String>,
     message: Option<String>,
+    /// The saved filter that keys would act on; under its card, the one a save replaces.
+    filter: Option<Filter>,
 }
 
 /// What a queued write is expected to change on its task's row.
@@ -180,6 +184,11 @@ impl App {
             Owner::Picker
         } else if self.list_form.is_some() {
             Owner::ListForm
+        } else if let Some(form) = &self.filter_form {
+            match form.ask {
+                Some(_) => Owner::Question,
+                None => Owner::FilterForm,
+            }
         } else if due_question {
             Owner::Question
         } else if self.form.is_some() {
@@ -233,6 +242,10 @@ impl App {
                 .get(self.conflict_cursor)
                 .map(|c| c.id.clone()),
             message: self.message.clone(),
+            filter: match &self.filter_form {
+                Some(form) => form.original.clone(),
+                None => self.filter_at_hand().cloned(),
+            },
         }
     }
 
@@ -257,8 +270,16 @@ impl App {
         }
         // Keys the conflicts panel does not take still reach the task behind it.
         let task_focus = self.focus != Pane::Sidebar;
+        let filter_changed = drawn.filter != current.filter;
+        // The card has followed a change of the file: a key was meant for the text before it.
+        // The card says what happened.
+        if drawn.owner == Owner::FilterForm && filter_changed {
+            return Outcome::Continue;
+        }
         let unseen = !ctrl
             && match (drawn.owner, k.code) {
+                (Owner::Sidebar, KeyCode::Char('i' | 'd' | 'm' | 'f')) => filter_changed,
+                (Owner::Rows, KeyCode::Char('f')) => filter_changed,
                 (Owner::Rows, KeyCode::Enter) => row_changed(drawn, &current, false),
                 (Owner::Rows, KeyCode::Char(c)) if ROW_KEYS.contains(c) => {
                     row_changed(drawn, &current, NEIGHBOUR_KEYS.contains(c))
@@ -282,6 +303,17 @@ impl App {
             return Outcome::Continue;
         }
         self.handle_key(k)
+    }
+
+    /// [`App::paste`] of text pasted while `drawn` was on screen: not into a filter's card that
+    /// has closed, asks something or shows another filter by now.
+    pub fn paste_drawn(&mut self, text: &str, drawn: &Drawn) -> Outcome {
+        let current = self.drawn();
+        let card = [drawn.owner, current.owner].contains(&Owner::FilterForm);
+        if card && (current.owner != drawn.owner || current.filter != drawn.filter) {
+            return Outcome::Continue;
+        }
+        self.paste(text)
     }
 
     /// The task `req` changes, to tell [`App::write_queued`] about once the write is queued.

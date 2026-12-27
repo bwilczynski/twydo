@@ -12,6 +12,7 @@ pub struct RecoveryPanel {
 
 pub enum Confirmation {
     DeleteList(twydo_core::lists::backup::DeletePreview),
+    DeleteFilter(twydo_core::filters::Filter),
     Archive {
         state: twydo_core::lists::ListState,
         unfinished: usize,
@@ -34,6 +35,10 @@ impl Confirmation {
             Self::DeleteList(p) => format!(
                 "Delete {:?} ({}) from CalDAV and ALL DEVICES? Backup {} preserves {} remote resource(s) and {} local file(s); it can be exported but not yet restored. Best-effort: a change made on another device at the same moment can be lost. y delete · n/Esc cancel",
                 p.name, p.collection, p.backup, p.resources, p.local_files
+            ),
+            Self::DeleteFilter(f) => format!(
+                "Delete filter {:?}? Its tasks stay. y delete · n/Esc cancel",
+                f.name
             ),
             Self::Archive {
                 state,
@@ -204,6 +209,9 @@ impl App {
                     Confirmation::DeleteList(preview) => {
                         self.start_list_action(ListAction::Delete(preview))
                     }
+                    Confirmation::DeleteFilter(filter) => {
+                        self.send_filter_change(twydo_core::filters::Change::Delete(filter))
+                    }
                     Confirmation::Archive { state, .. } => {
                         self.start_list_action(ListAction::Archive {
                             expected: state,
@@ -217,9 +225,14 @@ impl App {
                     }
                 }
             }
-            // Deleting a list defaults to cancel: Enter does not confirm it.
+            // Deleting defaults to cancel: Enter does not confirm it.
             KeyCode::Char('n') | KeyCode::Esc => self.cancel_confirmation(),
-            KeyCode::Enter if matches!(self.confirmation, Some(Confirmation::DeleteList(_))) => {
+            KeyCode::Enter
+                if matches!(
+                    self.confirmation,
+                    Some(Confirmation::DeleteList(_) | Confirmation::DeleteFilter(_))
+                ) =>
+            {
                 self.cancel_confirmation()
             }
             _ => Outcome::Continue,

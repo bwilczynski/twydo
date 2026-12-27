@@ -4,6 +4,7 @@ pub mod app;
 pub mod cli;
 pub mod client;
 pub mod editor;
+pub mod filterform;
 pub mod form;
 pub mod lineedit;
 pub mod listform;

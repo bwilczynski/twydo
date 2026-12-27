@@ -217,7 +217,7 @@ pub fn step(app: &mut App, session: &mut Session, event: Option<Event>, now: Dat
             ticked = true;
         }
         Some(Event::Paste(text)) => {
-            app.paste(&text);
+            app.paste_drawn(&text, &drawn);
             ticked = true;
         }
         Some(Event::Resize(w, h)) => {
@@ -268,6 +268,7 @@ fn outcome(app: &mut App, session: &mut Session, o: Outcome) -> Flow {
             collection: preview.collection,
         }),
         Outcome::ManageList(action) => link.send(Command::List(action)),
+        Outcome::ManageFilter(change) => link.send(Command::Filter(change)),
         Outcome::Write(request) => write(app, session, request),
     }
     Flow::Continue
@@ -381,6 +382,7 @@ fn apply(app: &mut App, session: &mut Session, update: Update) {
         Update::SyncDone(message) if message == SYNC_DONE => {}
         Update::SyncDone(message) => app.sync_finished(message),
         Update::Forgot(message) => app.message = Some(message),
+        Update::FilterDone { change, result } => app.filter_finished(&change, result),
         Update::ListDone(completion) => app.list_finished(completion),
     }
 }

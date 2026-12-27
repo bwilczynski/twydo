@@ -83,10 +83,12 @@ gets no answer within 8 seconds, it says
 | `1`–`4` | Today, Next 7 Days, All, Done |
 | moving in the sidebar | opens the view or list under the cursor; focus stays in the sidebar |
 | `Enter` / `l` in the sidebar | focus the opened view's tasks |
-| `o` / `i` in the sidebar | create / edit a list |
+| `o` / `i` in the sidebar | create a list / edit the list or [filter](#saved-filters) |
+| `dd` in the sidebar | delete the list or filter, after a question |
+| `Ctrl-s` in Search | save the search as a [filter](#saved-filters) |
 | `m` in the sidebar | move the selected list within its heading ([Reordering lists](#reordering-lists)) |
 | `Enter` on a parent | expand or collapse its items, in every view |
-| `f` | [search](#search) across all lists, from any pane |
+| `f` | [search](#search) across all lists, from any pane; on a saved filter, with its query |
 | `/`, then `n` / `N` | filter the current view by title and notes; `Enter` keeps the filter, `Esc` clears it. The filter is edited like any [text field](#editing-text) |
 | `?` | help; `Esc` closes it |
 
@@ -321,7 +323,8 @@ NEXT 7 DAYS                                            1
   shows its other subtasks, of any status.
 - **A task that stops matching** after an edit leaves the results.
 - **`/`** filters the results by title and notes, as in any view. Editing the query clears that filter.
-- **The query is kept** while the TUI runs, also while you look at other views. It is not saved.
+- **The query is kept** while the TUI runs, also while you look at other views. `Ctrl-s` saves it as a
+  [filter](#saved-filters).
 
 ### Saved filters
 
@@ -342,6 +345,18 @@ lists included.
   has none.
 - **`!`** means that the query cannot be answered, for example because the list it names was renamed or
   deleted. The view then says why and has no rows. It works again when the list is back.
+- **Saving.** `Ctrl-s` in Search, in the line or on the results, opens a card with the query and a name to
+  fill in. An empty or wrong query cannot be saved. If the name exists, the card asks before it replaces that
+  filter's query.
+- **Changing.** `i` on a filter in the sidebar opens the card with its name and query. `f` on a filter, or in
+  its tasks, opens Search with its query instead, so that you see the results while you change it; `Ctrl-s` there
+  offers the same name. This replaces the query Search held.
+- **Deleting.** `dd` in the sidebar, then `y`. The tasks stay.
+- On the card, `Tab` moves between the fields, `Enter` or `Ctrl-s` saves and `Esc` closes; it asks first if you
+  changed something. `u` does not undo a change of a filter.
+- These write `config.toml`, also through a symlink, and leave the rest of the file as it is. If the filter was
+  changed in the file or by another window meanwhile, nothing is written; the card keeps your text and shows the
+  other query. Twydo does not commit or push your dotfiles.
 - A filter that is taken out of the config while it is open gives way to Today.
 
 On a very short pane the error or notice moves to the status line, where the error of a wrong query

@@ -21,7 +21,7 @@ pub use recovery::{Confirmation, RecoveryPanel};
 pub use sync_activity::SyncActivity;
 pub use sync_state::ClientSync;
 
-pub use filters::{FilterResults, Found};
+pub use filters::{FilterResults, Found, NotSaved};
 pub use list_move::ListMove;
 pub use lists::{CollectionBackups, ListAction, ListCompletion, server_values};
 pub use newrow::NewRow;
@@ -128,6 +128,8 @@ pub enum Outcome {
     EditNotes(String),
     ForgetList(twydo_daemon::protocol::lists::ForgetPreview),
     ManageList(ListAction),
+    /// Change the saved filters; the loop reports back with [`App::filter_finished`].
+    ManageFilter(twydo_core::filters::Change),
 }
 
 /// The action performed after choosing a list. Retirement still requires confirmation.
@@ -208,6 +210,8 @@ pub struct App {
     /// Where the panels read list and backup state: the daemon, or the files in tests.
     pub lookup: Box<dyn Lookup>,
     pub list_form: Option<crate::listform::ListForm>,
+    /// The card of a saved filter; open while `mode` is Insert.
+    pub filter_form: Option<crate::filterform::FilterForm>,
     pub collection_backups: Option<CollectionBackups>,
     /// A list being moved within its sidebar heading (`m` in the sidebar).
     pub list_move: Option<ListMove>,
@@ -329,6 +333,7 @@ impl App {
         let mut app = App {
             lookup: Box::new(FileLookup(snapshot.config.clone())),
             list_form: None,
+            filter_form: None,
             collection_backups: None,
             list_move: None,
             recovery: None,
@@ -574,6 +579,7 @@ impl App {
             self.view = View::Today;
         }
         self.leave_lost_filter();
+        self.recheck_filter_card();
         // The sidebar cursor follows the open view. A view missing from the sidebar keeps the
         // cursor on the entry it was on, so the next move steps from where it is drawn.
         let items = self.sidebar_items();
@@ -805,6 +811,9 @@ impl App {
         if self.list_form.is_some() {
             return self.list_key(k);
         }
+        if self.filter_form.is_some() {
+            return self.filter_form_key(k);
+        }
         if self.form.is_some() {
             return self.form_key(k);
         }
@@ -873,6 +882,9 @@ impl App {
             (KeyCode::Char('u'), true) => self.move_cursor(-half),
             (KeyCode::Char('r'), true) if !self.overlay_open() => {
                 return Outcome::Write(Request::Redo);
+            }
+            (KeyCode::Char('s'), true) if self.view == View::Search && !self.overlay_open() => {
+                self.save_search();
             }
             (_, true) => {}
             (KeyCode::Esc, _) => {
@@ -1438,6 +1450,7 @@ impl App {
             || self.recovery.is_some()
             || self.confirmation.is_some()
             || self.list_form.is_some()
+            || self.filter_form.is_some()
             || self.collection_backups.is_some()
     }
 
@@ -1606,6 +1619,8 @@ impl App {
             p.filtering = true;
             p.cursor = 0;
         } else if let Some(form) = self.list_form.as_mut() {
+            form.paste(text);
+        } else if let Some(form) = self.filter_form.as_mut() {
             form.paste(text);
         } else if let Some(form) = self.form.as_mut() {
             form.paste(text);
