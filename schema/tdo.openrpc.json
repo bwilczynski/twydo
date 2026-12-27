@@ -4391,7 +4391,7 @@
             "type": "string"
           },
           "why": {
-            "description": "Why it is blocked.",
+            "description": "Why it is blocked, or what is wrong with it now.",
             "type": [
               "string",
               "null"
@@ -4513,12 +4513,24 @@
           "all": {
             "type": "boolean"
           },
+          "changed": {
+            "description": "Also put back the old version of tasks that changed. Those completed, reopened or\nrepeated since only when named in `tasks`.",
+            "type": "boolean"
+          },
           "list": {
             "description": "A collection id or a unique list name.",
             "type": [
               "string",
               "null"
             ]
+          },
+          "replace_damaged": {
+            "description": "Also replace files that cannot be read now, and tasks that can no longer be edited.",
+            "type": "boolean"
+          },
+          "rewind": {
+            "description": "With `changed`: also those completed, reopened or repeated since, without naming them.",
+            "type": "boolean"
           },
           "tasks": {
             "description": "UIDs.",

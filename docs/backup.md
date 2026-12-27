@@ -4,8 +4,9 @@ Twydo makes backups of your tasks by itself. Sync already keeps copies on the se
 other devices, but it also carries a mistake to all of them within minutes. A backup is a copy that
 sync does not touch.
 
-`tdo backup restore` [puts missing tasks back](#restoring-missing-tasks). It never changes a task that
-exists; that is planned in the [design](superpowers/specs/2026-12-27-task-backups-design.md).
+`tdo backup restore` [puts missing tasks back](#restoring-missing-tasks), and on request
+[old versions](#putting-old-versions-back) of tasks that changed or were damaged. The reasons behind
+all this are in the [design](superpowers/specs/2026-12-27-task-backups-design.md).
 
 ## When backups are made
 
@@ -57,7 +58,7 @@ tdo backup diff <id> --against latest --list Home
 ## Restoring missing tasks
 
 ```sh
-tdo backup restore <id> --task <uid>     # one task and its family; can be repeated
+tdo backup restore <id> --task <uid>     # one task and what is missing of its family; can be repeated
 tdo backup restore <id> --list Home      # the missing tasks of one list
 tdo backup restore <id> --all
 ```
@@ -66,8 +67,8 @@ tdo backup restore <id> --all
 showing, `--yes` does not ask and is needed where there is no terminal, `--verbose` names every task, and
 `--json` prints the preview and the result. The exit code is 1 when a chosen task is blocked.
 
-- Only tasks that are **missing** come back, with the same id, in their old list, exactly as they were.
-  Twydo cannot tell why a task is missing, so one you deleted on purpose comes back too.
+- Without an option only tasks that are **missing** come back, with the same id, in their old list, exactly
+  as they were. Twydo cannot tell why a task is missing, so one you deleted on purpose comes back too.
 - **Families** stay together: a missing subtask brings its missing parent, and the reverse.
 - A task that was **maybe moved** to another list is left out, because it would then exist twice.
   `--task` restores it anyway.
@@ -84,6 +85,41 @@ A list whose files **vanished here** (`emptied here` in `tdo status`) can only b
 of it, the next sync would take the rest for deleted. A list that was **emptied on the server** while the
 files are still here is not written to; see [emptied lists](sync.md#emptied-lists). A list whose folder
 is gone cannot be restored to yet.
+
+## Putting old versions back
+
+These options go with `--task`, `--list` or `--all`, also together. The preview counts each kind apart
+and names the option for what it leaves alone.
+
+| Option | Also puts back |
+|---|---|
+| `--changed` | the old version of tasks that changed since the backup. One that was completed, reopened or repeated since only when you name it with `--task` |
+| `--changed --rewind` | those too, without naming them: finished tasks open again and repeating ones go back |
+| `--replace-damaged` | tasks whose file cannot be read now, and tasks that Twydo can no longer edit but could in the backup |
+
+- With `--task`, only the tasks you name get their old version back. Name the subtasks too if they should.
+  A missing subtask of a damaged parent comes back only when you name the parent as well.
+- What is replaced is in the `before-restore` backup, and `tdo op undo` brings it back. The undo is refused
+  when a subtask added since would lose its parent, or when a parent it needs has changed.
+- A task that was read-only in the backup too is never replaced, nor is a file that now belongs to
+  another task or is not text.
+- Twydo cannot tell damage from something another app added on purpose. Read the reasons in the preview
+  before you use `--replace-damaged`.
+- An old version of a repeating task rewinds it, but the completed copies made since stay. The preview names
+  such tasks.
+
+## After a faulty release
+
+If a new version of Twydo damaged your tasks, and sync carried that to the server:
+
+1. Stop the damage: `tdo sync off` on the machine that does it, or stop its container.
+2. Go back to the last good version there, and on every other machine that runs the faulty one. In the
+   container, name a version in the compose file instead of `latest`.
+3. See what happened: `tdo backup diff <id>`, with the `upgrade` backup of the faulty version, or the last
+   `auto` one before it.
+4. Repair, on **one** machine: `tdo backup restore <id> --all --changed --replace-damaged`. Add `--rewind` if
+   the fault completed or advanced tasks.
+5. `tdo sync on`. The repaired tasks go to the server and from there to your other devices.
 
 ## Taking tasks out of a backup
 
@@ -116,7 +152,8 @@ or more tasks can no longer be read or edited. `tdo status` and `:errors` show t
 good backup from before is kept. If the loss is right, for example after a clean-up, run
 `tdo backup dismiss <id>` with the id in the warning.
 
-Slow losses do not warn.
+If a new version of Twydo did it, see [After a faulty release](#after-a-faulty-release). Slow losses do not
+warn.
 
 ## Checking that backups work
 

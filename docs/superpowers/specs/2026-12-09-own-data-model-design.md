@@ -449,6 +449,10 @@ it in another tool is the way out. Forms validate the §4 date rules before savi
 behave as now (`… changed on disk; reload and try again`). The phone's `display` role stays
 read-only.
 
+One more exception, decided by the user on 2026-12-27: `tdo backup restore --replace-damaged` may replace
+a read-only task, or a file that cannot be read, with the version from a backup, when that version is
+editable ([task backups design](2026-12-27-task-backups-design.md), section 8). No other write may.
+
 Read-only tasks still drive reminders from their standard properties (`DUE`, `DTSTART`,
 `VALARM`), read by the new reader; this does not need the 2Do reader, so it survives §12.
 

@@ -917,3 +917,363 @@ fn a_conflict_about_a_subtask_added_since_stops_the_family() {
     assert_eq!(restored(&p), ["a"]);
     assert!(state(&p, "s1").1.contains("conflict"));
 }
+
+const TWO_DUES: &str = "DUE;VALUE=DATE:20261230\r\nDUE;VALUE=DATE:20261231\r\n";
+const DONE: &str = "STATUS:COMPLETED\r\nCOMPLETED:20261226T080000Z\r\n";
+
+fn put(env: &OwnEnv, name: &str, text: impl AsRef<[u8]>) {
+    fs::write(env.vdir.join(format!("{name}.ics")), text).unwrap();
+}
+
+fn changed(sel: Selection) -> Selection {
+    Selection {
+        changed: true,
+        ..sel
+    }
+}
+
+fn replacing(sel: Selection) -> Selection {
+    Selection {
+        replace_damaged: true,
+        ..sel
+    }
+}
+
+fn undo(env: &OwnEnv, id: &str) {
+    let ctx = Ctx {
+        now: now(),
+        request: None,
+        config: &env.cfg,
+    };
+    let w = writer(env);
+    w.lock_waiting().unwrap().revert(id, &ctx).unwrap();
+}
+
+#[test]
+fn old_versions_come_back_on_request_and_finished_work_only_when_meant() {
+    let env = env();
+    let src = backup(&env);
+    let before = files(&env);
+    put(&env, "home/a", ics("a", "Renamed", ""));
+    put(&env, "home/b", ics("b", "Beta", DONE));
+    let edited = files(&env);
+    assert!(restored(&planned(&env, &src, &all())).is_empty());
+    let p = planned(&env, &src, &changed(all()));
+    assert_eq!(restored(&p), ["a"]);
+    assert_eq!(state(&p, "b").0, State::MovedOn);
+    let named = planned(&env, &src, &changed(tasks(&["b"])));
+    assert_eq!(restored(&named), ["b"]);
+    let rewind = Selection {
+        rewind: true,
+        ..changed(all())
+    };
+    let p = planned(&env, &src, &rewind);
+    assert_eq!(restored(&p), ["a", "b"]);
+    let id = run(&env, &p).unwrap();
+    assert_eq!(files(&env), before);
+    undo(&env, &id);
+    assert_eq!(files(&env), edited);
+}
+
+#[test]
+fn rewinding_says_nothing_without_the_old_versions() {
+    let env = env();
+    let src = backup(&env);
+    let current = Now::read(&env.vdir, &env.state).unwrap();
+    let sel = Selection {
+        rewind: true,
+        ..all()
+    };
+    assert!(plan(&src, &current, &sel, now(), env.cfg.tz()).is_err());
+}
+
+#[test]
+fn damaged_files_are_replaced_only_on_request_and_undo_brings_them_back() {
+    let env = env();
+    let src = backup(&env);
+    let before = files(&env);
+    let whole = env.file("home/a.ics");
+    put(&env, "home/a", &whole[..whole.len() / 2]);
+    put(&env, "home/b", ics("b", "Beta", TWO_DUES));
+    put(&env, "home/p", "");
+    let damaged = files(&env);
+    let p = planned(&env, &src, &changed(all()));
+    assert!(restored(&p).is_empty());
+    assert_eq!(state(&p, "a").0, State::Unidentified);
+    let (s, why) = state(&p, "b");
+    assert!(s == State::ReadOnly && !why.is_empty(), "{s:?} {why}");
+    let p = planned(&env, &src, &replacing(all()));
+    assert_eq!(restored(&p), ["a", "b", "p"]);
+    let id = run(&env, &p).unwrap();
+    assert_eq!(files(&env), before);
+    undo(&env, &id);
+    assert_eq!(files(&env), damaged);
+}
+
+#[test]
+fn a_subtask_waits_for_its_damaged_parent_to_be_named() {
+    let env = env();
+    let src = backup(&env);
+    rm(&env, &["home/s1"]);
+    put(&env, "home/p", "BEGIN:VCAL");
+    let p = planned(&env, &src, &replacing(tasks(&["s1"])));
+    assert!(restored(&p).is_empty());
+    assert!(
+        state(&p, "s1").1.contains("parent"),
+        "{:?}",
+        state(&p, "s1")
+    );
+    let p = planned(&env, &src, &replacing(tasks(&["s1", "p"])));
+    assert_eq!(restored(&p), ["p", "s1"]);
+}
+
+#[test]
+fn a_task_that_was_read_only_in_the_backup_replaces_nothing_and_stops_no_other() {
+    let odd = ics("odd", "Odd", &format!("{CHILD}{TWO_DUES}"));
+    let env = OwnEnv::from_files(&[
+        ("home", "p", &ics("p", "Parent", "")),
+        ("home", "odd", &odd),
+    ]);
+    let src = backup(&env);
+    put(&env, "home/p", ics("p", "Renamed", ""));
+    put(&env, "home/odd", odd.replace("Odd", "Odder"));
+    let quiet = planned(&env, &src, &all());
+    assert_eq!(state(&quiet, "odd").0, State::Changed);
+    let p = planned(&env, &src, &replacing(changed(all())));
+    assert_eq!(restored(&p), ["p"]);
+    let (s, why) = state(&p, "odd");
+    assert!(s == State::Blocked && why.contains("backup"), "{s:?} {why}");
+}
+
+#[test]
+fn a_file_is_not_replaced_when_undo_could_not_bring_it_back_or_it_is_another_task() {
+    let env = env();
+    let src = backup(&env);
+    put(&env, "home/a", b"BEGIN:VCALENDAR\r\nSUMMARY:\xc5");
+    put(
+        &env,
+        "home/b",
+        "BEGIN:VCALENDAR\r\nUID:stranger\r\nSUMMARY:Cut o",
+    );
+    let p = planned(&env, &src, &replacing(changed(all())));
+    assert!(restored(&p).is_empty());
+    for (uid, word) in [("a", "text"), ("b", "another task")] {
+        let (s, why) = state(&p, uid);
+        assert!(s == State::Blocked && why.contains(word), "{s:?} {why}");
+    }
+}
+
+#[test]
+fn an_old_version_waits_for_a_family_that_is_in_doubt() {
+    let env = env();
+    let mut src = backup(&env);
+    src.backup.manifest.incomplete = vec![Affected {
+        path: "home/s2.ics".into(),
+        why: "half done".into(),
+    }];
+    for (n, uid, extra) in [
+        ("home/a", "a", ""),
+        ("home/p", "p", ""),
+        ("home/s2", "s2", CHILD),
+    ] {
+        put(&env, n, ics(uid, "Renamed", extra));
+    }
+    rm(&env, &["home/s1"]);
+    let p = planned(&env, &src, &changed(all()));
+    assert_eq!(restored(&p), ["a"]);
+    assert_eq!(state(&p, "p").0, State::Blocked);
+    assert_eq!(state(&p, "s1").0, State::Blocked);
+}
+
+#[test]
+fn an_old_version_that_would_break_a_newer_task_is_refused() {
+    let env = env();
+    let src = backup(&env);
+    // Once a subtask, now a task of its own with a subtask.
+    put(&env, "home/s1", ics("s1", "First step", ""));
+    put(&env, "home/new", ics("new", "New", "RELATED-TO:s1\r\n"));
+    put(&env, "home/a", ics("a", "Renamed", ""));
+    let p = planned(&env, &src, &changed(all()));
+    assert_eq!(restored(&p), ["a"]);
+    assert!(state(&p, "s1").1.contains("read-only"));
+}
+
+#[test]
+fn an_edit_after_the_preview_is_never_overwritten() {
+    let env = env();
+    let src = backup(&env);
+    let sel = changed(tasks(&["a"]));
+    put(&env, "home/a", ics("a", "Renamed", ""));
+    let p = planned(&env, &src, &sel);
+    put(&env, "home/a", ics("a", "Renamed again", ""));
+    assert_ne!(p.preview.digest, planned(&env, &src, &sel).preview.digest);
+    assert!(run(&env, &p).is_err());
+    assert!(env.file("home/a.ics").contains("Renamed again"));
+}
+
+#[test]
+fn a_rewound_repeat_names_the_copies_made_since() {
+    let every = |day: u32, more: &str| {
+        let due = format!("DUE;VALUE=DATE:202612{day}\r\nRRULE:FREQ=DAILY\r\n{more}");
+        ics("r", "Water plants", &due)
+    };
+    let env = OwnEnv::from_files(&[("home", "r", &every(26, ""))]);
+    let src = backup(&env);
+    // As completing one occurrence leaves it.
+    let done = "X-TWYDO-OCCURRENCE:20261227T060000Z\r\n";
+    put(&env, "home/r", every(27, done));
+    let copy = ics(
+        "copy",
+        "Water plants",
+        &format!("{DONE}X-TWYDO-COPY-OF:r\r\n"),
+    );
+    put(&env, "home/copy", copy);
+    let p = planned(&env, &src, &changed(all()));
+    assert!(restored(&p).is_empty());
+    assert_eq!(state(&p, "r").0, State::MovedOn);
+    let p = planned(&env, &src, &changed(tasks(&["r"])));
+    assert_eq!(restored(&p), ["r"]);
+    assert_eq!(p.preview.repeats, ["Water plants"]);
+}
+
+fn try_undo(env: &OwnEnv, id: &str) -> bool {
+    let ctx = Ctx {
+        now: now(),
+        request: None,
+        config: &env.cfg,
+    };
+    let w = writer(env);
+    w.lock_waiting().unwrap().revert(id, &ctx).is_ok()
+}
+
+#[test]
+fn undo_does_not_take_a_repaired_parent_from_a_subtask_added_since() {
+    let env = env();
+    let src = backup(&env);
+    put(&env, "home/a", "BEGIN:VCAL");
+    let id = run(&env, &planned(&env, &src, &replacing(tasks(&["a"])))).unwrap();
+    put(&env, "home/new", ics("new", "New", "RELATED-TO:a\r\n"));
+    let there = files(&env);
+    assert!(!try_undo(&env, &id));
+    assert_eq!(files(&env), there);
+}
+
+#[test]
+fn undo_does_not_put_a_task_with_a_new_subtask_below_another() {
+    let env = env();
+    let src = backup(&env);
+    put(&env, "home/a", ics("a", "Alpha", "RELATED-TO:p\r\n"));
+    let id = run(&env, &planned(&env, &src, &changed(tasks(&["a"])))).unwrap();
+    put(&env, "home/new", ics("new", "New", "RELATED-TO:a\r\n"));
+    assert!(!try_undo(&env, &id));
+}
+
+#[test]
+fn undo_of_an_old_version_does_not_mind_a_subtask_added_since() {
+    let env = env();
+    let src = backup(&env);
+    put(&env, "home/a", ics("a", "Renamed", ""));
+    let id = run(&env, &planned(&env, &src, &changed(tasks(&["a"])))).unwrap();
+    put(&env, "home/new", ics("new", "New", "RELATED-TO:a\r\n"));
+    assert!(try_undo(&env, &id));
+    assert!(env.file("home/a.ics").contains("Renamed"));
+}
+
+#[test]
+fn a_damaged_relative_is_replaced_only_when_it_is_in_the_selection() {
+    let env = env();
+    let src = backup(&env);
+    rm(&env, &["home/p", "home/s1"]);
+    put(&env, "home/s2", "BEGIN:VCAL");
+    let p = planned(&env, &src, &replacing(tasks(&["s1"])));
+    assert_eq!(restored(&p), ["p", "s1"]);
+    let p = planned(&env, &src, &replacing(tasks(&["s1", "s2"])));
+    assert_eq!(restored(&p), ["p", "s1", "s2"]);
+}
+
+#[test]
+fn undo_does_not_put_a_task_back_below_one_that_became_a_subtask() {
+    let env = env();
+    let src = backup(&env);
+    put(&env, "home/a", ics("a", "Alpha", "RELATED-TO:b\r\n"));
+    let id = run(&env, &planned(&env, &src, &changed(tasks(&["a"])))).unwrap();
+    put(&env, "home/b", ics("b", "Beta", CHILD));
+    assert!(!try_undo(&env, &id));
+}
+
+#[test]
+fn a_damaged_file_of_a_task_with_a_similar_id_is_not_replaced() {
+    let long = "0123456789".repeat(9);
+    let folded = format!("{}\r\n {}", &long[..60], &long[60..]);
+    let env = OwnEnv::from_files(&[
+        ("home", "job", &ics("work-12", "Mine", "")),
+        ("home", "long", &ics(&long, "Long", "")),
+    ]);
+    let src = backup(&env);
+    let start = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\n";
+    let uids = |job: &str, long: &str| {
+        put(&env, "home/job", format!("{start}{job}"));
+        put(&env, "home/long", format!("{start}{long}"));
+        let p = planned(&env, &src, &replacing(all()));
+        restored(&p).len()
+    };
+    let more = "\r\nSUMMARY:Cut o";
+    // Other tasks: the ids are complete.
+    let other = folded.replace("89\r\n", "89\r\n x");
+    assert_eq!(
+        uids(&format!("UID:work-1{more}"), &format!("UID:{other}{more}")),
+        0
+    );
+    // The same ones, whole or cut off.
+    assert_eq!(
+        uids(
+            &format!("UID:work-12{more}"),
+            &format!("UID:{folded}{more}")
+        ),
+        2
+    );
+    let part = format!("UID:{}", &folded[..70]);
+    assert_eq!(uids("UID:work-1", &part), 2);
+    // A line with its end is whole.
+    assert_eq!(uids("UID:work-1\r\n", &part), 1);
+}
+
+#[test]
+fn undo_does_not_take_the_id_from_a_repaired_parent_with_a_new_subtask() {
+    let env = env();
+    let src = backup(&env);
+    let whole = env.file("home/a.ics");
+    for left in ["", "UID:\r\n"] {
+        put(&env, "home/a", whole.replace("UID:a\r\n", left));
+        let p = planned(&env, &src, &replacing(tasks(&["a"])));
+        assert_eq!(restored(&p), ["a"], "{left:?}: {:?}", state(&p, "a"));
+        let id = run(&env, &p).unwrap();
+        put(&env, "home/new", ics("new", "New", "RELATED-TO:a\r\n"));
+        assert!(!try_undo(&env, &id));
+        rm(&env, &["home/new"]);
+    }
+}
+
+#[test]
+fn a_conflict_in_the_family_a_task_would_leave_stops_it() {
+    use twydo_core::conflicts::{ConflictKind, ConflictStore, NewConflict, Side};
+    let env = env();
+    let src = backup(&env);
+    put(&env, "home/a", ics("a", "Alpha", CHILD));
+    assert_eq!(restored(&planned(&env, &src, &changed(all()))), ["a"]);
+    let conflict = NewConflict {
+        uid: "p".into(),
+        collection: "home".into(),
+        path: "home/p.ics".into(),
+        kind: ConflictKind::Journal,
+        held: false,
+        vdir_holds: Side::Local,
+        local: Some(env.file("home/p.ics")),
+        remote: Some(ics("p", "Theirs", "")),
+    };
+    let store = ConflictStore::open_as(&env.state, env.cfg.storage.format).unwrap();
+    store.record_for(conflict, now(), "op-x").unwrap();
+    let p = planned(&env, &src, &changed(all()));
+    assert!(restored(&p).is_empty());
+    assert!(state(&p, "a").1.contains("conflict"));
+}
