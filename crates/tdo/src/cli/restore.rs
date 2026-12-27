@@ -307,6 +307,7 @@ mod tests {
             restore: true,
             added: false,
             why: Some(why.into()),
+            fields: Vec::new(),
         };
         let mut items: Vec<Item> = (0..13).map(|n| item(n, "two due dates")).collect();
         items.push(item(13, "status X is not supported"));

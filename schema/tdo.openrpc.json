@@ -4370,6 +4370,13 @@
             "description": "Not in the selection, but in the family of a task that is.",
             "type": "boolean"
           },
+          "fields": {
+            "description": "What a restore changes in a task that is there now: `before` is the task as it is,\n`after` as it was in the backup. The digest covers it.",
+            "items": {
+              "$ref": "#/components/schemas/BackupFieldChange"
+            },
+            "type": "array"
+          },
           "list": {
             "description": "The list's name.",
             "type": "string"

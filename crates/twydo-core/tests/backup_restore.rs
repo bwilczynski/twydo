@@ -976,6 +976,42 @@ fn old_versions_come_back_on_request_and_finished_work_only_when_meant() {
 }
 
 #[test]
+fn the_preview_shows_what_it_replaces_and_a_later_change_has_another_digest() {
+    let env = env();
+    let src = backup(&env);
+    put(&env, "home/a", ics("a", "Renamed", "DESCRIPTION:newer\r\n"));
+    let sel = changed(tasks(&["a"]));
+    let p = planned(&env, &src, &sel);
+    let item = |p: &Plan| {
+        p.preview
+            .items
+            .iter()
+            .find(|i| i.uid == "a")
+            .unwrap()
+            .clone()
+    };
+    let of = |p: &Plan, name: &str| {
+        let f = item(p).fields.into_iter().find(|f| f.name == name).unwrap();
+        (f.before, f.after)
+    };
+    assert_eq!(
+        of(&p, "title"),
+        (Some("Renamed".into()), Some("Alpha".into()))
+    );
+    assert_eq!(of(&p, "notes").0.as_deref(), Some("newer"));
+    put(
+        &env,
+        "home/a",
+        ics("a", "Renamed", "DESCRIPTION:newest\r\n"),
+    );
+    let again = planned(&env, &src, &sel);
+    assert_eq!(of(&again, "notes").0.as_deref(), Some("newest"));
+    assert_ne!(p.preview.digest, again.preview.digest);
+    // What stays has nothing to show.
+    assert!(item(&planned(&env, &src, &tasks(&["a"]))).fields.is_empty());
+}
+
+#[test]
 fn rewinding_says_nothing_without_the_old_versions() {
     let env = env();
     let src = backup(&env);
