@@ -188,7 +188,11 @@ fn report(r: &SyncResult) -> i32 {
 /// Waits for job `id` by `job.finished` events, asking `job.get` every 5 s, after `missed`
 /// and after a lost connection (which is re-made, starting the daemon when nobody has).
 /// Returns the connection it ended on with the job's final state.
-fn await_job(target: &Target, client: Client, id: &str) -> Result<(Client, JobState), i32> {
+pub(super) fn await_job(
+    target: &Target,
+    client: Client,
+    id: &str,
+) -> Result<(Client, JobState), i32> {
     let mut client = client;
     let mut gone_since: Option<Instant> = None;
     let mut check_now = false;

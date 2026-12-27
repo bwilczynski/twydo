@@ -8,7 +8,7 @@
 | [tui.md](tui.md) | The screen, every key, the edit card, and what a refused write means |
 | [tasks.md](tasks.md) | How tasks behave: tasks and subtasks, repeats, views and date groups, search and `tdo query`, alerts |
 | [sync.md](sync.md) | Setting up vdirsyncer and `tdo sync`, conflicts, recovery and known limits |
-| [backup.md](backup.md) | Automatic backups: when they are made, finding a lost task and taking it out |
+| [backup.md](backup.md) | Automatic backups: when they are made, finding a lost task and putting it back |
 | [import.md](import.md) | One-time migration from a frozen old account into a fresh Twydo account |
 | [compatibility.md](compatibility.md) | History of the retired 2Do compatibility implementation |
 | [config.md](config.md) | Every configuration key |

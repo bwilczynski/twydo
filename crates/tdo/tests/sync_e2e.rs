@@ -198,11 +198,13 @@ impl Pair {
     }
 
     fn tdo(&self, args: &[&str]) -> Output {
-        // `tdo op`, `tdo sync` and `tdo conflicts` (but not its hook) talk to a daemon. Each call gets a
+        // `tdo op`, `tdo sync`, `tdo status`, `tdo backup` and `tdo conflicts` (but not its hook) talk to a daemon. Each call gets a
         // fresh one (test matrix, sync off) that is stopped afterwards: it then starts from
         // what `vdirsyncer` left on disk, with no watcher latency in between.
-        let client = matches!(args.first(), Some(&"op" | &"sync" | &"conflicts"))
-            && !args.starts_with(&["conflicts", "hook"]);
+        let client = matches!(
+            args.first(),
+            Some(&"op" | &"sync" | &"status" | &"conflicts" | &"backup")
+        ) && !args.starts_with(&["conflicts", "hook"]);
         let daemon = client.then(|| self.start_daemon());
         let mut cmd = self.base_cmd();
         cmd.args(args);
@@ -1361,4 +1363,177 @@ fn the_first_reorder_without_any_status_file_adopts_a_later_remote_order() {
     let (code, err) = p.vdirsyncer(&["metasync", "twydo"]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(order_of(p.vdir()).as_deref(), Some("3072"));
+}
+
+/// Makes a backup; its id.
+fn back_up(p: &Pair) -> String {
+    let o = p.tdo(&["backup", "now"]);
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    stdout(&o).split_whitespace().nth(1).unwrap().to_string()
+}
+
+fn restore(p: &Pair, id: &str, what: &[&str]) {
+    let args = [&["backup", "restore", id, "--yes"], what].concat();
+    let o = p.tdo(&args);
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    assert!(stdout(&o).contains("\nrestored "), "{o:?}");
+}
+
+fn sync_ok(p: &Pair) {
+    let (code, text) = p.tdo_sync();
+    assert_eq!(code, 0, "{text}");
+}
+
+#[test]
+fn a_restored_task_goes_back_to_the_server_after_its_deletion_was_synced() {
+    require_vdirsyncer!();
+    let p = Pair::new();
+    let id = back_up(&p);
+    // One deleted here, one by another device.
+    p.op(&["delete", "u1"]);
+    fs::remove_file(p.server().join(COLL).join("u2.ics")).unwrap();
+    sync_ok(&p);
+    assert_eq!((p.read_server("u1"), p.read_vdir("u2")), (None, None));
+    restore(&p, &id, &["--task", "u1", "--task", "u2"]);
+    sync_ok(&p);
+    sync_ok(&p);
+    for (uid, title) in [("u1", "one"), ("u2", "two"), ("u3", "three")] {
+        assert_eq!(p.read_server(uid), Some(task(uid, title)));
+        assert_eq!(p.read_vdir(uid), Some(task(uid, title)));
+    }
+}
+
+#[test]
+fn the_only_list_comes_back_whole_after_its_files_vanished_here() {
+    require_vdirsyncer!();
+    let p = Pair::new();
+    let id = back_up(&p);
+    for uid in ["u1", "u2", "u3"] {
+        fs::remove_file(p.vdir().join(COLL).join(format!("{uid}.ics"))).unwrap();
+    }
+    let (code, _) = p.tdo_sync();
+    assert_eq!(code, 1);
+    assert!(coll_state(&p).contains("c1: emptied here"));
+    // Only a part would tell the next sync that the rest was deleted on purpose.
+    let o = p.tdo(&["backup", "restore", &id, "--task", "u1", "--yes"]);
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    assert_eq!(p.read_vdir("u1"), None);
+    restore(&p, &id, &["--all"]);
+    sync_ok(&p);
+    assert!(coll_state(&p).contains("c1: ok"), "{}", coll_state(&p));
+    for (uid, title) in [("u1", "one"), ("u2", "two"), ("u3", "three")] {
+        assert_eq!(p.read_server(uid), Some(task(uid, title)));
+        assert_eq!(p.read_vdir(uid), Some(task(uid, title)));
+    }
+}
+
+#[test]
+fn a_list_emptied_in_twydo_comes_back_on_the_server() {
+    require_vdirsyncer!();
+    let p = Pair::new();
+    let id = back_up(&p);
+    for uid in ["u1", "u2", "u3"] {
+        p.op(&["delete", uid]);
+    }
+    sync_ok(&p);
+    assert_eq!(p.read_server("u2"), None);
+    restore(&p, &id, &["--list", COLL]);
+    sync_ok(&p);
+    for (uid, title) in [("u1", "one"), ("u2", "two"), ("u3", "three")] {
+        assert_eq!(p.read_server(uid), Some(task(uid, title)));
+    }
+}
+
+#[test]
+fn an_edit_from_another_device_survives_a_restore_of_the_old_version() {
+    require_vdirsyncer!();
+    let p = Pair::new();
+    let id = back_up(&p);
+    fs::remove_file(p.vdir().join(COLL).join("u1.ics")).unwrap();
+    p.write_server("u1", &task("u1", "edited elsewhere"));
+    restore(&p, &id, &["--task", "u1"]);
+    let _ = p.tdo_sync();
+    let edited = Some(task("u1", "edited elsewhere"));
+    let kept = p.conflicts().list().unwrap();
+    let in_conflict = kept.iter().any(|c| c.uid == "u1");
+    assert!(p.read_server("u1") == edited, "{:?}", p.read_server("u1"));
+    assert!(
+        p.read_vdir("u1") == edited || in_conflict,
+        "{:?}",
+        p.read_vdir("u1")
+    );
+}
+
+#[test]
+fn a_restore_before_the_deletion_was_synced_leaves_the_server_as_it_was() {
+    require_vdirsyncer!();
+    let p = Pair::new();
+    let id = back_up(&p);
+    p.op(&["delete", "u1"]);
+    restore(&p, &id, &["--task", "u1"]);
+    sync_ok(&p);
+    assert_eq!(p.read_server("u1"), Some(task("u1", "one")));
+    assert_eq!(p.read_vdir("u1"), Some(task("u1", "one")));
+}
+
+#[test]
+fn a_list_the_server_empties_after_a_restore_keeps_the_restored_task_here() {
+    require_vdirsyncer!();
+    let p = Pair::new();
+    let id = back_up(&p);
+    p.op(&["delete", "u1"]);
+    sync_ok(&p);
+    restore(&p, &id, &["--task", "u1"]);
+    for uid in ["u2", "u3"] {
+        fs::remove_file(p.server().join(COLL).join(format!("{uid}.ics"))).unwrap();
+    }
+    let _ = p.tdo_sync();
+    assert_eq!(p.read_vdir("u1"), Some(task("u1", "one")));
+}
+
+#[test]
+fn undoing_a_restore_of_a_vanished_list_leaves_the_server_copies_alone() {
+    require_vdirsyncer!();
+    let p = Pair::new();
+    let id = back_up(&p);
+    for uid in ["u1", "u2", "u3"] {
+        fs::remove_file(p.vdir().join(COLL).join(format!("{uid}.ics"))).unwrap();
+    }
+    assert_eq!(p.tdo_sync().0, 1);
+    let o = p.tdo(&["backup", "restore", &id, "--all", "--yes"]);
+    let op = stdout(&o);
+    let op = op.split("tdo op undo ").nth(1).unwrap().trim();
+    p.op(&["undo", op]);
+    let _ = p.tdo_sync();
+    let _ = p.tdo_sync();
+    for uid in ["u1", "u2", "u3"] {
+        assert!(p.read_server(uid).is_some(), "{uid}");
+    }
+}
+
+#[test]
+fn a_failed_sync_does_not_let_part_of_a_vanished_list_back() {
+    require_vdirsyncer!();
+    let p = Pair::new();
+    let id = back_up(&p);
+    for uid in ["u1", "u2", "u3"] {
+        fs::remove_file(p.vdir().join(COLL).join(format!("{uid}.ics"))).unwrap();
+    }
+    assert_eq!(p.tdo_sync().0, 1);
+    let list = p.server().join(COLL);
+    let away = p.server().with_file_name("away");
+    fs::rename(&list, &away).unwrap();
+    fs::write(&list, "no folder").unwrap();
+    let _ = p.tdo_sync();
+    fs::remove_file(&list).unwrap();
+    fs::rename(&away, &list).unwrap();
+    assert!(coll_state(&p).contains("c1: error"), "{}", coll_state(&p));
+    let o = p.tdo(&["backup", "restore", &id, "--task", "u1", "--yes"]);
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    assert_eq!(p.read_vdir("u1"), None);
+    restore(&p, &id, &["--all"]);
+    let _ = p.tdo_sync();
+    for uid in ["u1", "u2", "u3"] {
+        assert!(p.read_server(uid).is_some(), "{uid}");
+    }
 }

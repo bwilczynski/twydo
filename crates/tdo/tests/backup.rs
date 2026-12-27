@@ -297,3 +297,84 @@ fn a_configured_folder_is_set_up_by_init() {
     assert!(said.contains("disk"), "{said}");
     ok(&env, &["now"]);
 }
+
+fn lose(env: &TestEnv, names: &[&str]) {
+    for n in names {
+        fs::remove_file(env.vdir().join(format!("inbox/{n}.ics"))).unwrap();
+    }
+}
+
+#[test]
+fn a_restore_shows_what_it_would_do_does_it_once_and_can_be_undone() {
+    let env = env("[backup]\nenabled = false\n");
+    let (id, _) = now(&env);
+    let original = fs::read(env.vdir().join("inbox/filter.ics")).unwrap();
+    lose(&env, &["filter", "u1", "u2"]);
+    fs::write(env.vdir().join("inbox/u3.ics"), ics("u3", "Renamed", "")).unwrap();
+    let there = || env.vdir().join("inbox/filter.ics").exists();
+
+    let shown = ok(&env, &["restore", "latest", "--all", "--dry-run"]);
+    assert!(shown.contains("From today "), "{shown}");
+    assert!(shown.contains("restore      3 missing tasks"), "{shown}");
+    assert!(shown.contains("Replace water filter"), "{shown}");
+    assert!(shown.contains("leave alone  1 changed since"), "{shown}");
+    assert!(shown.contains("sync to all your devices"), "{shown}");
+    assert!(!there());
+
+    // No terminal to ask on.
+    let o = run(&env, &["restore", &id, "--all"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("--yes"),
+        "{o:?}"
+    );
+    assert!(!there());
+
+    let done = ok(&env, &["restore", &id, "--all", "--yes"]);
+    let line = done
+        .lines()
+        .find(|l| l.starts_with("restored 3 tasks"))
+        .unwrap();
+    let op = line.split("tdo op undo ").nth(1).expect(line).trim();
+    assert_eq!(
+        fs::read(env.vdir().join("inbox/filter.ics")).unwrap(),
+        original
+    );
+    assert!(ok(&env, &["list"]).contains("before-restore"));
+
+    let again = ok(&env, &["restore", &id, "--all", "--yes"]);
+    assert!(again.contains("nothing to restore"), "{again}");
+
+    let undo = env.tdo_cmd().args(["op", "undo", op]).output().unwrap();
+    assert!(undo.status.success(), "{undo:?}");
+    assert!(!there());
+}
+
+#[test]
+fn a_restore_needs_one_selection_and_names_what_is_blocked() {
+    let env = env("[backup]\nenabled = false\n");
+    let (id, _) = now(&env);
+    lose(&env, &["u1", "u2"]);
+    for bad in [
+        vec!["restore", "latest"],
+        vec!["restore", "latest", "--all", "--list", "Home"],
+    ] {
+        assert_eq!(run(&env, &bad).status.code(), Some(2), "{bad:?}");
+    }
+    // Something else is where u1 was.
+    fs::write(env.vdir().join("inbox/u1.ics"), ics("other", "Other", "")).unwrap();
+    let args = ["restore", "latest", "--task", "u1", "--task", "u2", "--yes"];
+    let o = run(&env, &args);
+    assert_eq!(o.status.code(), Some(1), "one was left out: {o:?}");
+    let shown = out(&o);
+    assert!(
+        shown.contains("blocked      1 task") && shown.contains("Task 1: "),
+        "{shown}"
+    );
+    assert!(shown.contains("restored 1 task"), "{shown}");
+    let r = json(
+        &env,
+        &["restore", &id, "--task", "u2", "--dry-run", "--json"],
+    );
+    assert_eq!(r["preview"]["items"][0]["state"], "same");
+}

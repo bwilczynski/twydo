@@ -25,6 +25,7 @@ use twydo_daemon::protocol::rpc::METHOD_NOT_FOUND;
 
 use super::EXIT_ERROR;
 use super::query::print;
+use super::restore::RestoreArgs;
 use super::sync::{client_error, connect};
 use crate::backups::{count, problems, when};
 use crate::client::{self, Target};
@@ -100,6 +101,8 @@ pub enum BackupCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Put missing tasks back. Shows them and asks first
+    Restore(RestoreArgs),
     /// Say that the sudden loss a backup reported is right
     Dismiss { id: String },
     /// Say that an abandoned operation has been looked at (see status)
@@ -133,12 +136,16 @@ pub fn run(target: &Target, command: BackupCommand) -> i32 {
     }
 }
 
-fn fail(e: impl std::fmt::Display) -> i32 {
+pub(super) fn fail(e: impl std::fmt::Display) -> i32 {
     eprintln!("tdo: {e}");
     EXIT_ERROR
 }
 
-fn ask<P: Serialize, R: DeserializeOwned>(target: &Target, method: &str, p: P) -> Result<R, i32> {
+pub(super) fn ask<P: Serialize, R: DeserializeOwned>(
+    target: &Target,
+    method: &str,
+    p: P,
+) -> Result<R, i32> {
     let client = connect(target)?;
     match client::call_ready(&client.caller(), method, &p, ANSWER_WAIT, STARTUP_WAIT) {
         Ok(r) => Ok(r),
@@ -149,18 +156,18 @@ fn ask<P: Serialize, R: DeserializeOwned>(target: &Target, method: &str, p: P) -
     }
 }
 
-fn empty() -> serde_json::Value {
+pub(super) fn empty() -> serde_json::Value {
     serde_json::json!({})
 }
 
 /// The time zone of the configuration when there is one, else the system's.
-fn tz() -> Tz {
+pub(super) fn tz() -> Tz {
     Config::load(&Config::path())
         .unwrap_or_else(|_| Config::with_vdir(PathBuf::new()))
         .tz()
 }
 
-fn as_json(v: impl Serialize) -> Result<i32, i32> {
+pub(super) fn as_json(v: impl Serialize) -> Result<i32, i32> {
     #[derive(Serialize)]
     struct Printed<T> {
         schema: u32,
@@ -281,6 +288,7 @@ fn carry_out(target: &Target, command: BackupCommand) -> Result<i32, i32> {
             }
             Ok(i32::from(bad))
         }
+        BackupCommand::Restore(args) => super::restore::run(target, args),
         BackupCommand::Dismiss { id } => {
             let _: serde_json::Value = ask(target, "backup.dismiss", BackupDismissParams { id })?;
             Ok(0)
