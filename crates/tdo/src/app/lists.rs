@@ -4,7 +4,7 @@ use crate::listform::{ListField, ListForm, ListFormAction, ServerValues};
 use std::path::PathBuf;
 use twydo_core::lists::{ListRequest, ListResult, ListState};
 
-pub struct CollectionBackups {
+pub struct DeletedLists {
     pub backups: Vec<twydo_daemon::protocol::lists::WireDeletePreview>,
     pub cursor: usize,
 }
@@ -69,26 +69,23 @@ pub fn server_values(p: &twydo_daemon::protocol::lists::PendingListOp) -> Option
 }
 
 impl App {
-    pub(super) fn open_collection_backups(&mut self) {
+    pub(super) fn open_deleted_lists(&mut self) {
         match self.lookup.deleted_backups() {
             Ok(backups) => {
                 self.recovery = None;
-                self.collection_backups = Some(CollectionBackups { cursor: 0, backups });
+                self.deleted_lists = Some(DeletedLists { cursor: 0, backups });
             }
-            Err(e) => self.message = Some(format!("Cannot read collection backups: {e}")),
+            Err(e) => self.message = Some(format!("cannot read the deleted lists: {e}")),
         }
     }
-    pub(super) fn collection_backup_key(&mut self, key: KeyEvent) -> Outcome {
-        let panel = self
-            .collection_backups
-            .as_mut()
-            .expect("collection backups");
+    pub(super) fn deleted_lists_key(&mut self, key: KeyEvent) -> Outcome {
+        let panel = self.deleted_lists.as_mut().expect("deleted lists panel");
         match key.code {
             KeyCode::Char('j') | KeyCode::Down => {
                 panel.cursor = (panel.cursor + 1).min(panel.backups.len().saturating_sub(1))
             }
             KeyCode::Char('k') | KeyCode::Up => panel.cursor = panel.cursor.saturating_sub(1),
-            KeyCode::Esc => self.collection_backups = None,
+            KeyCode::Esc => self.deleted_lists = None,
             KeyCode::Char(':') => self.open_prompt(Mode::Command),
             KeyCode::Char('q') => return Outcome::Quit,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -363,7 +360,7 @@ impl App {
                     backup,
                     destination,
                 }) => format!(
-                    "Exported collection backup {backup} to {}",
+                    "Exported deleted list {backup} to {}",
                     destination.display()
                 ),
                 Ok(_) => "List request finished; use :lists to inspect its current state".into(),
@@ -376,7 +373,7 @@ impl App {
                 destination,
             }) => {
                 self.message = Some(format!(
-                    "Exported collection backup {backup} to {}",
+                    "Exported deleted list {backup} to {}",
                     destination.display()
                 ));
             }

@@ -23,7 +23,7 @@ pub use sync_state::ClientSync;
 
 pub use filters::{FilterMove, FilterResults, Found, NotSaved};
 pub use list_move::ListMove;
-pub use lists::{CollectionBackups, ListAction, ListCompletion, server_values};
+pub use lists::{DeletedLists, ListAction, ListCompletion, server_values};
 pub use newrow::NewRow;
 pub use search::QueryState;
 pub use twydo_core::views::{SidebarEntry, default_list, inbox_list, sidebar};
@@ -212,7 +212,7 @@ pub struct App {
     pub list_form: Option<crate::listform::ListForm>,
     /// The card of a saved filter; open while `mode` is Insert.
     pub filter_form: Option<crate::filterform::FilterForm>,
-    pub collection_backups: Option<CollectionBackups>,
+    pub deleted_lists: Option<DeletedLists>,
     /// A list being moved within its sidebar heading (`m` in the sidebar).
     pub list_move: Option<ListMove>,
     /// A filter being moved (`m` on it in the sidebar).
@@ -338,7 +338,7 @@ impl App {
             lookup: Box::new(FileLookup(snapshot.config.clone())),
             list_form: None,
             filter_form: None,
-            collection_backups: None,
+            deleted_lists: None,
             list_move: None,
             filter_move: None,
             recovery: None,
@@ -830,8 +830,8 @@ impl App {
         if self.recovery.is_some() && self.mode == Mode::Normal {
             return self.recovery_key(k);
         }
-        if self.collection_backups.is_some() && self.mode == Mode::Normal {
-            return self.collection_backup_key(k);
+        if self.deleted_lists.is_some() && self.mode == Mode::Normal {
+            return self.deleted_lists_key(k);
         }
         match self.mode {
             Mode::Normal => self.normal_key(k),
@@ -1461,7 +1461,7 @@ impl App {
             || self.confirmation.is_some()
             || self.list_form.is_some()
             || self.filter_form.is_some()
-            || self.collection_backups.is_some()
+            || self.deleted_lists.is_some()
     }
 
     fn open_picker(&mut self) {

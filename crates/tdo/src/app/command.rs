@@ -20,8 +20,8 @@ pub(super) enum Cmd {
     Errors,
     Recover,
     ForgetList,
-    ListBackups,
-    ExportListBackup,
+    DeletedLists,
+    ExportDeletedList,
     Quit,
 }
 
@@ -36,10 +36,10 @@ const COMMANDS: [(Cmd, &str, &str); 12] = [
     (Cmd::Errors, "errors", ""),
     (Cmd::Recover, "recover", "[<backup-id> <list>]"),
     (Cmd::ForgetList, "forget-list", "[list]"),
-    (Cmd::ListBackups, "list-backups", ""),
+    (Cmd::DeletedLists, "deleted-lists", ""),
     (
-        Cmd::ExportListBackup,
-        "export-list-backup",
+        Cmd::ExportDeletedList,
+        "export-deleted-list",
         "<backup-id> <directory>",
     ),
     (Cmd::Quit, "quit", ""),
@@ -165,7 +165,7 @@ impl App {
                 })
                 .into(),
             Cmd::ForceSync => self.emptied_choices(),
-            Cmd::Recover | Cmd::ExportListBackup => Vec::new(),
+            Cmd::Recover | Cmd::ExportDeletedList => Vec::new(),
             _ => return None,
         };
         if choices.is_empty() && !matches!(cmd, Cmd::List | Cmd::ForgetList) {
@@ -271,8 +271,8 @@ impl App {
             None => (line, ""),
         };
         let cmd = Cmd::of(word);
-        if !matches!(cmd, Some(Cmd::ListBackups | Cmd::ExportListBackup)) {
-            self.collection_backups = None;
+        if !matches!(cmd, Some(Cmd::DeletedLists | Cmd::ExportDeletedList)) {
+            self.deleted_lists = None;
         }
         let Some(cmd) = cmd else {
             if !word.is_empty() {
@@ -308,8 +308,8 @@ impl App {
             Cmd::Conflicts => self.show_conflicts = !self.show_conflicts,
             Cmd::ForgetList => self.forget_command(arg),
             Cmd::Lists if arg.is_empty() => self.manage_lists(),
-            Cmd::ListBackups if arg.is_empty() => self.open_collection_backups(),
-            Cmd::ExportListBackup => {
+            Cmd::DeletedLists if arg.is_empty() => self.open_deleted_lists(),
+            Cmd::ExportDeletedList => {
                 let parts = arg.split_once(char::is_whitespace);
                 if let Some((backup, destination)) = parts.filter(|(_, p)| !p.trim().is_empty()) {
                     return Outcome::ManageList(ListAction::ExportBackup {
@@ -328,7 +328,7 @@ impl App {
                 Some(id) => self.open(View::List(id)),
                 None => self.message = Some(format!("unknown list: {arg}")),
             },
-            Cmd::ForceSync | Cmd::Discover | Cmd::Lists | Cmd::ListBackups => {
+            Cmd::ForceSync | Cmd::Discover | Cmd::Lists | Cmd::DeletedLists => {
                 self.message = Some(cmd.usage());
             }
         }

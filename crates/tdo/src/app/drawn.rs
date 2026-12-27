@@ -32,7 +32,7 @@ enum Owner {
     FilterForm,
     Form,
     NewRow,
-    /// The recovery or collection backups panel.
+    /// The recovery or deleted lists panel.
     Panel,
     /// The query line of the Search view.
     QueryLine,
@@ -199,7 +199,7 @@ impl App {
             Owner::QueryLine
         } else if self.mode != Mode::Normal {
             Owner::Prompt
-        } else if self.recovery.is_some() || self.collection_backups.is_some() {
+        } else if self.recovery.is_some() || self.deleted_lists.is_some() {
             Owner::Panel
         } else if self.list_move.is_some() || self.filter_move.is_some() {
             Owner::Move

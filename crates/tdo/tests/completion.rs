@@ -154,8 +154,8 @@ fn a_command_is_completed_with_a_space_when_it_takes_something() {
     assert_eq!(
         hint(&mut a),
         (
-            "list <name> · lists · list-backups · conflicts · forget-list [list] · \
-             export-list-backup <backup-id> <directory>"
+            "list <name> · lists · conflicts · forget-list [list] · deleted-lists · \
+             export-deleted-list <backup-id> <directory>"
                 .into(),
             true
         )
@@ -166,10 +166,10 @@ fn a_command_is_completed_with_a_space_when_it_takes_something() {
         ("SY", "sync "),
         ("sync", "sync "),
         ("sync!", "sync! "),
-        ("back", "list-backups"),
+        ("del", "deleted-lists"),
         ("fo", "forget-list "),
         ("rec", "recover "),
-        ("exp", "export-list-backup "),
+        ("exp", "export-deleted-list "),
         ("dis", "discover"),
         ("q", "quit"),
         ("lists", "lists"),
@@ -266,8 +266,8 @@ fn the_other_commands_offer_what_they_take() {
     for (line, usage) in [
         ("recover ", "recover [<backup-id> <list>]"),
         (
-            "export-list-backup x",
-            "export-list-backup <backup-id> <directory>",
+            "export-deleted-list x",
+            "export-deleted-list <backup-id> <directory>",
         ),
         ("errors x", ""),
         ("nothing x", ""),
