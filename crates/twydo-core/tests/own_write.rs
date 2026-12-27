@@ -203,6 +203,24 @@ fn create_subtask_ranks_with_no_ranked_sibling_ties_and_overflow() {
     assert_eq!(env.files(), before);
 }
 
+/// A subtask without a number is shown as if it had 0, so the new one comes after it.
+#[test]
+fn create_subtask_is_last_among_negative_and_missing_numbers() {
+    let env = OwnEnv::from_files(&[
+        ("work", "p", &ics("p", "")),
+        (
+            "work",
+            "a",
+            &ics("a", "RELATED-TO;RELTYPE=PARENT:p\nX-TWYDO-ORDER:-2\n"),
+        ),
+        ("work", "b", &ics("b", "RELATED-TO;RELTYPE=PARENT:p\n")),
+    ]);
+    env.store()
+        .apply(&env.snap(), &create(Some("p"), "new"), now())
+        .unwrap();
+    assert_eq!(shown_children(&env, "p"), ["a", "b", "new"]);
+}
+
 fn journal_uid(store: &common::store::Store, id: &str) -> String {
     Journal::open(store.state_dir())
         .unwrap()
