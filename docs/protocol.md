@@ -122,6 +122,15 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   the published snapshot, so act only on an answer with `healthy: true`. A wrong or empty query is
   refused (error kind `invalid`). Paired phones and display devices cannot call it. It is an addition
   to generation 8: a daemon without it answers that the method is unknown.
+- `filters.create` (`{filter}`), `filters.update` (`{expected, filter}`), `filters.delete` (`{expected}`) and
+  `filters.reorder` (`{expected, names}`) change `[[filters]]` in [`config.toml`](config.md#filters). A filter is
+  `{name, query}`. `expected` is what the client saw: one filter, or for a reorder all of them in their old
+  order; if the file no longer agrees, nothing is written (error kind `invalid`). A new query that is empty
+  or wrong is refused too. The answer is `{revision}`, that of a snapshot with the change; it does not wait
+  for a running sync. Without a config file, or when that file names another vdir than the daemon's,
+  they are refused. `snapshot.get` carries the filters in `filters`, beside `config`, and what was left out in
+  `config_warnings`. Paired phones and display devices cannot call these methods. They are an addition to
+  generation 8, like `tasks.query`.
 - `tasks.form` uses the daemon's form parser for edits and new tasks. Pass exactly one of `uid`
   or `new` (`{collection, parent?, due?}`), optional `initial` and `opened` from when the form was
   opened, and typed `values`. It returns `epoch` and `revision` for submission, the interpreted

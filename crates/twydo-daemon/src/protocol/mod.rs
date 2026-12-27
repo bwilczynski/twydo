@@ -1,5 +1,6 @@
 pub mod admin;
 pub mod events;
+pub mod filters;
 pub mod jobs;
 pub mod lists;
 pub mod methods;

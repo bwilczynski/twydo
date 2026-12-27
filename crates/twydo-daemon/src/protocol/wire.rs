@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use twydo_core::config::Config;
+use twydo_core::filters::{Filter, Filters};
 use twydo_core::model::Task;
 use twydo_core::vdir::{Collection, LoadReport};
 use twydo_core::views::Snapshot;
@@ -24,6 +25,10 @@ pub struct WireSnapshot {
     /// (an older client would reject the key). Absent means `true`.
     #[serde(default = "yes")]
     pub unit_warning: bool,
+    /// `filters` of the configuration, for the same reason. What was left out of them is in
+    /// `config_warnings`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<Filter>,
     /// Storage tag of the published snapshot.
     pub storage: twydo_core::config::StorageFormat,
 }
@@ -110,6 +115,7 @@ pub fn to_wire(snap: &Snapshot, revision: u64) -> WireSnapshot {
             })
             .collect(),
         unit_warning: snap.config.daemon.unit_warning,
+        filters: snap.config.filters.list.clone(),
         storage: snap.storage_format(),
     }
 }
@@ -119,6 +125,10 @@ pub fn to_wire(snap: &Snapshot, revision: u64) -> WireSnapshot {
 pub fn from_wire(w: WireSnapshot) -> Snapshot {
     let mut config = w.config;
     config.daemon.unit_warning = w.unit_warning;
+    config.filters = Filters {
+        list: w.filters,
+        left_out: w.config_warnings,
+    };
     config.storage.format = w.storage;
     let vdir = config.vdir.clone();
     let mut revs = HashMap::new();

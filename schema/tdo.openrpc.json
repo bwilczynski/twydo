@@ -1410,6 +1410,76 @@
         ],
         "type": "object"
       },
+      "FilterCreateParams": {
+        "properties": {
+          "filter": {
+            "$ref": "#/components/schemas/Filter"
+          }
+        },
+        "required": [
+          "filter"
+        ],
+        "type": "object"
+      },
+      "FilterDeleteParams": {
+        "properties": {
+          "expected": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Filter"
+              }
+            ],
+            "description": "The filter as the client saw it."
+          }
+        },
+        "required": [
+          "expected"
+        ],
+        "type": "object"
+      },
+      "FilterReorderParams": {
+        "properties": {
+          "expected": {
+            "description": "Every filter as the client saw them, in their old order.",
+            "items": {
+              "$ref": "#/components/schemas/Filter"
+            },
+            "type": "array"
+          },
+          "names": {
+            "description": "Their names in the new order.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "expected",
+          "names"
+        ],
+        "type": "object"
+      },
+      "FilterUpdateParams": {
+        "properties": {
+          "expected": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Filter"
+              }
+            ],
+            "description": "The filter as the client saw it."
+          },
+          "filter": {
+            "$ref": "#/components/schemas/Filter"
+          }
+        },
+        "required": [
+          "expected",
+          "filter"
+        ],
+        "type": "object"
+      },
       "Filters": {
         "description": "The filters of a configuration, in file order.",
         "properties": {
@@ -1430,6 +1500,20 @@
         "required": [
           "list",
           "left_out"
+        ],
+        "type": "object"
+      },
+      "FiltersResult": {
+        "description": "The change is in the file, and in every snapshot from `revision` on.",
+        "properties": {
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision"
         ],
         "type": "object"
       },
@@ -5570,6 +5654,13 @@
             },
             "type": "array"
           },
+          "filters": {
+            "description": "`filters` of the configuration, for the same reason. What was left out of them is in\n`config_warnings`.",
+            "items": {
+              "$ref": "#/components/schemas/Filter"
+            },
+            "type": "array"
+          },
           "revision": {
             "format": "uint64",
             "minimum": 0,
@@ -6132,6 +6223,82 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/TasksQueryResult"
+        }
+      },
+      "x-lifecycle": false
+    },
+    {
+      "name": "filters.create",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/FilterCreateParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/FiltersResult"
+        }
+      },
+      "x-lifecycle": false
+    },
+    {
+      "name": "filters.update",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/FilterUpdateParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/FiltersResult"
+        }
+      },
+      "x-lifecycle": false
+    },
+    {
+      "name": "filters.delete",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/FilterDeleteParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/FiltersResult"
+        }
+      },
+      "x-lifecycle": false
+    },
+    {
+      "name": "filters.reorder",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/FilterReorderParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/FiltersResult"
         }
       },
       "x-lifecycle": false

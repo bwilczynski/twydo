@@ -48,7 +48,7 @@
 //!
 //! ## Settled reads ([`super::settled::read`])
 //!
-//! First `config_seen`, only tried (a reload holds it while it waits for the vdir), for a
+//! First `config_seen`, only tried (a change of the configuration holds it), for a
 //! copy of the configuration and its state (the `cfg` leaf and the publisher's `state`), then
 //! let go. Then the vdir file lock, exclusive and with a time limit, held while the files,
 //! the queue and the records are read and let go before they are matched. No lane (only
@@ -100,8 +100,8 @@
 //!
 //! `Publisher::finish_sync` (the end of a sync) takes `reload_lock`, then `state` (to report
 //! the sync idle, build and store the status), emits `status.changed` and `sync.finished`
-//! while holding `state`, so a status reader (`state`) waits for both. `Publisher::set_config`
-//! takes `reload_lock` alone, then the `cfg` leaf, so a reload or overlay never builds half
+//! while holding `state`, so a status reader (`state`) waits for both. `Publisher::reconfigure`
+//! takes `reload_lock`, then the `cfg` leaf, then `state`, so a reload or overlay never builds half
 //! of its snapshot with each configuration. `Publisher.cfg` is a leaf: it is cloned out and
 //! never held across I/O. `Shared::config_seen` is taken first by the configuration reload
 //! ([`super::config::changed`]) and held throughout; `reload_lock` and the vdir lock follow
@@ -131,7 +131,10 @@
 //! nothing, so a command in flight delays shutdown by its time limit at most.
 //!
 //! The configuration reload ([`super::config::changed`]) takes `config_seen` and holds it
-//! throughout; then the publisher: `reload` takes the vdir reader lock, then `reload_lock`.
+//! throughout; then the publisher: `reconfigure` takes `reload_lock` alone, and before the first
+//! load `reload` takes the vdir reader lock, then `reload_lock`. A change of the filters
+//! ([`super::config::change`]) takes `config_seen`, then the lock file beside the
+//! configuration (for seconds at most) and the commit gate for the write, lets both go and goes on as the reload does.
 //!
 //! Teardown first waits for the job runner to finish its current work item (`stop_jobs`),
 //! holding none of the above and taking only the stop gate (above) to ask a running sync to

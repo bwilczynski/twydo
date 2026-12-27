@@ -15,6 +15,9 @@ use crate::protocol::admin::{
     RecoverResult, ResolveResult,
 };
 use crate::protocol::events::{EventEnvelope, Heartbeat, Missed};
+use crate::protocol::filters::{
+    FilterCreateParams, FilterDeleteParams, FilterReorderParams, FilterUpdateParams, FiltersResult,
+};
 use crate::protocol::jobs::{JobGetParams, JobStarted, JobView};
 use crate::protocol::lists::{
     BackupPreviewParams, Backups, ForgetPreview, ListArchiveParams, ListCreateParams,
@@ -105,6 +108,30 @@ pub const METHODS: &[MethodSpec] = &[
         false,
         of::<TasksQueryParams>,
         of::<TasksQueryResult>,
+    ),
+    m(
+        "filters.create",
+        false,
+        of::<FilterCreateParams>,
+        of::<FiltersResult>,
+    ),
+    m(
+        "filters.update",
+        false,
+        of::<FilterUpdateParams>,
+        of::<FiltersResult>,
+    ),
+    m(
+        "filters.delete",
+        false,
+        of::<FilterDeleteParams>,
+        of::<FiltersResult>,
+    ),
+    m(
+        "filters.reorder",
+        false,
+        of::<FilterReorderParams>,
+        of::<FiltersResult>,
     ),
     m("status.get", false, of::<Empty>, of::<StatusView>),
     m("op.submit", false, of::<SubmitParams>, of::<WriteResult>),

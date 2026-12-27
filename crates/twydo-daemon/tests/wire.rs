@@ -126,6 +126,36 @@ fn wire_config_never_carries_the_daemon_table() {
 }
 
 #[test]
+fn filters_travel_beside_the_config_and_come_back() {
+    let fx = common::Fixture::new(&[("inbox", "u1", "Synthetic", None)]);
+    let mut snap = fx.snapshot();
+    let none = serde_json::to_value(to_wire(&snap, 1)).unwrap();
+    assert!(none.get("filters").is_none(), "{none}");
+    snap.config.filters = twydo_core::filters::Filters {
+        list: vec![twydo_core::filters::Filter {
+            name: "A".into(),
+            query: "is:open".into(),
+        }],
+        left_out: vec!["config: filter 2 is left out: query is missing".into()],
+    };
+    let json = serde_json::to_value(to_wire(&snap, 1)).unwrap();
+    // A client of 0.10.1 refuses keys of `config` that it does not know, and only those.
+    let known = none["config"].as_object().unwrap();
+    for key in json["config"].as_object().unwrap().keys() {
+        assert!(known.contains_key(key) && key != "filters", "{key}");
+    }
+    let back = from_wire(serde_json::from_value(json).unwrap());
+    assert_eq!(back.config.filters, snap.config.filters);
+    assert!(
+        from_wire(serde_json::from_value(none).unwrap())
+            .config
+            .filters
+            .list
+            .is_empty()
+    );
+}
+
+#[test]
 fn a_snapshot_without_unit_warning_decodes_as_true() {
     let fx = common::Fixture::new(&[("inbox", "u1", "Synthetic", None)]);
     let mut json = serde_json::to_value(to_wire(&fx.snapshot(), 1)).unwrap();

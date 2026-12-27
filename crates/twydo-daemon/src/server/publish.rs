@@ -110,7 +110,7 @@ impl Publisher {
         self.closed.store(true, Ordering::SeqCst);
     }
 
-    fn is_closed(&self) -> bool {
+    pub(super) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
     }
 
@@ -119,13 +119,27 @@ impl Publisher {
         self.cfg.lock().unwrap().clone()
     }
 
-    /// Replaces the live configuration. Takes effect at the next reload, overlay or status
-    /// refresh; the caller reloads.
-    pub fn set_config(&self, cfg: Config) {
-        // Behind `reload_lock`, so a reload or overlay that has begun building its snapshot
-        // never mixes the old configuration with the new one half way.
-        let _order = self.reload_lock.lock().unwrap();
-        *self.cfg.lock().unwrap() = cfg;
+    /// Replaces the live configuration and publishes it with the tasks as published now: no
+    /// setting that changes how a file is read changes in a running daemon, so neither the vdir
+    /// nor its lock, which a sync may hold for minutes, is needed.
+    pub fn reconfigure(&self, cfg: Config) -> io::Result<u64> {
+        {
+            // Throughout, so a reload or overlay that has begun building its snapshot never
+            // mixes the old configuration with the new one half way.
+            let _order = self.reload_lock.lock().unwrap();
+            *self.cfg.lock().unwrap() = cfg.clone();
+            let published = {
+                let s = self.state.lock().unwrap();
+                s.published_once.then(|| s.ring.back().cloned()).flatten()
+            };
+            if let Some(now) = published {
+                // Not from the last load: a write that has left the queue may not be in it yet.
+                let mut snap = now.snap.clone();
+                snap.config = cfg;
+                return self.publish(snap, None, Cause::Config, Vec::new());
+            }
+        }
+        self.reload(Cause::Config, Vec::new())
     }
 
     /// What `status.config` reports. Takes effect at the next [`Publisher::refresh_status`].
