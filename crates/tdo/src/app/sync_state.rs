@@ -2,6 +2,7 @@
 //! as the link last fetched them.
 
 use twydo_daemon::protocol::admin::ConflictView;
+use twydo_daemon::protocol::backup::BackupBrief;
 use twydo_daemon::protocol::methods::{ConfigStatus, RefusalView, StatusView, SyncState, SyncView};
 
 #[derive(Debug, Clone)]
@@ -17,6 +18,8 @@ pub struct ClientSync {
     pub drain_error: Option<String>,
     /// Why the notifier cannot deliver reminders, when it cannot.
     pub notifier_error: Option<String>,
+    /// How the backups stand.
+    pub backup: Option<BackupBrief>,
 }
 
 impl ClientSync {
@@ -32,6 +35,7 @@ impl ClientSync {
             config: status.config.clone(),
             drain_error: status.drain_error.clone(),
             notifier_error: status.notifier_error.clone(),
+            backup: status.backup.clone(),
         }
     }
 

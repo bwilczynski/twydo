@@ -185,6 +185,12 @@ fn render_errors(f: &mut Frame, area: Rect, app: &App) {
         sync_errors = true;
         lines.push(Line::raw(error.clone()));
     }
+    if let Some(b) = &app.backup {
+        for p in crate::backups::problems(b, app.now.to_utc(), app.snapshot.tz()) {
+            sync_errors = true;
+            lines.push(Line::raw(flatten(&p).to_string()));
+        }
+    }
     if lines.is_empty() {
         lines.push(Line::styled("No unreadable files", dim()));
     }
