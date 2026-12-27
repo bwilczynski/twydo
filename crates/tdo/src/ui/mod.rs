@@ -36,6 +36,7 @@ const DETAILS_MAX: u16 = 80;
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
     if area.width == 0 || area.height == 0 {
+        app.sidebar_hidden.set(true);
         return;
     }
     let [main, bottom] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
@@ -367,6 +368,11 @@ const HELP: &[(&str, &str, bool)] = &[
         false,
     ),
     ("/  n  N", "search in view", false),
+    (
+        "/ in the sidebar",
+        "find an entry (Enter opens, Esc back)",
+        false,
+    ),
     ("0-5", "", false),
     (":list <name>  :q", "open list / quit", false),
     (

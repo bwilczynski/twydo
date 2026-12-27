@@ -83,14 +83,29 @@ gets no answer within 8 seconds, it says
 | `1`–`4` | Today, Next 7 Days, All, Done |
 | moving in the sidebar | opens the view or list under the cursor; focus stays in the sidebar |
 | `Enter` / `l` in the sidebar | focus the opened view's tasks |
+| `/` in the sidebar | [find an entry](#finding-a-sidebar-entry) by name: type a part of it, `Enter` opens it |
 | `o` / `i` in the sidebar | create a list / edit the list or [filter](#saved-filters) |
 | `dd` in the sidebar | delete the list or filter, after a question |
 | `Ctrl-s` in Search | save the search as a [filter](#saved-filters) |
 | `m` in the sidebar | move the selected list or [filter](#saved-filters) within its heading ([Reordering lists](#reordering-lists)) |
 | `Enter` on a parent | expand or collapse its items, in every view |
 | `f` | [search](#search) across all lists, from any pane; on a saved filter, with its query |
-| `/`, then `n` / `N` | filter the current view by title and notes; `Enter` keeps the filter, `Esc` clears it. The filter is edited like any [text field](#editing-text) |
+| `/`, then `n` / `N` | with Tasks or Details focused, filter the current view by title and notes; `Enter` keeps the filter, `Esc` clears it. The filter is edited like any [text field](#editing-text) |
 | `?` | help; `Esc` closes it |
+
+### Finding a sidebar entry
+
+`/` in the sidebar leaves only the entries whose name has the typed text, ignoring case: views, Search, lists
+and [saved filters](#saved-filters), each under its heading. So `/inv` and `Enter` land in the tasks of
+"Invoices this week". Hidden and archived lists are not in the sidebar; `:list` opens them.
+
+- The first match is selected; `↑` and `↓` choose another. Letters, `j` and `k` too, are typed, as in any
+  [text field](#editing-text).
+- `Enter` opens the selected entry and focuses its tasks. The tasks pane does not change before that.
+- `Esc` brings the whole sidebar back, on the entry you came from. The open view keeps its cursor and `/` filter.
+- If the selected entry goes away meanwhile (a sync, another window), none is selected and `Enter` does
+  nothing until you press an arrow or type. If it changes just before `Enter`, the line says `the view changed;
+  check the selection and try again`.
 
 ### Changing tasks
 
@@ -382,6 +397,7 @@ lists included.
   its tasks, opens Search with its query instead, so that you see the results while you change it; `Ctrl-s` there
   offers the same name. This replaces the query Search held.
 - **Deleting.** `dd` in the sidebar, then `y`. The tasks stay.
+- **Finding one.** `/` in the sidebar and a part of its name ([Finding a sidebar entry](#finding-a-sidebar-entry)).
 - **Reordering.** `m` moves a filter among the others, with the keys of [Reordering lists](#reordering-lists).
   `Enter` saves the order to `config.toml`; if the filters changed meanwhile, the move is cancelled.
 - On the card, `Tab` moves between the fields, `Enter` or `Ctrl-s` saves and `Esc` closes; it asks first if you

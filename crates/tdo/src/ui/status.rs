@@ -18,7 +18,7 @@ use crate::lineedit;
 
 const HINTS: &str = "j/k move  x done  t today  ] +1d  o new  / search  : cmd  ? help";
 /// The sidebar's keys: task keys do nothing there, and `o` makes a list.
-const SIDEBAR_HINTS: &str = "j/k move  l tasks  o new list  i edit  m move  : cmd  ? help";
+const SIDEBAR_HINTS: &str = "j/k move  l tasks  / find  o new list  i edit  m move  : cmd  ? help";
 const SEARCH_HINTS: &str = "j/k move  x done  o new  f query  ^s save  / filter  : cmd  ? help";
 
 const PLAIN_HINTS: &str = "Tab next field  Enter save  Esc cancel";
@@ -131,7 +131,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
         ),
         Mode::Normal => ("NORMAL", None),
         // Drawn below, once the width left for them is known.
-        Mode::Search => ("SEARCH", None),
+        Mode::Search | Mode::Find => ("SEARCH", None),
         Mode::Command => ("COMMAND", None),
         Mode::Query => {
             // Enter does nothing on a wrong query.
@@ -200,7 +200,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
     // view; it goes before the focus label and the position.
     let width = |spans: &[Span]| spans.iter().map(|s| s.content.width()).sum::<usize>();
     let prefix = match app.mode {
-        Mode::Search => Some('/'),
+        Mode::Search | Mode::Find => Some('/'),
         Mode::Command => Some(':'),
         _ => None,
     };
@@ -212,8 +212,12 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
     let error_first = app.mode == Mode::Query || error_first(app, task_rows);
     let under_shown =
         error_first || (app.mode == Mode::Normal && moving(app).is_none() && app.message.is_none());
+    // Why the sidebar's prompt opened nothing: behind the text, or it would go unseen.
+    let changed = app
+        .find_warning()
+        .map_or_else(String::new, |w| format!("  {w}"));
     let needs = match prefix {
-        Some(_) => Some(2 + app.input.width()),
+        Some(_) => Some(2 + app.input.width() + changed.width()),
         None => under
             .as_ref()
             .filter(|_| under_shown)
@@ -243,6 +247,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
         rest.extend(spans);
         if commanding {
             rest.extend(command_hint(app, avail.saturating_sub(width(&rest))));
+        }
+        if !changed.is_empty() {
+            let room = avail.saturating_sub(width(&rest));
+            rest.push(Span::styled(truncate(&changed, room), theme::warning()));
         }
     } else {
         rest.push(match (prompt, &app.message) {
