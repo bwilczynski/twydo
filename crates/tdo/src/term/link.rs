@@ -10,6 +10,8 @@
 //! are started, remembered, and reported when `job.finished` arrives (or `job.get` says so;
 //! it is asked every 5 s and after a reconnect).
 
+mod restore;
+
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryIter, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -42,7 +44,10 @@ use twydo_daemon::protocol::sync::{
 };
 use twydo_daemon::protocol::wire::{WireSnapshot, from_wire};
 
-use crate::app::{ClientSync, ListAction, ListCompletion, NotSaved, SYNC_DONE};
+use crate::app::{
+    BackupAnswer, BackupAsk, ClientSync, ListAction, ListCompletion, NotSaved, RestoreCall,
+    RestoreEnd, SYNC_DONE,
+};
 use crate::client::{self, ConnectError, Target};
 use crate::write;
 use crate::write::Request;
@@ -101,6 +106,10 @@ pub enum Command {
     List(ListAction),
     /// Change the saved filters.
     Filter(FilterChange),
+    /// A question of the backups panel, echoed with its number by [`Update::Backups`].
+    Backups(u64, BackupAsk),
+    /// Restore from a backup, or take that back; one at a time.
+    Restore(RestoreCall),
     /// Acknowledge refusals that were shown (`refusals.ack`).
     Ack(Vec<String>),
     Quit,
@@ -140,6 +149,10 @@ pub enum Update {
         result: Result<(), NotSaved>,
     },
     ListDone(ListCompletion),
+    /// The answer to [`Command::Backups`].
+    Backups(u64, Result<BackupAnswer, String>),
+    /// How a [`Command::Restore`] goes.
+    Restore(RestoreEnd),
 }
 
 /// How the link connects: `None` for no session yet, else the one to resume.
@@ -179,6 +192,8 @@ impl Link {
             retry_at: None,
             acks: Vec::new(),
             jobs: HashMap::new(),
+            restore: None,
+            lookups: restore::Lookups::default(),
             down: None,
         };
         std::thread::Builder::new()
@@ -262,6 +277,8 @@ enum Job {
     Forget,
     /// A recovery, answered as the write `seq`.
     Recover(u64),
+    /// A restore from a backup.
+    Restore,
 }
 
 /// Why the connection is over.
@@ -283,6 +300,9 @@ struct Thread {
     /// When the in-flight write the daemon found busy is sent again.
     retry_at: Option<Instant>,
     jobs: HashMap<String, Job>,
+    restore: Option<restore::Pending>,
+    /// Whether the daemon can say how the running restore goes.
+    lookups: restore::Lookups,
     /// Refusals the loop acknowledged while down; sent after the next connect.
     acks: Vec<String>,
     /// The last `Down` text, so an outage is reported once.
@@ -327,6 +347,7 @@ impl Thread {
                 // These will not change by waiting (spec §10.3): say so and stop trying.
                 Err(e @ (ConnectError::WrongInstance(_) | ConnectError::TooOld { .. })) => {
                     self.report_down(e.to_string());
+                    self.restore_given_up();
                     while self.idle(BACKOFF_MAX) {}
                     return;
                 }
@@ -400,6 +421,8 @@ impl Thread {
                 result: Err(why.into()),
             }),
             Command::Ack(ids) => self.acks.extend(ids),
+            Command::Backups(n, _) => self.send(Update::Backups(n, Err(why))),
+            Command::Restore(_) => self.send(Update::Restore(RestoreEnd::Failed(why))),
             Command::Quit => {}
         }
     }
@@ -447,6 +470,9 @@ impl Thread {
                 {
                     return lost;
                 }
+            }
+            if let Err(lost) = self.restore_due(&caller, &mut held) {
+                return lost;
             }
             match client.notifications().recv_timeout(TICK) {
                 Ok(n) => {
@@ -562,6 +588,11 @@ impl Thread {
         let caller = &client.caller();
         match c {
             Command::Quit => Err(Lost::Quit),
+            Command::Backups(n, ask) => {
+                restore::read(self, client.caller(), n, ask);
+                Ok(())
+            }
+            Command::Restore(call) => self.restore(caller, held, call),
             Command::Write { seq, write } => {
                 let request_id = caller.next_request_id();
                 self.write(
@@ -887,25 +918,50 @@ impl Thread {
                 request_id: None,
             },
         );
-        match got {
-            Ok(v) if v.state.is_final() => self.job_ended(caller, held, id, v.state),
-            Ok(_) => {}
-            Err(ClientError::Rpc(e))
-                if e.data.as_ref().map(|d| d.kind) == Some(RpcKind::Unavailable) => {}
-            Err(ClientError::Rpc(e)) => {
-                self.job_ended(
-                    caller,
-                    held,
-                    id,
-                    JobState::Failed {
-                        kind: e.data.map_or(RpcKind::Internal, |d| d.kind),
-                        message: e.message,
-                    },
-                );
-            }
-            Err(e) => return Err(e.to_string()),
+        let restore = matches!(self.jobs.get(id), Some(Job::Restore));
+        if restore && got.is_ok() {
+            self.lookups = restore::Lookups::default();
         }
-        Ok(())
+        let e = match got {
+            Ok(v) => {
+                if v.state.is_final() {
+                    self.job_ended(caller, held, id, v.state);
+                }
+                return Ok(());
+            }
+            Err(e) => e,
+        };
+        let kind = match &e {
+            ClientError::Rpc(e) => e.data.as_ref().map(|d| d.kind),
+            _ => None,
+        };
+        // Only the lookup failed: the restore goes on, and its end may still be told.
+        if restore && kind != Some(RpcKind::NotFound) {
+            if self.lookups.given_up(Instant::now()) {
+                let state = JobState::Failed {
+                    kind: RpcKind::NotFound,
+                    message: e.to_string(),
+                };
+                self.job_ended(caller, held, id, state);
+                return Ok(());
+            }
+            return match e {
+                ClientError::Rpc(_) => Ok(()),
+                e => Err(e.to_string()),
+            };
+        }
+        match e {
+            ClientError::Rpc(_) if kind == Some(RpcKind::Unavailable) => Ok(()),
+            ClientError::Rpc(e) => {
+                let state = JobState::Failed {
+                    kind: kind.unwrap_or(RpcKind::Internal),
+                    message: e.message,
+                };
+                self.job_ended(caller, held, id, state);
+                Ok(())
+            }
+            e => Err(e.to_string()),
+        }
     }
 
     /// Reports the end of job `id`, once.
@@ -935,6 +991,7 @@ impl Thread {
                 result: write::recover_outcome(state),
                 queued: false,
             }),
+            Job::Restore => self.send(Update::Restore(restore::ended(state))),
             Job::List(action) => {
                 let reorder = matches!(action, ListAction::Reorder { .. });
                 let mut result = match &state {

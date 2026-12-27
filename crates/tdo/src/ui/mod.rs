@@ -1,6 +1,7 @@
 //! Rendering: three panes plus a status line, drawn from [`App`] state. Chrome uses only the
 //! 16 ANSI colours; true colour appears solely on the `▌` list bars.
 
+pub(crate) mod backups;
 mod card;
 pub(crate) mod conflicts;
 mod details;
@@ -24,7 +25,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use twydo_core::views::Snapshot;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::{App, DeletedLists, ListPicker, Pane};
+use crate::app::{App, BackupPanel, DeletedLists, ListPicker, Pane};
 use crate::filterform::FilterForm;
 use crate::listform::ListForm;
 
@@ -83,6 +84,7 @@ pub fn draw(f: &mut Frame, app: &App) {
             Overlay::ListForm(form) => listcard::render(f, area, form),
             Overlay::FilterForm(form) => filtercard::render(f, area, app, form),
             Overlay::DeletedLists(panel) => listcard::deleted_lists(f, area, panel),
+            Overlay::Backups(panel) => backups::render(f, area, app, panel),
             Overlay::Recovery => recovery::render(f, area, app),
         }
     }
@@ -98,6 +100,7 @@ enum Overlay<'a> {
     ListForm(&'a ListForm),
     FilterForm(&'a FilterForm),
     DeletedLists(&'a DeletedLists),
+    Backups(&'a BackupPanel),
     Recovery,
 }
 
@@ -114,6 +117,7 @@ fn overlays(app: &App) -> Vec<Overlay<'_>> {
         app.list_form.as_ref().map(Overlay::ListForm),
         app.filter_form.as_ref().map(Overlay::FilterForm),
         app.deleted_lists.as_ref().map(Overlay::DeletedLists),
+        app.backups.as_ref().map(Overlay::Backups),
         (recovery && app.picker.is_none()).then_some(Overlay::Recovery),
     ]
     .into_iter()
@@ -122,9 +126,11 @@ fn overlays(app: &App) -> Vec<Overlay<'_>> {
 }
 
 /// Whether the user can read `app.message` on the screen as it would be drawn now: nothing
-/// covers the status line, and the line has a place for the message.
+/// covers the status line, and the line has a place for the message. The backups panel leaves
+/// the line free.
 pub(crate) fn message_visible(app: &App) -> bool {
-    overlays(app).is_empty() && status::shows_message(app)
+    let free = |o: &Overlay| matches!(o, Overlay::Backups(_)) && backups::leaves_status(app.size.1);
+    overlays(app).iter().all(free) && status::shows_message(app)
 }
 
 /// A centred, cleared rectangle of at most `width` x `height` cells.
@@ -386,6 +392,11 @@ const HELP: &[(&str, &str, bool)] = &[
     (
         ":sync  :sync! <list>",
         "sync / apply an emptied list",
+        false,
+    ),
+    (
+        ":backups",
+        "what changed since a backup, and restore from it",
         false,
     ),
     (

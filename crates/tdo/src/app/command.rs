@@ -20,13 +20,14 @@ pub(super) enum Cmd {
     Errors,
     Recover,
     ForgetList,
+    Backups,
     DeletedLists,
     ExportDeletedList,
     Quit,
 }
 
 /// Every command with what it takes, in the order the hint lists them.
-const COMMANDS: [(Cmd, &str, &str); 12] = [
+const COMMANDS: [(Cmd, &str, &str); 13] = [
     (Cmd::List, "list", "<name>"),
     (Cmd::Lists, "lists", ""),
     (Cmd::Sync, "sync", "[on|off]"),
@@ -36,6 +37,7 @@ const COMMANDS: [(Cmd, &str, &str); 12] = [
     (Cmd::Errors, "errors", ""),
     (Cmd::Recover, "recover", "[<backup-id> <list>]"),
     (Cmd::ForgetList, "forget-list", "[list]"),
+    (Cmd::Backups, "backups", ""),
     (Cmd::DeletedLists, "deleted-lists", ""),
     (
         Cmd::ExportDeletedList,
@@ -274,6 +276,7 @@ impl App {
         if !matches!(cmd, Some(Cmd::DeletedLists | Cmd::ExportDeletedList)) {
             self.deleted_lists = None;
         }
+        self.close_backups();
         let Some(cmd) = cmd else {
             if !word.is_empty() {
                 self.message = Some(format!("unknown command: {word}"));
@@ -308,6 +311,7 @@ impl App {
             Cmd::Conflicts => self.show_conflicts = !self.show_conflicts,
             Cmd::ForgetList => self.forget_command(arg),
             Cmd::Lists if arg.is_empty() => self.manage_lists(),
+            Cmd::Backups if arg.is_empty() => self.open_backups(),
             Cmd::DeletedLists if arg.is_empty() => self.open_deleted_lists(),
             Cmd::ExportDeletedList => {
                 let parts = arg.split_once(char::is_whitespace);
@@ -328,7 +332,7 @@ impl App {
                 Some(id) => self.open(View::List(id)),
                 None => self.message = Some(format!("unknown list: {arg}")),
             },
-            Cmd::ForceSync | Cmd::Discover | Cmd::Lists | Cmd::DeletedLists => {
+            Cmd::ForceSync | Cmd::Discover | Cmd::Lists | Cmd::Backups | Cmd::DeletedLists => {
                 self.message = Some(cmd.usage());
             }
         }

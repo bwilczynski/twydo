@@ -1,6 +1,7 @@
 //! TUI application state and vim-style keys. No terminal here: the renderer reads the public
 //! fields and the terminal loop feeds `handle_key` / `tick`.
 
+mod backups;
 mod command;
 mod drawn;
 mod filters;
@@ -14,6 +15,10 @@ mod search;
 mod structure;
 mod sync_activity;
 mod sync_state;
+pub use backups::{
+    BackupAnswer, BackupAsk, BackupPanel, ChangeRow, Changes, RestoreCall, RestoreEnd,
+    RestorePreview, replaces,
+};
 pub use drawn::{Drawn, WriteTarget};
 pub(crate) use hint::Offer;
 pub use lookup::{DaemonLookup, FileLookup, Lookup};
@@ -33,7 +38,7 @@ use std::collections::HashMap;
 
 use chrono::DateTime;
 use chrono_tz::Tz;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::form::{EditForm, Field, FormAction, NO_CHANGES, Spot, one_line};
 use crate::lineedit::{self, Caret, Edit};
@@ -130,6 +135,8 @@ pub enum Outcome {
     ManageList(ListAction),
     /// Change the saved filters; the loop reports back with [`App::filter_finished`].
     ManageFilter(twydo_core::filters::Change),
+    /// Restore from a backup or take that back; the loop reports with [`App::restore_ended`].
+    Restore(RestoreCall),
 }
 
 /// The action performed after choosing a list. Retirement still requires confirmation.
@@ -213,6 +220,13 @@ pub struct App {
     /// The card of a saved filter; open while `mode` is Insert.
     pub filter_form: Option<crate::filterform::FilterForm>,
     pub deleted_lists: Option<DeletedLists>,
+    /// The `:backups` panel.
+    pub backups: Option<BackupPanel>,
+    asks: backups::Asks,
+    /// The restore, or undo of one, that has not ended; it outlives the panel.
+    restoring: Option<RestoreCall>,
+    /// When the backup it restores from was made.
+    restored_from: Option<String>,
     /// A list being moved within its sidebar heading (`m` in the sidebar).
     pub list_move: Option<ListMove>,
     /// A filter being moved (`m` on it in the sidebar).
@@ -339,6 +353,10 @@ impl App {
             list_form: None,
             filter_form: None,
             deleted_lists: None,
+            backups: None,
+            asks: Default::default(),
+            restoring: None,
+            restored_from: None,
             list_move: None,
             filter_move: None,
             recovery: None,
@@ -570,6 +588,7 @@ impl App {
         self.run_query();
         self.run_filters();
         self.follow_queued();
+        self.backups_follow();
         // The row under a pending `d`, `g` or `x` may have changed: the second key starts afresh.
         self.drop_pending();
         if self
@@ -832,6 +851,9 @@ impl App {
         }
         if self.deleted_lists.is_some() && self.mode == Mode::Normal {
             return self.deleted_lists_key(k);
+        }
+        if self.backups.is_some() && self.mode == Mode::Normal {
+            return self.backups_key(k);
         }
         match self.mode {
             Mode::Normal => self.normal_key(k),
@@ -1462,6 +1484,7 @@ impl App {
             || self.list_form.is_some()
             || self.filter_form.is_some()
             || self.deleted_lists.is_some()
+            || self.backups.is_some()
     }
 
     fn open_picker(&mut self) {

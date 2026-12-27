@@ -174,6 +174,7 @@ terminal to use Option as Meta.
 | `:conflicts` | show sync conflicts, with the [tags and custom fields](sync.md#conflicts) that differ; `l` keeps the local version, `r` the remote one |
 | `:errors` | show unreadable files and sync errors; j/k scroll |
 | `:lists` | manage all lists, including hidden and archived lists, or resume a pending list save |
+| `:backups` | see what changed since an automatic backup, and [restore from it](#backups) |
 | `:deleted-lists` | show the copies made before a list was deleted from the server |
 | `:export-deleted-list <id> <directory>` | copy a deleted list's files, exactly as they were, into a new directory outside the vdir |
 | `:forget-list [list]` | choose a list, confirm it was deleted remotely, preserve its local copy, and refresh the synced list set |
@@ -255,6 +256,35 @@ remain in the backup; they are not selected or merged automatically. Recovery va
 The backup remains after recovery. `u` undoes a recovery and Ctrl-r redoes it; repeating
 `:recover` cannot overwrite later edits or import the same backup into another list.
 See [deleted lists and recovery](sync.md#deleted-lists-and-recovery) for storage and sync details.
+
+### Backups
+
+`:backups` lists the [automatic backups](backup.md), newest first, with the time, the reason and the number of
+lists and tasks. `sudden loss` marks one made after many tasks had gone, `incomplete` one that is in doubt
+about some tasks, and `damaged` one that cannot be used. What is wrong with the selected one stands below.
+
+| Key | What it does |
+|---|---|
+| `j` / `k`, `gg` / `G`, `Ctrl-d` / `Ctrl-u` | move, or scroll the preview |
+| `Enter` | on a backup: show what changed since |
+| `r` | on a task: restore it as it was; on a list: restore what is missing from it |
+| `R` | restore everything that is missing |
+| `y` | in the preview: restore |
+| `u` | right after a restore: take it back |
+| `Esc` | one step back |
+
+`r` and `R` show a preview first and write nothing. It says what comes back into which list and what stays, with the
+reasons. When an old version replaces a task, it shows everything that differs, the present version first.
+The question `y restore` appears once you have seen the end of the preview. `y` counts from half a second later, and
+only if no `y` came in the second before, so a held key confirms nothing.
+If something it relied on changed meanwhile, nothing is restored; look again.
+
+Only `r` on a single task brings back an old version. To do that for a whole list or for everything, use
+[`tdo backup restore`](backup.md#putting-old-versions-back).
+
+`u` works while the panel says `u takes it back`. The panel can be closed while a restore runs; the status line then
+tells how it ended. Afterwards `u` in the task
+list takes it back too, if it was your last change.
 
 ### Reordering lists
 

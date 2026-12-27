@@ -226,6 +226,10 @@ pub fn step(app: &mut App, session: &mut Session, event: Option<Event>, now: Dat
         }
         _ => {}
     }
+    // What the event or an update made the backups panel ask.
+    for (n, ask) in app.backup_asks() {
+        session.link.send(Command::Backups(n, ask));
+    }
     app.sync_activity.observe(session.running, Instant::now());
     app.expire_message(now);
     if ticked || session.last_tick.elapsed() >= TICK_EVERY {
@@ -269,6 +273,7 @@ fn outcome(app: &mut App, session: &mut Session, o: Outcome) -> Flow {
         }),
         Outcome::ManageList(action) => link.send(Command::List(action)),
         Outcome::ManageFilter(change) => link.send(Command::Filter(change)),
+        Outcome::Restore(call) => link.send(Command::Restore(call)),
         Outcome::Write(request) => write(app, session, request),
     }
     Flow::Continue
@@ -384,6 +389,8 @@ fn apply(app: &mut App, session: &mut Session, update: Update) {
         Update::Forgot(message) => app.message = Some(message),
         Update::FilterDone { change, result } => app.filter_finished(&change, result),
         Update::ListDone(completion) => app.list_finished(completion),
+        Update::Backups(n, answer) => app.backup_answer(n, answer),
+        Update::Restore(end) => app.restore_ended(end),
     }
 }
 

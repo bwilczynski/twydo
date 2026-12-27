@@ -167,6 +167,7 @@ fn a_command_is_completed_with_a_space_when_it_takes_something() {
         ("sync", "sync "),
         ("sync!", "sync! "),
         ("del", "deleted-lists"),
+        ("back", "backups"),
         ("fo", "forget-list "),
         ("rec", "recover "),
         ("exp", "export-deleted-list "),
@@ -190,7 +191,7 @@ fn every_listed_command_is_known_to_the_command_line() {
     let (names, _) = hint_at(&mut a, 400);
     assert!(!names.ends_with('…'), "{names}");
     let names: Vec<&str> = names.split(" · ").collect();
-    assert_eq!(names.len(), 12, "{names:?}");
+    assert_eq!(names.len(), 13, "{names:?}");
     for name in names {
         let word = name.split(' ').next().unwrap();
         command(&mut a, word);

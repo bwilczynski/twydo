@@ -55,6 +55,8 @@ tdo backup diff <id> --against latest --list Home
 - `latest` stands for the newest backup. `now`, `list`, `find`, `diff`, `status` and
   `verify` take `--json`.
 
+In the TUI, [`:backups`](tui.md#backups) shows the backups and what changed since each, and restores from them.
+
 ## Restoring missing tasks
 
 ```sh
@@ -78,7 +80,7 @@ showing, `--yes` does not ask and is needed where there is no terminal, `--verbo
 
 The daemon makes a `before-restore` backup, then writes all tasks as one operation. If anything it relied on
 changed since you saw the preview, or that backup cannot be made, it writes nothing. The command ends
-with `tdo op undo <operation>`, which takes the whole restore back. After a restore, `latest` is the
+with `tdo op undo <operation>`, which takes the whole restore back; in the TUI, `u` does. After a restore, `latest` is the
 `before-restore` backup; use the id of the one you restored from.
 
 A list whose files **vanished here** (`emptied here` in `tdo status`) can only be restored whole: after a part

@@ -26,7 +26,7 @@ Tasks exist on the server and in the vdir of every device, so losing one disk lo
 | Undo | One session only |
 | Operation journal | Only edits made through this machine's daemon, kept for `retention_days` (30) after they synced |
 | Conflict store | Only tasks changed in two places |
-| `:recover`, `:export-list-backup` | Only lists that were forgotten or deleted; the second has no restore |
+| `:recover`, `:export-list-backup` (now `:export-deleted-list`) | Only lists that were forgotten or deleted; the second has no restore |
 
 Not covered at all are the user's main cases: a Twydo release that damages many files and uploads them, a
 mass removal, and a deletion noticed later. Nor is a server that loses or empties lists.
@@ -46,7 +46,7 @@ mass removal, and a deletion noticed later. Nor is a server that loses or emptie
 - Backing up the config, passwords, paired phones or push subscriptions.
 - Turning the account back to exactly how it was on a day, which would delete newer tasks.
 - Refilling a server list that was emptied while the local files still exist (section 9).
-- A backup screen in the TUI or on the phone.
+- A backup screen in the TUI (added [later](2026-12-27-tui-backups-design.md)) or on the phone.
 - Restoring single fields, taking over another machine's store, and settings for what is kept.
 
 **Anti-goals**
@@ -591,7 +591,7 @@ That needs one task in a test list and, under the repository's rules, the user's
 ## 14. Main choices
 
 1. **Restore never deletes**, so there is no exact "back to Tuesday". Extra copies made by a fault stay.
-2. **Commands only.** A TUI browser with the same preview would be the natural next step.
+2. **Commands only.** The TUI got its panel later, see the [design](2026-12-27-tui-backups-design.md).
 3. **On by default on every machine**, checked hourly and before the first sync, unencrypted, readable
    only by the user's account.
 4. **48 hours, 30 days, 12 months.** A deleted task stays in backups for up to about a year,
