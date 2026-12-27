@@ -223,7 +223,9 @@ pub fn render(f: &mut Frame, area: Rect, form: &ListForm) {
 
 pub fn deleted_lists(f: &mut Frame, area: Rect, panel: &crate::app::DeletedLists) {
     let mut lines = vec![
-        Line::raw("Copies of whole lists, made before each was deleted from the server."),
+        Line::raw(
+            "Copies of whole lists, made before each was deleted from the server. Automatic backups of tasks: :backups.",
+        ),
         Line::raw("j/k select · Esc close · :export-deleted-list <id> <new directory>"),
         Line::raw(""),
     ];

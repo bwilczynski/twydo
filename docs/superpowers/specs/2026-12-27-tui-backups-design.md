@@ -60,7 +60,7 @@ or everything brings back only what is missing.**
 |---|---|---|
 | a `missing` or `maybe moved` task | `r` | `tasks: [uid]` |
 | a `changed` task | `r` | `tasks: [uid]`, `changed` |
-| an `unreadable` task, or a `changed` one that became read-only | `r` | `tasks: [uid]`, `changed`, `replace_damaged` |
+| an `unreadable` task, or a `changed` one that became read-only | `r` | `tasks: [uid]`, `replace_damaged` |
 | a list's heading | `r` | `list: <collection id>` |
 | anywhere, also on a backup in the first step | `R` | `all` |
 
@@ -141,7 +141,8 @@ keys or the full command where the command line names options. The question has 
 - **The question appears once the end of the preview was on the screen.** A short preview shows it at once; a long
   one says `G to the end` first. On a terminal too small for the question and a line of the preview it never
   appears, and `y` does nothing.
-- `y` belongs to the preview it was drawn for. A held key does not count, nor does a `y` within half a second after the
+- `y` belongs to the preview it was drawn for. A held key does not count: many terminals send it as presses, so no `y`
+  may have come in the second before. Nor does a `y` within half a second after the
   question appeared: it was typed before the user could read it.
 
 **After `y`** the panel returns to the changes and shows `restoring…`. When the job ends it shows
@@ -165,7 +166,8 @@ that asked for it, so `u` would take back the user's last edit before it.
   is no `Ctrl-r` for it; restoring again does the same.
 - `journal.revert` removes the operation from the calling session's history, so a later `u` does not meet it.
 - During a sync the undo is queued. The panel then says `the undo waits for the sync`, and the line changes only
-  when it was applied or refused. Refusals of queued edits are shown in the panel while it is open.
+  when it was applied or refused. Refusals of queued edits show on the status line, which the panel
+  leaves free.
 
 ## 7. Waiting for the daemon
 
@@ -196,7 +198,7 @@ waits for a running sync, and a backup folder may be on a slow disk.
 | `tdo::term` | The reading thread, the restore job, their updates |
 | Docs | `tui.md`, `backup.md`, `sync.md` where it names the old commands, `protocol.md`; the task backups design points here for its "commands only" choice |
 
-Commits, each useful alone: the rename; undo for a restore; the panel with backups and changes; restoring from it.
+Commits: the rename; undo for a restore; the differences in the preview; the panel.
 No protocol generation change is expected; the schema test decides.
 
 ## 9. Tests

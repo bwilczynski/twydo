@@ -1,8 +1,14 @@
-//! How the state of the backups is worded, for the commands and the terminal UI alike.
+//! How backups, what changed since one and what a restore would do are worded, for the commands and the terminal UI alike.
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
+use twydo_core::backup::compare::{FieldChange, Kind};
+use twydo_core::backup::overview::Entry;
+use twydo_core::backup::restore::{Item, Preview, Selection, State};
+use twydo_core::backup::store::{Affected, Reason};
 use twydo_daemon::protocol::backup::BackupBrief;
+
+use crate::ui::flatten;
 
 /// `today 07:00`, `yesterday 07:15`, else the date and time.
 pub fn when(t: DateTime<Utc>, now: DateTime<Utc>, tz: Tz) -> String {
@@ -61,6 +67,201 @@ pub fn days_without(b: &BackupBrief, now: DateTime<Utc>) -> Option<i64> {
         (None, since) => since?,
     };
     Some((now - since).num_days()).filter(|d| *d >= 1)
+}
+
+/// Why a backup was made, in one word.
+pub fn reason(r: Option<Reason>) -> &'static str {
+    match r {
+        Some(Reason::Auto) => "auto",
+        Some(Reason::Upgrade) => "upgrade",
+        Some(Reason::BeforeRestore) => "before-restore",
+        Some(Reason::Manual) => "manual",
+        Some(Reason::Unknown) => "other",
+        None => "",
+    }
+}
+
+/// What to know about a backup before it is used.
+pub fn mark_words(e: &Entry) -> Vec<String> {
+    let mut out = Vec::new();
+    if !e.incomplete.is_empty() {
+        out.push(format!("incomplete ({} in doubt)", e.incomplete.len()));
+    }
+    if let Some(d) = &e.drop {
+        out.push(format!("sudden loss: {}", flatten(d)));
+    }
+    if let Some(e) = &e.error {
+        out.push(format!("damaged: {}", flatten(e)));
+    }
+    out
+}
+
+/// The kinds of differences in the order they are counted.
+pub const KINDS: [(Kind, &str); 5] = [
+    (Kind::Missing, "missing"),
+    (Kind::Added, "added"),
+    (Kind::Changed, "changed"),
+    (Kind::MaybeMoved, "maybe moved"),
+    (Kind::Unreadable, "unreadable"),
+];
+
+pub fn kind_word(k: Kind) -> &'static str {
+    KINDS.iter().find(|(o, _)| *o == k).map_or("other", |k| k.1)
+}
+
+/// `before -> after`; for text of several lines only how many differ.
+pub fn change(f: &FieldChange) -> String {
+    let (Some(b), Some(a)) = (&f.before, &f.after) else {
+        return match (&f.before, &f.after) {
+            (None, None) => "changed".into(),
+            (Some(b), None) => format!("{} -> none", short(b)),
+            (_, Some(a)) => format!("none -> {}", short(a)),
+        };
+    };
+    if f.name != "notes" && !a.contains('\n') && !b.contains('\n') {
+        return format!("{} -> {}", short(b), short(a));
+    }
+    let only = |x: &str, y: &str| {
+        let mut left: Vec<&str> = y.lines().collect();
+        x.lines()
+            .filter(|l| match left.iter().position(|o| o == l) {
+                Some(i) => {
+                    left.swap_remove(i);
+                    false
+                }
+                None => true,
+            })
+            .count()
+    };
+    format!("changed (+{} -{} lines)", only(a, b), only(b, a))
+}
+
+fn short(s: &str) -> String {
+    const MOST: usize = 60;
+    let s = flatten(s);
+    match s.char_indices().nth(MOST) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s.to_string(),
+    }
+}
+
+pub fn doubt(a: &Affected) -> String {
+    format!("in doubt in the backup: {}: {}", flatten(&a.path), a.why)
+}
+
+/// How to get what a restore leaves alone, in the words of who shows the preview.
+pub struct Hints {
+    pub changed: String,
+    pub moved_on: String,
+    pub damaged: String,
+    pub maybe_moved: String,
+}
+
+/// The groups in the order they are shown, with what is said of each.
+pub fn groups<'a>(
+    items: &'a [Item],
+    sel: &Selection,
+    hints: &Hints,
+) -> Vec<(&'static str, String, Vec<&'a Item>)> {
+    let since = |n: usize| format!("{n} changed since");
+    let moved_on = |n: usize| format!("{n} completed, reopened or repeated since");
+    let locked = |n: usize| format!("{n} that Twydo can no longer edit");
+    let broken = |n: usize| format!("{n} whose file cannot be read now");
+    let mut out = Vec::new();
+    let mut add = |what, items: Vec<&'a Item>, say: &dyn Fn(usize) -> String| {
+        if !items.is_empty() {
+            out.push((what, say(items.len()), items));
+        }
+    };
+    let of = |s: State, restore: bool, added: bool| {
+        let it = items.iter();
+        it.filter(|i| i.state == s && i.restore == restore && (!i.restore || i.added == added))
+            .collect::<Vec<_>>()
+    };
+    add("restore", of(State::Missing, true, false), &|n| {
+        count(n, "missing task")
+    });
+    add("restore", of(State::MaybeMoved, true, false), &|n| {
+        format!("{n} maybe moved to another list, so you may get a second copy")
+    });
+    add("put back", of(State::Changed, true, false), &since);
+    add("put back", of(State::MovedOn, true, false), &moved_on);
+    add("replace", of(State::ReadOnly, true, false), &locked);
+    add("replace", of(State::Unidentified, true, false), &broken);
+    let added = items.iter().filter(|i| i.restore && i.added).collect();
+    add("restore", added, &|n| {
+        format!("{n} more of the same families")
+    });
+    // What stays, and what would change that.
+    let how = |text: String, off: bool, hint: &str| match off && !hint.is_empty() {
+        true => format!("{text} ({hint})"),
+        false => text,
+    };
+    let left = |s| of(s, false, false);
+    add("leave alone", left(State::Changed), &|n| {
+        how(since(n), !sel.changed, &hints.changed)
+    });
+    add("leave alone", left(State::MovedOn), &|n| {
+        how(moved_on(n), true, &hints.moved_on)
+    });
+    add("leave alone", left(State::ReadOnly), &|n| {
+        how(locked(n), !sel.replace_damaged, &hints.damaged)
+    });
+    add("leave alone", left(State::Unidentified), &|n| {
+        how(broken(n), !sel.replace_damaged, &hints.damaged)
+    });
+    add("leave alone", left(State::Elsewhere), &|n| {
+        format!("{n} in another place")
+    });
+    add("leave alone", left(State::MaybeMoved), &|n| {
+        how(
+            format!("{n} maybe moved to another list"),
+            true,
+            &hints.maybe_moved,
+        )
+    });
+    add("leave alone", left(State::Same), &|n| {
+        format!("{n} unchanged")
+    });
+    add("blocked", left(State::Blocked), &|n| count(n, "task"));
+    out
+}
+
+/// What to know before a restore: nothing when it writes nothing.
+pub fn cautions(p: &Preview) -> Vec<String> {
+    if !p.items.iter().any(|i| i.restore) {
+        return Vec::new();
+    }
+    let mut note = "These will sync to all your devices.".to_string();
+    match p.reminders {
+        0 => {}
+        1 => note.push_str(" 1 has a reminder that can notify again."),
+        n => note.push_str(&format!(" {n} have reminders that can notify again.")),
+    }
+    let mut out = vec![note];
+    if !p.repeats.is_empty() {
+        out.push(
+            "Repeating, with copies completed since; completing one again makes a second copy:"
+                .into(),
+        );
+        out.extend(p.repeats.iter().map(|t| format!("  {}", flatten(t))));
+    }
+    out
+}
+
+/// What of the backup cannot be restored because it cannot be read.
+pub fn unusable(p: &Preview) -> Vec<String> {
+    let damaged = p.damaged.iter();
+    let mut out: Vec<String> = damaged
+        .map(|d| format!("damaged in the backup: {}", flatten(d)))
+        .collect();
+    out.extend(p.unreadable.iter().map(|f| {
+        format!(
+            "not readable when it was backed up (tdo backup extract gives you the file): {}",
+            flatten(f)
+        )
+    }));
+    out
 }
 
 #[cfg(test)]

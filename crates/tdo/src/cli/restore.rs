@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use clap::Args;
-use twydo_core::backup::restore::{Item, Preview, Selection, State};
+use twydo_core::backup::restore::{Preview, Selection, State};
 use twydo_daemon::protocol::backup::{RestoreParams, RestorePreviewParams};
 use twydo_daemon::protocol::jobs::{JobResult, JobStarted, JobState};
 use twydo_daemon::protocol::methods::SubscribeResult;
@@ -15,7 +15,7 @@ use super::backup::{as_json, ask, empty, fail, tz};
 use super::config::prompt::{Prompter, TerminalPrompter};
 use super::query::print;
 use super::sync::{await_job, change, client_error, connect};
-use crate::backups::{count, when};
+use crate::backups::{Hints, cautions, count, groups, unusable, when};
 use crate::client::{self, CLI_TIMEOUT, Target};
 use crate::ui::flatten;
 
@@ -161,77 +161,19 @@ fn carry_out(target: &Target, p: &Preview, selection: Selection) -> Result<JobRe
     }
 }
 
-/// The groups in the order they are shown, with what is said of each.
-fn groups<'a>(items: &'a [Item], sel: &Selection) -> Vec<(&'static str, String, Vec<&'a Item>)> {
-    let since = |n: usize| format!("{n} changed since");
-    let moved_on = |n: usize| format!("{n} completed, reopened or repeated since");
-    let locked = |n: usize| format!("{n} that Twydo can no longer edit");
-    let broken = |n: usize| format!("{n} whose file cannot be read now");
-    let mut out = Vec::new();
-    let mut add = |what, items: Vec<&'a Item>, say: &dyn Fn(usize) -> String| {
-        if !items.is_empty() {
-            out.push((what, say(items.len()), items));
-        }
-    };
-    let of = |s: State, restore: bool, added: bool| {
-        let it = items.iter();
-        it.filter(|i| i.state == s && i.restore == restore && (!i.restore || i.added == added))
-            .collect::<Vec<_>>()
-    };
-    add("restore", of(State::Missing, true, false), &|n| {
-        count(n, "missing task")
-    });
-    add("restore", of(State::MaybeMoved, true, false), &|n| {
-        format!("{n} maybe moved to another list, so you may get a second copy")
-    });
-    add("put back", of(State::Changed, true, false), &since);
-    add("put back", of(State::MovedOn, true, false), &moved_on);
-    add("replace", of(State::ReadOnly, true, false), &locked);
-    add("replace", of(State::Unidentified, true, false), &broken);
-    let added = items.iter().filter(|i| i.restore && i.added).collect();
-    add("restore", added, &|n| {
-        format!("{n} more of the same families")
-    });
-    // What stays, and which option would change that.
-    let how = |text: String, off: bool, option: &str| match off {
-        true => format!("{text} ({option} back)"),
-        false => text,
-    };
-    let left = |s| of(s, false, false);
-    let damaged = "--replace-damaged puts the old version";
-    add("leave alone", left(State::Changed), &|n| {
-        how(since(n), !sel.changed, "--changed puts the old version")
-    });
-    add("leave alone", left(State::MovedOn), &|n| {
-        let option = "--changed with --rewind or --task puts the old version";
-        how(moved_on(n), true, option)
-    });
-    add("leave alone", left(State::ReadOnly), &|n| {
-        how(locked(n), !sel.replace_damaged, damaged)
-    });
-    add("leave alone", left(State::Unidentified), &|n| {
-        how(broken(n), !sel.replace_damaged, damaged)
-    });
-    add("leave alone", left(State::Elsewhere), &|n| {
-        format!("{n} in another place")
-    });
-    add("leave alone", left(State::MaybeMoved), &|n| {
-        format!("{n} maybe moved to another list (--task restores one anyway)")
-    });
-    add("leave alone", left(State::Same), &|n| {
-        format!("{n} unchanged")
-    });
-    add("blocked", left(State::Blocked), &|n| count(n, "task"));
-    out
-}
-
 fn preview_text(p: &Preview, sel: &Selection, verbose: bool, now: DateTime<Utc>, tz: Tz) -> String {
     let list = match &sel.list {
         Some(l) => format!(", list {}", flatten(l)),
         None => String::new(),
     };
+    let hints = Hints {
+        changed: "--changed puts the old version back".into(),
+        moved_on: "--changed with --rewind or --task puts the old version back".into(),
+        damaged: "--replace-damaged puts the old version back".into(),
+        maybe_moved: "--task restores one anyway".into(),
+    };
     let mut out = vec![format!("From {}{list}:", when(p.created, now, tz))];
-    for (what, words, items) in groups(&p.items, sel) {
+    for (what, words, items) in groups(&p.items, sel, &hints) {
         out.push(format!("  {what:<12} {words}"));
         // What stays as it is needs no names, unless asked for.
         let unchanged = items[0].state == State::Same;
@@ -263,38 +205,15 @@ fn preview_text(p: &Preview, sel: &Selection, verbose: bool, now: DateTime<Utc>,
             }
         }
     }
-    for d in &p.damaged {
-        out.push(format!("  damaged in the backup: {}", flatten(d)));
-    }
-    for f in &p.unreadable {
-        out.push(format!(
-            "  not readable when it was backed up (tdo backup extract gives you the file): {}",
-            flatten(f)
-        ));
-    }
-    if !p.items.iter().any(|i| i.restore) {
-        return out.join("\n");
-    }
-    let mut note = "These will sync to all your devices.".to_string();
-    match p.reminders {
-        0 => {}
-        1 => note.push_str(" 1 has a reminder that can notify again."),
-        n => note.push_str(&format!(" {n} have reminders that can notify again.")),
-    }
-    out.push(note);
-    if !p.repeats.is_empty() {
-        out.push(
-            "Repeating, with copies completed since; completing one again makes a second copy:"
-                .into(),
-        );
-        out.extend(p.repeats.iter().map(|t| format!("  {}", flatten(t))));
-    }
+    out.extend(unusable(p).into_iter().map(|l| format!("  {l}")));
+    out.extend(cautions(p));
     out.join("\n")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use twydo_core::backup::restore::Item;
 
     #[test]
     fn every_reason_for_a_replacement_shows_even_when_the_task_does_not() {

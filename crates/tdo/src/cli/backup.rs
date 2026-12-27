@@ -10,11 +10,11 @@ use chrono_tz::Tz;
 use clap::Subcommand;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use twydo_core::backup::compare::{Diff, FieldChange, Filter, Kind};
+use twydo_core::backup::compare::{Diff, Filter, Kind};
 use twydo_core::backup::extract::{Request, extract};
 use twydo_core::backup::find::{FindResult, find};
 use twydo_core::backup::overview::{self, Checked, Entry};
-use twydo_core::backup::store::{Affected, Reason, Store};
+use twydo_core::backup::store::Store;
 use twydo_core::config::Config;
 use twydo_daemon::client::ClientError;
 use twydo_daemon::protocol::backup::{
@@ -27,7 +27,7 @@ use super::EXIT_ERROR;
 use super::query::print;
 use super::restore::RestoreArgs;
 use super::sync::{client_error, connect};
-use crate::backups::{count, problems, when};
+use crate::backups::{KINDS, change, count, doubt, kind_word, mark_words, problems, reason, when};
 use crate::client::{self, Target};
 use crate::ui::flatten;
 
@@ -341,31 +341,6 @@ fn live_folders(vdir: Option<&Path>) -> Vec<PathBuf> {
     out
 }
 
-fn reason(r: Option<Reason>) -> &'static str {
-    match r {
-        Some(Reason::Auto) => "auto",
-        Some(Reason::Upgrade) => "upgrade",
-        Some(Reason::BeforeRestore) => "before-restore",
-        Some(Reason::Manual) => "manual",
-        Some(Reason::Unknown) => "other",
-        None => "",
-    }
-}
-
-fn mark_words(e: &Entry) -> Vec<String> {
-    let mut out = Vec::new();
-    if !e.incomplete.is_empty() {
-        out.push(format!("incomplete ({} in doubt)", e.incomplete.len()));
-    }
-    if let Some(d) = &e.drop {
-        out.push(format!("sudden loss: {}", flatten(d)));
-    }
-    if let Some(e) = &e.error {
-        out.push(format!("damaged: {}", flatten(e)));
-    }
-    out
-}
-
 fn marks(e: &Entry) {
     for m in mark_words(e) {
         println!("  {m}");
@@ -441,54 +416,6 @@ fn found(r: &FindResult, versions: bool) -> i32 {
     print(&lines.join("\n"))
 }
 
-const KINDS: [(Kind, &str); 5] = [
-    (Kind::Missing, "missing"),
-    (Kind::Added, "added"),
-    (Kind::Changed, "changed"),
-    (Kind::MaybeMoved, "maybe moved"),
-    (Kind::Unreadable, "unreadable"),
-];
-
-fn kind_word(k: Kind) -> &'static str {
-    KINDS.iter().find(|(o, _)| *o == k).map_or("other", |k| k.1)
-}
-
-/// `before -> after`; for text of several lines only how many differ.
-fn change(f: &FieldChange) -> String {
-    let (Some(b), Some(a)) = (&f.before, &f.after) else {
-        return match (&f.before, &f.after) {
-            (None, None) => "changed".into(),
-            (Some(b), None) => format!("{} -> none", short(b)),
-            (_, Some(a)) => format!("none -> {}", short(a)),
-        };
-    };
-    if f.name != "notes" && !a.contains('\n') && !b.contains('\n') {
-        return format!("{} -> {}", short(b), short(a));
-    }
-    let only = |x: &str, y: &str| {
-        let mut left: Vec<&str> = y.lines().collect();
-        x.lines()
-            .filter(|l| match left.iter().position(|o| o == l) {
-                Some(i) => {
-                    left.swap_remove(i);
-                    false
-                }
-                None => true,
-            })
-            .count()
-    };
-    format!("changed (+{} -{} lines)", only(a, b), only(b, a))
-}
-
-fn short(s: &str) -> String {
-    const MOST: usize = 60;
-    let s = flatten(s);
-    match s.char_indices().nth(MOST) {
-        Some((i, _)) => format!("{}…", &s[..i]),
-        None => s.to_string(),
-    }
-}
-
 fn diff_text(d: &Diff) -> String {
     if d.tasks.is_empty() {
         return "no differences".into();
@@ -522,10 +449,6 @@ fn diff_text(d: &Diff) -> String {
         }
     }
     lines.join("\n")
-}
-
-fn doubt(a: &Affected) -> String {
-    format!("in doubt in the backup: {}: {}", flatten(&a.path), a.why)
 }
 
 fn size(bytes: u64) -> String {

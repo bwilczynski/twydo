@@ -11,6 +11,7 @@ use twydo_core::ical::value::IcalDateTime;
 use twydo_core::model::{Status, Task};
 use twydo_core::views::{Row, Snapshot};
 
+use super::backups::PanelSeen;
 use super::{App, BEHIND_OVERLAY, Mode, Outcome, Pane};
 use crate::write::Request;
 
@@ -32,7 +33,7 @@ enum Owner {
     FilterForm,
     Form,
     NewRow,
-    /// The recovery or deleted lists panel.
+    /// The recovery, deleted lists or backups panel.
     Panel,
     /// The query line of the Search view.
     QueryLine,
@@ -86,6 +87,8 @@ pub struct Drawn {
     message: Option<String>,
     /// The saved filter that keys would act on; under its card, the one a save replaces.
     filter: Option<Filter>,
+    /// What of the backups panel keys would act on.
+    backups: Option<PanelSeen>,
 }
 
 /// What a queued write is expected to change on its task's row.
@@ -199,7 +202,8 @@ impl App {
             Owner::QueryLine
         } else if self.mode != Mode::Normal {
             Owner::Prompt
-        } else if self.recovery.is_some() || self.deleted_lists.is_some() {
+        } else if self.recovery.is_some() || self.deleted_lists.is_some() || self.backups.is_some()
+        {
             Owner::Panel
         } else if self.list_move.is_some() || self.filter_move.is_some() {
             Owner::Move
@@ -246,6 +250,7 @@ impl App {
                 Some(form) => form.original.clone(),
                 None => self.filter_at_hand().cloned(),
             },
+            backups: self.panel_seen(),
         }
     }
 
@@ -261,7 +266,11 @@ impl App {
             return self.handle_key(k);
         }
         let current = self.drawn();
+        let y = k.code == KeyCode::Char('y');
         if current.owner != drawn.owner {
+            if y {
+                self.y_came();
+            }
             // What closed it may have said why since the frame was drawn.
             if self.message.is_none() || self.message == drawn.message {
                 self.message = Some(VIEW_CHANGED.into());
@@ -279,6 +288,9 @@ impl App {
         let unseen = !ctrl
             && match (drawn.owner, k.code) {
                 (Owner::Sidebar, KeyCode::Char('i' | 'd' | 'm' | 'f')) => filter_changed,
+                (Owner::Panel, KeyCode::Enter | KeyCode::Char('r' | 'R' | 'y' | 'u')) => {
+                    drawn.backups != current.backups
+                }
                 (Owner::Rows, KeyCode::Char('f')) => filter_changed,
                 (Owner::Rows, KeyCode::Enter) => row_changed(drawn, &current, false),
                 (Owner::Rows, KeyCode::Char(c)) if ROW_KEYS.contains(c) => {
@@ -298,6 +310,9 @@ impl App {
                 _ => false,
             };
         if unseen {
+            if y {
+                self.y_came();
+            }
             self.drop_pending();
             self.message = Some(VIEW_CHANGED.into());
             return Outcome::Continue;
