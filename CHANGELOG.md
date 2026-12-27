@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0](https://github.com/bwilczynski/twydo/compare/v0.10.2...v0.11.0) (2026-12-27)
+
+
+### ⚠ BREAKING CHANGES
+
+* **tui:** :list-backups and :export-list-backup are gone; use :deleted-lists and :export-deleted-list.
+
+### Added
+
+* **backup:** show in the preview what a restore replaces ([e011788](https://github.com/bwilczynski/twydo/commit/e011788e26b01b90955e8769949d76d5f083e45f))
+* **tui:** browse automatic backups and restore from them ([c18ad7b](https://github.com/bwilczynski/twydo/commit/c18ad7b6461b56e3b181826a502b98b332f9ee3c))
+* **tui:** find a sidebar entry with / ([547d1b9](https://github.com/bwilczynski/twydo/commit/547d1b998a07c9dd4900d3174ac69ac17ca2bbdf))
+* **tui:** rename :list-backups to :deleted-lists ([18ed570](https://github.com/bwilczynski/twydo/commit/18ed570f36f2ce13bba1ab272cdd78a69b554173))
+
+
+### Fixed
+
+* **backup:** let undo take back a restore ([b5dea46](https://github.com/bwilczynski/twydo/commit/b5dea461bf30effe1ee7cb601bef847fbbeb5fa5))
+* **backup:** show when only the kind of a custom field changed ([6b0f63a](https://github.com/bwilczynski/twydo/commit/6b0f63acf554dae6b9e450d515c1b099366ae77b))
+* **daemon:** do not call an applied queued write cancelled ([b39c8e9](https://github.com/bwilczynski/twydo/commit/b39c8e9c6f087bb4462d4e1de798b35cadbf561d))
+
 ## [0.10.2](https://github.com/bwilczynski/twydo/compare/v0.10.1...v0.10.2) (2026-12-27)
 
 
