@@ -986,7 +986,7 @@ fn recover_and_park(
                 .and_then(Path::to_str)
                 .unwrap_or_default()
                 .to_string();
-            let c = conflicts.record(
+            let c = conflicts.record_for(
                 NewConflict {
                     uid,
                     collection,
@@ -998,6 +998,7 @@ fn recover_and_park(
                     remote: current,
                 },
                 now,
+                id,
             )?;
             ids.push(c.id);
         }

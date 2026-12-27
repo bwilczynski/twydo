@@ -127,6 +127,10 @@ impl Writer {
         ))))
     }
 
+    pub fn vdir(&self) -> &Path {
+        &self.vdir
+    }
+
     /// The per-vdir state directory holding the journal, the queue and the lock.
     pub fn state_dir(&self) -> &Path {
         &self.state

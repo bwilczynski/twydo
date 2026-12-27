@@ -107,6 +107,7 @@ impl TaskBuilder {
 fn config(lists: &[(&str, ListPrefs)]) -> Config {
     Config {
         filters: Default::default(),
+        backup: Default::default(),
         vdir: PathBuf::from("/nonexistent"),
         timezone: Some("America/New_York".to_string()),
         work_days: vec![

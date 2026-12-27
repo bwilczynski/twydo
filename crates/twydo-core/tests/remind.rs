@@ -164,6 +164,7 @@ fn dst_gap_local_midnight() {
 
 fn config(lists: &[(&str, ListPrefs)]) -> Config {
     Config {
+        backup: Default::default(),
         vdir: PathBuf::from("/nonexistent"),
         timezone: Some("Europe/Warsaw".to_string()),
         work_days: vec![Weekday::Mon],

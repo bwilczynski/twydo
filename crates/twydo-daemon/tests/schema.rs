@@ -234,6 +234,8 @@ fn every_open_enum_reads_an_unknown_value() {
     assert_eq!(
         open,
         [
+            "BackupDiffKind",
+            "BackupReason",
             "Cause",
             "ErrorKind",
             "EventEnvelope",
@@ -254,6 +256,14 @@ fn every_open_enum_reads_an_unknown_value() {
             "WireStage",
             "WriteOutcome"
         ]
+    );
+    assert_eq!(
+        serde_json::from_value::<twydo_core::backup::store::Reason>(json!("brand_new")).unwrap(),
+        twydo_core::backup::store::Reason::Unknown
+    );
+    assert_eq!(
+        serde_json::from_value::<twydo_core::backup::compare::Kind>(json!("brand_new")).unwrap(),
+        twydo_core::backup::compare::Kind::Unknown
     );
     assert_eq!(
         serde_json::from_value::<ViewName>(json!("brand_new")).unwrap(),

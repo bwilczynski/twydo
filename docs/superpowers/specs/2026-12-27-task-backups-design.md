@@ -1,7 +1,7 @@
 # Task backups and restore
 
-Date: 2026-12-27. Issue: [#23](https://github.com/bwilczynski/twydo/issues/23). Status: draft,
-revised after review feedback, waiting for the user's approval; nothing is built.
+Date: 2026-12-27. Issue: [#23](https://github.com/bwilczynski/twydo/issues/23). Status:
+approved on 2026-12-27; stage 1 is built, see [backup.md](../../backup.md).
 
 The user asked for automatic backups, so that tasks can be restored if something bad happens to them.
 
@@ -14,7 +14,7 @@ The user asked for automatic backups, so that tasks can be restored if something
   This is an exception to the read-only rule of the [data model design](2026-12-09-own-data-model-design.md),
   for a restore only.
 
-Everything else is a proposal. The points that most need a look are in [section 14](#14-to-confirm).
+The points that most need a look are in [section 14](#14-main-choices).
 
 ## 1. What is missing today
 
@@ -111,6 +111,7 @@ Three situations can still leave files that do not belong together:
 Refusing to back up then would mean no backups for weeks, so the backup is made and marked
 `incomplete`. The manifest names the affected paths:
 
+- `<collection>/*` for the list of an unfinished list operation, and `*` when a record cannot be read;
 - every path in a stuck entry;
 - every path with an unresolved `journal` conflict;
 - every path in an abandoned entry that is not settled (below);
@@ -161,7 +162,7 @@ changes or disappears is an error, never a wrong result.
   only a new or empty folder, and is also how to start again after a store was deleted.
 - **An unknown store is never taken over.** After a vdir's state was moved away, the default folder
   holds a store the new state does not know. The daemon then starts a new one beside it, named
-  `<vdir id>-<store id>`. The old one is left alone, never pruned, named in `tdo backup status`, and
+  `<vdir id>-<random id>`. The old one is left alone, never pruned, named in `tdo backup status`, and
   readable with `--from`. The same goes for another machine's store: read it, do not write to it.
 - After resolving symlinks, the store must not be inside the vdir, `<state_dir>/vdirs/` or another store,
   nor contain the vdir. Being elsewhere in `state_dir` is fine: the default is.
@@ -204,6 +205,8 @@ The hashes find damage, not tampering by someone who can write to the store.
   and only the tasks they touch count as affected. Usually there are none. It replaces an `auto`
   check due at the same start. The old version's last hourly backup is a second copy, made by code that
   was not yet faulty.
+- **At startup** the daemon waits at most 5 seconds for the `upgrade` backup to be written. It is in memory by
+  then, and the first sync waits for it as for any other.
 - A failed automatic backup is retried after 5 minutes, doubling up to an hour.
 - Every daemon backs up its own vdir, also the one in the gateway container, so there are independent
   copies on several machines.
@@ -490,7 +493,7 @@ dir = "/mnt/disk/twydo"     # default: under state_dir; needs `tdo backup init`
 |---|---|
 | `twydo-core::backup` (new) | Capture, store, verification, retention, drop check and comparison. The last three are pure functions. Reading a store needs no config |
 | `twydo-core::store` | A restore planner that gives one `Prepared` entry for `Locked::commit`, with byte and family guards. The UID mapping of `recover_list` becomes a shared function that is given the new UIDs |
-| `twydo-daemon` | The backup thread, methods, jobs for create and restore, a new kind of long job, status fields, and the backup before the first sync after start and wake |
+| `twydo-daemon` | The backup thread, methods (`backup.create` answers when done; it is no job, because a job holds the lane while it runs), a job for restore, status fields, and the backup before the first sync after start and wake |
 | `tdo` | `tdo backup`, shell completion, and the offline commands |
 | Docs | A new `docs/backup.md`; changes to `config.md`, `architecture.md`, `sync.md`, `protocol.md`, `gateway.md` and the index |
 
@@ -578,7 +581,7 @@ All use synthetic tasks, isolated directories and a fixed clock.
 Not covered: whether the user's real server accepts a task again under a UID it has seen deleted.
 That needs one task in a test list and, under the repository's rules, the user's fresh approval.
 
-## 14. To confirm
+## 14. Main choices
 
 1. **Restore never deletes**, so there is no exact "back to Tuesday". Extra copies made by a fault stay.
 2. **Commands only.** A TUI browser with the same preview would be the natural next step.

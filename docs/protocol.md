@@ -131,6 +131,14 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   they are refused. `snapshot.get` carries the filters in `filters`, beside `config`, and what was left out in
   `config_warnings`. Paired phones and display devices cannot call these methods. They are an addition to
   generation 8, like `tasks.query`.
+- `backup.status`, `backup.create`, `backup.init`, `backup.list`, `backup.find` (`{text}`), `backup.diff`
+  (`{id, against?, list?, task?}`), `backup.verify` (`{id?}`), `backup.dismiss` (`{id}`) and
+  `backup.settle` (`{operation}`) are what [`tdo backup`](backup.md) calls. The `id` of `backup.diff`, its `against` and that of
+  `backup.verify` may be `latest`.
+  `backup.create` and `backup.init` answer when they are done, which may be after a running sync; sending
+  `backup.create` again makes another backup. `status.get` has `backup`: the last backup and check, the
+  `error` that keeps backups from being made and `warnings` about sudden losses. Paired phones and display
+  devices cannot call these methods. They are additions to generation 8.
 - `tasks.form` uses the daemon's form parser for edits and new tasks. Pass exactly one of `uid`
   or `new` (`{collection, parent?, due?}`), optional `initial` and `opened` from when the form was
   opened, and typed `values`. It returns `epoch` and `revision` for submission, the interpreted

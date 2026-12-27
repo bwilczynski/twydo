@@ -340,6 +340,7 @@ fn write_finished_shows_message() {
 fn conflict(id: &str, uid: &str) -> twydo_core::conflicts::Conflict {
     use twydo_core::conflicts::*;
     Conflict {
+        operation: None,
         id: id.into(),
         uid: uid.into(),
         collection: "c".into(),

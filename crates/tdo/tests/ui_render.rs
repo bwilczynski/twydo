@@ -673,6 +673,7 @@ fn conflict_on(uid: &str) -> twydo_core::conflicts::Conflict {
         local: None,
         remote: None,
         storage: Default::default(),
+        operation: None,
     }
 }
 

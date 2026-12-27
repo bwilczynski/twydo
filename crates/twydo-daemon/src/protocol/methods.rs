@@ -204,6 +204,9 @@ pub struct StatusView {
     /// The state of `config.toml` as the daemon reads it live; omitted while all is well.
     #[serde(default, skip_serializing_if = "ConfigStatus::is_ok")]
     pub config: ConfigStatus,
+    /// How the backups stand; absent from a daemon that makes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<super::backup::BackupBrief>,
 }
 
 /// How the live configuration stands.

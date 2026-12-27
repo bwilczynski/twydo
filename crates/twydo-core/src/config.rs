@@ -116,6 +116,25 @@ pub struct Storage {
     pub format: StorageFormat,
 }
 
+/// `[backup]` table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct BackupPrefs {
+    /// Whether backups are made automatically.
+    pub enabled: bool,
+    /// The backup folder; set up by `tdo backup init`. Absent: under the state directory.
+    pub dir: Option<PathBuf>,
+}
+
+impl Default for BackupPrefs {
+    fn default() -> Self {
+        BackupPrefs {
+            enabled: true,
+            dir: None,
+        }
+    }
+}
+
 /// `[sync]` table. Absent means sync is off.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
@@ -238,6 +257,10 @@ pub struct Config {
     /// Never on the wire until clients understand it.
     #[serde(default, skip_serializing)]
     pub storage: Storage,
+    /// Never on the wire, for the same reason as `daemon`. The daemon reads it from its live
+    /// configuration.
+    #[serde(default, skip_serializing)]
+    pub backup: BackupPrefs,
 }
 
 fn default_week_start() -> Weekday {
@@ -349,6 +372,7 @@ impl Config {
             storage: Storage {
                 format: StorageFormat::New,
             },
+            backup: BackupPrefs::default(),
         }
     }
 
@@ -397,12 +421,19 @@ impl Config {
         if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
             cfg.vdir = expand_tilde(&cfg.vdir, Path::new(&home));
             cfg.state_dir = cfg.state_dir.map(|d| expand_tilde(&d, Path::new(&home)));
+            cfg.backup.dir = cfg.backup.dir.map(|d| expand_tilde(&d, Path::new(&home)));
             if let Some(sync) = &mut cfg.sync {
                 sync.ca_file = sync
                     .ca_file
                     .take()
                     .map(|p| expand_tilde(&p, Path::new(&home)));
             }
+        }
+        if let Some(dir) = cfg.backup.dir.as_ref().filter(|d| !d.is_absolute()) {
+            return Err(ConfigError::Invalid {
+                path: path.to_path_buf(),
+                message: format!("[backup] dir must be an absolute path: {}", dir.display()),
+            });
         }
         if let Some(sync) = &cfg.sync {
             let missing = |key: &str| ConfigError::Invalid {

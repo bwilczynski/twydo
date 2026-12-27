@@ -2,6 +2,7 @@
 //! dispatch table that later tasks extend.
 
 pub mod admin;
+pub mod backup;
 pub mod bus;
 pub mod config;
 pub mod conn;
@@ -98,6 +99,8 @@ pub struct DaemonOptions {
     /// The platform notification sink; `None` (the default) leaves the notifier idle unless
     /// `[notifications] command` is set. Tests never set the platform sink.
     pub notify: Option<Arc<dyn notifier::Sink>>,
+    /// How long a sync waits for a backup that is due.
+    pub backup_wait: Duration,
     /// The time limit of a configured notification command; tests shorten it.
     #[doc(hidden)]
     pub notify_timeout: Duration,
@@ -141,6 +144,7 @@ impl DaemonOptions {
             periodic: Duration::from_secs(60),
             clock: Arc::new(schedule::SystemClock),
             notify: None,
+            backup_wait: Duration::from_secs(30),
             notify_timeout: notifier::sink::TIMEOUT,
             shutdown_grace: Duration::from_secs(10),
             stop_wait: STOP_WAIT,
@@ -203,6 +207,7 @@ pub struct Shared {
     pub requests: replay::RequestLog,
     /// The job records.
     pub jobs: jobs::JobStore,
+    pub backups: backup::Backups,
     /// Runs jobs and syncs on the lane, one at a time; started once ready.
     pub runner: jobs::JobRunner,
     /// Set once stopping: a sync then leaves the queued edits on disk
@@ -379,7 +384,10 @@ impl Daemon {
             WriteError::Io(e) => StartError::from(e),
             e => StartError::from(io::Error::other(e.to_string())),
         })?;
+        let keeper =
+            twydo_core::backup::keeper::Keeper::open(&vdir, &state, &cfg.state_dir(), cfg.tz());
         let shared = Arc::new(Shared {
+            backups: backup::Backups::new(keeper, opts.schedule, opts.backup_wait),
             cfg,
             bus,
             publisher,
@@ -440,6 +448,12 @@ impl Daemon {
         });
         *shared.heartbeat_thread.lock().unwrap() =
             Some(shared.bus.start_heartbeat(shared.heartbeat));
+        {
+            let weak = Arc::downgrade(&shared);
+            shared
+                .publisher
+                .set_backup_source(Box::new(move || Some(weak.upgrade()?.backup_brief())));
+        }
         {
             // A weak reference: the hook lives inside `shared` (in its lane). A long guard
             // borrows the lane, so `shared` outlives every run of the hook.
@@ -622,6 +636,13 @@ fn startup(
             Ok(())
         }),
         Box::new(|shared| {
+            // Before this version changes any task file: recovery, the drain and the sync
+            // come later. Never fatal.
+            backup::start(shared);
+            backup::at_startup(shared);
+            Ok(())
+        }),
+        Box::new(|shared| {
             // Jobs a stopped daemon left unfinished, and records past their retention.
             let jobs = &shared.jobs;
             jobs.interrupt_unfinished().map_err(|e| e.to_string())?;
@@ -766,6 +787,7 @@ fn startup(
     }
     shared.set_ready();
     if shared.is_ready() {
+        shared.backups.poke();
         shared.runner.start(shared);
         // Before the scheduler, so no sync can end before the notifier can hold for it.
         // Always started: reminders do not depend on sync.
@@ -969,6 +991,7 @@ fn stop_jobs(shared: &Shared) {
 
 fn teardown(shared: &Shared) {
     stop_jobs(shared);
+    backup::stop(shared);
     shared.close_connections();
     let _ = fs::remove_file(&shared.socket);
     shared.publisher.close();
@@ -1063,6 +1086,12 @@ impl DaemonHandle {
     #[doc(hidden)]
     pub fn poke_scheduler(&self) {
         self.shared.poke_scheduler();
+    }
+
+    /// Has the backup thread look at the clock (tests move it first).
+    #[doc(hidden)]
+    pub fn poke_backups(&self) {
+        self.shared.backups.poke();
     }
 
     #[doc(hidden)]

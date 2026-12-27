@@ -408,3 +408,25 @@ fn filters_keep_file_order_and_any_query() {
     assert!(c.warnings().is_empty());
     assert!(serde_json::to_value(&c).unwrap().get("filters").is_none());
 }
+
+#[test]
+fn the_backup_table_is_optional_checked_and_never_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let load = |tail: &str| {
+        std::fs::write(&path, format!("vdir = \"/synthetic/vdir\"\n{tail}")).unwrap();
+        Config::load(&path)
+    };
+    let plain = load("").unwrap();
+    assert!(plain.backup.enabled && plain.backup.dir.is_none());
+    let set = load("[backup]\nenabled = false\ndir = \"/synthetic/disk\"\n").unwrap();
+    assert!(!set.backup.enabled);
+    assert_eq!(
+        set.backup.dir.as_deref(),
+        Some(std::path::Path::new("/synthetic/disk"))
+    );
+    assert!(serde_json::to_value(&set).unwrap().get("backup").is_none());
+    let e = load("[backup]\ndir = \"disk\"\n").unwrap_err();
+    assert!(e.to_string().contains("absolute"), "{e}");
+    assert!(load("[backup]\nkeep = 3\n").is_err());
+}
