@@ -38,6 +38,15 @@ pub(super) struct Adding {
     before: HashSet<String>,
 }
 
+/// The view and task a queued clone was followed from.
+#[derive(Debug, Clone)]
+pub(super) struct CloneOrigin {
+    clone: String,
+    view: View,
+    search: Option<String>,
+    uid: Option<String>,
+}
+
 impl App {
     /// `o` (`below`) / `O`: a new row next to the selected task, as a sibling item when that
     /// task is an item, else a task for the current view (§3.1).
@@ -258,6 +267,58 @@ impl App {
         }
         row.error = Some(e.to_string());
         true
+    }
+
+    /// The user has gone on: a clone that shows up, or is refused, later moves nothing.
+    pub fn stop_following(&mut self) {
+        self.cloning = None;
+        self.clone_origin = None;
+    }
+
+    /// After a reload: when the queued clone the cursor went to is gone, it was refused, and the
+    /// cursor goes back to where it came from.
+    pub(super) fn return_from_refused_clone(&mut self) {
+        let Some(from) = self.clone_origin.take() else {
+            return;
+        };
+        match self.snapshot.find(&from.clone) {
+            Some(i) if self.snapshot.is_pending(i) => self.clone_origin = Some(from),
+            Some(_) => {}
+            None => {
+                self.open(from.view);
+                self.search = from.search;
+                self.leave_lost_filter();
+                self.restore(from.uid);
+            }
+        }
+    }
+
+    /// Put the cursor on the clone `uid`, now or when its row arrives, unless a key comes
+    /// first. A view that does not show it gives way to its list.
+    pub fn follow_clone(&mut self, uid: String) {
+        let Some(i) = self.snapshot.find(&uid) else {
+            self.cloning = Some(uid);
+            return;
+        };
+        if self.snapshot.is_pending(i) {
+            self.clone_origin = Some(CloneOrigin {
+                clone: uid.clone(),
+                view: self.view.clone(),
+                search: self.search.clone(),
+                uid: self.selected_uid(),
+            });
+        }
+        if let Some(p) = self.snapshot.parent(i) {
+            let parent = self.snapshot.tasks[p].uid.clone();
+            self.expansion_mut().open(&parent);
+            self.expansion.open(&parent);
+        }
+        let shown = |app: &App| app.visible_rows().iter().any(|r| r.task == i);
+        if !shown(self) {
+            self.open(View::List(self.snapshot.tasks[i].collection.clone()));
+            self.search = None;
+        }
+        self.restore(Some(uid));
     }
 
     /// After a successful create (the snapshot is already reloaded): put the cursor on the

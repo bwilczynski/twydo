@@ -61,8 +61,8 @@ stale family membership.
 ## Cloning
 
 Cloning makes a new task from an existing one, open, with all its subtasks open: for a checklist you
-use again, such as one for travel. The original stays as it is. `tdo op clone <uid>`
-does it.
+use again, such as one for travel. The original stays as it is. `c` does it in the
+[TUI](tui.md#cloning-a-task), `tdo op clone <uid>` in a script.
 
 - **Kept:** list, title, notes, tags, subtasks in their order, "every time" custom fields, the names of
   "this time" fields, and properties Twydo does not know.

@@ -331,6 +331,7 @@ const HELP: &[(&str, &str, bool)] = &[
         false,
     ),
     ("J  K", "reorder nested items down/up (Tasks pane)", false),
+    ("c", "clone: a new open task with its subtasks", false),
     ("dd", "delete", false),
     ("u  Ctrl-r", "undo / redo", false),
     ("t  T", "due today / tomorrow, this one only", false),
@@ -355,11 +356,6 @@ const HELP: &[(&str, &str, bool)] = &[
     ("F", "card on the first this-time field", false),
     ("#", "card on the Tags row", false),
     ("a", "add items to a project or checklist", false),
-    (
-        "ct  cp  cc",
-        "change type: task / project / checklist",
-        false,
-    ),
     ("f", "search all tasks (Enter results, Esc back)", false),
     ("Ctrl-s in Search", "save the search as a filter", false),
     (

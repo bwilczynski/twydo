@@ -289,6 +289,10 @@ pub struct App {
     pub new_row: Option<NewRow>,
     /// A create sent to the store, to follow the new task after the reload.
     adding: Option<newrow::Adding>,
+    /// The UID of a clone whose row has not arrived yet: the cursor goes there with it.
+    cloning: Option<String>,
+    /// Where the cursor was before it went to a clone that is still queued.
+    clone_origin: Option<newrow::CloneOrigin>,
     pub now: DateTime<Tz>,
     /// Half-page rows for Ctrl-d / Ctrl-u.
     pub page: usize,
@@ -346,8 +350,6 @@ const RELOAD_FAILED: &str = "reload failed: ";
 const CONFIRM_X: &str = "? x to confirm";
 /// The end of the question a parent's `d` asks before deleting its open subtasks.
 const CONFIRM_D: &str = "? d to confirm";
-/// What the type keys say on the new format.
-const NO_TYPES: &str = "the new format has no task types";
 /// The message a sync that went well leaves.
 pub const SYNC_DONE: &str = "sync done";
 /// The keys that write or edit, ignored while an overlay hides the task list.
@@ -401,6 +403,8 @@ impl App {
             snapshot_based_on: no_snapshot(),
             new_row: None,
             adding: None,
+            cloning: None,
+            clone_origin: None,
             now,
             page: 10,
             pending: None,
@@ -544,7 +548,7 @@ impl App {
     }
 
     /// Store `now`; keep the selection on the same task as the view rebuilds around it.
-    /// A pending `d`, `g`, `x` or `c` is dropped when the selected task leaves the view.
+    /// A pending `d`, `g` or `x` is dropped when the selected task leaves the view.
     pub fn tick(&mut self, now: DateTime<Tz>) {
         let uid = self.selected_uid();
         let day = self.today();
@@ -657,6 +661,10 @@ impl App {
             self.cursor = row;
         }
         self.drop_question_from_before_a_restart();
+        self.return_from_refused_clone();
+        if let Some(uid) = self.cloning.take() {
+            self.follow_clone(uid);
+        }
     }
 
     /// Show `text` as a note that clears itself like a success message.
@@ -841,6 +849,7 @@ impl App {
     }
 
     fn dispatch_key(&mut self, k: KeyEvent) -> Outcome {
+        self.stop_following();
         if self.confirmation.is_some() {
             return self.confirmation_key(k);
         }
@@ -1210,14 +1219,7 @@ impl App {
                 return Some(Op::Complete { uid });
             }
             'd' if matches!(pending, Some('d' | 'D')) => return Some(Op::Delete { uid }),
-            'c' if pending != Some('c') => {
-                self.pending = Some('c');
-                return None;
-            }
-            't' | 'p' | 'c' if pending == Some('c') => {
-                self.message = Some(NO_TYPES.into());
-                return None;
-            }
+            'c' => return Some(Op::Clone { uid }),
             't' => DueShift::Today,
             'T' => DueShift::Tomorrow,
             ']' => DueShift::Days(1),

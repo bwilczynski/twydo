@@ -397,12 +397,12 @@ fn help_lists_new_keys() {
     let mut a = app();
     a.show_help = true;
     let t = text(&render(&mut a, 120, 40));
-    for key in ["o  O", "a ", "ct  cp  cc", "r ", "#  "] {
+    for key in ["o  O", "a ", "c  ", "r ", "#  "] {
         assert!(t.contains(key), "help lacks {key:?}: {t}");
     }
     assert!(t.contains("new task below / above"), "{t}");
     assert!(t.contains("add items to a project or checklist"), "{t}");
-    assert!(t.contains("change type"), "{t}");
+    assert!(!t.contains("change type"), "{t}");
 }
 
 #[test]

@@ -58,7 +58,8 @@ pub struct Session {
     seq: u64,
     /// The write the loop is waiting for, and its answer once it came.
     awaiting: Option<u64>,
-    answer: Option<(Result<String, String>, bool)>,
+    /// The result, whether the write is queued, and the clone it makes.
+    answer: Option<(Result<String, String>, bool, Option<String>)>,
     /// The `Down` text on the status line, cleared when the link connects.
     down: Option<String>,
     /// Refusals already shown (and acknowledged) in this run.
@@ -205,6 +206,14 @@ fn event_loop(terminal: &mut Tui, app: &mut App, session: &mut Session, tz: Tz) 
 pub fn step(app: &mut App, session: &mut Session, event: Option<Event>, now: DateTime<Tz>) -> Flow {
     // Before the updates: a key is meant for the last frame, not for what they bring.
     let drawn = app.drawn();
+    let typed = match &event {
+        Some(Event::Key(k)) => k.kind != KeyEventKind::Release,
+        Some(Event::Paste(_)) => true,
+        _ => false,
+    };
+    if typed {
+        app.stop_following();
+    }
     let updates: Vec<Update> = session.link.try_updates().collect();
     for update in updates {
         apply(app, session, update);
@@ -212,7 +221,7 @@ pub fn step(app: &mut App, session: &mut Session, event: Option<Event>, now: Dat
     let mut flow = Flow::Continue;
     let mut ticked = false;
     match event {
-        Some(Event::Key(k)) if k.kind != KeyEventKind::Release => {
+        Some(Event::Key(k)) if typed => {
             let o = app.key_drawn(k, now, &drawn);
             flow = outcome(app, session, o);
             ticked = true;
@@ -304,7 +313,7 @@ fn write(app: &mut App, session: &mut Session, request: Request) {
         write: WriteRequest { request, based_on },
     });
     let end = Instant::now() + WRITE_WAIT;
-    let (result, queued) = loop {
+    let (result, queued, cloned) = loop {
         if let Some(r) = session.answer.take() {
             break r;
         }
@@ -312,7 +321,7 @@ fn write(app: &mut App, session: &mut Session, request: Request) {
         if left.is_zero() {
             // The link still holds the write and sends it again after it reconnects; a late
             // answer is ignored, and the data arrives as a snapshot.
-            break (Err(NO_ANSWER.to_string()), false);
+            break (Err(NO_ANSWER.to_string()), false, None);
         }
         if let Some(update) = session.link.next_update(left) {
             apply(app, session, update);
@@ -326,6 +335,9 @@ fn write(app: &mut App, session: &mut Session, request: Request) {
         app.write_queued(target);
     }
     app.write_finished(result);
+    if let Some(uid) = cloned {
+        app.follow_clone(uid);
+    }
 }
 
 /// Applies one update from the link to the app, as a turn of its own.
@@ -385,9 +397,10 @@ fn apply(app: &mut App, session: &mut Session, update: Update) {
             seq,
             result,
             queued,
+            cloned,
         } => {
             if session.awaiting == Some(seq) {
-                session.answer = Some((result, queued));
+                session.answer = Some((result, queued, cloned));
             }
         }
         // A sync that went well says nothing; the status line shows the new state.
@@ -818,6 +831,7 @@ mod tests {
                 seq: 9,
                 result: Ok("late".into()),
                 queued: false,
+                cloned: None,
             },
         );
         assert_eq!(app.message, None);
