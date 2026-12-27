@@ -7,6 +7,7 @@ use std::time::Duration;
 use super::queue::{self, Item, Queue, Queued};
 use super::writer::{Ctx, Fence, Writer};
 use super::{Drained, Submitted, WriteError, drained_outcome};
+use crate::admission::Blocked;
 
 /// One entry of the history.
 #[derive(Debug, Clone)]
@@ -49,6 +50,8 @@ pub struct History {
     done: Vec<Step>,
     /// Undone steps; a redo reverts the last. A new [`History::record`] clears it.
     undone: Vec<Step>,
+    /// Entries of `done` whose revert by name waits in the queue, with the item's id.
+    reverting: Vec<(String, String)>,
 }
 
 impl History {
@@ -83,6 +86,13 @@ impl History {
         drained: &mut Vec<Drained>,
     ) -> Result<(Submitted, Step), WriteError> {
         while let Some(step) = self.done.last().cloned() {
+            if let StepState::Applied(id) = &step.state
+                && self.reverting.iter().any(|(entry, _)| entry == id)
+            {
+                return Err(WriteError::Blocked(Blocked(
+                    "the last change is being undone already; its undo waits for a sync".into(),
+                )));
+            }
             match revert_step(&step, "undo", access, origin, ctx, drained)? {
                 Some(moved) => {
                     self.done.pop();
@@ -120,9 +130,27 @@ impl History {
         Err(WriteError::NothingToRedo)
     }
 
+    /// The revert by name of `entry` was queued as `item`: it can still be refused, so the step
+    /// stays, but no undo reverts it a second time.
+    pub fn reverting(&mut self, entry: &str, item: &str) {
+        self.reverting.push((entry.into(), item.into()));
+    }
+
+    /// Asks `reverted` about each item noted by [`History::reverting`]. A step whose revert was
+    /// applied (`Some(true)`) is forgotten, one whose revert was not (`Some(false)`) can be
+    /// undone again. `None`: not known yet.
+    pub fn settle_reverting(&mut self, reverted: impl Fn(&str) -> Option<bool>) {
+        for (entry, item) in std::mem::take(&mut self.reverting) {
+            match reverted(&item) {
+                Some(true) => self.forget_applied(&entry),
+                Some(false) => {}
+                None => self.reverting.push((entry, item)),
+            }
+        }
+    }
+
     /// Forgets the applied step naming `entry`: it was reverted by name, not by [`History::undo`].
-    /// For a caller that reverts an entry by id outside the history (`Writer::revert`); today
-    /// only the test wrapper.
+    /// For a caller that reverts an entry by id outside the history (`Writer::revert`).
     pub fn forget_applied(&mut self, entry: &str) {
         self.done
             .retain(|s| !matches!(&s.state, StepState::Applied(id) if id == entry));

@@ -26,7 +26,7 @@ use twydo_core::backup::restore::{self, Now, Plan, Source};
 use twydo_core::backup::store::{Draft, Manifest, Reason, Store};
 use twydo_core::store::journal::RequestRef;
 use twydo_core::store::journal::{Journal, RecoveryReport, Stage};
-use twydo_core::store::{Ctx, Locked, WriteError, Writer};
+use twydo_core::store::{Ctx, Locked, Submitted, WriteError, Writer};
 
 use super::jobs::NotStarted;
 use super::lane::LongKind;
@@ -846,6 +846,15 @@ fn carry_out_restore(
             .map_err(|e| not_finished(shared, &request, e.to_string()))?;
         Ok((id, plan.writes.len()))
     })?;
+    // On the undo list of the session that asked, like any of its writes. Not held during the
+    // job: edits made meanwhile need the session.
+    if let Some(s) = shared.sessions.get(&request.session) {
+        let n = if tasks == 1 { "task" } else { "tasks" };
+        super::sessions::lock(&s).history.record(
+            format!("restored {tasks} {n}"),
+            &Submitted::Applied(op_id.clone()),
+        );
+    }
     shared.test_point("restore:committed");
     writes::publish_applied(shared, Some(&op_id), &[]);
     eprintln!("tdo daemon: restored {tasks} tasks from {}", p.id);
