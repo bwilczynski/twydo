@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.2](https://github.com/bwilczynski/twydo/compare/v0.10.1...v0.10.2) (2026-12-27)
+
+
+### Added
+
+* **backup:** back up tasks automatically ([965b213](https://github.com/bwilczynski/twydo/commit/965b2132aeac086594ccf1b14eeea4862114f799)), refs [#23](https://github.com/bwilczynski/twydo/issues/23)
+* **backup:** put back old and damaged tasks on request ([b873307](https://github.com/bwilczynski/twydo/commit/b87330783a547985caee15b61ed73d26e4772e6e)), refs [#23](https://github.com/bwilczynski/twydo/issues/23)
+* **backup:** restore missing tasks from a backup ([ca4d3bc](https://github.com/bwilczynski/twydo/commit/ca4d3bc142a5b72ff748b99cad571fac8c3aae00)), refs [#23](https://github.com/bwilczynski/twydo/issues/23)
+* **cli:** add tdo backup restore ([37eedc0](https://github.com/bwilczynski/twydo/commit/37eedc0ea05ea692bce45ab20af9bfc8b000b4da)), refs [#23](https://github.com/bwilczynski/twydo/issues/23)
+* **cli:** add tdo backup to find, compare and extract lost tasks ([59f75fc](https://github.com/bwilczynski/twydo/commit/59f75fc1a9db891458567d8586fedf8a4f1279fa)), refs [#23](https://github.com/bwilczynski/twydo/issues/23)
+* **core:** keep named search queries in the config ([2179ce6](https://github.com/bwilczynski/twydo/commit/2179ce632c823643144369c15be3b7f7a0ed4ae1))
+* **daemon:** save, change and reorder filters ([dc80a63](https://github.com/bwilczynski/twydo/commit/dc80a634ac2d03f6e2448c2ac19a9a4adabadb7c))
+* **tui:** open saved filters from the sidebar ([1028d2f](https://github.com/bwilczynski/twydo/commit/1028d2f6dabc8860baf60c9681db4d85f70aa209))
+* **tui:** reorder filters in the sidebar ([75e0e8d](https://github.com/bwilczynski/twydo/commit/75e0e8d22c5577f72938ff137e52e6ccc1269375))
+* **tui:** save a search as a filter and edit it ([0601a5e](https://github.com/bwilczynski/twydo/commit/0601a5e7399535d21e99451b9c2755d68c2ba41d))
+* **tui:** show failing backups and sudden losses ([49c0c38](https://github.com/bwilczynski/twydo/commit/49c0c387c9eb763778182bccbe340f8dcf743f4c)), refs [#23](https://github.com/bwilczynski/twydo/issues/23)
+
+
+### Fixed
+
+* **core:** archive a list when the config is a symlink ([cca6027](https://github.com/bwilczynski/twydo/commit/cca60272be5d4dcf2bf4a93839047c201ad25306))
+
 ## [0.10.1](https://github.com/bwilczynski/twydo/compare/v0.10.0...v0.10.1) (2026-12-26)
 
 
