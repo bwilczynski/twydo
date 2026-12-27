@@ -371,7 +371,7 @@ target, and the directory is fsynced. Removals unlink and then fsync the directo
 }
 ```
 
-- `kind`: `create`, `edit`, `complete`, `reopen`, `move`, `delete`, `undo` or `redo`.
+- `kind`: `create`, `edit`, `complete`, `reopen`, `clone`, `move`, `delete`, `undo` or `redo`.
 - `uids`: the task UIDs the operation targets (for a family operation: the parent, then every
   UID it created or touched).
 - `stage`: `prepared`, `applied` or `abandoned`.

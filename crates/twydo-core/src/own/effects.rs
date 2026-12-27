@@ -5,13 +5,14 @@
 //! nothing. Family membership is read from the original `RELATED-TO` links in each file, not
 //! from `Task.parent`, which `classify` repairs for display.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 
 use crate::admission::Blocked;
 use crate::edit::{Change, NewTask, Op, Placement, own as edit};
 use crate::ical::Calendar;
+use crate::ical::value::Resolved;
 use crate::model::Status;
 #[cfg(test)]
 use crate::model::own::{master_todo, parent_links};
@@ -25,6 +26,8 @@ const SIBLINGS_ONLY: &str = "can only reorder among siblings";
 const TOP_LEVEL_ALREADY: &str = "a top-level task cannot be outdented";
 const OUTDENT_STAYS: &str = "outdenting keeps a task in its list; move it to change lists";
 const COPY_TAKES_NONE: &str = "a completed copy takes no subtasks";
+const UNCLEAR_FAMILY: &str =
+    "the subtasks shown here do not match the task files (a third level, or an unclear parent)";
 const RANK_OVERFLOW: &str = "no room to number another subtask";
 
 /// What an operation acts on.
@@ -98,6 +101,14 @@ pub struct Effects {
     /// Unchanged resources whose state decided admission or a value.
     pub holds: Vec<usize>,
     pub heads: Vec<Head>,
+    /// The originals a clone is made from, the target first, then its subtasks in the order
+    /// they get. They must be unchanged when the clone is written, but not for its undo.
+    pub cloned: Vec<Member>,
+    /// The original's other subtasks, the history among them: what they are decided which
+    /// ones are cloned, so they too must be unchanged when the clone is written.
+    pub passed_over: Vec<usize>,
+    /// The original's family, whose membership must not change before the clone is written.
+    pub cloned_head: Option<Head>,
     /// Set for a completion only.
     pub completion: Option<Completion>,
     /// The rank a task being created takes; none for a top-level one.
@@ -132,6 +143,17 @@ pub fn family_facts(snap: &Snapshot, i: usize) -> FamilyFacts {
         open_subtasks: u32::try_from(open).unwrap_or(u32::MAX),
         addable,
     }
+}
+
+/// How many subtasks cloning the task `uid` makes; 0 when it is refused.
+pub fn cloned_subtasks(snap: &Snapshot, uid: &str) -> usize {
+    let cx = Cx {
+        snap,
+        now: DateTime::<Utc>::MIN_UTC,
+        notes: Default::default(),
+    };
+    cx.clone_task(uid)
+        .map_or(0, |e| e.cloned.len().saturating_sub(1))
 }
 
 /// What `op` would change, or why it is refused. `now` is the operation instant: a queued
@@ -176,6 +198,7 @@ fn plan_effects(cx: &Cx<'_>, op: &Op) -> Result<Effects, Blocked> {
         }
         Op::Complete { uid } => cx.complete(uid),
         Op::Reopen { uid } => cx.reopen(uid),
+        Op::Clone { uid } => cx.clone_task(uid),
         Op::Delete { uid } => cx.delete(uid),
         Op::Move { uid, to } => {
             let i = cx.ready(uid)?;
@@ -394,6 +417,9 @@ impl Cx<'_> {
             }],
             holds: Vec::new(),
             heads: Vec::new(),
+            cloned: Vec::new(),
+            passed_over: Vec::new(),
+            cloned_head: None,
             completion: None,
             new_rank: None,
             ranks: Vec::new(),
@@ -481,6 +507,9 @@ impl Cx<'_> {
                 changed: Vec::new(),
                 holds: Vec::new(),
                 heads: vec![created],
+                cloned: Vec::new(),
+                passed_over: Vec::new(),
+                cloned_head: None,
                 completion: None,
                 new_rank: None,
                 ranks: Vec::new(),
@@ -502,6 +531,9 @@ impl Cx<'_> {
             changed: Vec::new(),
             holds,
             heads: vec![self.head(p)?, created],
+            cloned: Vec::new(),
+            passed_over: Vec::new(),
+            cloned_head: None,
             completion: None,
             new_rank: Some(rank),
             ranks: Vec::new(),
@@ -606,6 +638,9 @@ impl Cx<'_> {
             changed,
             holds,
             heads,
+            cloned: Vec::new(),
+            passed_over: Vec::new(),
+            cloned_head: None,
             completion: None,
             new_rank,
             ranks,
@@ -693,6 +728,108 @@ impl Cx<'_> {
         }
         e.heads.push(self.head(i)?);
         Ok(e)
+    }
+
+    /// Clone a task with its subtasks, or a subtask alone under the same parent. Read-only
+    /// originals are left to the gate, which knows the defect behind a cancelled status.
+    fn clone_task(&self, uid: &str) -> Result<Effects, Blocked> {
+        let i = self.find(uid)?;
+        let collection = self.task(i).collection.clone();
+        let members = self.members(i)?;
+        let mut e = Effects {
+            target: Subject::New {
+                collection: collection.clone(),
+                parent: None,
+            },
+            changed: Vec::new(),
+            holds: Vec::new(),
+            heads: Vec::new(),
+            cloned: vec![Member {
+                idx: i,
+                role: Role::Target,
+            }],
+            passed_over: Vec::new(),
+            cloned_head: Some(self.head(i)?),
+            completion: None,
+            new_rank: None,
+            ranks: Vec::new(),
+        };
+        // What the files say and what is shown must be the same family: a third level is shown
+        // under the top task, and its file names another.
+        let shown: BTreeSet<usize> = self.snap.children(i).iter().copied().collect();
+        if shown != members.iter().copied().collect() {
+            return refuse(UNCLEAR_FAMILY);
+        }
+        if let Some(puid) = self.links(i)?.first() {
+            let p = self.open_parent(puid, &collection)?;
+            let siblings = self.members(p)?;
+            let (rank, _) = self.next_rank(&siblings)?;
+            e.new_rank = Some(rank);
+            e.target = Subject::New {
+                collection: collection.clone(),
+                parent: Some(p),
+            };
+            // As for a new subtask, but the original may change before an undo.
+            e.holds.push(p);
+            e.holds
+                .extend(self.live(&siblings).into_iter().filter(|&j| j != i));
+            e.heads.push(self.head(p)?);
+        }
+        let steps = self.steps(&members);
+        e.passed_over = members.into_iter().filter(|j| !steps.contains(j)).collect();
+        for j in steps {
+            e.cloned.push(Member {
+                idx: j,
+                role: self.role(j),
+            });
+        }
+        e.heads.push(Head::Allocated {
+            slot: Slot::Created,
+            collection,
+        });
+        Ok(e)
+    }
+
+    /// The subtasks among `members` a clone of their parent gets, in sibling order. A completed
+    /// copy is the history of a member that is cloned itself, or else a step of a finished
+    /// round of a repeating parent: then the latest copy of each task counts.
+    fn steps(&self, members: &[usize]) -> Vec<usize> {
+        let uids: BTreeSet<&str> = members.iter().map(|&j| self.task(j).uid.as_str()).collect();
+        let mut out = Vec::new();
+        let mut copies: BTreeMap<&str, usize> = BTreeMap::new();
+        let done = |j: usize| {
+            let at = self.task(j).completed.as_ref();
+            at.map(|v| match v.resolve(self.snap.tz()).0 {
+                Resolved::Instant(t) => t.naive_utc(),
+                Resolved::Date(d) => d.and_time(chrono::NaiveTime::MIN),
+            })
+        };
+        for &j in members {
+            let t = self.task(j);
+            // Only a finished round leaves history: a cancelled step is a step.
+            let of = t.copy_of.as_deref();
+            let Some(of) = of.filter(|_| t.status == Status::Completed) else {
+                out.push(j);
+                continue;
+            };
+            if uids.contains(of) {
+                continue;
+            }
+            copies
+                .entry(of)
+                .and_modify(|k| {
+                    let newer = done(j)
+                        .cmp(&done(*k))
+                        .then_with(|| self.task(*k).uid.cmp(&self.task(j).uid));
+                    if newer.is_gt() {
+                        *k = j;
+                    }
+                })
+                .or_insert(j);
+        }
+        out.extend(copies.into_values());
+        out.sort_by(|&a, &b| compare_items(self.snap, self.snap.tz(), a, b));
+        out
     }
 
     fn delete(&self, uid: &str) -> Result<Effects, Blocked> {

@@ -200,6 +200,8 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   write ends with an `op.finished` event. Resending the same `request_id` returns the original
   outcome and never writes twice, so a client may retry after a lost answer. `op.get` looks an
   outcome up by `op_id` or `request_id`. A refusal names a kind and a message to show as is.
+  `{"Clone": {"uid": "trip"}}` is an addition to generation 8: its answer names the new task in `created`, also
+  when it is `queued`. In the schema only the calls list it, as no answer carries it.
 - Read-only reports: `op.check` checks a proposed operation against a snapshot. It takes `based_on` and `op`, and
   returns `{allowed, reason?}`; it does not write.
   `export` returns `{skipped, document}`, the schema 2 document of `tdo export-json`.

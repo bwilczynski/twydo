@@ -1080,7 +1080,274 @@
             "$ref": "#/components/schemas/BasedOn"
           },
           "op": {
-            "$ref": "#/components/schemas/Op"
+            "description": "A write operation on the task store.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Create": {
+                    "$ref": "#/components/schemas/NewTask"
+                  }
+                },
+                "required": [
+                  "Create"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "CreateAt": {
+                    "properties": {
+                      "anchor": {
+                        "type": "string"
+                      },
+                      "placement": {
+                        "$ref": "#/components/schemas/Placement"
+                      },
+                      "task": {
+                        "$ref": "#/components/schemas/NewTask"
+                      }
+                    },
+                    "required": [
+                      "task",
+                      "anchor",
+                      "placement"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "CreateAt"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Reorder": {
+                    "properties": {
+                      "anchor": {
+                        "type": "string"
+                      },
+                      "placement": {
+                        "$ref": "#/components/schemas/Placement"
+                      },
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid",
+                      "anchor",
+                      "placement"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Reorder"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Edit": {
+                    "properties": {
+                      "changes": {
+                        "items": {
+                          "$ref": "#/components/schemas/Change"
+                        },
+                        "type": "array"
+                      },
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid",
+                      "changes"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Edit"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Complete": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Complete"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Reopen": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Reopen"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Move": {
+                    "properties": {
+                      "to": {
+                        "type": "string"
+                      },
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid",
+                      "to"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Move"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Delete": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Delete"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A new open task made from an existing one, with all its subtasks open and without dates.",
+                "properties": {
+                  "Clone": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Clone"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Explicit membership change; collection is always a list id.",
+                "properties": {
+                  "Reparent": {
+                    "properties": {
+                      "collection": {
+                        "type": "string"
+                      },
+                      "parent": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid",
+                      "collection"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Reparent"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The edit form's save: `changes` to the task, then a move to list `to`, as one journal\nentry and one undo step. Either part may be empty (no changes, `to` = `None`).",
+                "properties": {
+                  "Save": {
+                    "properties": {
+                      "changes": {
+                        "items": {
+                          "$ref": "#/components/schemas/Change"
+                        },
+                        "type": "array"
+                      },
+                      "to": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid",
+                      "changes"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Save"
+                ],
+                "type": "object"
+              }
+            ]
           }
         },
         "required": [
@@ -4902,7 +5169,274 @@
             "$ref": "#/components/schemas/BasedOn"
           },
           "op": {
-            "$ref": "#/components/schemas/Op"
+            "description": "A write operation on the task store.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Create": {
+                    "$ref": "#/components/schemas/NewTask"
+                  }
+                },
+                "required": [
+                  "Create"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "CreateAt": {
+                    "properties": {
+                      "anchor": {
+                        "type": "string"
+                      },
+                      "placement": {
+                        "$ref": "#/components/schemas/Placement"
+                      },
+                      "task": {
+                        "$ref": "#/components/schemas/NewTask"
+                      }
+                    },
+                    "required": [
+                      "task",
+                      "anchor",
+                      "placement"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "CreateAt"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Reorder": {
+                    "properties": {
+                      "anchor": {
+                        "type": "string"
+                      },
+                      "placement": {
+                        "$ref": "#/components/schemas/Placement"
+                      },
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid",
+                      "anchor",
+                      "placement"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Reorder"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Edit": {
+                    "properties": {
+                      "changes": {
+                        "items": {
+                          "$ref": "#/components/schemas/Change"
+                        },
+                        "type": "array"
+                      },
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid",
+                      "changes"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Edit"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Complete": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Complete"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Reopen": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Reopen"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Move": {
+                    "properties": {
+                      "to": {
+                        "type": "string"
+                      },
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid",
+                      "to"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Move"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Delete": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Delete"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A new open task made from an existing one, with all its subtasks open and without dates.",
+                "properties": {
+                  "Clone": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Clone"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Explicit membership change; collection is always a list id.",
+                "properties": {
+                  "Reparent": {
+                    "properties": {
+                      "collection": {
+                        "type": "string"
+                      },
+                      "parent": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid",
+                      "collection"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Reparent"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The edit form's save: `changes` to the task, then a move to list `to`, as one journal\nentry and one undo step. Either part may be empty (no changes, `to` = `None`).",
+                "properties": {
+                  "Save": {
+                    "properties": {
+                      "changes": {
+                        "items": {
+                          "$ref": "#/components/schemas/Change"
+                        },
+                        "type": "array"
+                      },
+                      "to": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid",
+                      "changes"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Save"
+                ],
+                "type": "object"
+              }
+            ]
           },
           "request_id": {
             "type": "string"

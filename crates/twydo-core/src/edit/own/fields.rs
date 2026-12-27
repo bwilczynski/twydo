@@ -80,6 +80,15 @@ fn due_or_start(todo: &Component) -> &'static str {
     }
 }
 
+/// Empty the "this time" values; a field of unclear kind keeps its line.
+pub(super) fn empty_this_time(todo: &mut Component) {
+    for p in &mut todo.props {
+        if p.name == FIELD && kind_of(p) == Some(Per::Occurrence) && !p.value.is_empty() {
+            p.set_value("");
+        }
+    }
+}
+
 /// The live task has moved on to another occurrence, its new dates written: empty its "this
 /// time" values and stamp it. A field of unclear kind keeps its line. The stamp is made from
 /// `left` (see [`leaving`]), the date entered and, for a member that advances with its parent,
@@ -91,11 +100,7 @@ pub(super) fn next_occurrence(todo: &mut Component, left: &str, parent: Option<&
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    for p in &mut todo.props {
-        if p.name == FIELD && kind_of(p) == Some(Per::Occurrence) && !p.value.is_empty() {
-            p.set_value("");
-        }
-    }
+    empty_this_time(todo);
     match todo.prop_mut(OCCURRENCE) {
         Some(p) => p.set_value(&stamp),
         None => todo.insert_prop(Property::new(OCCURRENCE, Vec::new(), &stamp), None),

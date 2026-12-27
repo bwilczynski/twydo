@@ -213,6 +213,20 @@ Tags alone need no upgrade of every device: an older Twydo keeps these lines whe
 upgrades that [custom fields](#custom-fields) and [moved occurrences](#a-moved-occurrence) need
 still apply. How other CalDAV programs show or rewrite these lines has not been tested.
 
+## Clones
+
+A [clone](tasks.md#cloning) is an ordinary new task: nothing in its file names the original. It is made from
+the original's file:
+
+- These lines go: `DUE`, `DTSTART`, `DURATION`, `RRULE`, `COMPLETED`, every `VALARM`, and
+  `X-TWYDO-REPEAT-FROM`, `-START-DAY`, `-SERIES-DUE`, `-COPY-OF` and `-OCCURRENCE`.
+- These are written anew: `UID`, `CREATED`, `DTSTAMP`, `LAST-MODIFIED`, `SEQUENCE:0`,
+  `STATUS:NEEDS-ACTION` and `PERCENT-COMPLETE:0`.
+- `RELATED-TO` links between the cloned tasks name the clones. Cloned subtasks get `X-TWYDO-ORDER` 1, 2,
+  3…, and a subtask cloned alone the number after its siblings.
+- "This time" fields are emptied.
+- Other lines keep their bytes.
+
 ## Read-only resources
 
 `tdo op check <uid>` reports the structural reason for a task marked read-only.

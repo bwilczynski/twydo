@@ -204,7 +204,7 @@ is one. After changing `timezone`, `vdir`, `[storage]` or `[sync]` in the config
 ## Scripting
 
 `tdo op` makes the same changes as the TUI from the command line (`add`, `edit`, `complete`,
-`reopen`, `delete`, `move`, `undo`, and `check` to see what is allowed for a task). It prints the
+`reopen`, `clone`, `delete`, `move`, `undo`, and `check` to see what is allowed for a task). It prints the
 operation id and exits 0; 1 means the operation was refused, stale or stuck (the reason on
 stderr); 2 is a usage, config or IO error. `tdo export-json` dumps every task as JSON (the vdir as the daemon last read it, without
 edits still queued behind a sync).

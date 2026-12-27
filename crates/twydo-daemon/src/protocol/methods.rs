@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use super::op::SentOp;
 use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -72,6 +73,7 @@ pub struct SubmitParams {
     pub session: String,
     pub request_id: String,
     pub based_on: BasedOn,
+    #[schemars(with = "SentOp")]
     pub op: Op,
 }
 
@@ -159,6 +161,7 @@ pub enum OpState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CheckParams {
     pub based_on: BasedOn,
+    #[schemars(with = "SentOp")]
     pub op: Op,
 }
 

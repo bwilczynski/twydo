@@ -310,13 +310,14 @@ fn durable(shared: &Shared, request_id: &str) -> Option<Result<WriteResult, RpcE
     if let Some(q) = Queue::existing(&shared.state_dir) {
         match q.by_request(request_id) {
             Ok(Some(Queued::Pending(i) | Queued::Claimed(i))) => {
+                let created = queued_clone(&i);
                 return Some(Ok(WriteResult {
                     outcome: WriteOutcome::Queued,
                     notices: item_notices(&i),
                     op_id: i.id,
                     revision,
                     message: format!("already queued{QUEUED}"),
-                    created: None,
+                    created,
                     undid: None,
                 }));
             }
@@ -379,7 +380,7 @@ fn durable(shared: &Shared, request_id: &str) -> Option<Result<WriteResult, RpcE
 /// The task a replayed create made: the uid the journal entry names and the file's current
 /// rev (it may have changed since the create).
 fn replayed_created(shared: &Shared, e: &Entry) -> Option<Created> {
-    if !matches!(e.kind.as_str(), "create" | "insert") || e.inverse_of.is_some() {
+    if !matches!(e.kind.as_str(), "create" | "insert" | "clone") || e.inverse_of.is_some() {
         return None;
     }
     let uid = e.uids.first()?;
@@ -530,6 +531,26 @@ fn created_task(shared: &Shared, entry: &str) -> Option<Created> {
         })
 }
 
+/// The clone that entry `e` makes, without its subtasks: its first write. Read from the entry,
+/// so a queued clone is named before it is shown.
+fn cloned_task(e: &Entry) -> Option<Created> {
+    if e.kind != "clone" || e.inverse_of.is_some() {
+        return None;
+    }
+    Some(Created {
+        uid: e.uids.first()?.clone(),
+        rev: twydo_core::views::rev_of(e.writes.first()?.after.as_ref()?.as_bytes()),
+    })
+}
+
+/// The clone a queued item makes. Queued creates are not named, as before.
+fn queued_clone(item: &Item) -> Option<Created> {
+    match &item.kind {
+        Kind::Op { prepared, .. } => cloned_task(&prepared.entry),
+        Kind::Revert { .. } => None,
+    }
+}
+
 fn crash_point(shared: &Shared) {
     if shared.crash_after_commit {
         // Tests of the replay after a crash: the commit is on disk, the answer never leaves.
@@ -669,6 +690,10 @@ fn run_submit(
             let revision = publish_applied(shared, Some(id), &drained);
             let created = match &p.op {
                 Op::Create(_) | Op::CreateAt { .. } => created_task(shared, id),
+                Op::Clone { .. } => Journal::open(&shared.state_dir)
+                    .ok()
+                    .and_then(|j| j.get(id).ok().flatten())
+                    .and_then(|e| cloned_task(&e)),
                 _ => None,
             };
             WriteResult {
@@ -735,7 +760,7 @@ fn queued(
         op_id: item.id.clone(),
         revision: shared.publisher.current().0,
         message,
-        created: None,
+        created: queued_clone(item),
         undid,
         notices,
     }

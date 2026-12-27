@@ -65,6 +65,18 @@ pub fn admit(snap: &Snapshot, op: &Op, e: &Effects) -> Result<(), Blocked> {
         }
         return Err(read_only(snap, m, why));
     }
+    // A clone only reads its originals, so being cancelled is no defect there.
+    for m in &e.cloned {
+        if snap.tasks[m.idx].blocked.is_none() {
+            continue;
+        }
+        let rest = lone.get_or_insert_with(|| without_cancelled(snap));
+        match &rest[m.idx] {
+            Some(why) if m.role == Role::Target => return Err(Blocked(why.clone())),
+            Some(why) => return Err(read_only(snap, m, why)),
+            None => {}
+        }
+    }
     Ok(())
 }
 

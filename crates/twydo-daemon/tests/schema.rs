@@ -66,6 +66,25 @@ fn no_breaking_change_against_the_released_schema() {
     );
 }
 
+/// Clients send any operation, and read only those they knew when the generation was released.
+#[test]
+fn a_later_operation_is_sent_but_never_received() {
+    let doc = schema::document();
+    let schemas = &doc["components"]["schemas"];
+    let names = |op: &serde_json::Value| -> Vec<String> {
+        let all = op["oneOf"].as_array().unwrap().iter();
+        all.map(|v| v["required"][0].as_str().unwrap().to_string())
+            .collect()
+    };
+    let received = names(&schemas["Op"]);
+    for params in ["SubmitParams", "CheckParams"] {
+        let mut sent = names(&schemas[params]["properties"]["op"]);
+        assert!(sent.contains(&"Clone".to_string()), "{params}");
+        sent.retain(|op| op != "Clone");
+        assert_eq!(sent, received, "{params}");
+    }
+}
+
 #[test]
 fn removing_a_result_field_is_a_break() {
     let released = schema::document();

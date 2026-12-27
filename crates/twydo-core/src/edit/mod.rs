@@ -167,6 +167,10 @@ pub enum Op {
     Delete {
         uid: String,
     },
+    /// A new open task made from an existing one, with all its subtasks open and without dates.
+    Clone {
+        uid: String,
+    },
     /// Explicit membership change; collection is always a list id.
     Reparent {
         uid: String,

@@ -260,13 +260,14 @@ fn phone_may_reopen() {
 }
 
 #[test]
-fn phone_refused_edit_move_create_at_reorder_reparent() {
+fn phone_refused_edit_move_create_at_reorder_reparent_clone() {
     for op in [
         json!({"Edit": {"uid": "u", "changes": []}}),
         json!({"CreateAt": {"task": task(json!({}))["Create"], "anchor": "a", "placement": "Before"}}),
         json!({"Reorder": {"uid": "u", "anchor": "a", "placement": "Before"}}),
         json!({"Move": {"uid": "u", "to": "c"}}),
         json!({"Reparent": {"uid": "u", "collection": "c", "parent": null}}),
+        json!({"Clone": {"uid": "u"}}),
     ] {
         assert_refused(run(Role::Phone, "op.submit", submit(op)));
     }

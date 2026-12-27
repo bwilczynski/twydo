@@ -3,6 +3,7 @@
 
 use crate::edit::Op;
 use crate::model::Status;
+use crate::own::cloned_subtasks;
 use crate::views::Snapshot;
 
 /// The title of the task an operation writes, as it is before the write.
@@ -13,6 +14,7 @@ pub fn op_title(snap: &Snapshot, op: &Op) -> String {
         | Op::Save { uid, .. }
         | Op::Complete { uid }
         | Op::Reopen { uid }
+        | Op::Clone { uid }
         | Op::Reparent { uid, .. }
         | Op::Move { uid, .. }
         | Op::Delete { uid }
@@ -24,6 +26,9 @@ pub fn op_title(snap: &Snapshot, op: &Op) -> String {
 
 /// How many children an operation writes with the task, from the snapshot before the write.
 fn family_size(snap: &Snapshot, op: &Op) -> usize {
+    if let Op::Clone { uid } = op {
+        return cloned_subtasks(snap, uid);
+    }
     let (Op::Complete { uid } | Op::Reopen { uid } | Op::Move { uid, .. } | Op::Delete { uid }) =
         op
     else {
@@ -56,6 +61,7 @@ pub fn success_message(snap: &Snapshot, op: &Op) -> String {
     match op {
         Op::Complete { .. } => with("done"),
         Op::Reopen { .. } => with("reopened"),
+        Op::Clone { .. } => format!("{} · u to undo", with("cloned")),
         Op::Delete { .. } if n > 0 => format!("deleted \"{title}\" and {n} {items} · u to undo"),
         Op::Delete { .. } => "deleted · u to undo".into(),
         Op::Edit { .. } | Op::Save { .. } => "saved".into(),
