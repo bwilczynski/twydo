@@ -530,17 +530,17 @@ fn changed_since_backup_refusal_is_shown_and_dd_previews_again() {
 }
 
 #[test]
-fn collection_backup_browser_is_separate_and_export_is_explicit() {
+fn deleted_lists_panel_is_separate_and_export_is_explicit() {
     let (_d, _cfg, _path, mut app) = setup();
-    command(&mut app, "list-backups");
-    assert!(render(&app).contains("Collection backups"));
+    command(&mut app, "deleted-lists");
+    assert!(render(&app).contains("Deleted lists"));
     app.handle_key(key(KeyCode::Esc));
     let Outcome::ManageList(ListAction::ExportBackup {
         backup,
         destination,
     }) = command(
         &mut app,
-        "export-list-backup synthetic-id /tmp/synthetic export",
+        "export-deleted-list synthetic-id /tmp/synthetic export",
     )
     else {
         panic!("export worker")
@@ -550,6 +550,16 @@ fn collection_backup_browser_is_separate_and_export_is_explicit() {
         destination,
         std::path::PathBuf::from("/tmp/synthetic export")
     );
+}
+
+#[test]
+fn the_former_names_of_the_deleted_list_commands_are_unknown() {
+    let (_d, _cfg, _path, mut app) = setup();
+    for word in ["list-backups", "export-list-backup"] {
+        assert_eq!(command(&mut app, &format!("{word} a b")), Outcome::Continue);
+        assert_eq!(app.message, Some(format!("unknown command: {word}")));
+        assert!(app.deleted_lists.is_none());
+    }
 }
 
 #[test]

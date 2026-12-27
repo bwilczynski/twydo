@@ -174,8 +174,8 @@ terminal to use Option as Meta.
 | `:conflicts` | show sync conflicts, with the [tags and custom fields](sync.md#conflicts) that differ; `l` keeps the local version, `r` the remote one |
 | `:errors` | show unreadable files and sync errors; j/k scroll |
 | `:lists` | manage all lists, including hidden and archived lists, or resume a pending list save |
-| `:list-backups` | browse completed raw collection backups |
-| `:export-list-backup <id> <directory>` | export exact raw collection data into a new directory outside the vdir |
+| `:deleted-lists` | show the copies made before a list was deleted from the server |
+| `:export-deleted-list <id> <directory>` | copy a deleted list's files, exactly as they were, into a new directory outside the vdir |
 | `:forget-list [list]` | choose a list, confirm it was deleted remotely, preserve its local copy, and refresh the synced list set |
 | `:recover` | browse preserved lists; Enter previews tasks and notes, r chooses a destination |
 | `:recover <backup-id> <destination-list>` | preview and confirm recovery into a named existing list |
@@ -187,7 +187,7 @@ of `:list` and `:forget-list` (in the sidebar's order, hidden and archived ones 
 of the line, the key puts in the first; otherwise it does nothing, and `Enter` always runs the text as typed.
 
 ```
- COMMAND :li         list <name> · lists · list-backups · conflicts …          Tab
+ COMMAND :li         list <name> · lists · conflicts · forget-list [list] …     Tab
  COMMAND :list bi    Bills · Birthdays                                         Tab
 ```
 
@@ -223,14 +223,14 @@ against the backup and deletes it from CalDAV and all devices. If it changed sin
 backup the deletion is refused with the reason; close the card and press `dd` again for a
 fresh backup and preview. On success the list leaves the sidebar (an open list returns to
 Today) and the message names the backup kept. The backup stays exportable with
-`:export-list-backup`; restoring one into CalDAV is not available yet (#75). The local copy
+`:export-deleted-list`; restoring one into CalDAV is not available yet (#75). The local copy
 is preserved like a forgotten list, so it also appears in `:recover`. An interrupted
 deletion is finished or released from the card's pending-save choices.
 
 Some servers do not support deleting lists over CalDAV. Delete the list with your
 server's own tools, then use `:forget-list` when sync reports Not Found.
 
-Use `:list-backups` and `:export-list-backup` to inspect/export these raw snapshots.
+`:deleted-lists` shows these copies and `:export-deleted-list` takes the files out of one.
 They are separate from task undo and the existing `:recover` retirement backups.
 Collection restore and acceptance of a vanished pending-create/edit target remain pending
 the lifecycle checkpoint; a backup export preserves every resource in the meantime.

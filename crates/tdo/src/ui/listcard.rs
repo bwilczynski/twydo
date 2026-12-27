@@ -221,14 +221,14 @@ pub fn render(f: &mut Frame, area: Rect, form: &ListForm) {
     );
 }
 
-pub fn backups(f: &mut Frame, area: Rect, panel: &crate::app::CollectionBackups) {
+pub fn deleted_lists(f: &mut Frame, area: Rect, panel: &crate::app::DeletedLists) {
     let mut lines = vec![
-        Line::raw("Raw collection snapshots; separate from task undo and :recover."),
-        Line::raw("j/k select · Esc close · :export-list-backup <id> <new directory>"),
+        Line::raw("Copies of whole lists, made before each was deleted from the server."),
+        Line::raw("j/k select · Esc close · :export-deleted-list <id> <new directory>"),
         Line::raw(""),
     ];
     if panel.backups.is_empty() {
-        lines.push(Line::styled("No completed collection backups", dim()));
+        lines.push(Line::styled("No list was deleted from here", dim()));
     }
     for (index, b) in panel.backups.iter().enumerate() {
         lines.push(Line::styled(
@@ -249,7 +249,7 @@ pub fn backups(f: &mut Frame, area: Rect, panel: &crate::app::CollectionBackups)
         ));
     }
     lines.push(Line::raw(
-        "All raw resources remain exportable. Collection restore awaits lifecycle verification.",
+        "Every file can be exported. Putting a list back on the server is not possible yet.",
     ));
     let rect = overlay_rect(area, 110, area.height.saturating_sub(4).min(30));
     f.render_widget(Clear, rect);
@@ -265,7 +265,7 @@ pub fn backups(f: &mut Frame, area: Rect, panel: &crate::app::CollectionBackups)
             .block(
                 Block::bordered()
                     .border_type(BorderType::Rounded)
-                    .title(" Collection backups "),
+                    .title(" Deleted lists "),
             ),
         rect,
     );

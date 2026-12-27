@@ -24,7 +24,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use twydo_core::views::Snapshot;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::{App, CollectionBackups, ListPicker, Pane};
+use crate::app::{App, DeletedLists, ListPicker, Pane};
 use crate::filterform::FilterForm;
 use crate::listform::ListForm;
 
@@ -82,7 +82,7 @@ pub fn draw(f: &mut Frame, app: &App) {
             Overlay::Picker(p) => picker::render(f, area, app, p),
             Overlay::ListForm(form) => listcard::render(f, area, form),
             Overlay::FilterForm(form) => filtercard::render(f, area, app, form),
-            Overlay::Backups(panel) => listcard::backups(f, area, panel),
+            Overlay::DeletedLists(panel) => listcard::deleted_lists(f, area, panel),
             Overlay::Recovery => recovery::render(f, area, app),
         }
     }
@@ -97,7 +97,7 @@ enum Overlay<'a> {
     Picker(&'a ListPicker),
     ListForm(&'a ListForm),
     FilterForm(&'a FilterForm),
-    Backups(&'a CollectionBackups),
+    DeletedLists(&'a DeletedLists),
     Recovery,
 }
 
@@ -113,7 +113,7 @@ fn overlays(app: &App) -> Vec<Overlay<'_>> {
         app.picker.as_ref().map(Overlay::Picker),
         app.list_form.as_ref().map(Overlay::ListForm),
         app.filter_form.as_ref().map(Overlay::FilterForm),
-        app.collection_backups.as_ref().map(Overlay::Backups),
+        app.deleted_lists.as_ref().map(Overlay::DeletedLists),
         (recovery && app.picker.is_none()).then_some(Overlay::Recovery),
     ]
     .into_iter()
