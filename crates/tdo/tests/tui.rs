@@ -438,6 +438,17 @@ fn warns_once_without_a_unit() {
 }
 
 #[test]
+fn the_unit_warning_leaves_the_one_about_a_filter() {
+    let env = TestEnv::new("[[filters]]\nname = \"A\"\n");
+    let _daemon = env.in_process_daemon(None);
+    let (mut app, _session) = open(&env);
+    unit_notice(&mut app, false);
+    let said = app.message.clone().unwrap();
+    assert!(said.contains("filter 1 is left out"), "{said}");
+    assert!(said.contains("tdo daemon install"), "{said}");
+}
+
+#[test]
 fn the_warning_can_be_switched_off() {
     let env = TestEnv::new("[daemon]\nunit_warning = false\n");
     let _daemon = env.in_process_daemon(None);

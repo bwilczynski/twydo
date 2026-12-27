@@ -24,7 +24,7 @@
 ```
 
 - **Views** (left): the focus lists (your Inbox, then Today, Next 7 Days, All and Done),
-  [`⌕ Search`](#search) under Done, without a count, and your other lists with their colour bars.
+  [`⌕ Search`](#search) under Done, without a count, your [saved filters](#saved-filters) and your other lists with their colour bars.
   The Inbox is the `default_list` from [config.md](config.md), else the list named Inbox; without either, the focus lists start at Today. `2│3` is
   "due today or overdue │ all"; see [tasks.md](tasks.md#views-and-date-groups) for what each view
   shows. List groups come from `[[groups]]` in [config.md](config.md).
@@ -323,6 +323,27 @@ NEXT 7 DAYS                                            1
 - **`/`** filters the results by title and notes, as in any view. Editing the query clears that filter.
 - **The query is kept** while the TUI runs, also while you look at other views. It is not saved.
 
+### Saved filters
+
+Searches kept in `[[filters]]` of [config.md](config.md#filters) stand under **Filters** in the sidebar, below
+Search, in the order of the file. Moving onto one shows its tasks, wherever their lists are, hidden and archived
+lists included.
+
+```
+│ ⌕ Search               ││   #invoice is:open due:<7d              │
+│ ─ Filters ──────────── ││ TODAY                                 1 │
+│ ⌕ Invoices this week 1│2│ ▌↺ Pay water        Bills        Today  │
+│ ⌕ Missing amount      !││ NEXT 7 DAYS                           1 │
+```
+
+- **The view** is that of Search for the same query, which stands dim above the rows. `Enter`, `/` and the
+  other task keys work as there. A task that stops matching leaves the view.
+- **The count** is "due today or overdue │ all" of the open tasks found, so a filter for completed tasks
+  has none.
+- **`!`** means that the query cannot be answered, for example because the list it names was renamed or
+  deleted. The view then says why and has no rows. It works again when the list is back.
+- A filter that is taken out of the config while it is open gives way to Today.
+
 On a very short pane the error or notice moves to the status line, where the error of a wrong query
 goes before other messages.
 
@@ -336,7 +357,7 @@ list; the status line shows where the task will go:
 |---|---|
 | a list | goes into that list |
 | Today | goes to the default list, due today |
-| All, Done, Next 7 Days, [Search](#search) | goes to the default list, with no dates |
+| All, Done, Next 7 Days, [Search](#search), a [saved filter](#saved-filters) | goes to the default list, with no dates |
 | a selected task | `a` adds a subtask under it |
 
 The default list is `default_list` from the config ([config.md](config.md)), else the list named

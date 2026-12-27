@@ -1,4 +1,4 @@
-//! Left pane: views with `due│total` counts, list groups and lists, then smart lists.
+//! Left pane: views with `due│total` counts, list groups and lists, Search and saved filters.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -22,9 +22,18 @@ fn divider(label: &str, width: usize, focused: bool) -> Line<'static> {
 
 fn item_line(app: &App, i: usize, view: &View, width: usize) -> Line<'static> {
     let snap = &app.snapshot;
+    let filter = match view {
+        View::Filter(name) => Some(app.filter_counts(name)),
+        _ => None,
+    };
+    let broken = filter == Some(None);
+    let c = filter
+        .flatten()
+        .unwrap_or_else(|| counts(snap, view, app.now));
     // Search is a place to ask, not a set of tasks: it has no count.
-    let c = counts(snap, view, app.now);
-    let count = if c.total == 0 || *view == View::Search {
+    let count = if broken {
+        "!".to_string()
+    } else if c.total == 0 || *view == View::Search {
         String::new()
     } else if c.due_or_overdue > 0 {
         format!("{}│{}", c.due_or_overdue, c.total)
@@ -41,7 +50,7 @@ fn item_line(app: &App, i: usize, view: &View, width: usize) -> Line<'static> {
                 " "
             }),
         ],
-        View::Search => vec![Span::raw("⌕ ")],
+        View::Search | View::Filter(_) => vec![Span::raw("⌕ ")],
         _ if current => vec![Span::raw("◷ ")],
         _ => vec![Span::raw("  ")],
     };
@@ -50,7 +59,11 @@ fn item_line(app: &App, i: usize, view: &View, width: usize) -> Line<'static> {
     let mut spans = prefix;
     spans.push(Span::raw(name));
     spans.push(Span::raw(" "));
-    spans.push(Span::raw(count));
+    spans.push(if broken {
+        Span::styled(count, theme::warning())
+    } else {
+        Span::raw(count)
+    });
     let mut style = Style::new();
     if current {
         style = style.add_modifier(Modifier::BOLD);

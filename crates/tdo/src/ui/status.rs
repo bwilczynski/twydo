@@ -94,13 +94,13 @@ fn warnings(app: &App) -> Vec<Span<'static>> {
 fn error_first(app: &App, task_rows: u16) -> bool {
     app.mode == Mode::Normal
         && app.list_move.is_none()
-        && app.query_wrong()
+        && (app.query_wrong() || app.open_found().is_some_and(|f| f.error.is_some()))
         && !tasks::under_query_fits(task_rows)
 }
 
 pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
     // A short pane has no line under the query: what it would say is said here.
-    let under = (app.view == View::Search && !tasks::under_query_fits(task_rows))
+    let under = (tasks::has_query(app) && !tasks::under_query_fits(task_rows))
         .then(|| tasks::under_query(app))
         .flatten();
     let (label, prompt) = match app.mode {

@@ -495,6 +495,7 @@ fn sidebar_renders_in_navigation_order() {
                 c.next().unwrap().to_uppercase().chain(c).collect()
             }
             View::Search => "Search".to_string(),
+            View::Filter(name) => name.clone(),
         };
         let y = lines
             .iter()
@@ -1189,6 +1190,7 @@ fn view_name_at_cursor(a: &App) -> String {
         View::NextDays(n) => format!("Next {n} Days"),
         View::List(id) => panic!("cursor unexpectedly on list {id}"),
         View::Search => "Search".into(),
+        View::Filter(name) => name.clone(),
     }
 }
 

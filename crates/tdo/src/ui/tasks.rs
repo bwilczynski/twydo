@@ -122,8 +122,19 @@ pub(super) fn under_query_fits(rows: u16) -> bool {
     rows >= QUERY_FULL
 }
 
-/// The error of the query line, else the notices of the results, with the style they take.
+/// Whether the open view stands under its query.
+pub(super) fn has_query(app: &App) -> bool {
+    matches!(app.view, View::Search | View::Filter(_))
+}
+
+/// The error of the query, else the notices of the results, with the style they take.
 pub(super) fn under_query(app: &App) -> Option<(String, Style)> {
+    if let Some(found) = app.open_found() {
+        return match &found.error {
+            Some(e) => Some((format!("{e} · i in the sidebar to edit"), theme::warning())),
+            None => (!found.notices.is_empty()).then(|| (found.notices.join("; "), dim())),
+        };
+    }
     match &app.query.error {
         Some(e) => Some((e.clone(), theme::warning())),
         None => (!app.query.notices.is_empty()).then(|| (app.query.notices.join("; "), dim())),
@@ -152,6 +163,11 @@ fn query_head(f: &mut Frame, area: Rect, app: &App) -> Rect {
     let mut line = vec![Span::styled("› ", theme::accent())];
     if typing {
         line.extend(lineedit::window(&app.query.text, app.query.caret, width).spans(Style::new()));
+    } else if let Some(filter) = app.open_filter() {
+        line = vec![
+            Span::raw("  "),
+            Span::styled(truncate(&filter.query, width), dim()),
+        ];
     } else {
         line.push(Span::raw(truncate(&app.query.text, width)));
     }
@@ -192,12 +208,12 @@ fn dimmed(mut line: Line<'static>) -> Line<'static> {
 /// What stands in a view without rows.
 fn empty_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     let line = |text: &str| Line::styled(truncate(text, width), dim());
-    if app.view != View::Search {
+    if !has_query(app) {
         vec![line("No tasks")]
-    } else if app.query_wrong() {
+    } else if app.query_wrong() || app.open_found().is_some_and(|f| f.error.is_some()) {
         // The error above says it all.
         Vec::new()
-    } else if app.query.text.trim().is_empty() {
+    } else if app.view == View::Search && app.query.text.trim().is_empty() {
         EXAMPLES.iter().map(|e| line(e)).collect()
     } else if app.view_result().groups.is_empty() {
         vec![line("No tasks found")]
@@ -212,11 +228,15 @@ fn parent_hint(app: &App, r: &Row) -> Option<String> {
     // Keep parent context for independently displayed Today rows and detached tree roots;
     // rows nested beneath their parent need none.
     match (&app.view, r.parent_hint) {
-        (View::Today | View::All | View::NextDays(_) | View::List(_) | View::Search, Some(p))
-            if r.depth == 0 =>
-        {
-            Some(format!("  ↳ {}", app.snapshot.tasks[p].summary))
-        }
+        (
+            View::Today
+            | View::All
+            | View::NextDays(_)
+            | View::List(_)
+            | View::Search
+            | View::Filter(_),
+            Some(p),
+        ) if r.depth == 0 => Some(format!("  ↳ {}", app.snapshot.tasks[p].summary)),
         _ => None,
     }
 }
@@ -295,7 +315,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
     if inner.width == 0 || inner.height == 0 {
         return false;
     }
-    let inner = if app.view == View::Search {
+    let inner = if has_query(app) {
         query_head(f, inner, app)
     } else {
         inner
@@ -389,8 +409,8 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
     };
     let left_fixed = 2 + max_depth + glyph_w + 1 + type_w + mark_w;
     let gap = |w: usize| if w > 0 { w + 1 } else { 0 };
-    // Only Search names each row's list; the column is the first to go.
-    let mut list_w = if app.view == View::Search {
+    // Only Search and filters name each row's list; the column is the first to go.
+    let mut list_w = if has_query(app) {
         col(
             &|r| list_name(&app.snapshot, &app.snapshot.tasks[r.task].collection),
             MAX_LIST,

@@ -105,7 +105,12 @@ pub fn unit_notice(app: &mut App, unit_installed: bool) {
         && app.snapshot_based_on.revision != 0
         && app.snapshot.config.daemon.unit_warning
     {
-        app.notice("daemon won't start at login; run tdo daemon install");
+        let warning = "daemon won't start at login; run tdo daemon install";
+        // After a warning about the configuration, which is said only once and so stays.
+        match app.message.take() {
+            Some(first) => app.message = Some(format!("{first}; {warning}")),
+            None => app.notice(warning),
+        }
     }
 }
 
@@ -341,7 +346,12 @@ fn apply(app: &mut App, session: &mut Session, update: Update) {
             based_on, snapshot, ..
         } => {
             app.snapshot_based_on = based_on;
+            let known = app.snapshot.config.warnings();
             app.reload(snapshot);
+            let warnings = app.snapshot.config.warnings();
+            if !warnings.is_empty() && warnings != known {
+                app.message = Some(warnings.join("; "));
+            }
         }
         Update::Status(status) => status_update(app, session, status),
         Update::Down(message) => {
