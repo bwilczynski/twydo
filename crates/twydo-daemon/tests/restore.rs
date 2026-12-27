@@ -8,7 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use common::{Fixture, TestDaemon, edit_title, empty, submit, todo_ics, wait_event};
+use common::{
+    Fixture, Points, TestDaemon, edit_title, empty, redo, submit, todo_ics, undo, wait_event,
+};
 use serde_json::json;
 use twydo_core::backup::overview::Entry;
 use twydo_core::backup::restore::Preview;
@@ -18,7 +20,7 @@ use twydo_daemon::client::Client;
 use twydo_daemon::protocol::backup::BackupMade;
 use twydo_daemon::protocol::events::Event;
 use twydo_daemon::protocol::jobs::{JobResult, JobStarted, JobState, JobView};
-use twydo_daemon::protocol::methods::WriteOutcome;
+use twydo_daemon::protocol::methods::{WriteOutcome, WriteResult};
 
 const BOUND: Duration = Duration::from_secs(10);
 
@@ -262,6 +264,126 @@ fn an_edit_during_a_restore_is_queued_and_applied_after_it() {
     hold.store(false, Ordering::SeqCst);
     assert_eq!(restored(finished(&c, &j.job_id)).1, 3);
     until("the edit", || fx.read("c1/u5.ics").contains("Edited"));
+}
+
+#[test]
+fn undo_takes_back_the_restore_first_and_then_the_edit_before_it() {
+    let fx = fx();
+    let td = TestDaemon::start(&fx);
+    let c = client(&td);
+    let id = make(&c);
+    submit(&c, edit_title("u5", "Edited")).unwrap();
+    lose(&fx, 3);
+    let lost = files(&fx);
+    let p = preview(&c, &id);
+    restored(restore(&c, &p));
+    let back = files(&fx);
+    let r = undo(&c).unwrap();
+    assert_eq!(r.message, "undone: restored 3 tasks");
+    assert_eq!(files(&fx), lost);
+    redo(&c).unwrap();
+    assert_eq!(files(&fx), back);
+    undo(&c).unwrap();
+    undo(&c).unwrap();
+    assert!(fx.read("c1/u5.ics").contains("SUMMARY:u5"));
+}
+
+#[test]
+fn an_edit_of_the_same_session_during_a_restore_is_undone_after_it() {
+    let fx = fx();
+    let (td, at, hold) = held_at(&fx, "restore:saved");
+    let c = client(&td);
+    let id = make(&c);
+    lose(&fx, 3);
+    let p = preview(&c, &id);
+    let j: JobStarted = c.call("backup.restore", params("r", &p)).unwrap();
+    until("the restore", || at.load(Ordering::SeqCst));
+    // The session is free while the job runs.
+    let queued = submit(&c, edit_title("u5", "Edited")).unwrap();
+    assert_eq!(queued.outcome, WriteOutcome::Queued);
+    hold.store(false, Ordering::SeqCst);
+    restored(finished(&c, &j.job_id));
+    until("the edit", || fx.read("c1/u5.ics").contains("Edited"));
+    assert_eq!(undo(&c).unwrap().message, "undone: restored 3 tasks");
+    assert!(fx.read("c1/u5.ics").contains("Edited"));
+}
+
+#[test]
+fn a_restore_undone_by_name_is_no_step_of_the_session_any_more() {
+    let fx = fx();
+    let td = TestDaemon::start(&fx);
+    let c = client(&td);
+    let id = make(&c);
+    submit(&c, edit_title("u5", "Edited")).unwrap();
+    lose(&fx, 3);
+    let lost = files(&fx);
+    let (op, _) = restored(restore(&c, &preview(&c, &id)));
+    let by_name =
+        json!({"session": c.session().unwrap(), "request_id": c.next_request_id(), "op_id": op});
+    let _: serde_json::Value = c.call("journal.revert", by_name).unwrap();
+    assert_eq!(files(&fx), lost);
+    undo(&c).unwrap();
+    assert!(fx.read("c1/u5.ics").contains("SUMMARY:u5"));
+}
+
+/// Starts a restore of the changed task `uid` that stops at `restore:saved` and holds the lane.
+fn long_job(c: &Client, points: &Points, id: &str, uid: &str) -> String {
+    points.arm("restore:saved");
+    let sel = json!({"tasks": [uid], "changed": true});
+    let p: Preview = c
+        .call("backup.preview", json!({"id": id, "selection": sel}))
+        .unwrap();
+    let mut params = params(&c.next_request_id(), &p);
+    params["selection"] = sel;
+    let j: JobStarted = c.call("backup.restore", params).unwrap();
+    points.wait("restore:saved");
+    j.job_id
+}
+
+fn revert(c: &Client, op: &str) -> WriteResult {
+    let p =
+        json!({"session": c.session().unwrap(), "request_id": c.next_request_id(), "op_id": op});
+    c.call("journal.revert", p).unwrap()
+}
+
+fn op_state(c: &Client, op: &str) -> String {
+    let s: serde_json::Value = c.call("op.get", json!({"op_id": op})).unwrap();
+    s.to_string()
+}
+
+#[test]
+fn a_refused_undo_by_name_leaves_the_restore_the_next_to_undo() {
+    let fx = fx();
+    let points = Arc::<Points>::default();
+    let td = TestDaemon::start_with(&fx, |o| o.test_point = Some(points.hook()));
+    let (c, c2) = (client(&td), client(&td));
+    let id = make(&c);
+    submit(&c, edit_title("u5", "Edited")).unwrap();
+    fx.write("c1/u8.ics", &todo_ics("u8", "Outside", None));
+    lose(&fx, 3);
+    let (op, _) = restored(restore(&c, &preview(&c, &id)));
+    // An edit after it that is refused: undo passes that by, but not the restore.
+    let job = long_job(&c2, &points, &id, "u5");
+    let edit = submit(&c, edit_title("u6", "Refused")).unwrap();
+    fx.write("c1/u6.ics", &todo_ics("u6", "Outside", None));
+    points.release("restore:saved");
+    finished(&c2, &job);
+    until("the refusal", || {
+        op_state(&c, &edit.op_id).contains("refused")
+    });
+    let job = long_job(&c2, &points, &id, "u8");
+    let r = revert(&c, &op);
+    assert_eq!(r.outcome, WriteOutcome::Queued);
+    let e = undo(&c).unwrap_err().to_string();
+    assert!(e.contains("being undone already"), "{e}");
+    // A restored file changes, so the revert is refused.
+    let was = fx.read("c1/u0.ics");
+    fx.write("c1/u0.ics", &was.replace("SUMMARY:u0", "SUMMARY:u0 again"));
+    points.release("restore:saved");
+    finished(&c2, &job);
+    until("the refusal", || op_state(&c, &r.op_id).contains("refused"));
+    fx.write("c1/u0.ics", &was);
+    assert_eq!(undo(&c).unwrap().message, "undone: restored 3 tasks");
 }
 
 #[test]

@@ -757,6 +757,12 @@ fn run_undo(
 ) -> Result<WriteResult, RpcError> {
     let cfg = shared.publisher.config();
     let mut s = super::sessions::lock(&session);
+    s.history
+        .settle_reverting(|item| match state_of(shared, item) {
+            Ok(OpState::Pending) | Err(_) => None,
+            Ok(OpState::Applied { .. } | OpState::Satisfied { .. }) => Some(true),
+            Ok(_) => Some(false),
+        });
     let lane = shared.lane.write();
     let ctx = Ctx {
         now: Utc::now(),
@@ -832,12 +838,21 @@ fn run_undo(
     Ok(result)
 }
 
-/// `journal.revert`: undoes the applied entry `op_id` whoever wrote it. It uses no session's
-/// history, so it is on nobody's undo or redo stack (D7). Replays from the
+/// `journal.revert`: undoes the applied entry `op_id` whoever wrote it. The revert is on nobody's
+/// undo or redo stack (D7), and the calling session forgets the step it undid. Replays from the
 /// request log, then the journal and the queue, like `op.submit`; during a long job it queues.
 pub fn journal_revert(shared: &Arc<Shared>, p: JournalRevertParams) -> Result<Value, RpcError> {
     let (rid, sid) = (p.request_id.clone(), p.session.clone());
-    replayed(shared, &rid, &sid, |_session| run_revert(shared, &p))
+    replayed(shared, &rid, &sid, |session| {
+        let done = run_revert(shared, &p)?;
+        let mut s = super::sessions::lock(&session);
+        match done.outcome {
+            // It can still be refused, and then the step stays.
+            WriteOutcome::Queued => s.history.reverting(&p.op_id, &done.op_id),
+            _ => s.history.forget_applied(&p.op_id),
+        }
+        Ok(done)
+    })
 }
 
 fn run_revert(shared: &Arc<Shared>, p: &JournalRevertParams) -> Result<WriteResult, RpcError> {
