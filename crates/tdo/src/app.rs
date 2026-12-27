@@ -243,6 +243,8 @@ pub struct App {
     pub show_help: bool,
     /// The `:errors` overlay listing unreadable files.
     pub show_errors: bool,
+    /// How the backups stand, also without `[sync]`.
+    pub backup: Option<twydo_daemon::protocol::backup::BackupBrief>,
     pub errors_scroll: u16,
     /// Sync state for the status line and conflict markers; `None` without `[sync]`.
     pub sync: Option<ClientSync>,
@@ -357,6 +359,7 @@ impl App {
             transient: None,
             show_help: false,
             show_errors: false,
+            backup: None,
             errors_scroll: 0,
             sync: None,
             sync_activity: SyncActivity::default(),

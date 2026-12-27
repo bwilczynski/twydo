@@ -544,6 +544,7 @@ pub fn client_sync(s: &twydo_core::sync::SyncSummary) -> tdo::app::ClientSync {
         config: ConfigStatus::default(),
         drain_error: None,
         notifier_error: None,
+        backup: None,
     }
 }
 

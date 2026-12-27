@@ -86,6 +86,18 @@ fn warnings(app: &App) -> Vec<Span<'static>> {
         ));
         out.push(Span::raw("  "));
     }
+    if let Some(days) = app
+        .backup
+        .as_ref()
+        .and_then(|b| crate::backups::days_without(b, app.now.to_utc()))
+    {
+        let text = format!(
+            "! no backup for {}",
+            crate::backups::count(days as usize, "day")
+        );
+        out.push(Span::styled(text, theme::warning()));
+        out.push(Span::raw("  "));
+    }
     let sync = sync_segment(app);
     if !sync.is_empty() {
         out.extend(sync.into_iter().map(|(t, s)| Span::styled(t, s)));

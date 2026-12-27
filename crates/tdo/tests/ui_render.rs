@@ -556,6 +556,40 @@ fn unreadable_files_indicator_and_errors_overlay() {
 }
 
 #[test]
+fn failing_backups_show_in_the_errors_and_after_a_day_in_the_status_line() {
+    let dir = vdir_with(&[]);
+    let mut a = App::new(snapshot_at(dir.path()), now());
+    let hours = |h| now().to_utc() - chrono::Duration::hours(h);
+    let mut b = twydo_daemon::protocol::backup::BackupBrief {
+        enabled: true,
+        last: None,
+        checked: Some(hours(5)),
+        error: Some("disk full".into()),
+        error_since: Some(hours(4)),
+        warnings: vec![twydo_core::backup::keeper::Warning {
+            id: "b2".into(),
+            at: hours(5),
+            text: "many tasks are suddenly gone: 20 tasks before, 5 now".into(),
+            protects: Some("b1".into()),
+        }],
+        damaged: 0,
+    };
+    a.backup = Some(b.clone());
+    assert!(!status_line(&render(&mut a, 140, 20)).contains("no backup"));
+    a.show_errors = true;
+    let t = text(&render(&mut a, 140, 30));
+    assert!(
+        t.contains("disk full") && t.contains("20 tasks before, 5 now"),
+        "{t}"
+    );
+    assert!(t.contains("tdo backup dismiss b2"), "{t}");
+    a.show_errors = false;
+    b.checked = Some(hours(50));
+    a.backup = Some(b);
+    assert!(status_line(&render(&mut a, 140, 20)).contains("! no backup for 2 days"));
+}
+
+#[test]
 fn rows_with_warnings_or_blocks_are_marked() {
     let dir = vdir_with(&[
         (
@@ -657,6 +691,7 @@ fn summary(
 fn conflict_on(uid: &str) -> twydo_core::conflicts::Conflict {
     use twydo_core::conflicts::*;
     Conflict {
+        operation: None,
         id: "c1".into(),
         uid: uid.into(),
         collection: "x".into(),
@@ -673,7 +708,6 @@ fn conflict_on(uid: &str) -> twydo_core::conflicts::Conflict {
         local: None,
         remote: None,
         storage: Default::default(),
-        operation: None,
     }
 }
 

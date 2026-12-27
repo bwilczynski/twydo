@@ -412,6 +412,7 @@ fn status_update(app: &mut App, session: &mut Session, status: ClientSync) {
         }
         session.notes = notes;
     }
+    app.backup = status.backup.clone();
     let configured = status.sync.is_some();
     app.set_sync(configured.then_some(status));
 }
@@ -437,6 +438,15 @@ fn notes_of(status: &ClientSync) -> Vec<String> {
     }
     if let Some(e) = &status.notifier_error {
         notes.push(e.clone());
+    }
+    if let Some(b) = &status.backup {
+        // The details are in `:errors`.
+        if b.error.is_some() {
+            notes.push("no backups are being made (:errors)".into());
+        }
+        if !b.warnings.is_empty() {
+            notes.push("a warning about the backups (:errors)".into());
+        }
     }
     notes
 }
@@ -541,6 +551,7 @@ mod tests {
             config: ConfigStatus::default(),
             drain_error: None,
             notifier_error: None,
+            backup: None,
         }
     }
 
