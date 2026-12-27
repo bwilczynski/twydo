@@ -138,7 +138,10 @@ in the file. A flag answers its question without asking.
   sync, the `[sync]` table. Paths under your home directory are written as `~/...`, so the file works on every
   machine you share it with.
 - A `config.toml` that is a symlink (stow) stays one: the file it points to is replaced
-  atomically.
+  atomically. The TUI writes it the same way when you archive a list. If the file changes while the
+  questions are open, nothing is written. Two writers wait for each other only when both use the same
+  path, not two different links to one file. When a link leads through another link, `tdo` notices an
+  edit of the file and a change of the first link at once, but not a change of a link in between.
 - Without a terminal on stdin nothing is asked: each value is its flag, else the existing value,
   else the default. A missing URL, username or password command is an error naming the flag, and
   nothing is written. End of input (Ctrl-D, Ctrl-C) while asking also writes nothing.

@@ -7,6 +7,7 @@ pub mod alertinput;
 
 pub mod admission;
 pub mod config;
+pub mod configfile;
 pub mod conflicts;
 pub mod dateinput;
 pub mod details;
