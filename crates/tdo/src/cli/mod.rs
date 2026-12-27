@@ -11,6 +11,7 @@ pub mod import;
 pub mod notify;
 pub mod op;
 pub mod query;
+mod restore;
 pub mod service;
 pub mod sync;
 pub mod tags;

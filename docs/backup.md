@@ -4,9 +4,8 @@ Twydo makes backups of your tasks by itself. Sync already keeps copies on the se
 other devices, but it also carries a mistake to all of them within minutes. A backup is a copy that
 sync does not touch.
 
-Putting tasks back is done by hand for now: [copy the files out](#taking-tasks-out-of-a-backup). The
-design and the planned `tdo backup restore` are in the
-[design](superpowers/specs/2026-12-27-task-backups-design.md).
+`tdo backup restore` [puts missing tasks back](#restoring-missing-tasks). It never changes a task that
+exists; that is planned in the [design](superpowers/specs/2026-12-27-task-backups-design.md).
 
 ## When backups are made
 
@@ -15,6 +14,7 @@ design and the planned `tdo backup restore` are in the
 | `auto` | Checked every hour while the daemon runs, and before the first sync after a start or a wake from sleep when the last check is over an hour old. Written only when something changed |
 | `upgrade` | When a version of Twydo starts for the first time, before it changes any task file. If that fails, a warning says that this version started without one |
 | `manual` | `tdo backup now` |
+| `before-restore` | Before a restore writes anything |
 
 This needs no setup and also works without `[sync]`. Each device backs up its own copy, the
 [gateway's container](gateway.md) included.
@@ -30,6 +30,7 @@ A backup is removed only when none of these keeps it:
 - every `auto` backup of the last 48 hours;
 - one `auto` backup for each of the last 30 days, and of the last 12 months, that have one;
 - the newest 3 `upgrade` backups, and all of them for 30 days;
+- every `before-restore` backup for 30 days;
 - every `manual` backup, until you delete its folder;
 - the newest backup, and the newest one with tasks in it and nothing in doubt;
 - a backup from before a [sudden loss](#when-many-tasks-are-suddenly-gone).
@@ -53,6 +54,37 @@ tdo backup diff <id> --against latest --list Home
 - `latest` stands for the newest backup. `now`, `list`, `find`, `diff`, `status` and
   `verify` take `--json`.
 
+## Restoring missing tasks
+
+```sh
+tdo backup restore <id> --task <uid>     # one task and its family; can be repeated
+tdo backup restore <id> --list Home      # the missing tasks of one list
+tdo backup restore <id> --all
+```
+
+`find` prints the UID. The command first shows what it would do and then asks. `--dry-run` stops after
+showing, `--yes` does not ask and is needed where there is no terminal, `--verbose` names every task, and
+`--json` prints the preview and the result. The exit code is 1 when a chosen task is blocked.
+
+- Only tasks that are **missing** come back, with the same id, in their old list, exactly as they were.
+  Twydo cannot tell why a task is missing, so one you deleted on purpose comes back too.
+- **Families** stay together: a missing subtask brings its missing parent, and the reverse.
+- A task that was **maybe moved** to another list is left out, because it would then exist twice.
+  `--task` restores it anyway.
+- **Blocked** tasks are named with the reason: another task has the place, a conflict is open, or the backup
+  was in doubt about them. The others are still restored.
+- Restored tasks **sync to all your devices**. A reminder of the last 24 hours can notify again.
+
+The daemon makes a `before-restore` backup, then writes all tasks as one operation. If anything it relied on
+changed since you saw the preview, or that backup cannot be made, it writes nothing. The command ends
+with `tdo op undo <operation>`, which takes the whole restore back. After a restore, `latest` is the
+`before-restore` backup; use the id of the one you restored from.
+
+A list whose files **vanished here** (`emptied here` in `tdo status`) can only be restored whole: after a part
+of it, the next sync would take the rest for deleted. A list that was **emptied on the server** while the
+files are still here is not written to; see [emptied lists](sync.md#emptied-lists). A list whose folder
+is gone cannot be restored to yet.
+
 ## Taking tasks out of a backup
 
 ```sh
@@ -72,9 +104,9 @@ This needs no daemon, no configuration and no network, so it also works when Twy
 - Without any `tdo`: run `sha256sum -c SHA256SUMS` in the backup's folder. The `.ics` files under `data/`
   are ordinary iCalendar, one task each, for any program that reads that.
 
-To put a task back, copy its `.ics` file into its list's folder in the vdir while no file has that
-name. The daemon sees it and the next sync uploads it. Some servers may refuse a task whose id they have
-seen deleted; this has not been tested.
+To put a task back without `tdo backup restore`, copy its `.ics` file into its list's folder in the vdir while
+no file has that name. The daemon sees it and the next sync uploads it. Some servers may refuse a task whose
+id they have seen deleted; this has not been tested with any real server.
 
 ## When many tasks are suddenly gone
 
