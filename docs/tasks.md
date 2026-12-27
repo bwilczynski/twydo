@@ -277,7 +277,8 @@ within their expanded parent in All and list views, and on the parent's task scr
 ## Search
 
 One query finds tasks across all lists: in the TUI's [Search view](tui.md#search) and in
-[`tdo query`](#tdo-query). The same text finds the same tasks in both.
+[`tdo query`](#tdo-query). The same text finds the same tasks in both. The TUI can keep a query as a
+[saved filter](tui.md#saved-filters); `tdo query` takes only the text, so changing a filter never changes a script.
 
 A query is terms separated by spaces, and a task must match **all** of them. Invoices that have no
 amount yet: `has:"invoices from" not has:amount`.

@@ -20,7 +20,7 @@ const HINTS: &str = "j/k move  x done  t today  ] +1d  o new  / search  : cmd  ?
 /// The sidebar's keys: task keys do nothing there, and `o` makes a list.
 const SIDEBAR_HINTS: &str =
     "j/k move  l tasks  o new list  i edit list  m move list  : cmd  ? help";
-const SEARCH_HINTS: &str = "j/k move  x done  o new  f query  / filter  : cmd  ? help";
+const SEARCH_HINTS: &str = "j/k move  x done  o new  f query  ^s save  / filter  : cmd  ? help";
 
 const PLAIN_HINTS: &str = "Tab next field  Enter save  Esc cancel";
 const COMPLETE_HINTS: &str = "Tab complete  Enter save  Esc cancel";
@@ -135,6 +135,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
         Mode::Insert if app.list_form.is_some() => (
             "INSERT",
             Some("Tab next action  Ctrl-s save to CalDAV  Esc close".into()),
+        ),
+        Mode::Insert if let Some(form) = &app.filter_form => (
+            "INSERT",
+            Some(super::filtercard::question(form).unwrap_or_else(|| PLAIN_HINTS.into())),
         ),
         // The same precedence as the card's footer: the questions, then the help.
         Mode::Insert if app.form.as_ref().is_some_and(|f| f.due_question.is_some()) => (

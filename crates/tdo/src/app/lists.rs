@@ -206,6 +206,14 @@ impl App {
             return Some(Outcome::Continue);
         }
         if c == 'i' || (c == 'd' && pending == Some('d')) {
+            if let Some(filter) = self.filter_at_hand().cloned() {
+                if c == 'i' {
+                    self.open_filter_form(crate::filterform::FilterForm::edit(filter));
+                } else {
+                    self.confirmation = Some(Confirmation::DeleteFilter(filter));
+                }
+                return Some(Outcome::Continue);
+            }
             let id = match self.sidebar_items().get(self.sidebar_cursor) {
                 Some(View::List(id)) => Some(id.clone()),
                 _ => None,
@@ -220,7 +228,8 @@ impl App {
                     return Some(self.list_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
                 }
             } else if c == 'i' {
-                self.message = Some("Choose an ordinary list to edit, or use :lists".into());
+                self.message =
+                    Some("Choose an ordinary list or a filter to edit, or use :lists".into());
             }
             return Some(Outcome::Continue);
         }

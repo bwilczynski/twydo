@@ -270,12 +270,13 @@ fn a_write_resent_after_a_reconnect_applies_once() {
     assert!(text.contains("SUMMARY:After"), "{text}");
 }
 
-/// A proxy to `target` that answers the first `op.submit` itself with `unavailable` (the
-/// daemon's "still being applied" refusal) without passing it on; it records the request id
-/// of every `op.submit` it sees.
-fn busy_proxy(
+/// A proxy to `target` that answers the first call of `method` itself with `error`, without
+/// passing it on; it records the request id of every such call it sees.
+fn refusing_proxy(
     target: PathBuf,
     dir: &Path,
+    method: &'static str,
+    error: serde_json::Value,
 ) -> (PathBuf, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
@@ -296,26 +297,25 @@ fn busy_proxy(
                 (daemon.try_clone().unwrap(), client.try_clone().unwrap());
             let mut to_client_early = client.try_clone().unwrap();
             let record = Arc::clone(&record);
+            let error = error.clone();
             let refused = Arc::clone(&refused);
             std::thread::spawn(move || {
                 for line in BufReader::new(from_client).lines() {
                     let Ok(line) = line else { break };
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line)
-                        && v["method"] == "op.submit"
+                        && v["method"] == method
                     {
-                        record
-                            .lock()
-                            .unwrap()
-                            .push(v["params"]["request_id"].as_str().unwrap().to_string());
+                        record.lock().unwrap().push(
+                            v["params"]["request_id"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .into(),
+                        );
                         if !refused.swap(true, Ordering::SeqCst) {
                             let reply = json!({
                                 "jsonrpc": "2.0",
                                 "id": v["id"],
-                                "error": {
-                                    "code": -32000,
-                                    "message": "the write is still being applied; try again",
-                                    "data": {"kind": "unavailable"}
-                                }
+                                "error": error,
                             });
                             if writeln!(to_client_early, "{reply}").is_err() {
                                 break;
@@ -347,7 +347,13 @@ fn a_mid_commit_refusal_is_retried_not_reported() {
     let env = TestEnv::new("");
     fs::write(env.vdir().join("inbox/a.ics"), task_ics("uid-a", "Before")).unwrap();
     let _daemon = env.in_process_daemon(None);
-    let (proxy, submitted) = busy_proxy(env.socket(), env.sock_dir.path());
+    let busy = json!({
+        "code": -32000,
+        "message": "the write is still being applied; try again",
+        "data": {"kind": "unavailable"}
+    });
+    let dir = env.sock_dir.path();
+    let (proxy, submitted) = refusing_proxy(env.socket(), dir, "op.submit", busy);
     let link = link_to(proxy, env.instance());
     until(&link, |u| matches!(u, Update::Status(_)).then_some(()));
     let based_on = link.based_on().unwrap();
@@ -520,6 +526,65 @@ fn a_reorder_through_the_link_delivers_a_fresh_snapshot_before_its_completion() 
     );
     let (c2, c1) = newest.expect("a snapshot arrived before the completion");
     assert!(c2.is_some() && c2 < c1, "{c2:?} {c1:?}");
+}
+
+#[test]
+fn a_filter_change_delivers_the_new_sidebar_before_its_answer() {
+    use twydo_core::filters::{CHANGED, Change as FilterChange, Filter};
+    let env = TestEnv::new("");
+    let _daemon = env.in_process_daemon(None);
+    let link = link_for(&env);
+    until(&link, |u| matches!(u, Update::Status(_)).then_some(()));
+    let filter = |query: &str| Filter {
+        name: "Open".into(),
+        query: query.into(),
+    };
+    let create = FilterChange::Create(filter("is:open"));
+    link.send(Command::Filter(create.clone()));
+    let mut newest = Vec::new();
+    let mut answer = || {
+        until(&link, |u| match u {
+            Update::Snapshot { snapshot, .. } => {
+                newest = snapshot.config.filters.list.clone();
+                None
+            }
+            Update::FilterDone { change, result } => Some((change, result, newest.clone())),
+            _ => None,
+        })
+    };
+    assert_eq!(answer(), (create, Ok(()), vec![filter("is:open")]));
+    let stale = FilterChange::Delete(filter("is:done"));
+    link.send(Command::Filter(stale.clone()));
+    let (change, result, _) = answer();
+    assert_eq!((change, result), (stale, Err(CHANGED.into())));
+}
+
+#[test]
+fn a_daemon_without_filters_is_named_as_the_reason() {
+    use twydo_core::filters::{Change as FilterChange, Filter};
+    let env = TestEnv::new("");
+    let _daemon = env.in_process_daemon(None);
+    let unknown = json!({"code": -32601, "message": "unknown method"});
+    let dir = env.sock_dir.path();
+    let (proxy, _) = refusing_proxy(env.socket(), dir, "filters.create", unknown);
+    let link = link_to(proxy, env.instance());
+    until(&link, |u| matches!(u, Update::Status(_)).then_some(()));
+    let create = FilterChange::Create(Filter {
+        name: "A".into(),
+        query: "is:open".into(),
+    });
+    // The connection stays: the second try reaches the daemon.
+    for works in [false, true] {
+        link.send(Command::Filter(create.clone()));
+        let result = until(&link, |u| match u {
+            Update::FilterDone { result, .. } => Some(result),
+            _ => None,
+        });
+        match works {
+            true => assert_eq!(result, Ok(())),
+            false => assert!(result.unwrap_err().why.contains("run tdo daemon stop")),
+        }
+    }
 }
 
 #[test]

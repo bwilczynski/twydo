@@ -16,11 +16,16 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     if let Some(confirmation) = &app.confirmation
         && matches!(
             confirmation,
-            Confirmation::Forget(_) | Confirmation::Archive { .. } | Confirmation::DeleteList(_)
+            Confirmation::Forget(_)
+                | Confirmation::Archive { .. }
+                | Confirmation::DeleteList(_)
+                | Confirmation::DeleteFilter(_)
         )
     {
         let title = if matches!(confirmation, Confirmation::DeleteList(_)) {
             " Delete list "
+        } else if matches!(confirmation, Confirmation::DeleteFilter(_)) {
+            " Delete filter "
         } else if matches!(confirmation, Confirmation::Archive { .. }) {
             " Archive list "
         } else {

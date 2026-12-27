@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use twydo_core::filters::Change as FilterChange;
 use twydo_core::lists::{ListRequest, ListResult, ListState};
 use twydo_core::views::Snapshot;
 use twydo_daemon::client::{Caller, Client, ClientError, Notification};
@@ -23,6 +24,9 @@ use twydo_daemon::protocol::admin::{
     ConflictList, ConflictsResolveParams, ResolveResult, WireKeep,
 };
 use twydo_daemon::protocol::events::{Cause, Event};
+use twydo_daemon::protocol::filters::{
+    FilterCreateParams, FilterDeleteParams, FilterReorderParams, FilterUpdateParams, FiltersResult,
+};
 use twydo_daemon::protocol::jobs::{JobGetParams, JobResult, JobStarted, JobState, JobView};
 use twydo_daemon::protocol::lists::{
     ListArchiveParams, ListCreateParams, ListDeleteParams, ListExportParams, ListForgetParams,
@@ -32,13 +36,13 @@ use twydo_daemon::protocol::lists::{
 use twydo_daemon::protocol::methods::{
     AckParams, BasedOn, HelloResult, StatusView, SubscribeResult, WriteOutcome,
 };
-use twydo_daemon::protocol::rpc::ErrorKind as RpcKind;
+use twydo_daemon::protocol::rpc::{ErrorKind as RpcKind, METHOD_NOT_FOUND};
 use twydo_daemon::protocol::sync::{
     SyncOutcome, SyncResult, SyncRunParams, SyncSetAutoParams, SyncSetAutoResult,
 };
 use twydo_daemon::protocol::wire::{WireSnapshot, from_wire};
 
-use crate::app::{ClientSync, ListAction, ListCompletion, SYNC_DONE};
+use crate::app::{ClientSync, ListAction, ListCompletion, NotSaved, SYNC_DONE};
 use crate::client::{self, ConnectError, Target};
 use crate::write;
 use crate::write::Request;
@@ -95,6 +99,8 @@ pub enum Command {
         collection: String,
     },
     List(ListAction),
+    /// Change the saved filters.
+    Filter(FilterChange),
     /// Acknowledge refusals that were shown (`refusals.ack`).
     Ack(Vec<String>),
     Quit,
@@ -128,6 +134,11 @@ pub enum Update {
     /// A sync ended ([`sync_message`]), or the answer to `SetAuto` or `Resolve`.
     SyncDone(String),
     Forgot(String),
+    /// The answer to [`Command::Filter`]; a snapshot with the change came first.
+    FilterDone {
+        change: FilterChange,
+        result: Result<(), NotSaved>,
+    },
     ListDone(ListCompletion),
 }
 
@@ -384,6 +395,10 @@ impl Thread {
                 pending: None,
                 server_values: None,
             })),
+            Command::Filter(change) => self.send(Update::FilterDone {
+                change,
+                result: Err(why.into()),
+            }),
             Command::Ack(ids) => self.acks.extend(ids),
             Command::Quit => {}
         }
@@ -611,6 +626,36 @@ impl Thread {
                 self.started(caller, held, started, Job::Forget, |m| {
                     Update::Forgot(format!("list was not removed: {m}"))
                 })
+            }
+            Command::Filter(change) => {
+                let (method, params) = filter_call(&change);
+                let done = |change, result| Update::FilterDone { change, result };
+                let unsure = |why| NotSaved { why, unsure: true };
+                match call::<_, FiltersResult>(caller, method, &params) {
+                    Ok(_) => {
+                        let fetched = self.fetch_snapshot(caller, held, Cause::Config, Vec::new());
+                        let result = fetched.as_ref().map_err(|e| {
+                            unsure(format!(
+                                "saved, but the sidebar could not be refreshed: {e}"
+                            ))
+                        });
+                        self.send(done(change, result.copied()));
+                        fetched.map_err(|e| Lost::Failed(e.to_string()))
+                    }
+                    Err(ClientError::Rpc(e)) if e.code == METHOD_NOT_FOUND => {
+                        let why = "the daemon is older than this tdo; run tdo daemon stop";
+                        self.send(done(change, Err(why.into())));
+                        Ok(())
+                    }
+                    Err(e) => {
+                        let refused = matches!(&e, ClientError::Rpc(r)
+                            if r.data.as_ref().is_some_and(|d| d.kind == RpcKind::Invalid));
+                        self.answer_failed(e, |why| {
+                            let unsure = !refused;
+                            done(change, Err(NotSaved { why, unsure }))
+                        })
+                    }
+                }
             }
             Command::List(action) => {
                 let rid = format!("lists-{}", caller.next_request_id());
@@ -982,6 +1027,28 @@ fn pending_list(
     let server = crate::app::server_values(&p);
     let pending = p.collection.map(|c| (p.operation, c));
     (pending, server)
+}
+
+/// The method and params that make `change`.
+fn filter_call(change: &FilterChange) -> (&'static str, serde_json::Value) {
+    fn v<T: Serialize>(p: T) -> serde_json::Value {
+        serde_json::to_value(p).expect("params serialize")
+    }
+    match change.clone() {
+        FilterChange::Create(filter) => ("filters.create", v(FilterCreateParams { filter })),
+        FilterChange::Update { expected, new } => (
+            "filters.update",
+            v(FilterUpdateParams {
+                expected,
+                filter: new,
+            }),
+        ),
+        FilterChange::Delete(expected) => ("filters.delete", v(FilterDeleteParams { expected })),
+        FilterChange::Reorder { expected, names } => (
+            "filters.reorder",
+            v(FilterReorderParams { expected, names }),
+        ),
+    }
 }
 
 /// The method and params that start the job `action` stands for.

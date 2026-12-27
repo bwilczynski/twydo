@@ -8,11 +8,11 @@ use chrono_tz::Tz;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use tdo::app::{App, Mode, Outcome, Pane, SidebarEntry};
+use tdo::app::{App, Mode, NotSaved, Outcome, Pane, SidebarEntry};
 use tdo::write::Request;
 use twydo_core::config::Config;
 use twydo_core::edit::Op;
-use twydo_core::filters::Filter;
+use twydo_core::filters::{Change, Filter};
 use twydo_core::model::Status;
 use twydo_core::views::{Snapshot, View};
 
@@ -238,4 +238,543 @@ fn a_narrow_screen_keeps_the_mark_and_cuts_the_name() {
     let lines = screen(&mut a, 60, 30);
     let line = lines.iter().find(|l| l.contains("⌕ A very")).unwrap();
     assert!(line.contains('…') && line.contains('!'), "{line}");
+}
+
+fn ctrl(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+}
+
+/// Clear the field with the keys and type `text`.
+fn fill(a: &mut App, text: &str) {
+    a.handle_key(ctrl('u'));
+    press(a, text);
+}
+
+fn search(a: &mut App, query: &str) {
+    a.focus = Pane::Tasks;
+    if a.view != View::Search {
+        press(a, "f");
+    }
+    if a.mode != Mode::Query {
+        press(a, "f");
+    }
+    fill(a, query);
+}
+
+fn sent(out: Outcome) -> Change {
+    match out {
+        Outcome::ManageFilter(c) => c,
+        o => panic!("not sent: {o:?}"),
+    }
+}
+
+/// What the loop does with a change that went well: the new snapshot, then the answer.
+fn saved(a: &mut App, change: &Change, filters: &[Filter]) {
+    a.reload(snapshot(filters));
+    a.filter_finished(change, Ok(()));
+}
+
+fn card_error(a: &App) -> String {
+    let form = a.filter_form.as_ref().expect("the card is open");
+    form.said().unwrap_or_default().to_string()
+}
+
+#[test]
+fn a_search_is_saved_from_its_line_and_from_its_results() {
+    for from_results in [false, true] {
+        let mut a = app(&[]);
+        search(&mut a, "is:open");
+        if from_results {
+            a.handle_key(code(KeyCode::Enter));
+        }
+        a.handle_key(ctrl('s'));
+        press(&mut a, " Open ones ");
+        let change = sent(a.handle_key(code(KeyCode::Enter)));
+        assert_eq!(change, Change::Create(f("Open ones", "is:open")));
+        // Keys while it is saved change nothing.
+        assert_eq!(press(&mut a, "xq"), Outcome::Continue);
+        assert_eq!(a.handle_key(code(KeyCode::Enter)), Outcome::Continue);
+        saved(&mut a, &change, &[f("Open ones", "is:open")]);
+        assert_eq!((a.view.clone(), a.mode), (view("Open ones"), Mode::Normal));
+        assert_eq!(a.sidebar_items()[a.sidebar_cursor], view("Open ones"));
+        assert_eq!(a.message.as_deref(), Some("Filter \"Open ones\" saved"));
+    }
+}
+
+#[test]
+fn an_empty_or_wrong_search_is_not_saved() {
+    let mut a = app(&[]);
+    for (query, why) in [("", "type a search"), ("list:gone", "unknown list")] {
+        search(&mut a, query);
+        a.handle_key(ctrl('s'));
+        assert!(a.filter_form.is_none(), "{query}");
+        assert!(a.message.clone().unwrap().contains(why), "{query}");
+    }
+    search(&mut a, "is:open");
+    a.handle_key(ctrl('s'));
+    assert_eq!(a.handle_key(code(KeyCode::Enter)), Outcome::Continue);
+    assert!(card_error(&a).contains("name"), "{}", card_error(&a));
+    press(&mut a, "N");
+    a.handle_key(code(KeyCode::Tab));
+    fill(&mut a, "due:nonsense");
+    assert_eq!(a.handle_key(ctrl('s')), Outcome::Continue);
+    assert!(!card_error(&a).is_empty());
+}
+
+#[test]
+fn a_name_in_use_is_replaced_only_after_a_yes() {
+    let old = f("Mine", "is:done");
+    let mut a = app(std::slice::from_ref(&old));
+    search(&mut a, "is:open");
+    a.handle_key(ctrl('s'));
+    press(&mut a, "mine");
+    assert_eq!(a.handle_key(code(KeyCode::Enter)), Outcome::Continue);
+    line_with(&mut a, "Replace \"Mine\"?");
+    // Enter is no yes; the text is kept.
+    assert_eq!(a.handle_key(code(KeyCode::Enter)), Outcome::Continue);
+    assert_eq!(a.filter_form.as_ref().unwrap().name, "mine");
+    a.handle_key(code(KeyCode::Enter));
+    let change = sent(press(&mut a, "y"));
+    let new = f("Mine", "is:open");
+    assert_eq!(change, Change::Update { expected: old, new });
+}
+
+#[test]
+fn the_filter_a_search_came_from_is_offered_until_the_line_is_cleared() {
+    let mut a = app(&[f("Mine", "is:open")]);
+    select(&mut a, "Mine");
+    press(&mut a, "l");
+    press(&mut a, "f");
+    assert_eq!((a.view.clone(), a.mode), (View::Search, Mode::Query));
+    assert_eq!(a.query.text, "is:open");
+    press(&mut a, " due:<7d");
+    a.handle_key(ctrl('s'));
+    assert_eq!(a.filter_form.as_ref().unwrap().name, "Mine");
+    a.handle_key(code(KeyCode::Esc));
+    // Esc closed the untouched card; the search is still there.
+    assert_eq!((a.view.clone(), a.mode), (View::Search, Mode::Normal));
+    search(&mut a, "is:done");
+    a.handle_key(ctrl('s'));
+    assert_eq!(a.filter_form.as_ref().unwrap().name, "");
+}
+
+#[test]
+fn i_edits_a_filter_and_a_broken_one_can_be_renamed() {
+    let old = f("Bills", "list:gone");
+    let mut a = app(&[old.clone(), f("Other", "is:open")]);
+    select(&mut a, "Bills");
+    press(&mut a, "i");
+    assert_eq!(a.handle_key(code(KeyCode::Enter)), Outcome::Continue);
+    assert_eq!(card_error(&a), "no changes");
+    fill(&mut a, "other");
+    a.handle_key(code(KeyCode::Enter));
+    assert!(card_error(&a).contains("exists already"));
+    fill(&mut a, "Old bills");
+    let change = sent(a.handle_key(code(KeyCode::Enter)));
+    let new = f("Old bills", "list:gone");
+    assert_eq!(
+        change,
+        Change::Update {
+            expected: old,
+            new: new.clone()
+        }
+    );
+    saved(&mut a, &change, &[new, f("Other", "is:open")]);
+    assert_eq!(a.view, view("Old bills"));
+    assert_eq!(a.message.as_deref(), Some("Filter \"Old bills\" saved"));
+}
+
+#[test]
+fn a_refused_save_keeps_the_card_and_its_text() {
+    let mut a = app(&[f("F", "is:open")]);
+    select(&mut a, "F");
+    press(&mut a, "i");
+    a.handle_key(code(KeyCode::Tab));
+    fill(&mut a, "is:done");
+    let change = sent(a.handle_key(code(KeyCode::Enter)));
+    // The file had another query by then, and the refusal came with it.
+    a.reload(snapshot(&[f("F", "due:today")]));
+    a.filter_finished(
+        &change,
+        Err("the filter changed; check it and try again".into()),
+    );
+    assert!(card_error(&a).contains("changed"), "{}", card_error(&a));
+    let form = a.filter_form.as_ref().unwrap();
+    assert_eq!(form.query, "is:done");
+    assert!(!form.busy);
+    // Saving again now replaces what the card said it would.
+    let change = sent(a.handle_key(code(KeyCode::Enter)));
+    let expected = f("F", "due:today");
+    assert_eq!(
+        change,
+        Change::Update {
+            expected,
+            new: f("F", "is:done")
+        }
+    );
+}
+
+#[test]
+fn a_card_whose_filter_is_gone_saves_a_new_one() {
+    let mut a = app(&[f("F", "is:open")]);
+    select(&mut a, "F");
+    press(&mut a, "i");
+    a.reload(snapshot(&[]));
+    assert!(card_error(&a).contains("gone"));
+    let change = sent(a.handle_key(code(KeyCode::Enter)));
+    assert_eq!(change, Change::Create(f("F", "is:open")));
+}
+
+#[test]
+fn esc_asks_before_it_drops_changes() {
+    let mut a = app(&[f("F", "is:open")]);
+    select(&mut a, "F");
+    press(&mut a, "ix");
+    a.handle_key(code(KeyCode::Esc));
+    line_with(&mut a, "Discard changes?");
+    press(&mut a, "n");
+    assert_eq!(a.filter_form.as_ref().unwrap().name, "Fx");
+    a.handle_key(code(KeyCode::Esc));
+    press(&mut a, "y");
+    assert!(a.filter_form.is_none());
+    assert_eq!(a.mode, Mode::Normal);
+}
+
+#[test]
+fn dd_deletes_a_filter_after_a_yes() {
+    let old = f("F", "is:open");
+    let mut a = app(std::slice::from_ref(&old));
+    select(&mut a, "F");
+    press(&mut a, "dd");
+    line_with(&mut a, "Delete filter \"F\"? Its tasks stay.");
+    a.handle_key(code(KeyCode::Enter));
+    assert!(a.confirmation.is_none(), "Enter cancels");
+    press(&mut a, "dd");
+    let change = sent(press(&mut a, "y"));
+    assert_eq!(change, Change::Delete(old));
+    saved(&mut a, &change, &[]);
+    assert_eq!(a.view, View::Today);
+    assert_eq!(a.message.as_deref(), Some("Filter \"F\" deleted"));
+}
+
+#[test]
+fn a_question_about_a_filter_that_changed_is_withdrawn() {
+    let mut a = app(&[f("F", "is:open")]);
+    select(&mut a, "F");
+    press(&mut a, "dd");
+    a.reload(snapshot(&[f("F", "is:done")]));
+    assert!(a.confirmation.is_none());
+    assert_eq!(press(&mut a, "y"), Outcome::Continue);
+    let mut b = app(&[f("F", "is:done")]);
+    search(&mut b, "is:open");
+    b.handle_key(ctrl('s'));
+    press(&mut b, "F");
+    b.handle_key(code(KeyCode::Enter));
+    b.reload(snapshot(&[f("F", "due:today")]));
+    // The question is gone, so `y` is text.
+    assert_eq!(press(&mut b, "y"), Outcome::Continue);
+    assert_eq!(b.filter_form.as_ref().unwrap().name, "Fy");
+}
+
+#[test]
+fn keys_meant_for_the_filter_on_the_screen_do_not_reach_another() {
+    for keys in ["i", "f", "d"] {
+        let mut a = app(&[f("F", "is:open")]);
+        select(&mut a, "F");
+        let drawn = a.drawn();
+        a.reload(snapshot(&[f("F", "is:done")]));
+        a.key_drawn(key(keys.chars().next().unwrap()), now(), &drawn);
+        assert!(a.filter_form.is_none(), "{keys}");
+        assert_eq!(a.view, view("F"), "{keys}");
+        // Drawn again, the key works.
+        a.key_at(key(keys.chars().next().unwrap()), now());
+        if keys == "i" {
+            assert!(a.filter_form.is_some());
+        }
+    }
+}
+
+#[test]
+fn pasted_text_goes_into_the_card_on_one_line() {
+    let mut a = app(&[f("F", "is:open")]);
+    select(&mut a, "F");
+    press(&mut a, "i");
+    a.paste("a\nb");
+    let name = &a.filter_form.as_ref().unwrap().name;
+    assert!(name.starts_with("Fa") && !name.contains('\n'), "{name:?}");
+}
+
+#[test]
+fn the_card_fits_a_small_screen() {
+    let mut a = app(&[f("F", "is:open")]);
+    select(&mut a, "F");
+    press(&mut a, "i");
+    a.handle_key(code(KeyCode::Tab));
+    fill(&mut a, "zebra");
+    for (w, h) in [(40, 10), (30, 5), (20, 4), (12, 3), (3, 2)] {
+        let lines = screen(&mut a, w, h);
+        if w >= 20 {
+            assert!(
+                lines.iter().any(|l| l.contains("zebra")),
+                "{w}x{h} {lines:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_save_does_not_confirm_a_change_the_card_has_not_shown() {
+    for save in [code(KeyCode::Enter), ctrl('s')] {
+        let mut a = app(&[f("F", "is:open")]);
+        select(&mut a, "F");
+        press(&mut a, "i");
+        a.handle_key(code(KeyCode::Tab));
+        fill(&mut a, "due:today");
+        let drawn = a.drawn();
+        a.reload(snapshot(&[f("F", "is:done")]));
+        assert_eq!(a.key_drawn(save, now(), &drawn), Outcome::Continue);
+        assert!(card_error(&a).contains("changed meanwhile"));
+        sent(a.key_at(save, now()));
+    }
+}
+
+#[test]
+fn the_answer_to_a_delete_leaves_a_card_opened_meanwhile() {
+    for result in [Ok(()), Err(NotSaved::from("the filter changed"))] {
+        let (one, two) = (f("A", "is:open"), f("B", "is:done"));
+        let mut a = app(&[one.clone(), two.clone()]);
+        select(&mut a, "A");
+        press(&mut a, "dd");
+        let change = sent(press(&mut a, "y"));
+        select(&mut a, "B");
+        press(&mut a, "i");
+        a.handle_key(code(KeyCode::Tab));
+        fill(&mut a, "due:today");
+        // A second change waits for the first, and says so on the card.
+        assert_eq!(a.handle_key(code(KeyCode::Enter)), Outcome::Continue);
+        assert!(card_error(&a).contains("still being saved"));
+        if result.is_ok() {
+            a.reload(snapshot(std::slice::from_ref(&two)));
+        }
+        a.filter_finished(&change, result);
+        let form = a.filter_form.as_ref().expect("the card stays");
+        assert_eq!((form.query.as_str(), form.busy), ("due:today", false));
+        let change = sent(a.handle_key(code(KeyCode::Enter)));
+        let new = f("B", "due:today");
+        assert_eq!(change, Change::Update { expected: two, new });
+    }
+}
+
+#[test]
+fn a_save_overtaken_by_another_window_is_not_reported_as_kept() {
+    // Saved, but by the time the sidebar is read another window has changed or deleted it.
+    for (now, says) in [
+        (vec![f("F", "due:today")], "saving replaces: due:today"),
+        (vec![], "gone"),
+    ] {
+        let mut a = app(&[f("F", "is:open")]);
+        select(&mut a, "F");
+        press(&mut a, "i");
+        a.handle_key(code(KeyCode::Tab));
+        fill(&mut a, "is:done");
+        let change = sent(a.handle_key(code(KeyCode::Enter)));
+        saved(&mut a, &change, &now);
+        assert!(card_error(&a).contains(says), "{}", card_error(&a));
+        assert_eq!(a.filter_form.as_ref().unwrap().query, "is:done");
+    }
+}
+
+#[test]
+fn a_save_without_an_answer_that_was_made_is_recognised() {
+    let mut a = app(&[f("F", "is:open")]);
+    select(&mut a, "F");
+    press(&mut a, "ix");
+    let change = sent(a.handle_key(code(KeyCode::Enter)));
+    a.filter_finished(&change, Err(no_answer()));
+    assert!(card_error(&a).contains("may still apply"));
+    a.reload(snapshot(&[f("Fx", "is:open")]));
+    assert!(card_error(&a).contains("in the config already"));
+    a.handle_key(code(KeyCode::Esc));
+    assert!(a.filter_form.is_none(), "nothing left to discard");
+}
+
+#[test]
+fn a_refusal_that_comes_before_the_change_it_is_about_still_shows_that_change() {
+    let mut a = app(&[f("F", "is:open")]);
+    select(&mut a, "F");
+    press(&mut a, "i");
+    a.handle_key(code(KeyCode::Tab));
+    fill(&mut a, "is:done");
+    let change = sent(a.handle_key(code(KeyCode::Enter)));
+    a.filter_finished(&change, Err("the filter changed".into()));
+    assert_eq!(card_error(&a), "the filter changed");
+    a.reload(snapshot(&[f("F", "due:today")]));
+    assert!(card_error(&a).contains("saving replaces: due:today"));
+    // Typing on does not hide what a save would replace.
+    press(&mut a, " #x");
+    assert!(card_error(&a).contains("saving replaces: due:today"));
+}
+
+#[test]
+fn an_unanswered_save_of_a_search_is_recognised_too() {
+    let mut a = app(&[]);
+    search(&mut a, "is:open");
+    a.handle_key(ctrl('s'));
+    press(&mut a, "N");
+    let change = sent(a.handle_key(code(KeyCode::Enter)));
+    a.filter_finished(&change, Err(no_answer()));
+    // The text goes on being edited; the save turns out to have been made.
+    press(&mut a, "2");
+    assert!(card_error(&a).contains("may still apply"));
+    a.reload(snapshot(&[f("N", "is:open")]));
+    assert!(
+        card_error(&a).contains("made after all"),
+        "{}",
+        card_error(&a)
+    );
+    let change = sent(a.handle_key(code(KeyCode::Enter)));
+    let (expected, new) = (f("N", "is:open"), f("N2", "is:open"));
+    assert_eq!(change, Change::Update { expected, new });
+}
+
+#[test]
+fn a_card_never_turns_to_another_filter_that_looks_like_its_text() {
+    let mut a = app(&[f("A", "is:open"), f("B", "is:open")]);
+    select(&mut a, "A");
+    press(&mut a, "i");
+    fill(&mut a, "B");
+    a.reload(snapshot(&[f("A", "is:done"), f("B", "is:open")]));
+    assert!(card_error(&a).contains("changed meanwhile"));
+    assert_eq!(a.handle_key(code(KeyCode::Enter)), Outcome::Continue);
+    assert!(card_error(&a).contains("exists already"));
+    let form = a.filter_form.as_ref().unwrap();
+    assert_eq!(form.original, Some(f("A", "is:done")));
+}
+
+#[test]
+fn f_searches_with_the_exact_query_of_the_filter() {
+    let query = "  has:\"two\nlines\" ";
+    let mut a = app(&[f("F", query)]);
+    select(&mut a, "F");
+    press(&mut a, "f");
+    assert_eq!(a.query.text, query);
+    screen(&mut a, 100, 30);
+    a.handle_key(ctrl('s'));
+    a.handle_key(code(KeyCode::Enter));
+    assert!(card_error(&a).contains("has this query already"));
+}
+
+#[test]
+fn typing_and_pasting_do_not_reach_a_query_the_card_has_not_shown() {
+    for k in [code(KeyCode::Backspace), key('x'), ctrl('u')] {
+        let mut a = app(&[f("F", "is:open")]);
+        select(&mut a, "F");
+        press(&mut a, "i");
+        a.handle_key(code(KeyCode::Tab));
+        let drawn = a.drawn();
+        a.reload(snapshot(&[f("F", "is:done")]));
+        a.key_drawn(k, now(), &drawn);
+        a.paste_drawn("pasted", &drawn);
+        assert_eq!(a.filter_form.as_ref().unwrap().query, "is:done", "{k:?}");
+        assert!(card_error(&a).contains("changed meanwhile"));
+        let drawn = a.drawn();
+        a.paste_drawn("!", &drawn);
+        assert_eq!(a.filter_form.as_ref().unwrap().query, "is:done!");
+    }
+}
+
+#[test]
+fn a_query_is_kept_as_written() {
+    // Padded or over several lines in the file: a new name leaves it alone.
+    for query in ["  is:open  ", "is:open\n due:<7d"] {
+        let old = f("F", query);
+        let mut a = app(std::slice::from_ref(&old));
+        select(&mut a, "F");
+        press(&mut a, "ix");
+        let change = sent(a.handle_key(code(KeyCode::Enter)));
+        let new = f("Fx", query);
+        assert_eq!(change, Change::Update { expected: old, new });
+    }
+    let mut a = app(&[]);
+    search(&mut a, " is:open ");
+    a.handle_key(ctrl('s'));
+    press(&mut a, "N");
+    let change = sent(a.handle_key(code(KeyCode::Enter)));
+    assert_eq!(change, Change::Create(f("N", " is:open ")));
+}
+
+#[test]
+fn a_very_short_card_shows_the_field_or_the_question() {
+    let mut a = app(&[f("F", "is:open")]);
+    select(&mut a, "F");
+    press(&mut a, "i");
+    a.handle_key(code(KeyCode::Tab));
+    fill(&mut a, "list:zebra");
+    let has = |lines: &[String], text: &str| lines.iter().any(|l| l.contains(text));
+    let lines = screen(&mut a, 60, 3);
+    assert!(has(&lines, "list:zebra"), "{lines:?}");
+    let lines = screen(&mut a, 60, 4);
+    assert!(
+        has(&lines, "list:zebra") && has(&lines, "unknown list"),
+        "{lines:?}"
+    );
+    a.handle_key(code(KeyCode::Esc));
+    assert!(has(&screen(&mut a, 60, 3), "Discard changes?"));
+}
+
+fn no_answer() -> NotSaved {
+    NotSaved {
+        why: "no answer; it may still apply".into(),
+        unsure: true,
+    }
+}
+
+#[test]
+fn a_refused_save_is_not_taken_for_a_filter_made_elsewhere() {
+    // Another window made the very filter the refused rename asked for, and changed this one.
+    let now = [f("A", "is:done"), f("B", "is:open")];
+    for snapshot_first in [false, true] {
+        let mut a = app(&[f("A", "is:open")]);
+        select(&mut a, "A");
+        press(&mut a, "i");
+        fill(&mut a, "B");
+        let change = sent(a.handle_key(code(KeyCode::Enter)));
+        if snapshot_first {
+            a.reload(snapshot(&now));
+        }
+        a.filter_finished(&change, Err("the filter changed".into()));
+        a.reload(snapshot(&now));
+        assert!(
+            card_error(&a).contains("changed meanwhile"),
+            "{}",
+            card_error(&a)
+        );
+        let form = a.filter_form.as_ref().unwrap();
+        assert_eq!(form.original, Some(now[0].clone()), "{snapshot_first}");
+    }
+}
+
+#[test]
+fn news_about_the_filter_does_not_hide_that_a_save_may_still_apply() {
+    for (field, now, says) in [
+        (0, vec![f("F", "due:today")], "query was changed"),
+        (1, vec![f("F", "due:today")], "saving replaces: due:today"),
+        (0, vec![], "gone"),
+    ] {
+        let mut a = app(&[f("F", "is:open")]);
+        select(&mut a, "F");
+        press(&mut a, "i");
+        for _ in 0..field {
+            a.handle_key(code(KeyCode::Tab));
+        }
+        fill(&mut a, "is:done");
+        let change = sent(a.handle_key(code(KeyCode::Enter)));
+        a.filter_finished(&change, Err(no_answer()));
+        a.reload(snapshot(&now));
+        let said = card_error(&a);
+        assert!(
+            said.contains("may still apply") && said.contains(says),
+            "{said}"
+        );
+    }
 }
