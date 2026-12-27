@@ -128,6 +128,10 @@ pub struct Conflict {
         skip_serializing_if = "crate::config::StorageFormat::is_legacy"
     )]
     pub storage: crate::config::StorageFormat,
+    /// The abandoned journal entry this conflict finishes, for a `journal` conflict (older
+    /// records have none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
     #[serde(skip)]
     pub local: Option<String>,
     #[serde(skip)]
@@ -163,7 +167,7 @@ impl Conflict {
         self.title_opt().unwrap_or_else(|| self.uid.clone())
     }
 
-    fn unresolved(&self) -> bool {
+    pub(crate) fn unresolved(&self) -> bool {
         matches!(self.state, ConflictState::Open | ConflictState::Chosen)
     }
 }
@@ -443,6 +447,26 @@ impl ConflictStore {
     /// path with the same kind and bytes; otherwise supersedes any other
     /// unresolved conflict for that path and writes a new one.
     pub fn record(&self, c: NewConflict, now: DateTime<Utc>) -> io::Result<Conflict> {
+        self.record_with(c, now, None)
+    }
+
+    /// [`ConflictStore::record`] for a write of journal entry `operation`, which is being
+    /// abandoned.
+    pub fn record_for(
+        &self,
+        c: NewConflict,
+        now: DateTime<Utc>,
+        operation: &str,
+    ) -> io::Result<Conflict> {
+        self.record_with(c, now, Some(operation))
+    }
+
+    fn record_with(
+        &self,
+        c: NewConflict,
+        now: DateTime<Utc>,
+        operation: Option<&str>,
+    ) -> io::Result<Conflict> {
         let _lock = self.lock()?;
         let older: Vec<Conflict> = self
             .list()?
@@ -458,8 +482,15 @@ impl ConflictStore {
         // crash never loses a conflict (it can leave two unresolved ones; the
         // next `record` supersedes the older).
         let rec = match keep {
-            Some(id) => older.iter().find(|o| o.id == id).cloned().expect("kept"),
-            None => self.write_new(c, now)?,
+            Some(id) => {
+                let mut kept = older.iter().find(|o| o.id == id).cloned().expect("kept");
+                if kept.operation.is_none() && operation.is_some() {
+                    kept.operation = operation.map(str::to_string);
+                    self.save_record(&kept)?;
+                }
+                kept
+            }
+            None => self.write_new(c, now, operation)?,
         };
         for mut old in older {
             if old.id != rec.id {
@@ -471,7 +502,12 @@ impl ConflictStore {
         Ok(rec)
     }
 
-    fn write_new(&self, c: NewConflict, now: DateTime<Utc>) -> io::Result<Conflict> {
+    fn write_new(
+        &self,
+        c: NewConflict,
+        now: DateTime<Utc>,
+        operation: Option<&str>,
+    ) -> io::Result<Conflict> {
         let id = new_op_id(now);
         let dir = self.dir.join(&id);
         fs::create_dir(&dir)?;
@@ -497,6 +533,7 @@ impl ConflictStore {
             resolved_by: None,
             earlier: Vec::new(),
             storage: self.format,
+            operation: operation.map(str::to_string),
             local: c.local,
             remote: c.remote,
         };
@@ -528,6 +565,26 @@ impl ConflictStore {
             }
         }
         Ok(out)
+    }
+
+    /// [`ConflictStore::list`] for a reader that must go on past damage, with the ids of the
+    /// records that cannot be read.
+    pub fn list_lenient(&self) -> io::Result<(Vec<Conflict>, Vec<String>)> {
+        let (mut out, mut bad) = (Vec::new(), Vec::new());
+        for e in fs::read_dir(&self.dir)? {
+            let e = e?;
+            if !e.file_type()?.is_dir() {
+                continue;
+            }
+            let id = e.file_name().to_string_lossy().into_owned();
+            match self.load(&id) {
+                Ok(c) => out.extend(c),
+                Err(_) => bad.push(id),
+            }
+        }
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        bad.sort();
+        Ok((out, bad))
     }
 
     /// The conflicts detected under this store's format: the only ones it matches, chooses and

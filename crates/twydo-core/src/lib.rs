@@ -6,6 +6,7 @@ extern crate self as twydo_core;
 pub mod alertinput;
 
 pub mod admission;
+pub mod backup;
 pub mod config;
 pub mod configfile;
 pub mod conflicts;
@@ -25,6 +26,7 @@ pub mod recur;
 pub mod remind;
 pub mod repeatinput;
 pub mod retired;
+pub mod schema;
 pub mod search;
 pub mod store;
 pub mod sync;

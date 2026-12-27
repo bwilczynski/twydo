@@ -7,7 +7,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use twydo_core::config::Config;
 use twydo_core::store::fsio::VdirLock;
@@ -18,6 +18,7 @@ use twydo_core::vdir::{self, LoadReport};
 use twydo_core::views::Snapshot as CoreSnapshot;
 
 use super::bus::{ConnId, EventBus};
+use crate::protocol::backup::BackupBrief;
 use crate::protocol::events::{Cause, Event};
 use crate::protocol::methods::{
     ConfigStatus, JournalView, RefusalView, StatusView, SubscribeResult, SyncState, SyncView,
@@ -69,12 +70,21 @@ pub struct Publisher {
     state: Mutex<State>,
     /// Unreadable queue items already logged, so each is logged once.
     logged_unreadable: Mutex<HashSet<String>>,
+    /// Tells how the backups stand; set once at start.
+    backups: OnceLock<BackupSource>,
     /// Set at teardown: reloads and status refreshes that get `reload_lock` afterwards do
     /// nothing (a caller blocked behind a vdir-lock wait may get it after the daemon stopped).
     closed: AtomicBool,
 }
 
+type BackupSource = Box<dyn Fn() -> Option<BackupBrief> + Send + Sync>;
+
 impl Publisher {
+    /// Sets where the status learns how the backups stand. It is asked under `reload_lock`.
+    pub(super) fn set_backup_source(&self, f: BackupSource) {
+        let _ = self.backups.set(f);
+    }
+
     pub fn new(cfg: Config, state_dir: PathBuf, bus: Arc<EventBus>) -> Publisher {
         let empty = CoreSnapshot::new(LoadReport::default(), cfg.clone());
         let wire = to_wire(&empty, 0);
@@ -89,6 +99,7 @@ impl Publisher {
             bus,
             reload_lock: Mutex::new(()),
             closed: AtomicBool::new(false),
+            backups: OnceLock::new(),
             logged_unreadable: Mutex::new(HashSet::new()),
             state: Mutex::new(State {
                 ring: VecDeque::from([first]),
@@ -487,6 +498,7 @@ impl Publisher {
             notifier_error,
             queue_unreadable,
             config,
+            backup: self.backups.get().and_then(|f| f()),
         })
     }
 

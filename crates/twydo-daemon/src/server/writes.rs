@@ -136,6 +136,15 @@
 //! ([`super::config::change`]) takes `config_seen`, then the lock file beside the
 //! configuration (for seconds at most) and the commit gate for the write, lets both go and goes on as the reload does.
 //!
+//! The backup thread ([`super::backup`]) holds nothing when it starts a check. To read the vdir
+//! it takes the lane as a waiting write ([`Lane::write_waiting`](super::lane::Lane::write_waiting)),
+//! runs the drain passes, then takes the commit gate and, with a time limit, the vdir lock;
+//! it lets all go before it publishes, and before it takes the backup store's file lock. Its own
+//! mutexes (`Backups::inner`, the keeper's record) are leaves; the status refresh takes them
+//! under `reload_lock`. The runner waits for the thread ([`super::backup::before_sync`]) holding
+//! nothing, so never while it holds the lane. Startup's read before recovery takes the vdir lock
+//! only.
+//!
 //! Teardown first waits for the job runner to finish its current work item (`stop_jobs`),
 //! holding none of the above and taking only the stop gate (above) to ask a running sync to
 //! stop, at every poll once the grace is over. It has no give-up path: a long job, a list

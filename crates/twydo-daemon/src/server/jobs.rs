@@ -499,9 +499,21 @@ fn run_loop(shared: &Arc<Shared>) {
             Work::Job { view, .. } => Some((**view).clone()),
             Work::Sync { .. } => None,
         };
-        let ran = catch_unwind(AssertUnwindSafe(|| match w {
-            Work::Job { view, run, lane } => run_job(shared, *view, run, lane),
-            Work::Sync { reason, background } => run_background(shared, reason, background),
+        let syncs = match &w {
+            // Forgetting a list syncs before it lets the lane go.
+            Work::Job { view, .. } => matches!(view.kind, JobKind::Sync | JobKind::ListForget),
+            // Decides itself whether it runs.
+            Work::Sync { .. } => false,
+        };
+        let ran = catch_unwind(AssertUnwindSafe(|| {
+            if syncs {
+                // Before the lane is taken: the backup needs it.
+                super::backup::before_sync(shared);
+            }
+            match w {
+                Work::Job { view, run, lane } => run_job(shared, *view, run, lane),
+                Work::Sync { reason, background } => run_background(shared, reason, background),
+            }
         }));
         if ran.is_err() {
             eprintln!("tdo daemon: the job runner caught a panic; going on");
@@ -650,6 +662,7 @@ fn run_background(shared: &Arc<Shared>, reason: SyncReason, background: bool) {
     if background && skip_background(shared) {
         return;
     }
+    super::backup::before_sync(shared);
     let guard = shared.lane.long(LongKind::Sync);
     // A panic is passed on to the run loop once the lane is let go (outside the unwind).
     let done = catch_unwind(AssertUnwindSafe(|| {

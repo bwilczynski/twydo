@@ -74,6 +74,395 @@
         "minimum": 0,
         "type": "integer"
       },
+      "BackupAffected": {
+        "description": "A task file an unfinished operation may have left half changed.",
+        "properties": {
+          "path": {
+            "description": "`<collection>/<file>`, as in the vdir.",
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "why"
+        ],
+        "type": "object"
+      },
+      "BackupBrief": {
+        "description": "The backups in short, part of `status.get`.",
+        "properties": {
+          "checked": {
+            "description": "The last check that went well, whether it wrote a backup or found nothing new.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "damaged": {
+            "default": 0,
+            "description": "How many backups were found damaged.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "enabled": {
+            "description": "Whether automatic backups are on.",
+            "type": "boolean"
+          },
+          "error": {
+            "description": "Why no backup can be made, and since when.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_since": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BackupSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "warnings": {
+            "description": "Sudden losses the user has not dismissed.",
+            "items": {
+              "$ref": "#/components/schemas/BackupWarning"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "BackupChecked": {
+        "description": "The result of reading one backup in full.",
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "unsure": {
+            "description": "It could not be read now, which does not say that it is damaged.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "BackupDiff": {
+        "properties": {
+          "incomplete": {
+            "description": "What the compared backups do not vouch for, of the lists and tasks shown.",
+            "items": {
+              "$ref": "#/components/schemas/BackupAffected"
+            },
+            "type": "array"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/BackupTaskDiff"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tasks"
+        ],
+        "type": "object"
+      },
+      "BackupDiffKind": {
+        "enum": [
+          "missing",
+          "maybe_moved",
+          "unreadable",
+          "changed",
+          "added"
+        ],
+        "type": "string",
+        "x-open": true
+      },
+      "BackupDiffParams": {
+        "properties": {
+          "against": {
+            "description": "Another backup to compare with instead of the current tasks.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "A backup id, or `latest`.",
+            "type": "string"
+          },
+          "list": {
+            "description": "A list's id or unique name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "task": {
+            "description": "A task's UID.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "BackupDismissParams": {
+        "properties": {
+          "id": {
+            "description": "The backup with the warning.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "BackupEntry": {
+        "description": "One line of `tdo backup list`.",
+        "properties": {
+          "created": {
+            "description": "Absent, like what follows, when the backup's manifest is damaged.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "drop": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "incomplete": {
+            "description": "What is in doubt in it.",
+            "items": {
+              "$ref": "#/components/schemas/BackupAffected"
+            },
+            "type": "array"
+          },
+          "lists": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BackupReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tasks": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "lists",
+          "tasks"
+        ],
+        "type": "object"
+      },
+      "BackupFieldChange": {
+        "description": "One field that differs. No text on either side: only that it differs is known or shown.",
+        "properties": {
+          "after": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "before": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "BackupFindParams": {
+        "properties": {
+          "text": {
+            "description": "Searched in titles and notes, ignoring case.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "BackupFindResult": {
+        "properties": {
+          "damaged": {
+            "description": "Backups that could not be searched.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "found": {
+            "items": {
+              "$ref": "#/components/schemas/BackupFound"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "found"
+        ],
+        "type": "object"
+      },
+      "BackupFound": {
+        "properties": {
+          "doubt": {
+            "description": "Why that backup does not vouch for it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "here": {
+            "description": "Whether the task is in the current tasks; absent when that was not looked at.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "last_in": {
+            "$ref": "#/components/schemas/BackupRef"
+          },
+          "list": {
+            "type": "string"
+          },
+          "title": {
+            "description": "As in the newest backup that has it.",
+            "type": "string"
+          },
+          "uid": {
+            "type": "string"
+          },
+          "versions": {
+            "description": "Newest first.",
+            "items": {
+              "$ref": "#/components/schemas/BackupTaskVersion"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "uid",
+          "title",
+          "list",
+          "last_in",
+          "versions"
+        ],
+        "type": "object"
+      },
+      "BackupInitResult": {
+        "description": "`backup.init`.",
+        "properties": {
+          "store": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "store"
+        ],
+        "type": "object"
+      },
+      "BackupMade": {
+        "description": "`backup.create`.",
+        "properties": {
+          "entry": {
+            "$ref": "#/components/schemas/BackupEntry"
+          }
+        },
+        "required": [
+          "entry"
+        ],
+        "type": "object"
+      },
+      "BackupPrefs": {
+        "additionalProperties": false,
+        "description": "`[backup]` table.",
+        "properties": {
+          "dir": {
+            "default": null,
+            "description": "The backup folder; set up by `tdo backup init`. Absent: under the state directory.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "default": true,
+            "description": "Whether backups are made automatically.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "BackupPreviewParams": {
         "description": "Params of `lists.backup_preview`.",
         "properties": {
@@ -83,6 +472,254 @@
         },
         "required": [
           "id"
+        ],
+        "type": "object"
+      },
+      "BackupReason": {
+        "description": "Why a backup was made.",
+        "enum": [
+          "auto",
+          "upgrade",
+          "before-restore",
+          "manual"
+        ],
+        "type": "string",
+        "x-open": true
+      },
+      "BackupRef": {
+        "description": "Names a backup.",
+        "properties": {
+          "created": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "created"
+        ],
+        "type": "object"
+      },
+      "BackupSettleParams": {
+        "properties": {
+          "operation": {
+            "description": "An operation from `backup.status` `unclear`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation"
+        ],
+        "type": "object"
+      },
+      "BackupStatus": {
+        "description": "`backup.status`.",
+        "properties": {
+          "brief": {
+            "$ref": "#/components/schemas/BackupBrief"
+          },
+          "bytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "complete": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BackupSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The newest one with tasks and nothing in doubt."
+          },
+          "count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "damaged": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "incomplete": {
+            "description": "What was in doubt at the last check.",
+            "items": {
+              "$ref": "#/components/schemas/BackupAffected"
+            },
+            "type": "array"
+          },
+          "next_check": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "other_stores": {
+            "description": "Stores for the same tasks that Twydo does not write to.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "store": {
+            "description": "The backup folder; absent before the first backup.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unclear": {
+            "description": "Abandoned operations that keep marking backups (`tdo backup settle`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "brief",
+          "count",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "BackupSummary": {
+        "description": "A backup in short.",
+        "properties": {
+          "created": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "tasks": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "created",
+          "tasks"
+        ],
+        "type": "object"
+      },
+      "BackupTaskDiff": {
+        "properties": {
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/BackupFieldChange"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/BackupDiffKind"
+          },
+          "list": {
+            "description": "The list's name.",
+            "type": "string"
+          },
+          "path": {
+            "description": "`<collection>/<file>`.",
+            "type": "string"
+          },
+          "read_only": {
+            "description": "Why Twydo cannot edit the later version, when it could edit the earlier one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "uid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "uid",
+          "title",
+          "list",
+          "path"
+        ],
+        "type": "object"
+      },
+      "BackupTaskVersion": {
+        "description": "A run of backups that hold the same bytes for a task.",
+        "properties": {
+          "doubt": {
+            "description": "Why no backup vouches for it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "first": {
+            "$ref": "#/components/schemas/BackupRef"
+          },
+          "last": {
+            "$ref": "#/components/schemas/BackupRef"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "first",
+          "last"
+        ],
+        "type": "object"
+      },
+      "BackupVerifyParams": {
+        "properties": {
+          "id": {
+            "description": "A backup id, or `latest`; absent for all.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "BackupWarning": {
+        "description": "Something the user should look at: much was suddenly gone in backup `id`, or a version\nstarted without its `upgrade` backup. It stays until the user dismisses it.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "protects": {
+            "description": "The backup from before, kept while the warning stands.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "text"
         ],
         "type": "object"
       },
@@ -527,6 +1164,15 @@
       "Config": {
         "additionalProperties": false,
         "properties": {
+          "backup": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BackupPrefs"
+              }
+            ],
+            "description": "Never on the wire, for the same reason as `daemon`. The daemon reads it from its live\nconfiguration.",
+            "writeOnly": true
+          },
           "daemon": {
             "allOf": [
               {
@@ -3895,6 +4541,17 @@
       },
       "StatusView": {
         "properties": {
+          "backup": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BackupBrief"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the backups stand; absent from a daemon that makes none."
+          },
           "config": {
             "allOf": [
               {
@@ -6508,6 +7165,183 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/SyncSetAutoResult"
+        }
+      },
+      "x-lifecycle": false
+    },
+    {
+      "name": "backup.status",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Empty"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BackupStatus"
+        }
+      },
+      "x-lifecycle": false
+    },
+    {
+      "name": "backup.create",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Empty"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BackupMade"
+        }
+      },
+      "x-lifecycle": false
+    },
+    {
+      "name": "backup.init",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Empty"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BackupInitResult"
+        }
+      },
+      "x-lifecycle": false
+    },
+    {
+      "name": "backup.list",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Empty"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/BackupEntry"
+          },
+          "type": "array"
+        }
+      },
+      "x-lifecycle": false
+    },
+    {
+      "name": "backup.find",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/BackupFindParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BackupFindResult"
+        }
+      },
+      "x-lifecycle": false
+    },
+    {
+      "name": "backup.diff",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/BackupDiffParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BackupDiff"
+        }
+      },
+      "x-lifecycle": false
+    },
+    {
+      "name": "backup.verify",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/BackupVerifyParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/BackupChecked"
+          },
+          "type": "array"
+        }
+      },
+      "x-lifecycle": false
+    },
+    {
+      "name": "backup.dismiss",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/BackupDismissParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/Empty"
+        }
+      },
+      "x-lifecycle": false
+    },
+    {
+      "name": "backup.settle",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/BackupSettleParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/Empty"
         }
       },
       "x-lifecycle": false

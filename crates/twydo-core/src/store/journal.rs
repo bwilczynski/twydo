@@ -377,7 +377,7 @@ impl Journal {
     }
 
     /// Every `<id>.json` (temp files skipped), sorted by id, parsed or not.
-    fn list_raw(&self) -> io::Result<Vec<(String, Result<Entry, String>)>> {
+    pub(crate) fn list_raw(&self) -> io::Result<Vec<(String, Result<Entry, String>)>> {
         let mut out = Vec::new();
         for dent in fs::read_dir(&self.dir)? {
             let dent = dent?;

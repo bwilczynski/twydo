@@ -14,6 +14,10 @@ use crate::protocol::admin::{
     InputParseParams, InputParsed, JournalAbandonParams, JournalEntryView, JournalRevertParams,
     RecoverResult, ResolveResult,
 };
+use crate::protocol::backup::{
+    BackupDiffParams, BackupDismissParams, BackupFindParams, BackupInitResult, BackupMade,
+    BackupSettleParams, BackupStatus, BackupVerifyParams,
+};
 use crate::protocol::events::{EventEnvelope, Heartbeat, Missed};
 use crate::protocol::filters::{
     FilterCreateParams, FilterDeleteParams, FilterReorderParams, FilterUpdateParams, FiltersResult,
@@ -33,6 +37,9 @@ use crate::protocol::sync::{SyncRunParams, SyncSetAutoParams, SyncSetAutoResult,
 use crate::protocol::tasks::{TasksFormParams, TasksFormResult, TasksGetParams, TasksGetResult};
 use crate::protocol::views::{SettingsGetResult, ViewsGetParams, ViewsGetResult, ViewsListResult};
 use crate::protocol::wire::WireSnapshot;
+use twydo_core::backup::compare::Diff;
+use twydo_core::backup::find::FindResult;
+use twydo_core::backup::overview::{Checked, Entry};
 
 /// An empty params or result object.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -148,6 +155,35 @@ pub const METHODS: &[MethodSpec] = &[
         false,
         of::<SyncSetAutoParams>,
         of::<SyncSetAutoResult>,
+    ),
+    m("backup.status", false, of::<Empty>, of::<BackupStatus>),
+    m("backup.create", false, of::<Empty>, of::<BackupMade>),
+    m("backup.init", false, of::<Empty>, of::<BackupInitResult>),
+    m("backup.list", false, of::<Empty>, of::<Vec<Entry>>),
+    m(
+        "backup.find",
+        false,
+        of::<BackupFindParams>,
+        of::<FindResult>,
+    ),
+    m("backup.diff", false, of::<BackupDiffParams>, of::<Diff>),
+    m(
+        "backup.verify",
+        false,
+        of::<BackupVerifyParams>,
+        of::<Vec<Checked>>,
+    ),
+    m(
+        "backup.dismiss",
+        false,
+        of::<BackupDismissParams>,
+        of::<Empty>,
+    ),
+    m(
+        "backup.settle",
+        false,
+        of::<BackupSettleParams>,
+        of::<Empty>,
     ),
     m("notify.test", false, of::<Empty>, of::<Empty>),
     m("job.get", false, of::<JobGetParams>, of::<JobView>),

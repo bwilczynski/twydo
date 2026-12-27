@@ -205,6 +205,15 @@ pub fn list_state(state: &Path) -> io::Result<Vec<Backup>> {
     Ok(out)
 }
 
+/// The lists whose removal was begun and not finished: part of their files may be gone.
+pub(crate) fn unfinished(state: &Path) -> io::Result<Vec<String>> {
+    Ok(list_state(state)?
+        .into_iter()
+        .filter(|b| !b.retired)
+        .map(|b| b.collection)
+        .collect())
+}
+
 pub fn list(cfg: &Config) -> io::Result<Vec<Backup>> {
     match existing_vdir_state(&cfg.state_dir(), &cfg.vdir)? {
         Some(state) => list_state(&state),
