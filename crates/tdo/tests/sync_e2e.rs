@@ -1537,3 +1537,73 @@ fn a_failed_sync_does_not_let_part_of_a_vanished_list_back() {
         assert!(p.read_server(uid).is_some(), "{uid}");
     }
 }
+
+/// The order of docs/backup.md, "After a faulty release".
+#[test]
+fn damage_that_was_synced_is_repaired_on_both_sides() {
+    require_vdirsyncer!();
+    let p = Pair::new();
+    for i in 4..10 {
+        let uid = format!("u{i}");
+        let more = match i {
+            6 => "DUE;VALUE=DATE:20261228\r\nRRULE:FREQ=DAILY\r\nEND:VTODO",
+            8 => "RELATED-TO:u7\r\nEND:VTODO",
+            _ => "END:VTODO",
+        };
+        let text = task(&uid, &format!("task {i}")).replace("END:VTODO", more);
+        p.write_server(&uid, &text);
+    }
+    sync_ok(&p);
+    let files = |dir: std::path::PathBuf| -> std::collections::BTreeMap<String, String> {
+        let list = fs::read_dir(dir.join(COLL))
+            .unwrap()
+            .map(|e| e.unwrap().path());
+        list.filter(|p| p.extension().is_some_and(|x| x == "ics"))
+            .map(|p| {
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                (name, fs::read_to_string(&p).unwrap())
+            })
+            .collect()
+    };
+    let good = files(p.vdir().to_path_buf());
+    assert_eq!(good.len(), 9);
+    let id = back_up(&p);
+
+    // A faulty version changes, breaks, finishes and deletes tasks, and all of it is synced.
+    let put = |uid: &str, text: String| {
+        fs::write(p.vdir().join(COLL).join(format!("{uid}.ics")), text).unwrap()
+    };
+    put("u1", task("u1", "garbled"));
+    let two = "DUE;VALUE=DATE:20261230\r\nDUE;VALUE=DATE:20261231\r\nEND:VTODO";
+    put("u2", task("u2", "two").replace("END:VTODO", two));
+    let half = task("u3", "three");
+    put("u3", half[..half.find("SUMMARY").unwrap() + 9].to_string());
+    let done = "STATUS:COMPLETED\r\nCOMPLETED:20261226T080000Z\r\nEND:VTODO";
+    put("u4", task("u4", "task 4").replace("END:VTODO", done));
+    fs::remove_file(p.vdir().join(COLL).join("u5.ics")).unwrap();
+    // A repeating task ran ahead, and a family lost its subtask and broke its parent.
+    let ahead = good["u6.ics"].replace("20261228", "20270105").replace(
+        "END:VTODO",
+        "X-TWYDO-OCCURRENCE:20261227T060000Z\r\nEND:VTODO",
+    );
+    put("u6", ahead);
+    put("u7", good["u7.ics"].replace("END:VTODO", two));
+    fs::remove_file(p.vdir().join(COLL).join("u8.ics")).unwrap();
+    let _ = p.tdo_sync();
+    let bad = files(p.server().to_path_buf());
+    assert!(bad["u1.ics"].contains("garbled") && bad["u6.ics"].contains("20270105"));
+    assert!(!bad.contains_key("u5.ics") && !bad.contains_key("u8.ics"));
+
+    assert_eq!(p.tdo(&["sync", "off"]).status.code(), Some(0));
+    let o = p.tdo(&["backup", "diff", &id]);
+    assert!(stdout(&o).contains("garbled"), "{o:?}");
+    let repair = ["--all", "--changed", "--rewind", "--replace-damaged"];
+    restore(&p, &id, &repair);
+    assert_eq!(files(p.vdir().to_path_buf()), good);
+    assert_eq!(p.tdo(&["sync", "on"]).status.code(), Some(0));
+    let _ = p.tdo_sync();
+    sync_ok(&p);
+    assert_eq!(files(p.vdir().to_path_buf()), good);
+    assert_eq!(files(p.server().to_path_buf()), good);
+    assert!(p.conflicts().unresolved().unwrap().is_empty());
+}

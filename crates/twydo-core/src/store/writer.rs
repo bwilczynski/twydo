@@ -677,6 +677,22 @@ fn changes_membership(e: &Entry) -> bool {
         || e.writes
             .iter()
             .any(|w| w.before.is_none() || w.after.is_none())
+        || e.kind == super::journal::RESTORE && e.writes.iter().any(relinks)
+}
+
+/// Whether the two versions have other parents, or one of them cannot be read or has no UID:
+/// then only the other is a task that others can belong to.
+fn relinks(w: &Write) -> bool {
+    let links = |text: &Option<String>| {
+        let cal = crate::ical::parse(text.as_ref()?.as_bytes()).ok()?;
+        let todo = crate::model::own::master_todo(&cal)?;
+        let uid = todo.prop("UID")?.value.trim().to_string();
+        (!uid.is_empty()).then(|| (uid, crate::model::own::parent_links(todo)))
+    };
+    match (links(&w.before), links(&w.after)) {
+        (Some(before), Some(after)) => before != after,
+        _ => true,
+    }
 }
 
 impl Writer {

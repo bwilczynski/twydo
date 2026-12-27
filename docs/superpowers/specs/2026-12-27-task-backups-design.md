@@ -1,7 +1,7 @@
 # Task backups and restore
 
 Date: 2026-12-27. Issue: [#23](https://github.com/bwilczynski/twydo/issues/23). Status:
-approved on 2026-12-27; stages 1 and 2 are built, see [backup.md](../../backup.md).
+approved on 2026-12-27; stages 1 to 3 are built, see [backup.md](../../backup.md).
 
 The user asked for automatic backups, so that tasks can be restored if something bad happens to them.
 
@@ -324,7 +324,8 @@ Tasks are matched by UID **and** path (list and file name). The first row that f
 
 - The unit is the family: a parent and its subtasks, as in the backup *and* as now. A family is written
   whole or left alone. A missing subtask brings its missing parent, and a missing parent its missing
-  subtasks. The preview counts what was added to the selection.
+  subtasks. The preview counts what was added to the selection. This is about tasks that are gone: an old
+  version replaces only a task that is in the selection, so no newer edit is lost unasked.
 - Subtasks added since the backup stay as they are. The journal entry guards the current members, so a
   subtask that joins after the preview stops the restore.
 - A member that was "maybe moved" is left out and named; the rest of the family can still be restored.
@@ -409,8 +410,8 @@ each. `--from <store>` reads another machine's store, or a copy of one, and neve
 
 ### 8.6 After a faulty release
 
-Repairing while the faulty version still runs would only damage the tasks again. `docs/backup.md` and the
-drop warning give this order:
+Repairing while the faulty version still runs would only damage the tasks again.
+[backup.md](../../backup.md#after-a-faulty-release) gives this order:
 
 1. `tdo sync off` on the machine that damages files, or stop its container.
 2. Go back to the last good version there, and on every machine that runs the faulty one. In the container

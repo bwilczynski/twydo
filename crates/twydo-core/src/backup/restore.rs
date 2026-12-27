@@ -38,6 +38,16 @@ pub struct Selection {
     pub list: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all: bool,
+    /// Also put back the old version of tasks that changed. Those completed, reopened or
+    /// repeated since only when named in `tasks`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed: bool,
+    /// With `changed`: also those completed, reopened or repeated since, without naming them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rewind: bool,
+    /// Also replace files that cannot be read now, and tasks that can no longer be edited.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replace_damaged: bool,
 }
 
 /// The backup to restore from.
@@ -164,7 +174,7 @@ pub struct Item {
     /// Not in the selection, but in the family of a task that is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub added: bool,
-    /// Why it is blocked.
+    /// Why it is blocked, or what is wrong with it now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
 }
@@ -243,11 +253,49 @@ fn uids(source: &[u8]) -> BTreeSet<String> {
     let Ok(cal) = crate::ical::parse(source) else {
         return BTreeSet::new();
     };
+    uids_of(&cal).map(str::to_string).collect()
+}
+
+fn uids_of(cal: &crate::ical::Calendar) -> impl Iterator<Item = &str> {
     let todos = cal.root.children_named("VTODO");
     todos
         .flat_map(|t| t.props_named("UID"))
-        .map(|p| p.value.trim().to_string())
-        .collect()
+        .map(|p| p.value.trim())
+}
+
+/// Whether a file names a task other than `uid`, as far as a damaged one can tell.
+fn another(source: &[u8], uid: &str) -> bool {
+    if let Ok(cal) = crate::ical::parse(source) {
+        let mut uids = uids_of(&cal);
+        return uids.any(|u| !u.is_empty() && u != uid);
+    }
+    // Whole lines, as far as they go: a long one is folded.
+    let text = String::from_utf8_lossy(source).replace("\r\n", "\n");
+    let text = text.replace("\n ", "").replace("\n\t", "");
+    let mut alarm = false;
+    // A last line without its end may be cut off.
+    let whole = text.ends_with(['\n', '\r']);
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.split(';').next().unwrap_or_default();
+        let value = value.trim();
+        match name.to_ascii_uppercase().as_str() {
+            "BEGIN" | "END" if value.eq_ignore_ascii_case("VALARM") => {
+                alarm = name.eq_ignore_ascii_case("BEGIN");
+            }
+            "UID" if !alarm && value != uid => {
+                let cut = !whole && lines.peek().is_none() && uid.starts_with(value);
+                if !cut && !value.is_empty() {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// In how many files each UID is, also beside another one.
@@ -265,6 +313,7 @@ fn moved_on(a: &Task, b: &Task) -> bool {
 }
 
 struct Planner<'a> {
+    sel: &'a Selection,
     src: &'a Source,
     now: &'a Now,
     before: Side,
@@ -299,10 +348,11 @@ impl<'a> Planner<'a> {
         for t in self.old() {
             let path = rel(t);
             let found = self.state(t, &path, &current, &moved);
+            let reason = self.reason(&path, found, &current, t);
             let blocked = self.why_blocked(t, found, &in_old, &in_now);
             let s = match blocked {
                 Some(why) => (State::Blocked, Some(why)),
-                None => (found, None),
+                None => (found, reason),
             };
             states.insert(t.uid.clone(), s);
         }
@@ -336,6 +386,38 @@ impl<'a> Planner<'a> {
             State::MovedOn
         } else {
             State::Changed
+        }
+    }
+
+    /// What is wrong with a damaged task now.
+    fn reason(
+        &self,
+        path: &str,
+        found: State,
+        current: &HashMap<&str, &Task>,
+        t: &Task,
+    ) -> Option<String> {
+        match found {
+            State::ReadOnly => current.get(t.uid.as_str())?.blocked.clone(),
+            State::Unidentified => {
+                let mut errors = self.after.errors.iter();
+                let error = errors.find(|(p, _)| p == Path::new(path));
+                Some(error.map_or("it has no UID".into(), |(_, e)| e.to_string()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the selection asks to write a task it names or covers.
+    fn takes(&self, uid: &str, state: State) -> bool {
+        let named = self.sel.tasks.iter().any(|t| t == uid);
+        match state {
+            State::Missing => true,
+            State::MaybeMoved => named,
+            State::Changed => self.sel.changed,
+            State::MovedOn => self.sel.changed && (named || self.sel.rewind),
+            State::ReadOnly | State::Unidentified => self.sel.replace_damaged,
+            _ => false,
         }
     }
 
@@ -410,13 +492,26 @@ impl<'a> Planner<'a> {
         if !self.now.lists.contains_key(list) {
             return Some("its list no longer exists here".into());
         }
-        if !matches!(found, State::Missing | State::MaybeMoved) {
+        let new = matches!(found, State::Missing | State::MaybeMoved);
+        if !new && !self.takes(&t.uid, found) {
             return None;
         }
-        if self.after.sources.contains_key(&t.path) {
-            return Some("another task has its file name now".into());
+        if let Some(there) = self.after.sources.get(&t.path) {
+            if new || another(there, &t.uid) {
+                return Some("another task has its file name now".into());
+            }
+            if t.blocked.is_some() {
+                return Some("it was read-only in the backup too, so it replaces nothing".into());
+            }
+            if std::str::from_utf8(there).is_err() {
+                return Some(
+                    "its file is not text now, so an undo could not bring that back; use tdo \
+                     backup extract"
+                        .into(),
+                );
+            }
         }
-        if in_now.contains_key(&t.uid) {
+        if (new || found == State::Unidentified) && in_now.contains_key(&t.uid) {
             return Some("its id is in another file now, beside another task".into());
         }
         if let Some(p) = self.parents.get(&t.uid)
@@ -442,7 +537,11 @@ impl<'a> Planner<'a> {
     }
 
     /// The selected tasks to write, and the missing relatives that come with them.
-    fn chosen(&self, sel: &Selection) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+    fn chosen(&self) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+        let sel = self.sel;
+        if sel.rewind && !sel.changed {
+            return Err("rewind needs changed".into());
+        }
         let kinds = usize::from(!sel.tasks.is_empty()) + usize::from(sel.list.is_some());
         if kinds + usize::from(sel.all) != 1 {
             return Err("choose tasks, one list or everything".into());
@@ -465,14 +564,19 @@ impl<'a> Planner<'a> {
             None if sel.all => self.states.keys().cloned().collect(),
             None => sel.tasks.iter().cloned().collect(),
         };
-        let missing = |uid: &str| {
-            matches!(self.states.get(uid), Some((State::Missing, _)))
-                || (sel.tasks.iter().any(|t| t == uid)
-                    && matches!(self.states.get(uid), Some((State::MaybeMoved, _))))
+        let state = |uid: &str| self.states.get(uid).map(|(s, _)| *s);
+        let takes = |uid: &str| state(uid).is_some_and(|s| self.takes(uid, s));
+        // Nothing readable is there now. What is there is replaced only in the selection.
+        let lost = |uid: &str| {
+            takes(uid)
+                && match state(uid) {
+                    Some(State::Missing | State::MaybeMoved) => true,
+                    Some(State::Unidentified) => named.contains(uid),
+                    _ => false,
+                }
         };
-        let gone =
-            |uid: &str| missing(uid) || matches!(self.states.get(uid), Some((State::Blocked, _)));
-        let mut write: BTreeSet<String> = named.iter().filter(|u| missing(u)).cloned().collect();
+        let gone = |uid: &str| lost(uid) || state(uid) == Some(State::Blocked);
+        let mut write: BTreeSet<String> = named.iter().filter(|u| takes(u)).cloned().collect();
         // A parent that is gone comes back with every subtask that is.
         let heads: BTreeSet<String> = write
             .iter()
@@ -480,7 +584,7 @@ impl<'a> Planner<'a> {
             .filter(|h| gone(h))
             .collect();
         for t in self.old() {
-            if heads.contains(self.head(&t.uid)) && missing(&t.uid) {
+            if heads.contains(self.head(&t.uid)) && lost(&t.uid) {
                 write.insert(t.uid.clone());
             }
         }
@@ -501,13 +605,29 @@ impl<'a> Planner<'a> {
             let relatives: Vec<&Task> = self.old().filter(|t| self.head(&t.uid) == head).collect();
             let open = |t: &&Task| Some(format!("\"{}\": {}", t.summary, self.open_question(t)?));
             let why = relatives.iter().find_map(open);
-            if let Some(why) = why.or_else(|| self.open_now(head)) {
+            // A replaced one also leaves the family it is in now.
+            let now = self.after.sources.get(&self.task(u).path);
+            let left = now.and_then(|s| parent(s));
+            let open_now = || {
+                let left = || self.open_now(left.as_ref()?);
+                self.open_now(head).or_else(left)
+            };
+            if let Some(why) = why.or_else(open_now) {
                 out.insert(u.clone(), why);
                 continue;
             }
             // Beside a parent that is there, a lost subtask concerns only itself.
             let whole = write.contains(head) || bad(head);
-            if whole && relatives.iter().any(|t| bad(&t.uid)) {
+            // An old version goes back with the others of its family or not at all. One that was
+            // read-only then stays as it is in any case.
+            let blocked = |t: &&Task| {
+                t.blocked.is_none() && matches!(self.states.get(&t.uid), Some((State::Blocked, _)))
+            };
+            let there = |t: &&Task| self.after.sources.contains_key(&t.path);
+            let replaces = relatives.iter().any(|t| write.contains(&t.uid) && there(t));
+            if whole && relatives.iter().any(|t| bad(&t.uid))
+                || replaces && relatives.iter().any(blocked)
+            {
                 out.insert(u.clone(), "a task of its family cannot be restored".into());
             }
         }
@@ -601,7 +721,7 @@ impl<'a> Planner<'a> {
                     if near.into_iter().any(|x| x == u || x == head) {
                         out.insert(
                             u.clone(),
-                            format!("\"{}\" would become read-only: {why}", t.summary),
+                            format!("\"{}\" would be read-only: {why}", t.summary),
                         );
                     }
                 }
@@ -628,7 +748,8 @@ impl<'a> Planner<'a> {
         let mut loaded: BTreeSet<String> = unreadable
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
-        loaded.extend(write.iter().map(|u| rel(self.task(u))));
+        let written: BTreeSet<String> = write.iter().map(|u| rel(self.task(u))).collect();
+        loaded.extend(written.iter().cloned());
         let heads: BTreeSet<&str> = write.iter().map(|u| self.head(u)).collect();
         let mut members: BTreeMap<&str, Vec<&Task>> = BTreeMap::new();
         for t in &self.after.tasks {
@@ -643,9 +764,21 @@ impl<'a> Planner<'a> {
             }
         }
         for tasks in members.values() {
-            for t in tasks {
+            for t in tasks.iter().filter(|t| !written.contains(&rel(t))) {
                 let text = String::from_utf8_lossy(&self.after.sources[&t.path]);
                 holds.insert(rel(t), text.into_owned());
+            }
+        }
+        // An undo puts a replaced subtask back under the parent it has now.
+        for u in write {
+            let now = self.after.sources.get(&self.task(u).path);
+            let link = now.and_then(|s| parent(s));
+            let mut tasks = self.after.tasks.iter();
+            if let Some(p) = tasks.find(|t| Some(&t.uid) == link.as_ref())
+                && !written.contains(&rel(p))
+            {
+                let text = String::from_utf8_lossy(&self.after.sources[&p.path]);
+                holds.insert(rel(p), text.into_owned());
             }
         }
         loaded.extend(holds.keys().cloned());
@@ -694,6 +827,7 @@ pub fn plan(
         })
         .collect();
     let mut p = Planner {
+        sel,
         src,
         now: current,
         before,
@@ -702,12 +836,17 @@ pub fn plan(
         states: BTreeMap::new(),
     };
     p.classify();
-    let (named, mut write) = p.chosen(sel)?;
+    let (named, mut write) = p.chosen()?;
     let picked = write.clone();
-    p.refuse(&mut write);
-    p.check_result(&mut write, tz);
-    // What the result check took out may have been needed to bring a list back whole.
-    p.refuse(&mut write);
+    // What one takes out, the other may have relied on.
+    loop {
+        let before = write.len();
+        p.refuse(&mut write);
+        p.check_result(&mut write, tz);
+        if write.len() == before {
+            break;
+        }
+    }
     let (holds, families) = p.guards(&write);
 
     let items: Vec<Item> = p
@@ -746,7 +885,10 @@ pub fn plan(
         .iter()
         .map(|u| Write {
             path: rel(p.task(u)),
-            before: None,
+            before: p.after.sources.get(&p.task(u).path).map(|now| {
+                let text = std::str::from_utf8(now).expect("checked");
+                text.to_string()
+            }),
             after: Some(String::from_utf8(p.source(u).to_vec()).expect("checked")),
         })
         .collect();
@@ -770,7 +912,10 @@ pub fn plan(
         "backup": src.backup.manifest,
         "selection": sel,
         "items": items,
-        "writes": writes.iter().map(|w| (&w.path, w.after.as_deref().map(hash))).collect::<Vec<_>>(),
+        "writes": writes
+            .iter()
+            .map(|w| (&w.path, w.before.as_deref().map(hash), w.after.as_deref().map(hash)))
+            .collect::<Vec<_>>(),
         "holds": holds.iter().map(|(n, s)| (n, hash(s))).collect::<Vec<_>>(),
         "conflicts": current.conflicts,
         "repeats": repeats,

@@ -378,3 +378,59 @@ fn a_restore_needs_one_selection_and_names_what_is_blocked() {
     );
     assert_eq!(r["preview"]["items"][0]["state"], "same");
 }
+
+#[test]
+fn a_repair_names_each_kind_of_damage_and_how_to_undo_it() {
+    let env = env("[backup]\nenabled = false\n");
+    let (id, _) = now(&env);
+    let put = |n: &str, text: String| {
+        fs::write(env.vdir().join(format!("inbox/{n}.ics")), text).unwrap();
+    };
+    put("u1", ics("u1", "Renamed", ""));
+    put("u2", ics("u2", "Task 2", "STATUS:COMPLETED\r\n"));
+    let two = "DUE;VALUE=DATE:20261230\r\nDUE;VALUE=DATE:20261231\r\n";
+    put("u3", ics("u3", "Task 3", two));
+    put("u4", "BEGIN:VCAL".into());
+    lose(&env, &["u5"]);
+
+    // Every group says which option would bring it back.
+    let shown = ok(&env, &["restore", &id, "--all", "--dry-run"]);
+    for line in [
+        "restore      1 missing task",
+        "leave alone  1 changed since (--changed puts the old version back)",
+        "leave alone  1 completed, reopened or repeated since (--changed with --rewind or --task",
+        "leave alone  1 that Twydo can no longer edit (--replace-damaged",
+        "leave alone  1 whose file cannot be read now (--replace-damaged",
+    ] {
+        assert!(shown.contains(line), "{line}: {shown}");
+    }
+    let o = run(&env, &["restore", &id, "--all", "--rewind", "--dry-run"]);
+    assert_eq!(o.status.code(), Some(2), "{o:?}");
+
+    let all = [
+        "restore",
+        &id,
+        "--all",
+        "--changed",
+        "--rewind",
+        "--replace-damaged",
+        "--yes",
+    ];
+    let done = ok(&env, &all);
+    for line in [
+        "restore      1 missing task",
+        "put back     1 changed since",
+        "put back     1 completed, reopened or repeated since",
+        "replace      1 that Twydo can no longer edit",
+        "replace      1 whose file cannot be read now",
+        "restored 5 tasks",
+    ] {
+        assert!(done.contains(line), "{line}: {done}");
+    }
+    assert!(done.contains("Task 3: "), "the reason: {done}");
+    let op = done.split("tdo op undo ").nth(1).unwrap().trim();
+    let undo = env.tdo_cmd().args(["op", "undo", op]).output().unwrap();
+    assert!(undo.status.success(), "{undo:?}");
+    let u4 = fs::read_to_string(env.vdir().join("inbox/u4.ics")).unwrap();
+    assert_eq!(u4, "BEGIN:VCAL");
+}

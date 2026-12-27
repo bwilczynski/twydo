@@ -1,6 +1,8 @@
 //! `tdo backup restore`: shows what a restore would do, asks, and waits for the daemon's job
 //! (task backups design, section 8.4).
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use clap::Args;
@@ -26,6 +28,15 @@ pub struct RestoreArgs {
     id: String,
     #[command(flatten)]
     what: What,
+    /// Also put back the old version of tasks that changed since
+    #[arg(long)]
+    changed: bool,
+    /// With --changed: also of tasks completed, reopened or repeated since
+    #[arg(long, requires = "changed")]
+    rewind: bool,
+    /// Also replace files that cannot be read now, and tasks that can no longer be edited
+    #[arg(long)]
+    replace_damaged: bool,
     /// Show what would be restored and stop
     #[arg(long, conflicts_with = "yes")]
     dry_run: bool,
@@ -42,7 +53,7 @@ pub struct RestoreArgs {
 #[derive(Args)]
 #[group(required = true, multiple = false)]
 struct What {
-    /// The task with this UID and its family; can be repeated
+    /// The task with this UID, and what is missing of its family; can be repeated
     #[arg(long, value_name = "UID")]
     task: Vec<String>,
     /// The missing tasks of this list (id or name)
@@ -59,6 +70,9 @@ pub fn run(target: &Target, args: RestoreArgs) -> Result<i32, i32> {
         tasks: args.what.task,
         list: args.what.list,
         all: args.what.all,
+        changed: args.changed,
+        rewind: args.rewind,
+        replace_damaged: args.replace_damaged,
     };
     let p = RestorePreviewParams {
         id: args.id,
@@ -147,57 +161,68 @@ fn carry_out(target: &Target, p: &Preview, selection: Selection) -> Result<JobRe
     }
 }
 
-/// What is done with some tasks, which, and how to say how many.
-type Group<'a> = (&'static str, Vec<&'a Item>, fn(usize) -> String);
-
 /// The groups in the order they are shown, with what is said of each.
-fn groups(items: &[Item]) -> Vec<(&'static str, String, Vec<&Item>)> {
-    let of = |f: &dyn Fn(&Item) -> bool| items.iter().filter(|i| f(i)).collect::<Vec<_>>();
-    let left = |s: State| of(&|i| i.state == s && !i.restore);
-    let words: [Group; 11] = [
-        (
-            "restore",
-            of(&|i| i.restore && !i.added && i.state != State::MaybeMoved),
-            |n| count(n, "missing task"),
-        ),
-        (
-            "restore",
-            of(&|i| i.restore && i.state == State::MaybeMoved),
-            |n| format!("{n} maybe moved to another list, so you may get a second copy"),
-        ),
-        (
-            "restore",
-            of(&|i| i.restore && i.added && i.state != State::MaybeMoved),
-            |n| format!("{n} more of the same families"),
-        ),
-        ("leave alone", left(State::Changed), |n| {
-            format!("{n} changed since")
-        }),
-        ("leave alone", left(State::MovedOn), |n| {
-            format!("{n} completed, reopened or repeated since")
-        }),
-        ("leave alone", left(State::ReadOnly), |n| {
-            format!("{n} that Twydo can no longer edit")
-        }),
-        ("leave alone", left(State::Unidentified), |n| {
-            format!("{n} whose file cannot be read now")
-        }),
-        ("leave alone", left(State::Elsewhere), |n| {
-            format!("{n} in another place")
-        }),
-        ("leave alone", left(State::MaybeMoved), |n| {
-            format!("{n} maybe moved to another list (--task restores one anyway)")
-        }),
-        ("leave alone", left(State::Same), |n| {
-            format!("{n} unchanged")
-        }),
-        ("blocked", left(State::Blocked), |n| count(n, "task")),
-    ];
-    words
-        .into_iter()
-        .filter(|(_, items, _)| !items.is_empty())
-        .map(|(what, items, say)| (what, say(items.len()), items))
-        .collect()
+fn groups<'a>(items: &'a [Item], sel: &Selection) -> Vec<(&'static str, String, Vec<&'a Item>)> {
+    let since = |n: usize| format!("{n} changed since");
+    let moved_on = |n: usize| format!("{n} completed, reopened or repeated since");
+    let locked = |n: usize| format!("{n} that Twydo can no longer edit");
+    let broken = |n: usize| format!("{n} whose file cannot be read now");
+    let mut out = Vec::new();
+    let mut add = |what, items: Vec<&'a Item>, say: &dyn Fn(usize) -> String| {
+        if !items.is_empty() {
+            out.push((what, say(items.len()), items));
+        }
+    };
+    let of = |s: State, restore: bool, added: bool| {
+        let it = items.iter();
+        it.filter(|i| i.state == s && i.restore == restore && (!i.restore || i.added == added))
+            .collect::<Vec<_>>()
+    };
+    add("restore", of(State::Missing, true, false), &|n| {
+        count(n, "missing task")
+    });
+    add("restore", of(State::MaybeMoved, true, false), &|n| {
+        format!("{n} maybe moved to another list, so you may get a second copy")
+    });
+    add("put back", of(State::Changed, true, false), &since);
+    add("put back", of(State::MovedOn, true, false), &moved_on);
+    add("replace", of(State::ReadOnly, true, false), &locked);
+    add("replace", of(State::Unidentified, true, false), &broken);
+    let added = items.iter().filter(|i| i.restore && i.added).collect();
+    add("restore", added, &|n| {
+        format!("{n} more of the same families")
+    });
+    // What stays, and which option would change that.
+    let how = |text: String, off: bool, option: &str| match off {
+        true => format!("{text} ({option} back)"),
+        false => text,
+    };
+    let left = |s| of(s, false, false);
+    let damaged = "--replace-damaged puts the old version";
+    add("leave alone", left(State::Changed), &|n| {
+        how(since(n), !sel.changed, "--changed puts the old version")
+    });
+    add("leave alone", left(State::MovedOn), &|n| {
+        let option = "--changed with --rewind or --task puts the old version";
+        how(moved_on(n), true, option)
+    });
+    add("leave alone", left(State::ReadOnly), &|n| {
+        how(locked(n), !sel.replace_damaged, damaged)
+    });
+    add("leave alone", left(State::Unidentified), &|n| {
+        how(broken(n), !sel.replace_damaged, damaged)
+    });
+    add("leave alone", left(State::Elsewhere), &|n| {
+        format!("{n} in another place")
+    });
+    add("leave alone", left(State::MaybeMoved), &|n| {
+        format!("{n} maybe moved to another list (--task restores one anyway)")
+    });
+    add("leave alone", left(State::Same), &|n| {
+        format!("{n} unchanged")
+    });
+    add("blocked", left(State::Blocked), &|n| count(n, "task"));
+    out
 }
 
 fn preview_text(p: &Preview, sel: &Selection, verbose: bool, now: DateTime<Utc>, tz: Tz) -> String {
@@ -206,7 +231,7 @@ fn preview_text(p: &Preview, sel: &Selection, verbose: bool, now: DateTime<Utc>,
         None => String::new(),
     };
     let mut out = vec![format!("From {}{list}:", when(p.created, now, tz))];
-    for (what, words, items) in groups(&p.items) {
+    for (what, words, items) in groups(&p.items, sel) {
         out.push(format!("  {what:<12} {words}"));
         // What stays as it is needs no names, unless asked for.
         let unchanged = items[0].state == State::Same;
@@ -228,6 +253,14 @@ fn preview_text(p: &Preview, sel: &Selection, verbose: bool, now: DateTime<Utc>,
             out.push(format!(
                 "                 … {more} more (--verbose lists all)"
             ));
+            // What is wrong may be there on purpose, so none of it is replaced unsaid.
+            let mut reasons: BTreeMap<&str, usize> = BTreeMap::new();
+            for i in items[shown..].iter().filter(|_| what == "replace") {
+                *reasons.entry(i.why.as_deref().unwrap_or("?")).or_default() += 1;
+            }
+            for (why, n) in reasons {
+                out.push(format!("                   {n} with: {}", flatten(why)));
+            }
         }
     }
     for d in &p.damaged {
@@ -257,4 +290,42 @@ fn preview_text(p: &Preview, sel: &Selection, verbose: bool, now: DateTime<Utc>,
         out.extend(p.repeats.iter().map(|t| format!("  {}", flatten(t))));
     }
     out.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_reason_for_a_replacement_shows_even_when_the_task_does_not() {
+        let item = |n: usize, why: &str| Item {
+            state: State::ReadOnly,
+            uid: format!("u{n}"),
+            title: format!("Task {n}"),
+            list: "Home".into(),
+            path: format!("home/u{n}.ics"),
+            restore: true,
+            added: false,
+            why: Some(why.into()),
+        };
+        let mut items: Vec<Item> = (0..13).map(|n| item(n, "two due dates")).collect();
+        items.push(item(13, "status X is not supported"));
+        let p = Preview {
+            backup: "b".into(),
+            created: Utc::now(),
+            digest: String::new(),
+            items,
+            damaged: Vec::new(),
+            unreadable: Vec::new(),
+            reminders: 0,
+            repeats: Vec::new(),
+        };
+        let shown = preview_text(&p, &Selection::default(), false, Utc::now(), Tz::UTC);
+        assert!(shown.contains("4 more"), "{shown}");
+        assert!(shown.contains("3 with: two due dates"), "{shown}");
+        assert!(
+            shown.contains("1 with: status X is not supported"),
+            "{shown}"
+        );
+    }
 }
