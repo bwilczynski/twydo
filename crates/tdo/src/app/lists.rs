@@ -202,7 +202,10 @@ impl App {
             return Some(Outcome::Continue);
         }
         if c == 'm' {
-            self.start_list_move();
+            match self.filter_at_hand().map(|f| f.name.clone()) {
+                Some(name) => self.start_filter_move(name),
+                None => self.start_list_move(),
+            }
             return Some(Outcome::Continue);
         }
         if c == 'i' || (c == 'd' && pending == Some('d')) {

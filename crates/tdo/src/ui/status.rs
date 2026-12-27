@@ -18,8 +18,7 @@ use crate::lineedit;
 
 const HINTS: &str = "j/k move  x done  t today  ] +1d  o new  / search  : cmd  ? help";
 /// The sidebar's keys: task keys do nothing there, and `o` makes a list.
-const SIDEBAR_HINTS: &str =
-    "j/k move  l tasks  o new list  i edit list  m move list  : cmd  ? help";
+const SIDEBAR_HINTS: &str = "j/k move  l tasks  o new list  i edit  m move  : cmd  ? help";
 const SEARCH_HINTS: &str = "j/k move  x done  o new  f query  ^s save  / filter  : cmd  ? help";
 
 const PLAIN_HINTS: &str = "Tab next field  Enter save  Esc cancel";
@@ -55,6 +54,12 @@ fn card_hints(form: &EditForm) -> &'static str {
 /// The cells a message needs to be worth showing.
 const LEAST_MESSAGE: usize = 12;
 
+/// What is being moved in the sidebar, and whether its order is being saved.
+fn moving(app: &App) -> Option<(&'static str, bool)> {
+    let list = app.list_move.as_ref().map(|m| ("list", m.busy));
+    list.or_else(|| app.filter_move.as_ref().map(|m| ("filter", m.busy)))
+}
+
 /// Whether the line, on the terminal as last sized, shows `app.message` rather than a prompt
 /// and has room for it beside the warnings.
 pub(super) fn shows_message(app: &App) -> bool {
@@ -65,7 +70,7 @@ pub(super) fn shows_message(app: &App) -> bool {
     let (width, height) = app.size;
     let before: usize = warnings(app).iter().map(|s| s.content.width()).sum();
     app.mode == Mode::Normal
-        && app.list_move.is_none()
+        && moving(app).is_none()
         && height > 0
         && usize::from(width) >= " NORMAL  ".len() + before + LEAST_MESSAGE
 }
@@ -93,7 +98,7 @@ fn warnings(app: &App) -> Vec<Span<'static>> {
 /// it says why the keys on the rows do nothing.
 fn error_first(app: &App, task_rows: u16) -> bool {
     app.mode == Mode::Normal
-        && app.list_move.is_none()
+        && moving(app).is_none()
         && (app.query_wrong() || app.open_found().is_some_and(|f| f.error.is_some()))
         && !tasks::under_query_fits(task_rows)
 }
@@ -104,12 +109,12 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
         .then(|| tasks::under_query(app))
         .flatten();
     let (label, prompt) = match app.mode {
-        Mode::Normal if let Some(m) = &app.list_move => (
+        Mode::Normal if let Some((what, busy)) = moving(app) => (
             "NORMAL",
-            Some(if m.busy {
-                "saving list order…".to_string()
+            Some(if busy {
+                format!("saving {what} order…")
             } else {
-                "move list: j/k move · Enter save · Esc cancel".to_string()
+                format!("move {what}: j/k move · Enter save · Esc cancel")
             }),
         ),
         Mode::Normal => ("NORMAL", None),
@@ -193,8 +198,8 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
     // narrow one), and the warnings are cut to what remains.
     let avail = (area.width as usize).saturating_sub(width(&badge));
     let error_first = app.mode == Mode::Query || error_first(app, task_rows);
-    let under_shown = error_first
-        || (app.mode == Mode::Normal && app.list_move.is_none() && app.message.is_none());
+    let under_shown =
+        error_first || (app.mode == Mode::Normal && moving(app).is_none() && app.message.is_none());
     let needs = match prefix {
         Some(_) => Some(2 + app.input.width()),
         None => under

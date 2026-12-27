@@ -23,23 +23,44 @@ impl ListMove {
     fn unmoved(&self) -> bool {
         self.original().eq(self.order.iter().map(String::as_str))
     }
+}
 
-    fn shift(&mut self, delta: isize) {
-        let at = self.order.iter().position(|l| *l == self.id).unwrap_or(0);
-        let to = (at as isize + delta).clamp(0, self.order.len() as isize - 1) as usize;
-        let id = self.order.remove(at);
-        self.order.insert(to, id);
-    }
+/// What a key does in move mode, for a list as for a filter.
+pub(super) enum MoveKey {
+    /// The order may have changed.
+    Moved,
+    Cancel,
+    Save,
+}
 
-    fn jump(&mut self, top: bool) {
-        let at = self.order.iter().position(|l| *l == self.id).unwrap_or(0);
-        let id = self.order.remove(at);
-        if top {
-            self.order.insert(0, id);
-        } else {
-            self.order.push(id);
+/// Apply `k` to `order`, in which `id` is being moved. `pending` holds a first `g`.
+pub(super) fn move_key(
+    order: &mut Vec<String>,
+    id: &str,
+    k: KeyEvent,
+    pending: &mut Option<char>,
+) -> MoveKey {
+    let before = pending.take();
+    let at = order.iter().position(|l| l == id).unwrap_or(0);
+    let last = order.len().saturating_sub(1);
+    let to = match k.code {
+        KeyCode::Char('j' | 'J') | KeyCode::Down => (at + 1).min(last),
+        KeyCode::Char('k' | 'K') | KeyCode::Up => at.saturating_sub(1),
+        KeyCode::Char('G') => last,
+        KeyCode::Char('g') if before == Some('g') => 0,
+        KeyCode::Char('g') => {
+            *pending = Some('g');
+            at
         }
+        KeyCode::Esc => return MoveKey::Cancel,
+        KeyCode::Enter => return MoveKey::Save,
+        _ => at,
+    };
+    if to != at {
+        let moved = order.remove(at);
+        order.insert(to, moved);
     }
+    MoveKey::Moved
 }
 
 impl App {
@@ -108,7 +129,6 @@ impl App {
     }
 
     pub(super) fn list_move_key(&mut self, k: KeyEvent) -> Outcome {
-        let pending = self.pending.take();
         if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
             return Outcome::Quit;
         }
@@ -116,21 +136,9 @@ impl App {
         if mv.busy {
             return Outcome::Continue;
         }
-        match k.code {
-            KeyCode::Char('j' | 'J') | KeyCode::Down => mv.shift(1),
-            KeyCode::Char('k' | 'K') | KeyCode::Up => mv.shift(-1),
-            KeyCode::Char('G') => mv.jump(false),
-            KeyCode::Char('g') if pending == Some('g') => mv.jump(true),
-            KeyCode::Char('g') => self.pending = Some('g'),
-            KeyCode::Esc => {
-                self.cancel_list_move();
-                return Outcome::Continue;
-            }
-            KeyCode::Enter if mv.unmoved() => {
-                self.cancel_list_move();
-                return Outcome::Continue;
-            }
-            KeyCode::Enter => {
+        match move_key(&mut mv.order, &mv.id, k, &mut self.pending) {
+            MoveKey::Moved => {}
+            MoveKey::Save if !mv.unmoved() => {
                 mv.busy = true;
                 return Outcome::ManageList(ListAction::Reorder {
                     ids: mv.order.clone(),
@@ -138,7 +146,10 @@ impl App {
                     expected: mv.expected.clone(),
                 });
             }
-            _ => {}
+            MoveKey::Cancel | MoveKey::Save => {
+                self.cancel_list_move();
+                return Outcome::Continue;
+            }
         }
         self.follow_moved_list();
         Outcome::Continue

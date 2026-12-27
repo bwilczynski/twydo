@@ -86,7 +86,7 @@ gets no answer within 8 seconds, it says
 | `o` / `i` in the sidebar | create a list / edit the list or [filter](#saved-filters) |
 | `dd` in the sidebar | delete the list or filter, after a question |
 | `Ctrl-s` in Search | save the search as a [filter](#saved-filters) |
-| `m` in the sidebar | move the selected list within its heading ([Reordering lists](#reordering-lists)) |
+| `m` in the sidebar | move the selected list or [filter](#saved-filters) within its heading ([Reordering lists](#reordering-lists)) |
 | `Enter` on a parent | expand or collapse its items, in every view |
 | `f` | [search](#search) across all lists, from any pane; on a saved filter, with its query |
 | `/`, then `n` / `N` | filter the current view by title and notes; `Enter` keeps the filter, `Esc` clears it. The filter is edited like any [text field](#editing-text) |
@@ -352,6 +352,8 @@ lists included.
   its tasks, opens Search with its query instead, so that you see the results while you change it; `Ctrl-s` there
   offers the same name. This replaces the query Search held.
 - **Deleting.** `dd` in the sidebar, then `y`. The tasks stay.
+- **Reordering.** `m` moves a filter among the others, with the keys of [Reordering lists](#reordering-lists).
+  `Enter` saves the order to `config.toml`; if the filters changed meanwhile, the move is cancelled.
 - On the card, `Tab` moves between the fields, `Enter` or `Ctrl-s` saves and `Esc` closes; it asks first if you
   changed something. `u` does not undo a change of a filter.
 - These write `config.toml`, also through a symlink, and leave the rest of the file as it is. If the filter was

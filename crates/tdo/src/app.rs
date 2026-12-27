@@ -21,7 +21,7 @@ pub use recovery::{Confirmation, RecoveryPanel};
 pub use sync_activity::SyncActivity;
 pub use sync_state::ClientSync;
 
-pub use filters::{FilterResults, Found, NotSaved};
+pub use filters::{FilterMove, FilterResults, Found, NotSaved};
 pub use list_move::ListMove;
 pub use lists::{CollectionBackups, ListAction, ListCompletion, server_values};
 pub use newrow::NewRow;
@@ -215,6 +215,8 @@ pub struct App {
     pub collection_backups: Option<CollectionBackups>,
     /// A list being moved within its sidebar heading (`m` in the sidebar).
     pub list_move: Option<ListMove>,
+    /// A filter being moved (`m` on it in the sidebar).
+    pub filter_move: Option<FilterMove>,
     pub recovery: Option<RecoveryPanel>,
     pub confirmation: Option<Confirmation>,
     pub snapshot: Snapshot,
@@ -336,6 +338,7 @@ impl App {
             filter_form: None,
             collection_backups: None,
             list_move: None,
+            filter_move: None,
             recovery: None,
             confirmation: None,
             snapshot,
@@ -414,7 +417,7 @@ impl App {
     /// only the TUI has, follows Done, and the saved filters follow Search.
     pub fn sidebar_entries(&self) -> Vec<SidebarEntry> {
         let lists = self.with_move_overlay(sidebar(&self.snapshot));
-        filters::with_filters(search::with_search_entry(lists), &self.snapshot)
+        self.with_filters(search::with_search_entry(lists))
     }
 
     /// The selectable sidebar entries, in display order; `sidebar_cursor` indexes this.
@@ -590,6 +593,7 @@ impl App {
             .unwrap_or(0)
             .min(items.len().saturating_sub(1));
         self.recheck_list_move();
+        self.recheck_filter_move();
         self.follow_moved_list();
         // Reopening a detached Done child can nest it beneath a collapsed parent.
         // Reveal its ancestors before restoring the cursor to the reopened task.
@@ -841,6 +845,9 @@ impl App {
     fn normal_key(&mut self, k: KeyEvent) -> Outcome {
         if self.list_move.is_some() {
             return self.list_move_key(k);
+        }
+        if self.filter_move.is_some() {
+            return self.filter_move_key(k);
         }
         if self.show_errors {
             match k.code {

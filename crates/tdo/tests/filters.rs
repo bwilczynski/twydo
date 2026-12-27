@@ -538,6 +538,112 @@ fn a_save_does_not_confirm_a_change_the_card_has_not_shown() {
     }
 }
 
+fn three() -> Vec<Filter> {
+    vec![f("A", "is:open"), f("B", "is:done"), f("C", "due:today")]
+}
+
+fn order(a: &App) -> String {
+    let items = a.sidebar_items();
+    let name = |v: &View| match v {
+        View::Filter(n) => Some(n.clone()),
+        _ => None,
+    };
+    items.iter().filter_map(name).collect()
+}
+
+fn moving(name: &str) -> App {
+    let mut a = app(&three());
+    select(&mut a, name);
+    press(&mut a, "m");
+    assert!(a.filter_move.is_some());
+    a
+}
+
+#[test]
+fn a_filter_moves_with_the_keys_of_a_list() {
+    let mut a = moving("B");
+    for (keys, want) in [
+        ("k", "BAC"),
+        ("K", "BAC"),
+        ("j", "ABC"),
+        ("J", "ACB"),
+        ("j", "ACB"),
+        ("gg", "BAC"),
+        ("G", "ACB"),
+    ] {
+        press(&mut a, keys);
+        assert_eq!(order(&a), want, "{keys}");
+        assert_eq!(a.sidebar_items()[a.sidebar_cursor], view("B"), "{keys}");
+    }
+    a.handle_key(code(KeyCode::Up));
+    assert_eq!(order(&a), "ABC");
+    a.handle_key(code(KeyCode::Down));
+    assert_eq!((order(&a), a.view.clone()), ("ACB".into(), view("B")));
+    line_with(&mut a, "⌕↕B");
+    line_with(&mut a, "move filter: j/k move · Enter save · Esc cancel");
+}
+
+#[test]
+fn esc_and_an_unmoved_enter_write_nothing() {
+    for (keys, end) in [("G", KeyCode::Esc), ("jk", KeyCode::Enter)] {
+        let mut a = moving("A");
+        press(&mut a, keys);
+        assert_eq!(a.handle_key(code(end)), Outcome::Continue);
+        assert!(a.filter_move.is_none());
+        assert_eq!(order(&a), "ABC");
+        assert_eq!(a.sidebar_items()[a.sidebar_cursor], view("A"));
+    }
+}
+
+#[test]
+fn enter_sends_the_order_once_and_the_cursor_stays_on_the_filter() {
+    for refused in [false, true] {
+        let mut a = moving("A");
+        press(&mut a, "G");
+        let change = sent(a.handle_key(code(KeyCode::Enter)));
+        let names = ["B", "C", "A"].map(String::from).to_vec();
+        let expected = three();
+        assert_eq!(change, Change::Reorder { expected, names });
+        press(&mut a, "gg");
+        a.handle_key(code(KeyCode::Enter));
+        a.handle_key(code(KeyCode::Esc));
+        assert_eq!(order(&a), "BCA", "keys during the save");
+        line_with(&mut a, "saving filter order…");
+        if refused {
+            // Another window took B away: its list shows, whatever was being moved.
+            a.reload(snapshot(&[f("A", "is:open"), f("C", "due:today")]));
+            assert_eq!(order(&a), "AC");
+            a.filter_finished(&change, Err("the filter changed".into()));
+            assert_eq!(a.message.as_deref(), Some("the filter changed"));
+        } else {
+            let mut now = three();
+            now.rotate_left(1);
+            saved(&mut a, &change, &now);
+            assert_eq!(order(&a), "BCA");
+            assert_eq!(a.message.as_deref(), Some("Filter order saved"));
+        }
+        assert!(a.filter_move.is_none());
+        assert_eq!(a.sidebar_items()[a.sidebar_cursor], view("A"));
+    }
+}
+
+#[test]
+fn an_idle_move_is_cancelled_when_the_filters_change() {
+    let mut a = moving("B");
+    press(&mut a, "k");
+    a.reload(snapshot(&three()));
+    assert_eq!(order(&a), "BAC", "nothing changed");
+    let mut other = three();
+    other[2].query = "is:done".into();
+    a.reload(snapshot(&other));
+    assert!(a.filter_move.is_none());
+    assert_eq!(order(&a), "ABC");
+    assert_eq!(
+        a.message.as_deref(),
+        Some("filters changed; move cancelled")
+    );
+}
+
 #[test]
 fn the_answer_to_a_delete_leaves_a_card_opened_meanwhile() {
     for result in [Ok(()), Err(NotSaved::from("the filter changed"))] {
@@ -649,6 +755,25 @@ fn a_card_never_turns_to_another_filter_that_looks_like_its_text() {
     assert!(card_error(&a).contains("exists already"));
     let form = a.filter_form.as_ref().unwrap();
     assert_eq!(form.original, Some(f("A", "is:done")));
+}
+
+#[test]
+fn a_move_or_delete_undone_elsewhere_is_not_reported_as_kept() {
+    let mut a = moving("A");
+    press(&mut a, "G");
+    let change = sent(a.handle_key(code(KeyCode::Enter)));
+    let mut now = three();
+    now.rotate_left(1);
+    now[0].query = "due:<7d".into();
+    saved(&mut a, &change, &now);
+    assert!(a.message.clone().unwrap().contains("changed again"));
+    let old = f("F", "is:open");
+    let mut a = app(std::slice::from_ref(&old));
+    select(&mut a, "F");
+    press(&mut a, "dd");
+    let change = sent(press(&mut a, "y"));
+    saved(&mut a, &change, &[f("F", "is:done")]);
+    assert!(a.message.clone().unwrap().contains("added again"));
 }
 
 #[test]
