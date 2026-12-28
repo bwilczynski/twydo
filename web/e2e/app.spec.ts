@@ -89,6 +89,20 @@ test("capture from Inbox and from Today", async ({ page }, info) => {
   ).toBeVisible();
 });
 
+test("a cancelled subtask shows a cross and reopens", async ({ page }) => {
+  await page.getByRole("button", { name: /Synthetic packing/ }).click();
+  const umbrella = (verb: string) => page.getByRole("checkbox", { name: `${verb} Synthetic umbrella` });
+  const row = page.locator("li.row", { has: umbrella("Reopen") });
+  await expect(umbrella("Reopen")).toBeChecked();
+  await expect(row).toHaveClass(/cancelled/);
+  await expect(page.getByText("Items · 2 open")).toBeVisible();
+  await umbrella("Reopen").click();
+  await expect(page.getByRole("status")).toContainText('Reopened "Synthetic umbrella"');
+  await expect(umbrella("Complete")).not.toBeChecked();
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(umbrella("Reopen")).toBeChecked();
+});
+
 test("tick and untick a subtask", async ({ page }, info) => {
   await page.getByRole("button", { name: /Synthetic packing/ }).click();
   await expect(page.getByRole("heading", { name: "Synthetic packing" })).toBeVisible();

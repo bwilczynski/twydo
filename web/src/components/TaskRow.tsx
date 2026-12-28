@@ -31,7 +31,7 @@ export function TaskRow({
     if (motion && li.current) li.current.style.setProperty("--h", `${li.current.scrollHeight}px`);
   }, [motion]);
   const leaving = motion === "leaving";
-  const cls = ["row", finished && "done", motion].filter(Boolean).join(" ");
+  const cls = ["row", finished && "done", row.cancelled && "cancelled", motion].filter(Boolean).join(" ");
   return (
     <li ref={li} class={cls} style={{ "--depth": row.depth }} aria-hidden={leaving || undefined}>
       <button
@@ -39,7 +39,7 @@ export function TaskRow({
         role="checkbox"
         class="check"
         aria-checked={finished}
-        aria-label={`Complete ${row.title}`}
+        aria-label={row.cancelled ? `Cancelled ${row.title}` : `Complete ${row.title}`}
         disabled={finished || busy || disabled || leaving || !!row.blocked}
         onClick={onToggle}
       />

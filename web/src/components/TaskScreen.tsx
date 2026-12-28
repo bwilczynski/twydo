@@ -102,7 +102,7 @@ export function TaskScreen({
           Edit
         </button>
       </div>
-      <header class={done ? "task-head done" : "task-head"}>
+      <header class={["task-head", done && "done", done && task.cancelled && "cancelled"].filter(Boolean).join(" ")}>
         <Check
           title={task.title}
           done={done}
@@ -228,7 +228,7 @@ function ItemRow({
 }) {
   const urgent = child.overdue || child.due_today;
   return (
-    <li class={done ? "row done" : "row"}>
+    <li class={["row", done && "done", done && child.cancelled && "cancelled"].filter(Boolean).join(" ")}>
       <Check title={child.title} done={done} disabled={disabled || busy || !!child.blocked} onClick={() => onToggle(!done)} />
       <button type="button" class="body" onClick={onOpen}>
         <span class="title">{child.title}</span>
