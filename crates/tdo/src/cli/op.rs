@@ -87,12 +87,24 @@ pub enum OpCommand {
     Complete {
         uid: String,
         /// Also complete the open subtasks
+        #[arg(long, conflicts_with = "cancel_rest")]
+        all: bool,
+        /// Cancel the open subtasks
+        #[arg(long)]
+        cancel_rest: bool,
+        #[arg(long, help = WAIT_HELP)]
+        wait: bool,
+    },
+    /// Cancel a task that is not needed; a repeating one skips this occurrence
+    Cancel {
+        uid: String,
+        /// Also cancel the open subtasks
         #[arg(long)]
         all: bool,
         #[arg(long, help = WAIT_HELP)]
         wait: bool,
     },
-    /// Reopen a completed task
+    /// Reopen a completed or cancelled task
     Reopen {
         uid: String,
         #[arg(long, help = WAIT_HELP)]
@@ -445,6 +457,30 @@ fn edit_changes(a: &EditArgs, cfg: &Config, today: NaiveDate) -> Result<Vec<Chan
     Ok(changes)
 }
 
+/// Refuses when the task `uid` has open subtasks, naming the flag to `pass`.
+fn no_open_subtasks(
+    snap: &twydo_core::views::Snapshot,
+    uid: &str,
+    pass: &str,
+) -> Result<(), Failure> {
+    let Some(i) = snap.find(uid) else {
+        return Ok(());
+    };
+    // The new format names its subtasks, counted from the files' own links.
+    let (open, word) = match snap.family(i) {
+        Some(f) => (f.open_subtasks as usize, "subtask"),
+        None => (snap.open_items(i), "item"),
+    };
+    if open == 0 {
+        return Ok(());
+    }
+    Err(Failure::Blocked(format!(
+        "\"{}\" has {open} open {word}{}; pass {pass}",
+        snap.tasks[i].summary,
+        if open == 1 { "" } else { "s" }
+    )))
+}
+
 fn report(f: Failure) -> i32 {
     match f {
         Failure::Blocked(m) => {
@@ -661,23 +697,30 @@ fn run_inner(target: &Target, cmd: OpCommand) -> Result<(), Failure> {
                 uid: a.uid,
             }
         }
-        OpCommand::Complete { uid, all, wait: w } => {
+        OpCommand::Complete {
+            uid,
+            cancel_rest: true,
+            wait: w,
+            ..
+        } => {
             wait = w;
-            if !all && let Some(i) = snap.find(&uid) {
-                // The new format names its subtasks, counted from the files' own links.
-                let (open, word) = match snap.family(i) {
-                    Some(f) => (f.open_subtasks as usize, "subtask"),
-                    None => (snap.open_items(i), "item"),
-                };
-                if open > 0 {
-                    return Err(Failure::Blocked(format!(
-                        "\"{}\" has {open} open {word}{}; pass --all to complete them too",
-                        snap.tasks[i].summary,
-                        if open == 1 { "" } else { "s" }
-                    )));
-                }
+            Op::CompleteCancelRest { uid }
+        }
+        OpCommand::Complete {
+            uid, all, wait: w, ..
+        } => {
+            wait = w;
+            if !all {
+                no_open_subtasks(&snap, &uid, "--all to complete them too")?;
             }
             Op::Complete { uid }
+        }
+        OpCommand::Cancel { uid, all, wait: w } => {
+            wait = w;
+            if !all {
+                no_open_subtasks(&snap, &uid, "--all to cancel them too")?;
+            }
+            Op::Cancel { uid }
         }
         OpCommand::Reopen { uid, wait: w } => {
             wait = w;
