@@ -224,8 +224,15 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
             .filter(|_| under_shown)
             .map(|(text, _)| text.width()),
     };
-    if let Some(needs) = needs {
-        let reserve = needs.min((avail / 2).max(avail.min(12)));
+    // A question keeps its answers, whatever that leaves of the warnings.
+    let answers = app
+        .message
+        .as_deref()
+        .filter(|_| app.asking() && !error_first)
+        .map(|m| answers(m).width());
+    if let Some(needs) = needs.or(answers) {
+        let least = answers.unwrap_or(0).max(avail / 2).max(avail.min(12));
+        let reserve = needs.min(least);
         if width(&rest) + reserve > avail {
             rest = cut(rest, avail - reserve);
         }
@@ -263,7 +270,15 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
                 Span::styled(p, theme::warning())
             }
             (Some(p), _) => Span::raw(p),
-            (None, Some(m)) => Span::styled(m.clone(), theme::warning()),
+            (None, Some(m)) => {
+                let room = avail.saturating_sub(width(&rest));
+                let text = if app.asking() {
+                    fit_question(m, room)
+                } else {
+                    m.clone()
+                };
+                Span::styled(text, theme::warning())
+            }
             (None, None) if let Some((text, style)) = under => Span::styled(text, style),
             (None, None) if app.focus == Pane::Sidebar => Span::styled(SIDEBAR_HINTS, dim()),
             (None, None) if app.view == View::Search => Span::styled(SEARCH_HINTS, dim()),
@@ -288,6 +303,31 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
         let r = Rect::new(area.x + area.width - w, area.y, w, area.height.min(1));
         f.render_widget(Paragraph::new(pos).alignment(Alignment::Right), r);
     }
+}
+
+/// A question about a task in at most `room` cells, if it can be: the quoted title gives way
+/// first, then all but the answers.
+fn fit_question(m: &str, room: usize) -> String {
+    let over = m.width().saturating_sub(room);
+    if over == 0 {
+        return m.to_string();
+    }
+    if let (Some(from), Some(to)) = (m.find('"'), m.rfind('"')) {
+        let title = &m[from + 1..to.max(from + 1)];
+        if title.width() > over {
+            let short = truncate(title, title.width() - over);
+            return format!("{}{short}{}", &m[..=from], &m[to..]);
+        }
+    }
+    answers(m).to_string()
+}
+
+/// What a question about a task says to press.
+fn answers(m: &str) -> &str {
+    // The title is in quotes and may hold anything.
+    let rest = m.rfind('"').map_or(m, |i| &m[i + 1..]);
+    let at = rest.rfind(": ").or_else(|| rest.rfind("? "));
+    at.map_or(m, |i| &rest[i + 2..])
 }
 
 /// What can be typed next on the `:` line, in the `room` behind it. Nothing when the first name

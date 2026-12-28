@@ -88,13 +88,21 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     ];
     if let Some((done, total)) = subtask_count(&app.snapshot, idx) {
         lines.push(Line::from(vec![
-            // The one label wider than the column without custom fields.
+            // Wider than the column without custom fields.
             Span::styled(pad("Subtasks", column.max(9)), dim()),
             Span::raw(format!("{done}/{total}")),
         ]));
     }
-    if let (Status::Completed, Some(d)) = (t.status, &t.completed) {
-        lines.push(field("Done", past_date(d, app.now)));
+    if let Some(d) = t.closed_at() {
+        let at = past_date(d, app.now);
+        lines.push(match t.status {
+            // Wider than the column without custom fields.
+            Status::Cancelled => Line::from(vec![
+                Span::styled(pad("Cancelled", column.max(10)), dim()),
+                Span::raw(at),
+            ]),
+            _ => field("Done", at),
+        });
     }
     if let Some(d) = &t.due {
         let mut due = relative_date(d, app.now);
@@ -160,7 +168,7 @@ fn children(app: &App, idx: usize) -> Vec<Line<'static>> {
     }
     let (mut open, done): (Vec<usize>, Vec<usize>) = kids
         .iter()
-        .partition(|&&c| !matches!(snap.tasks[c].status, Status::Completed | Status::Cancelled));
+        .partition(|&&c| snap.tasks[c].status == Status::Open);
     open.sort_by(|&a, &b| compare_items(snap, app.now.timezone(), a, b));
     let mut lines = vec![
         Line::raw(""),
@@ -181,13 +189,23 @@ fn children(app: &App, idx: usize) -> Vec<Line<'static>> {
         }
         lines.push(Line::from(spans));
     }
-    // On the new format the count matches `Subtasks d/n`: no completed copies, no cancelled.
-    let done = done
-        .iter()
-        .filter(|&&c| snap.tasks[c].copy_of.is_none() && snap.tasks[c].status == Status::Completed)
-        .count();
-    if done > 0 {
-        lines.push(Line::styled(format!("+ {done} completed"), dim()));
+    // No copies of either kind; the completed ones match `Subtasks d/n`.
+    let closed = |status: Status, word: &str| {
+        let n = done
+            .iter()
+            .filter(|&&c| snap.tasks[c].copy_of.is_none() && snap.tasks[c].status == status)
+            .count();
+        (n > 0).then(|| format!("{n} {word}"))
+    };
+    let closed: Vec<String> = [
+        closed(Status::Completed, "completed"),
+        closed(Status::Cancelled, "cancelled"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !closed.is_empty() {
+        lines.push(Line::styled(format!("+ {}", closed.join(", ")), dim()));
     }
     // Nothing to expand when every task is a row of its own here (or none belongs here).
     if app.nested_count(idx) > 0 {

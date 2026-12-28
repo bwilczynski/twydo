@@ -326,6 +326,11 @@ const HELP: &[(&str, &str, bool)] = &[
     ),
     ("x  Space", "toggle done", false),
     (
+        "X",
+        "cancel: not needed; a repeating task skips this one",
+        false,
+    ),
+    (
         "o  O",
         "new task below / above (Enter save, Tab card)",
         false,

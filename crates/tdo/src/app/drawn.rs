@@ -86,6 +86,8 @@ pub struct Drawn {
     row: Option<DrawnRow>,
     conflict: Option<String>,
     message: Option<String>,
+    /// The key whose question about the selected task is on the status line.
+    asked: Option<char>,
     /// The saved filter that keys would act on; under its card, the one a save replaces.
     filter: Option<Filter>,
     /// What of the backups panel keys would act on.
@@ -254,6 +256,7 @@ impl App {
                 .get(self.conflict_cursor)
                 .map(|c| c.id.clone()),
             message: self.message.clone(),
+            asked: self.pending.filter(|_| self.asking()),
             filter: match &self.filter_form {
                 Some(form) => form.original.clone(),
                 None => self.filter_at_hand().cloned(),
@@ -296,6 +299,12 @@ impl App {
         }
         let unseen = !ctrl
             && match (drawn.owner, k.code) {
+                // It answers what to do with the open subtasks; alone it would cancel the parent.
+                (Owner::Rows | Owner::Conflicts, KeyCode::Char('X'))
+                    if drawn.asked == Some('x') && current.asked != drawn.asked =>
+                {
+                    true
+                }
                 (Owner::Sidebar, KeyCode::Char('i' | 'd' | 'm' | 'f')) => filter_changed,
                 (Owner::Panel, KeyCode::Enter | KeyCode::Char('r' | 'R' | 'y' | 'u')) => {
                     drawn.backups != current.backups

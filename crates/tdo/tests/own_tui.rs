@@ -19,6 +19,7 @@ use tdo::ui::draw;
 use tdo::write::{Request, result_text};
 use twydo_core::config::{Config, StorageFormat};
 use twydo_core::edit::Op;
+use twydo_core::model::Status;
 use twydo_core::views::{NEXT_7_DAYS, Snapshot, View};
 use twydo_daemon::protocol::methods::{WriteOutcome, WriteResult};
 use twydo_daemon::protocol::wire::{from_wire, to_wire};
@@ -255,7 +256,7 @@ fn confirm_uses_family_facts() {
     assert_eq!(o, Outcome::Continue);
     assert_eq!(
         a.message.as_deref(),
-        Some("complete \"parent\" and its 2 open subtasks? x to confirm")
+        Some("complete \"parent\"? 2 open subtasks: x complete them · X cancel them")
     );
     let op = write_op(press(&mut a, "x"));
     assert_eq!(
@@ -274,7 +275,7 @@ fn confirm_uses_family_facts() {
     press(&mut b, "x");
     assert_eq!(
         b.message.as_deref(),
-        Some("complete \"top\" and its 1 open subtask? x to confirm")
+        Some("complete \"top\"? 1 open subtask: x complete it · X cancel it")
     );
 
     // A task without subtasks completes at once.
@@ -282,6 +283,174 @@ fn confirm_uses_family_facts() {
     press(&mut c, "3");
     let op = write_op(press(&mut c, "x"));
     assert_eq!(op, Op::Complete { uid: "solo".into() });
+}
+
+#[test]
+fn a_parent_asks_what_to_do_with_its_open_subtasks() {
+    let uid = || "parent".to_string();
+    let first = "complete \"parent\"? 2 open subtasks: x complete them · X cancel them";
+    let second = "cancel \"parent\" and its 2 open subtasks? press X again";
+    for (keys, asked, want) in [
+        (
+            ["x", "X"],
+            first,
+            Some(Op::CompleteCancelRest { uid: uid() }),
+        ),
+        (["x", " "], first, Some(Op::Complete { uid: uid() })),
+        (["X", "X"], second, Some(Op::Cancel { uid: uid() })),
+        // Another key in between answers no.
+        (["x", "g"], first, None),
+        (["X", "g"], second, None),
+    ] {
+        let mut a = app_on("views");
+        press(&mut a, "3");
+        select(&mut a, "parent");
+        assert_eq!(press(&mut a, keys[0]), Outcome::Continue);
+        assert_eq!(a.message.as_deref(), Some(asked));
+        let got = press(&mut a, keys[1]);
+        match want {
+            Some(op) => assert_eq!(write_op(got), op, "{keys:?}"),
+            None => {
+                assert_eq!(got, Outcome::Continue);
+                assert_eq!(a.message, None, "{keys:?}");
+            }
+        }
+    }
+    // After the second question `x` starts over with the first.
+    let mut a = app_on("views");
+    press(&mut a, "3");
+    select(&mut a, "parent");
+    press(&mut a, "X");
+    assert_eq!(press(&mut a, "x"), Outcome::Continue);
+    assert_eq!(a.message.as_deref(), Some(first));
+}
+
+#[test]
+fn the_answers_stay_on_a_narrow_line() {
+    let long = "A trip with a title that is far longer than the line can hold";
+    let mut a = app_on("views");
+    press(&mut a, "3");
+    let i = a.snapshot.find("parent").unwrap();
+    a.snapshot.tasks[i].summary = long.into();
+    select(&mut a, long);
+    press(&mut a, "x");
+    for width in [80, 60, 44] {
+        let t = render(&mut a, width, 20);
+        let last = t.lines().last().unwrap();
+        assert!(
+            last.contains("x complete them · X cancel them"),
+            "{width}: {last}"
+        );
+        assert_eq!(last.contains("complete \"A tr"), width == 80, "{last}");
+    }
+}
+
+/// The answer to a question that a reload took away must not act as a command of its own.
+#[test]
+fn an_answer_whose_question_is_gone_is_dropped() {
+    let (_dir, mut a) = family(&[("top", None), ("step", Some("top"))]);
+    press(&mut a, "3");
+    select(&mut a, "top");
+    press(&mut a, "x");
+    let drawn = a.drawn();
+    // The step was completed elsewhere; the parent's own file is the same.
+    let mut wire = to_wire(&a.snapshot, 2);
+    let step = wire
+        .tasks
+        .iter_mut()
+        .find(|t| t.task.uid == "step")
+        .unwrap();
+    step.task.status = Status::Completed;
+    let top = wire.tasks.iter_mut().find(|t| t.task.uid == "top").unwrap();
+    top.family.as_mut().unwrap().open_subtasks = 0;
+    a.reload(from_wire(wire));
+    let key = KeyEvent::new(KeyCode::Char('X'), KeyModifiers::NONE);
+    assert_eq!(a.key_drawn(key, a.now, &drawn), Outcome::Continue);
+    let said = "the view changed; check the selection and try again";
+    assert_eq!(a.message.as_deref(), Some(said));
+}
+
+#[test]
+fn a_question_goes_before_the_sync_state_on_a_narrow_line() {
+    let mut a = app_on("views");
+    press(&mut a, "3");
+    select(&mut a, "parent");
+    a.set_sync(Some(common::client_sync(&twydo_core::sync::SyncSummary {
+        status: twydo_core::sync::status::SyncStatus {
+            last_success: Some(a.now.to_utc()),
+            ..Default::default()
+        },
+        pending: 0,
+        conflicts: Vec::new(),
+        off: false,
+        queued: 0,
+    })));
+    let before = render(&mut a, 80, 20);
+    assert!(
+        before.lines().last().unwrap().contains("synced"),
+        "{before}"
+    );
+    press(&mut a, "x");
+    for width in [80, 60, 44] {
+        let t = render(&mut a, width, 20);
+        let last = t.lines().last().unwrap();
+        assert!(
+            last.contains("x complete them · X cancel them"),
+            "{width}: {last}"
+        );
+    }
+}
+
+#[test]
+fn punctuation_in_a_title_does_not_hide_the_answer() {
+    for title in [
+        "Trip: Book the train to the coast",
+        "Why? Ask \"them\": then go to town",
+    ] {
+        for (key, answer) in [
+            ("x", "x complete them · X cancel them"),
+            ("X", "press X again"),
+        ] {
+            let mut a = app_on("views");
+            press(&mut a, "3");
+            let i = a.snapshot.find("parent").unwrap();
+            a.snapshot.tasks[i].summary = title.into();
+            select(&mut a, title);
+            press(&mut a, key);
+            for width in [80, 60, 44] {
+                let t = render(&mut a, width, 20);
+                let last = t.lines().last().unwrap();
+                assert!(last.contains(answer), "{width}: {last}");
+            }
+        }
+    }
+}
+
+#[test]
+fn capital_x_cancels_reopens_and_leaves_done_tasks_alone() {
+    let (_dir, mut a) = family(&[("solo", None)]);
+    press(&mut a, "3");
+    select(&mut a, "solo");
+    let solo = || "solo".to_string();
+    assert_eq!(write_op(press(&mut a, "X")), Op::Cancel { uid: solo() });
+    let i = a.snapshot.find("solo").unwrap();
+    a.snapshot.tasks[i].status = Status::Cancelled;
+    a.snapshot.tasks[i].cancelled =
+        Some(twydo_core::ical::value::IcalDateTime::Utc(a.now.to_utc()));
+    press(&mut a, "3");
+    select(&mut a, "solo");
+    for k in ["X", "x", " "] {
+        assert_eq!(
+            write_op(press(&mut a, k)),
+            Op::Reopen { uid: solo() },
+            "{k:?}"
+        );
+    }
+    a.snapshot.tasks[i].status = Status::Completed;
+    a.snapshot.tasks[i].completed = a.snapshot.tasks[i].cancelled.clone();
+    assert_eq!(press(&mut a, "X"), Outcome::Continue);
+    let said = a.message.as_deref().unwrap();
+    assert_eq!(said, "\"solo\" is done; reopen it before you cancel it");
 }
 
 #[test]

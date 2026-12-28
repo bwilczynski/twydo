@@ -31,9 +31,9 @@
 - **Tasks** (middle): the current view under date-group headers. Each row starts with its
   status: `○` open, `✓` done, `✗` cancelled, `↺` repeating (with its rule on the right). A
   A parent shows its live subtask count, for example `[2/3]`. The bar on the left is
-  the list's colour. Overdue rows are red. Completed titles are struck through, including
-  selected rows, parents and their completed subtasks. A task's [tags](#tags) follow its title, dim.
-- **Details** (right): the selected task's list, dates, repeat, alerts, [tags](#tags), [custom fields](#custom-fields), warnings, its subtasks and notes. A completed task has a `Done` line with the day and time it was completed, as in `Mon 2 Nov 14:32`, when they are recorded. The pane appears when the terminal is at least 110 columns wide, and is empty while the sidebar has focus.
+  the list's colour. Overdue rows are red. Titles of completed and cancelled tasks are struck through, including
+  selected rows, parents and subtasks. A task's [tags](#tags) follow its title, dim.
+- **Details** (right): the selected task's list, dates, repeat, alerts, [tags](#tags), [custom fields](#custom-fields), warnings, its subtasks and notes. A completed task has a `Done` line with the day and time it was completed, as in `Mon 2 Nov 14:32`, when they are recorded; a cancelled one has a `Cancelled` line. The pane appears when the terminal is at least 110 columns wide, and is empty while the sidebar has focus.
 - **Status line**: the mode (`NORMAL`, `INSERT`, `COMMAND`), the focused pane, key hints or the
   last message, and the open view with the task cursor's position in it (only the
   view's name while the sidebar has focus). An indicator appears when files could not be read
@@ -113,7 +113,8 @@ These act when the Tasks or Details pane has focus.
 
 | Key | What it does |
 |---|---|
-| `x` / `Space` | complete the selected task; on a completed task, reopen it. On a parent with open subtasks it asks first: press `x` or `Space` again to confirm, any other key cancels |
+| `x` / `Space` | complete the selected task; on a completed or cancelled task, reopen it. On a parent with open subtasks it asks first: `x` or `Space` completes them too, `X` [cancels](#cancelling-a-task) them, any other key means no |
+| `X` | [cancel](#cancelling-a-task) the task: it is not needed. On a repeating task, skip this occurrence; on a cancelled task, reopen it |
 | `t` / `T` | due today / tomorrow (a timed due keeps its time; on a repeating task, [only this occurrence](#due-keys-on-a-repeating-task)) |
 | `]` / `[` | due one day later / earlier (no due date: counts from today) |
 | `}` / `{` | due one week later / earlier |
@@ -143,6 +144,18 @@ meant for a card, picker or question that has just closed does nothing. Your own
 for a sync does not count when it appears, so `]]]` keeps working; anything else that changed with it
 does. On a terminal too short to show the selected conflict or preserved list, the keys that choose it
 do nothing.
+
+### Cancelling a task
+
+`X` closes a task you do not need ([what is written](tasks.md#cancelling)). The row gets `✗`.
+
+- On a parent with open subtasks it asks: `cancel "Trip to Oslo" and its 3 open subtasks? press X again`.
+- `x` on such a parent offers both: `complete "Trip to Oslo"? 3 open subtasks: x complete them · X cancel them`.
+  Take the second when the rest of a checklist was not needed this time. On a narrow terminal the title
+  is shortened, never the answers.
+- On a repeating task it skips this occurrence, and the status line says `skipped`.
+- On a completed task nothing is written: reopen it first.
+- `u` takes back the whole step.
 
 ### Cloning a task
 
@@ -337,13 +350,13 @@ choices on its list card (keep my change, keep the server's, and so on).
 
 ## Views and completed work
 
-No Scheduled view exists. Future-start tasks remain visible in All and their lists. Today includes started open tasks, placed in In Progress unless due today or overdue. Next 7 Days shows what All shows, trimmed to open tasks due within the next seven days (overdue tasks included, completed work and undated tasks left out); a subtask whose parent is not in the view shows on its own row with its parent's name. All and list views include completed work from the last 30 days under Done; the Done view includes completed tasks grouped by completion date.
+No Scheduled view exists. Future-start tasks remain visible in All and their lists. Today includes started open tasks, placed in In Progress unless due today or overdue. Next 7 Days shows what All shows, trimmed to open tasks due within the next seven days (overdue tasks included, completed work and undated tasks left out); a subtask whose parent is not in the view shows on its own row with its parent's name. All and list views include tasks completed or cancelled in the last 30 days under Done; the Done view includes all of them, grouped by the day they were closed.
 
 Sidebar counts describe unfinished work, including future-start tasks; completed rows do not
 increase them. The dedicated Done view shows its completed total. A completed child of an open parent appears separately in Done with parent context;
 an open child with no due or start date counts as being in its open parent's section.
 Otherwise `Enter` expands or collapses the family's items as before.
-Completing a task or item keeps the cursor on the same row, selecting the next task or
+Completing or cancelling a task or item keeps the cursor on the same row, selecting the next task or
 item when one follows, rather than following the completed task into Done. At the end of open
 work, it selects the previous open row if one remains; otherwise it clamps to the remaining
 rows. Reopening a completed child expands its ancestors so the reopened task stays selected.
@@ -377,8 +390,8 @@ NEXT 7 DAYS                                            1
   dimmed; no key acts on them. `Enter` does nothing. `Esc` puts the last good query back and goes to
   its results. If that one is wrong by now too (its list was deleted, say), `Esc` empties the line.
 - **Rows** work as in other views and name their list; a narrow pane drops that column first. Open
-  tasks come first, in the usual date groups, by due. Completed ones follow under DONE, newest first,
-  then cancelled ones.
+  tasks come first, in the usual date groups, by due. Completed and cancelled ones follow together under
+  DONE, newest first; those without a known time come last.
 - **Subtasks** that match have rows of their own. A parent that matches starts collapsed; `Enter`
   shows its other subtasks, of any status.
 - **A task that stops matching** after an edit leaves the results.
