@@ -2,6 +2,7 @@
 
 mod due_save;
 mod effects;
+pub mod standing;
 
 pub use due_save::{DueSave, due_save, movable_rule};
 pub use effects::{

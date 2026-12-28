@@ -13,6 +13,7 @@ use super::{WriteError, io_error};
 use crate::admission::Blocked;
 use crate::edit::{Op, file_name};
 use crate::ical::{self, Calendar};
+use crate::own::standing::Planned;
 use crate::views::Snapshot;
 
 /// The gate and the plan: the journal entry `op` produces on the files loaded in `snap`,
@@ -67,6 +68,7 @@ pub(super) fn plan_in(
             .chain(plan.source_families)
             .collect(),
         notices,
+        standings: plan.standings,
     })
 }
 
@@ -88,6 +90,8 @@ pub(super) struct Plan {
     /// when the entry is committed.
     pub(super) sources: Vec<(String, String)>,
     pub(super) source_families: Vec<FamilyGuard>,
+    /// The subtasks passed over because of their state (`rel`, state); checked at the commit only.
+    pub(super) standings: Vec<Planned>,
 }
 
 /// The loaded resource an operation targets.

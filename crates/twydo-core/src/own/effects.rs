@@ -109,6 +109,9 @@ pub struct Effects {
     pub passed_over: Vec<usize>,
     /// The original's family, whose membership must not change before the clone is written.
     pub cloned_head: Option<Head>,
+    /// The subtasks that a completion or a reopening passes over because of their state. They may
+    /// change otherwise, but must still be passed over when it is written.
+    pub bystanders: Vec<usize>,
     /// Set for a completion only.
     pub completion: Option<Completion>,
     /// The rank a task being created takes; none for a top-level one.
@@ -419,6 +422,7 @@ impl Cx<'_> {
             heads: Vec::new(),
             cloned: Vec::new(),
             passed_over: Vec::new(),
+            bystanders: Vec::new(),
             cloned_head: None,
             completion: None,
             new_rank: None,
@@ -509,6 +513,7 @@ impl Cx<'_> {
                 heads: vec![created],
                 cloned: Vec::new(),
                 passed_over: Vec::new(),
+                bystanders: Vec::new(),
                 cloned_head: None,
                 completion: None,
                 new_rank: None,
@@ -533,6 +538,7 @@ impl Cx<'_> {
             heads: vec![self.head(p)?, created],
             cloned: Vec::new(),
             passed_over: Vec::new(),
+            bystanders: Vec::new(),
             cloned_head: None,
             completion: None,
             new_rank: Some(rank),
@@ -640,6 +646,7 @@ impl Cx<'_> {
             heads,
             cloned: Vec::new(),
             passed_over: Vec::new(),
+            bystanders: Vec::new(),
             cloned_head: None,
             completion: None,
             new_rank,
@@ -699,6 +706,8 @@ impl Cx<'_> {
             };
             if touched {
                 e.changed.push(Member { idx: j, role });
+            } else {
+                e.bystanders.push(j);
             }
         }
         e.heads.push(self.head(i)?);
@@ -724,6 +733,8 @@ impl Cx<'_> {
             let role = self.role(j);
             if matches!(role, Role::CompletedSub | Role::ExhaustedSub) {
                 e.changed.push(Member { idx: j, role });
+            } else {
+                e.bystanders.push(j);
             }
         }
         e.heads.push(self.head(i)?);
@@ -749,6 +760,7 @@ impl Cx<'_> {
                 role: Role::Target,
             }],
             passed_over: Vec::new(),
+            bystanders: Vec::new(),
             cloned_head: Some(self.head(i)?),
             completion: None,
             new_rank: None,

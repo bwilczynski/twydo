@@ -334,6 +334,7 @@ pub fn commit(locked: &Locked<'_>, plan: &Plan, ctx: &Ctx<'_>) -> Result<String,
         family: None,
         families: plan.families.clone(),
         notices: Vec::new(),
+        standings: Vec::new(),
     };
     locked.commit(prepared, ctx)
 }

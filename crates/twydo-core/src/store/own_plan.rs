@@ -21,6 +21,7 @@ use crate::edit::own as edit;
 use crate::edit::{Change, EditError, Op, new_uid};
 use crate::form::NO_CHANGES;
 use crate::model::fields::stamp_of;
+use crate::own::standing::Standing;
 use crate::own::{Effects, Head, Role, Slot, Subject, effects};
 use crate::views::Snapshot;
 
@@ -432,8 +433,14 @@ impl Work<'_> {
             sources.push(self.planner.target(self.snap, uid)?.hold());
         }
         let source_families = self.guards(self.fx.cloned_head.as_slice(), &sources)?;
+        let mut standings = Vec::new();
+        for &i in &self.fx.bystanders {
+            let t = &self.snap.tasks[i];
+            standings.push((self.planner.rel(&t.path)?, Standing::of(t)));
+        }
         Ok(OwnPlan {
             plan: Plan {
+                standings,
                 sources,
                 source_families,
                 families,

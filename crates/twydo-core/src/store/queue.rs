@@ -20,6 +20,7 @@ use crate::config::Config;
 use crate::edit::{Change, Op};
 use crate::ical::{self, Calendar};
 use crate::model::tags::shown;
+use crate::own::standing::{self, Planned};
 use crate::vdir::LoadReport;
 use crate::views::Snapshot;
 
@@ -60,6 +61,11 @@ pub struct Prepared {
     /// entry. Empty on the legacy format.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notices: Vec<String>,
+    /// The subtasks a completion or a reopening passes over because of their state: each must
+    /// still have it when the entry is committed. Not kept in the entry, so an undo does not
+    /// depend on it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub standings: Vec<Planned>,
 }
 
 /// What a queued item does.
@@ -222,11 +228,11 @@ fn typed_values(item: &Item) -> Vec<String> {
 }
 
 /// Whether every file `item` was planned against still holds what it read: its writes'
-/// `before` and, for an op, its holds. Otherwise the drain will refuse it.
+/// `before` and, for an op, its holds and the state of the subtasks it passes over. Otherwise the drain will refuse it.
 fn base_matches(item: &Item, report: &LoadReport, vdir: &Path) -> bool {
-    let holds: &[(String, String)] = match &item.kind {
-        Kind::Op { prepared, .. } => &prepared.holds,
-        Kind::Revert { .. } => &[],
+    let (holds, standings) = match &item.kind {
+        Kind::Op { prepared, .. } => (&prepared.holds[..], &prepared.standings[..]),
+        Kind::Revert { .. } => Default::default(),
     };
     let source = |rel: &str| report.sources.get(&vdir.join(rel)).map(Vec::as_slice);
     item.writes()
@@ -235,6 +241,8 @@ fn base_matches(item: &Item, report: &LoadReport, vdir: &Path) -> bool {
         && holds
             .iter()
             .all(|(rel, bytes)| source(rel) == Some(bytes.as_bytes()))
+        && standing::moved(standings, |rel| Ok(source(rel).map(<[u8]>::to_vec)))
+            .is_ok_and(|m| m.is_none())
 }
 
 /// Each loaded file is parsed at most once for the family guards of one [`lay_over`].

@@ -50,6 +50,7 @@ fn item(op: Op, now: DateTime<Utc>) -> Item {
                 holds: vec![("work/a.ics".to_string(), "old".to_string())],
                 family: None,
                 families: Vec::new(),
+                standings: Vec::new(),
             },
         },
         storage: Default::default(),

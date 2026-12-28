@@ -667,6 +667,7 @@ mod sync {
                     holds: Vec::new(),
                     family: None,
                     families: Vec::new(),
+                    standings: Default::default(),
                 },
             },
             storage: Default::default(),
