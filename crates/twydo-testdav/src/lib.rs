@@ -12,6 +12,10 @@
 //! - `slow_write` (a flag with the seconds as its value): a PROPPATCH sleeps that long, after
 //!   it is logged and before it is applied.
 //! - `delete_status_once`: return this status for the next collection DELETE without deleting.
+//! - `sync_updates`: allow changing and deleting a resource with `If-Match`, as ordinary sync
+//!   does; without it an upload can only create.
+//! - `hang_puts_after` (a number): once a collection has that many resources, a PUT is not
+//!   applied and gets no answer for `hang_seconds`.
 //! - `calls.log`: one line per authenticated request method, plus `DISCOVER`, `SYNC` and
 //!   `METASYNC` from the script.
 
@@ -327,6 +331,7 @@ impl FakeDav {
             root: root.to_path_buf(),
             stop: stop.clone(),
             inventories: Arc::default(),
+            writing: Arc::default(),
             port,
         };
         let handle = thread::spawn(move || server.run(listener));
@@ -391,6 +396,8 @@ struct Server {
     /// Depth-1 listings of a collection since its last named property read: the `changed`
     /// fault alters the listing from the second one on.
     inventories: Arc<Mutex<HashMap<String, u32>>>,
+    /// Held while a resource is changed: a sync sends several at once.
+    writing: Arc<Mutex<()>>,
     port: u16,
 }
 
@@ -592,6 +599,7 @@ impl Server {
             ["dav", "alice", id] => self.collection(request, id, depth),
             ["dav", "alice", id, name] if method == "GET" => self.resource(request, id, name),
             ["dav", "alice", id, name] if method == "PUT" => self.put(request, id, name),
+            ["dav", "alice", id, name] if method == "DELETE" => self.delete(request, id, name),
             _ => reply(404, ""),
         }
     }
@@ -906,9 +914,17 @@ impl Server {
         if !create && update.is_none() {
             return reply(403, "");
         }
+        let writing = Arc::clone(&self.writing);
+        let guard = writing.lock().unwrap();
         let mut state = read_state(&root);
         if state["collections"].get(id).is_none() {
             return reply(404, "");
+        }
+        let limit = flag_get(&root, "hang_puts_after").and_then(|v| v.parse::<usize>().ok());
+        if limit.is_some_and(|limit| self.resources(&state["collections"][id]).len() >= limit) {
+            drop(guard);
+            self.sleep(self.hang_seconds());
+            return Reply::Drop;
         }
         let resource = state["collections"][id]["resources"].get(name);
         if (create && resource.is_some())
@@ -944,6 +960,26 @@ impl Server {
             headers: vec![("ETag", etag)],
             body: Vec::new(),
         }
+    }
+
+    fn delete(&mut self, request: &Request, id: &str, name: &str) -> Reply {
+        let root = self.root.clone();
+        if flag_get(&root, "sync_updates").is_none() {
+            return reply(403, "");
+        }
+        let _guard = self.writing.lock().unwrap();
+        let mut state = read_state(&root);
+        let Some(resource) = state["collections"][id]["resources"].get(name) else {
+            return reply(404, "");
+        };
+        let etag = resource["etag"].as_str();
+        if request.headers.get("if-match").map(String::as_str) != etag {
+            return reply(412, "");
+        }
+        let all = state["collections"][id]["resources"].as_object_mut();
+        all.expect("it has a resource").remove(name);
+        write_state(&root, &state);
+        reply(204, "")
     }
 
     fn resource(&mut self, request: &Request, id: &str, name: &str) -> Reply {
@@ -1161,6 +1197,7 @@ mod port_tests {
             root: root.path().to_path_buf(),
             stop: Arc::default(),
             inventories: Arc::default(),
+            writing: Arc::default(),
             port,
         };
         let running = server.clone();

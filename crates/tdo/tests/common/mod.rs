@@ -21,6 +21,14 @@ use twydo_daemon::server::{Daemon, DaemonHandle, DaemonOptions};
 
 pub const WAIT: Duration = Duration::from_secs(15);
 
+/// `PATH` with the built `tdo` first, for the conflict hook, which calls it by name.
+pub fn path_with_tdo() -> std::ffi::OsString {
+    let bin = Path::new(env!("CARGO_BIN_EXE_tdo")).parent().unwrap();
+    let old = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&old));
+    std::env::join_paths(path).unwrap()
+}
+
 /// A directory for sockets: Unix socket paths are limited to about 104 bytes, so it lives
 /// directly under `/tmp`, and it is mode 0700 because the daemon refuses any other.
 pub fn short_socket_dir() -> tempfile::TempDir {

@@ -144,3 +144,66 @@ fn export_dir_writes_a_filesystem_layout() {
         "Alpha"
     );
 }
+
+#[test]
+fn a_resource_is_deleted_only_for_a_sync_that_knows_its_version() {
+    let root = tempfile::tempdir().unwrap();
+    let dav = FakeDav::start(root.path());
+    add_collection(root.path(), "a", "A", "#112233");
+    twydo_testdav::add_resource(root.path(), "a", "x.ics", "\"v1\"", BODY);
+    let at = "/dav/alice/a/x.ics";
+    let (now, old) = ("If-Match: \"v1\"\r\n", "If-Match: \"v0\"\r\n");
+    assert_eq!(request(&dav, "DELETE", at, now, "").0, 403);
+    flag(root.path(), "sync_updates");
+    assert_eq!(request(&dav, "DELETE", at, "", "").0, 412);
+    assert_eq!(request(&dav, "DELETE", at, old, "").0, 412);
+    assert_eq!(resources(root.path(), "a").len(), 1);
+    assert_eq!(request(&dav, "DELETE", at, now, "").0, 204);
+    assert!(resources(root.path(), "a").is_empty());
+    assert_eq!(request(&dav, "DELETE", at, now, "").0, 404);
+}
+
+#[test]
+fn uploads_at_the_same_time_all_arrive() {
+    let root = tempfile::tempdir().unwrap();
+    let dav = FakeDav::start(root.path());
+    add_collection(root.path(), "a", "A", "#112233");
+    std::thread::scope(|s| {
+        for i in 0..40 {
+            let dav = &dav;
+            s.spawn(move || {
+                let at = format!("/dav/alice/a/{i}.ics");
+                assert_eq!(request(dav, "PUT", &at, NEW, BODY).0, 201);
+            });
+        }
+    });
+    assert_eq!(resources(root.path(), "a").len(), 40);
+}
+
+#[test]
+fn an_upload_over_the_limit_is_not_applied() {
+    let root = tempfile::tempdir().unwrap();
+    let dav = FakeDav::start(root.path());
+    add_collection(root.path(), "a", "A", "#112233");
+    flag_value(root.path(), "hang_puts_after", "0");
+    flag_value(root.path(), "hang_seconds", "0.1");
+    let port = dav
+        .url()
+        .split(':')
+        .nth(2)
+        .unwrap()
+        .split('/')
+        .next()
+        .unwrap()
+        .to_string();
+    let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+    let text = format!(
+        "PUT /dav/alice/a/x.ics HTTP/1.1\r\n{AUTH}{NEW}Content-Length: {}\r\n\r\n{BODY}",
+        BODY.len()
+    );
+    stream.write_all(text.as_bytes()).unwrap();
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw);
+    assert!(raw.is_empty());
+    assert!(resources(root.path(), "a").is_empty());
+}
