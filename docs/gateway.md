@@ -173,7 +173,8 @@ that view's capture list, as in the desktop; the New task sheet opens full scree
 `tasks.get` (one task and its children). `tasks.form` (the edit form's starting values and checks) and `settings.get` (the Settings
 screen's versions, server host and sync state) are phone-only. Only the phone role may
 write: through `op.submit` it may create (any list, kind, due, start, repeat and parent), save,
-complete, reopen and delete; `edit`, `move`, `create_at`, `reorder`, `reparent` and `clone` stay refused.
+complete, reopen and delete; `edit`, `move`, `create_at`, `reorder`, `reparent`, `clone` and
+`cancel` stay refused. A cancelled task shows a cross in its circle; the task screen can reopen it.
 The daemon applies the same structural checks to phone and desktop writes.
 
 | Role | Methods | `op.submit` ops |

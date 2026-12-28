@@ -411,9 +411,9 @@ fn shared(r: &LoadReport) -> HashSet<String> {
     out
 }
 
-/// Whether the task was completed, reopened or advanced between the two versions.
+/// Whether the task was completed, cancelled, reopened or advanced between the two versions.
 fn moved_on(a: &Task, b: &Task) -> bool {
-    (a.status == Status::Open) != (b.status == Status::Open) || a.occurrence != b.occurrence
+    a.status != b.status || a.occurrence != b.occurrence
 }
 
 struct Planner<'a> {

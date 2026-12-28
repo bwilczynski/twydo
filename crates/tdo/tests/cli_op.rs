@@ -1903,7 +1903,7 @@ fn an_edit_for_a_completed_occurrence_exits_1() {
 
 #[test]
 fn the_stamp_of_another_days_next_occurrence_is_refused() {
-    use twydo_core::edit::own::{Repeated, complete_repeating};
+    use twydo_core::edit::own::{Closing, Repeated, close_repeating};
     let env = Env::on_new_format();
     let text = synthetic_task(
         REPEAT_UID,
@@ -1914,8 +1914,9 @@ fn the_stamp_of_another_days_next_occurrence_is_refused() {
     fs::write(task_path(&env, REPEAT_UID), &text).unwrap();
     // The same completion made on another day elsewhere.
     let then = chrono::DateTime::parse_from_rfc3339("2020-01-01T12:00:00Z").unwrap();
-    let other = complete_repeating(
+    let other = close_repeating(
         &twydo_core::ical::parse(text.as_bytes()).unwrap(),
+        Closing::Done,
         then.to_utc(),
         chrono_tz::America::New_York,
         "copy",

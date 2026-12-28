@@ -371,7 +371,7 @@ target, and the directory is fsynced. Removals unlink and then fsync the directo
 }
 ```
 
-- `kind`: `create`, `edit`, `complete`, `reopen`, `clone`, `move`, `delete`, `undo` or `redo`.
+- `kind`: `create`, `edit`, `complete`, `cancel`, `reopen`, `clone`, `move`, `delete`, `undo` or `redo`.
 - `uids`: the task UIDs the operation targets (for a family operation: the parent, then every
   UID it created or touched).
 - `stage`: `prepared`, `applied` or `abandoned`.
@@ -397,7 +397,7 @@ target, and the directory is fsynced. Removals unlink and then fsync the directo
   a newly joined subtask. An unreadable calendar resource outside the recorded member
   paths makes the operation refuse when its family membership cannot be determined.
 
-Writes are ordered so that a completed occurrence is created before its live task advances: if
+Writes are ordered so that a completed or cancelled occurrence is created before its live task advances: if
 an operation stops halfway, there is never a live task that has moved on without its history
 copy on disk. Family operations write creates first, then updates, then removals.
 

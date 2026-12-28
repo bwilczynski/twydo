@@ -35,6 +35,7 @@ fn task(uid: &str, list: &str, fields: &[(&str, &str)]) -> Task {
         start: None,
         status: Status::Open,
         completed: None,
+        cancelled: None,
         created: None,
         last_modified: None,
         rrule: None,

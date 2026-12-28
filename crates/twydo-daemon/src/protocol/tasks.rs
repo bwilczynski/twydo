@@ -76,6 +76,9 @@ pub struct TaskDetail {
     pub note: Option<String>,
     /// The task is completed or cancelled.
     pub completed: bool,
+    /// Of a `completed` one: cancelled, not done.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
     /// A queued edit is laid over this task.
     pub pending: bool,
     pub parent: Option<TaskParent>,
@@ -110,6 +113,9 @@ pub struct ChildRow {
     pub overdue: bool,
     pub due_today: bool,
     pub completed: bool,
+    /// Of a `completed` one: cancelled, not done.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
     pub pending: bool,
     pub has_note: bool,
     /// How many children this child has.

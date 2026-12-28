@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use super::alert::{AlertOffset, CustomAlert};
 use super::fields::{FIELD, read_fields, stamp_of};
 use super::tags::read_tags;
-use super::task::{Task, Trigger, date_field, read_alarms, read_status, text_field};
+use super::task::{Status, Task, Trigger, date_field, read_alarms, read_status, text_field};
 use crate::ical::value::{IcalDateTime, parse_date_time, parse_duration, unescape_text};
 use crate::ical::{Calendar, Component};
 use crate::model::repeat::{End, Freq};
@@ -81,6 +81,9 @@ fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
     let created = date_field(c, "CREATED", &mut warnings);
     let last_modified = date_field(c, "LAST-MODIFIED", &mut warnings);
     let status = read_status(c, &mut warnings);
+    let cancelled = (status == Status::Cancelled)
+        .then(|| cancelled_at(c).map(|(_, at)| at))
+        .flatten();
     let parent = parent_links(c).into_iter().next();
 
     let from_completion = match c.prop("X-TWYDO-REPEAT-FROM") {
@@ -107,6 +110,7 @@ fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
     });
     let copy_of = c
         .prop("X-TWYDO-COPY-OF")
+        .filter(|_| status != Status::Cancelled || cancelled_here(c))
         .map(|p| unescape_text(&p.value).trim().to_string());
 
     let alarms = read_alarms(c, &mut warnings);
@@ -120,6 +124,7 @@ fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
         start,
         status,
         completed,
+        cancelled,
         created,
         last_modified,
         rrule: c.prop("RRULE").map(rrule_text),
@@ -246,6 +251,24 @@ struct Facts {
     parent_links: Vec<String>,
     /// Every `UID` property of every task component of the resource, trimmed.
     uids: Vec<String>,
+}
+
+/// When Twydo cancelled the task.
+pub(crate) const CANCELLED: &str = "X-TWYDO-CANCELLED";
+
+/// The property that tells when a cancelled task was cancelled, and its value: Twydo's own, or
+/// for one another program cancelled `COMPLETED`, else the last change.
+pub(crate) fn cancelled_at(todo: &Component) -> Option<(&crate::ical::Property, IcalDateTime)> {
+    [CANCELLED, "COMPLETED", "LAST-MODIFIED"]
+        .into_iter()
+        .filter_map(|n| todo.prop(n))
+        .find_map(|p| Some((p, crate::ical::value::parse_date_time(p).ok()?)))
+}
+
+/// Whether Twydo recorded when it cancelled the task. Of the tasks with a copy link only such a
+/// one is a skipped occurrence; one without is a step that another program cancelled.
+pub(crate) fn cancelled_here(todo: &Component) -> bool {
+    cancelled_at(todo).is_some_and(|(p, _)| p.name.eq_ignore_ascii_case(CANCELLED))
 }
 
 /// The text of an RRULE property, as the model and the editors both read it: trimmed.
@@ -407,8 +430,8 @@ fn unknown_zone_warning(v: &IcalDateTime) -> Option<String> {
 ///
 /// 1. 2Do format; 2. recurrence overrides, `RDATE`/`EXDATE`, or more than one `UID`;
 /// 3. a repeated singleton property; 4. a missing `UID`; 5. a date that does not parse;
-/// 6. a `STATUS` Twydo does not write (`IN-PROCESS`, `CANCELLED`, anything but `NEEDS-ACTION`
-///    and `COMPLETED`); 7. more than one parent; 8. a duplicate `UID`; 9. a repeat rule not
+/// 6. a `STATUS` Twydo does not write (`IN-PROCESS`, anything but `NEEDS-ACTION`, `COMPLETED` and
+///    `CANCELLED`); 7. more than one parent; 8. a duplicate `UID`; 9. a repeat rule not
 ///    supported (with its repeat mode); 10. parent not found or in another list; 11. parent
 ///    cycle; 12. third level; 13. start and due do not fit.
 ///
@@ -421,26 +444,6 @@ pub fn classify(
     tasks: &mut [Task],
     sources: &HashMap<PathBuf, Vec<u8>>,
     tz: Tz,
-) -> (HashMap<PathBuf, Vec<String>>, HashSet<String>) {
-    classify_with(tasks, sources, tz, false)
-}
-
-/// [`classify`] with reason 6 left out for `CANCELLED`: a cancelled task reads as an open one,
-/// so what shows is its other defect, if any. For the one case design section 10 allows a
-/// cancelled subtask to travel with its parent.
-pub(crate) fn classify_ignoring_cancelled(
-    tasks: &mut [Task],
-    sources: &HashMap<PathBuf, Vec<u8>>,
-    tz: Tz,
-) {
-    classify_with(tasks, sources, tz, true);
-}
-
-fn classify_with(
-    tasks: &mut [Task],
-    sources: &HashMap<PathBuf, Vec<u8>>,
-    tz: Tz,
-    ignore_cancelled: bool,
 ) -> (HashMap<PathBuf, Vec<String>>, HashSet<String>) {
     let mut reasons: Vec<Option<String>> = vec![None; tasks.len()];
     let mut paths_of: HashMap<String, HashSet<PathBuf>> = HashMap::new();
@@ -496,12 +499,8 @@ fn classify_with(
             Some(format!("invalid {name}"))
         } else {
             let status = f.status.as_deref().map(str::to_ascii_uppercase);
-            let status = match status.as_deref() {
-                Some("CANCELLED") if ignore_cancelled => Some("NEEDS-ACTION"),
-                other => other,
-            };
-            match status {
-                None | Some("NEEDS-ACTION" | "COMPLETED") => {
+            match status.as_deref() {
+                None | Some("NEEDS-ACTION" | "COMPLETED" | "CANCELLED") => {
                     if f.parent_links.len() > 1 {
                         Some("more than one parent".to_string())
                     } else {
@@ -509,7 +508,6 @@ fn classify_with(
                     }
                 }
                 Some("IN-PROCESS") => Some("status in progress is not supported".to_string()),
-                Some("CANCELLED") => Some("cancelled".to_string()),
                 Some(_) => Some(format!(
                     "status {} is not supported",
                     f.status.as_deref().unwrap_or_default()

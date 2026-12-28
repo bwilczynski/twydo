@@ -7,7 +7,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use common::own::OwnEnv;
 use twydo_core::admission;
-use twydo_core::edit::own::{self as edit, Notice, Repeated};
+use twydo_core::edit::own::{self as edit, Closing, Notice, Repeated};
 use twydo_core::edit::{Change, Due, NewTask, Op, Placement};
 use twydo_core::store::journal::{Journal, Stage, new_op_id};
 use twydo_core::store::{Submitted, WriteError};
@@ -821,7 +821,7 @@ fn line(text: &str, name: &str) -> Option<String> {
 
 /// Complete the repeating task `body` at `at`: the live text and the copy's.
 fn advance_at(body: &str, at: DateTime<Utc>) -> (String, String) {
-    match edit::complete_repeating(&cal_of(body), at, warsaw(), "copy-1").unwrap() {
+    match edit::close_repeating(&cal_of(body), Closing::Done, at, warsaw(), "copy-1").unwrap() {
         Repeated::Advanced { live, copy } => (text_of(&live), text_of(&copy)),
         Repeated::Ended(_) => panic!("the series ended"),
     }
@@ -919,7 +919,7 @@ fn after_done_uses_the_local_completion_day() {
 fn the_effects_and_the_editor_decide_the_end_alike() {
     let ends = |body: &str| {
         matches!(
-            edit::complete_repeating(&cal_of(body), now(), warsaw(), "copy-1").unwrap(),
+            edit::close_repeating(&cal_of(body), Closing::Done, now(), warsaw(), "copy-1").unwrap(),
             Repeated::Ended(_)
         )
     };
@@ -946,7 +946,7 @@ fn the_effects_and_the_editor_decide_the_end_alike() {
 fn count_and_until_end_in_place() {
     let body = "DUE;VALUE=DATE:20270131\nRRULE:FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=1\n";
     let Repeated::Ended(done) =
-        edit::complete_repeating(&cal_of(body), now(), warsaw(), "copy-1").unwrap()
+        edit::close_repeating(&cal_of(body), Closing::Done, now(), warsaw(), "copy-1").unwrap()
     else {
         panic!("COUNT=1 ends the series");
     };
@@ -1010,7 +1010,7 @@ const EXPECTED_COMPLETED: &str = "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Synthe
 const EXPECTED_REOPENED: &str = "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Synthetic//EN\nBEGIN:VTODO\nUID:a\nSUMMARY:a\nSTATUS:NEEDS-ACTION\nPERCENT-COMPLETE:0\nDUE;VALUE=DATE:20270310\nX-TWYDO-ORDER:2\nDTSTAMP:20270301T100500Z\nLAST-MODIFIED:20270301T100500Z\nBEGIN:VALARM\nACTION:DISPLAY\nDESCRIPTION:r\nTRIGGER;RELATED=END:-PT10M\nEND:VALARM\nEND:VTODO\nEND:VCALENDAR\n";
 
 #[test]
-fn complete_repeating_copies_and_advances() {
+fn close_repeating_copies_and_advances() {
     let body = "DTSTART;VALUE=DATE:20270101\nDUE;VALUE=DATE:20270131\n\
                 RRULE:FREQ=MONTHLY;BYMONTHDAY=-1\nX-TWYDO-START-DAY:1\n\
                 BEGIN:VALARM\nACTION:DISPLAY\nDESCRIPTION:r\nTRIGGER;RELATED=END:-PT10M\nEND:VALARM\n";
@@ -1092,7 +1092,7 @@ fn completing_a_completed_task_is_refused() {
     );
     assert_eq!(why, "only an open task can be completed");
     let mut done = cal_of("STATUS:COMPLETED\n");
-    assert!(edit::complete(&mut done, now()).is_err());
+    assert!(edit::close(&mut done, Closing::Done, now()).is_err());
     let mut open = cal_of("");
     assert!(edit::reopen(&mut open, now()).is_err());
 }
@@ -1356,7 +1356,7 @@ fn uid_cal(uid: &str, extra: &str) -> twydo_core::ical::Calendar {
 fn a_copy_of_a_uid_with_escapes_reads_back_as_that_uid() {
     for uid in [r"a\,b", r"a\;b", r"a\\b"] {
         let cal = uid_cal(uid, "DUE:20270310T090000\nRRULE:FREQ=DAILY\n");
-        match edit::complete_repeating(&cal, now(), warsaw(), "copy-1").unwrap() {
+        match edit::close_repeating(&cal, Closing::Done, now(), warsaw(), "copy-1").unwrap() {
             Repeated::Advanced { copy, .. } => {
                 let todo = copy.root.children_named("VTODO").next().unwrap();
                 let p = todo.prop("X-TWYDO-COPY-OF").unwrap();
@@ -1402,6 +1402,7 @@ fn a_member_copy_of_a_uid_with_escapes_reads_back_as_that_uid() {
     let step = twydo_core::recur::Step::Days(1);
     let adv = edit::advance_member(
         &cal,
+        Closing::Done,
         "copy-m",
         "parent",
         "parent-copy",

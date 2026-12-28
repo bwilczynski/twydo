@@ -53,6 +53,7 @@ impl TaskBuilder {
             start: None,
             status: Status::Open,
             completed: None,
+            cancelled: None,
             created: None,
             last_modified: None,
             rrule: None,

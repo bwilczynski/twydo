@@ -11,7 +11,7 @@ use super::store::Affected;
 use crate::conflicts::field_differences;
 use crate::dateinput::local_parts;
 use crate::details::{alert_lines, repeat_text};
-use crate::ical::value::IcalDateTime;
+use crate::ical::value::{IcalDateTime, Resolved};
 use crate::model::fields::Per;
 use crate::model::{Status, Task};
 use crate::vdir::LoadReport;
@@ -164,6 +164,17 @@ fn day(d: &IcalDateTime, tz: Tz) -> String {
     }
 }
 
+/// [`day`] with the seconds and the offset, which tells apart the two passes of a repeated hour.
+fn instant(d: &IcalDateTime, tz: Tz) -> String {
+    match d.resolve(tz).0 {
+        Resolved::Instant(t) => {
+            let local = t.with_timezone(&tz);
+            local.format("%Y-%m-%d %H:%M:%S %:z").to_string()
+        }
+        Resolved::Date(d) => d.format("%Y-%m-%d").to_string(),
+    }
+}
+
 fn status(s: Status) -> &'static str {
     match s {
         Status::Open => "open",
@@ -174,13 +185,14 @@ fn status(s: Status) -> &'static str {
 
 /// Everything of the task that no named field shows, except the change stamps.
 fn others(source: &[u8]) -> Vec<String> {
-    const SHOWN: [&str; 18] = [
+    const SHOWN: [&str; 19] = [
         "SUMMARY",
         "DESCRIPTION",
         "DUE",
         "DTSTART",
         "STATUS",
         "COMPLETED",
+        "X-TWYDO-CANCELLED",
         "PERCENT-COMPLETE",
         "RELATED-TO",
         "RRULE",
@@ -240,6 +252,14 @@ pub fn fields(a: &Task, a_src: &[u8], b: &Task, b_src: &[u8], tz: Tz) -> Vec<Fie
         Some(status(a.status).into()),
         Some(status(b.status).into()),
     );
+    let (before, after) = (date(&a.cancelled), date(&b.cancelled));
+    if before == after && a.cancelled != b.cancelled {
+        // Within one minute, or in the hour a clock change repeats.
+        let exact = |d: &Option<IcalDateTime>| d.as_ref().map(|d| instant(d, tz));
+        add("cancelled", exact(&a.cancelled), exact(&b.cancelled));
+    } else {
+        add("cancelled", before, after);
+    }
     add("due", date(&a.due), date(&b.due));
     add("start", date(&a.start), date(&b.start));
     add("repeat", repeat_text(a, tz), repeat_text(b, tz));

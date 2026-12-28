@@ -105,6 +105,7 @@ fn task(start: Option<IcalDateTime>) -> Task {
         start,
         status: Status::Open,
         completed: None,
+        cancelled: None,
         created: None,
         last_modified: None,
         rrule: None,

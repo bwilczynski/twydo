@@ -20,6 +20,7 @@ fn task(uid: &str, summary: &str) -> Task {
         start: None,
         status: Status::Open,
         completed: None,
+        cancelled: None,
         created: None,
         last_modified: None,
         rrule: None,
@@ -91,7 +92,11 @@ fn success_messages_for_single_tasks() {
             "moved to Two",
         ),
     ] {
-        assert_eq!(success_message(&snap, &op), expected, "{op:?}");
+        assert_eq!(
+            success_message(&snap, &op, chrono::Utc::now()),
+            expected,
+            "{op:?}"
+        );
     }
 }
 
@@ -140,7 +145,7 @@ fn family_messages_count_the_children_the_operation_affects() {
             snap.tasks[0].status = Completed;
         }
         assert_eq!(
-            success_message(&snap, &op),
+            success_message(&snap, &op, chrono::Utc::now()),
             expected,
             "{op:?}: {statuses:?}"
         );

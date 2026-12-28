@@ -109,7 +109,7 @@ held as emptied on the server. It goes with `--list` or `--task`, not with `--al
 - A subtask whose parent still exists in another list is blocked, because a family cannot be in two lists,
   unless a copy of the parent is already in the new list. Name both with `--task`, or restore without `--to`.
 - `--changed` and the other options below are about copies that are already in the list.
-- For a repeating task with copies you completed since the backup, the preview warns that the same one may now
+- For a repeating task with copies completed or skipped since the backup, the preview warns that the same one may now
   be there twice.
 
 `tdo op undo` removes the copies again. If they were the only tasks of the list and had already synced, the
@@ -122,7 +122,7 @@ and names the option for what it leaves alone.
 
 | Option | Also puts back |
 |---|---|
-| `--changed` | the old version of tasks that changed since the backup. One that was completed, reopened or repeated since only when you name it with `--task` |
+| `--changed` | the old version of tasks that changed since the backup. One that was completed, cancelled, reopened or repeated since only when you name it with `--task` |
 | `--changed --rewind` | those too, without naming them: finished tasks open again and repeating ones go back |
 | `--replace-damaged` | tasks whose file cannot be read now, and tasks that Twydo can no longer edit but could in the backup |
 
@@ -134,7 +134,7 @@ and names the option for what it leaves alone.
   another task or is not text.
 - Twydo cannot tell damage from something another app added on purpose. Read the reasons in the preview
   before you use `--replace-damaged`.
-- An old version of a repeating task rewinds it, but the completed copies made since stay. The preview names
+- An old version of a repeating task rewinds it, but the closed copies made since stay. The preview names
   such tasks.
 
 ## After a faulty release

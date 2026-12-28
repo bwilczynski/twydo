@@ -37,6 +37,10 @@ pub struct QueryTask {
     /// `open`, `completed` or `cancelled`.
     pub status: String,
     pub completed: Option<String>,
+    /// When a cancelled task was cancelled, as far as its file tells. A daemon from before
+    /// cancelling leaves it out.
+    #[serde(default)]
+    pub cancelled: Option<String>,
     pub due: Option<String>,
     pub series_due: Option<String>,
     /// The raw repeat rule.

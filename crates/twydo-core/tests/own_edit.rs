@@ -2,7 +2,7 @@ use chrono::{NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use twydo_core::config::StorageFormat;
 use twydo_core::dateinput::{DueShift, input_text, shift_due};
-use twydo_core::edit::own::{Notice, Repeated, apply_changes, complete_repeating};
+use twydo_core::edit::own::{Closing, Notice, Repeated, apply_changes, close_repeating};
 use twydo_core::edit::{Change, Due};
 use twydo_core::ical::value::IcalDateTime;
 use twydo_core::ical::{Calendar, parse, serialize};
@@ -1113,7 +1113,8 @@ fn a_date_without_a_time_keeps_a_series_in_an_unknown_zone() {
     assert!(has(&c, kept), "{}", text(&c));
     assert!(loaded(&c).series_due.is_some());
 
-    let Repeated::Advanced { live, .. } = complete_repeating(&c, now(), TZ, "copy-1").unwrap()
+    let Repeated::Advanced { live, .. } =
+        close_repeating(&c, Closing::Done, now(), TZ, "copy-1").unwrap()
     else {
         panic!("the series ended");
     };

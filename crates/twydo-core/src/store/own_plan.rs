@@ -17,7 +17,7 @@ use super::WriteError;
 use super::journal::{FamilyGuard, Write};
 use super::plan::{Plan, Planner, create};
 use crate::admission::Blocked;
-use crate::edit::own as edit;
+use crate::edit::own::{self as edit, Closing};
 use crate::edit::{Change, EditError, Op, new_uid};
 use crate::form::NO_CHANGES;
 use crate::model::fields::stamp_of;
@@ -120,7 +120,9 @@ pub(super) fn plan(
             return w.finish();
         }
         Op::Delete { .. } => w.delete()?,
-        Op::Complete { uid } => w.complete(uid)?,
+        Op::Complete { uid } => w.close(uid, Closing::Done, Closing::Done)?,
+        Op::CompleteCancelRest { uid } => w.close(uid, Closing::Done, Closing::Cancelled)?,
+        Op::Cancel { uid } => w.close(uid, Closing::Cancelled, Closing::Cancelled)?,
         Op::Reopen { uid } => w.reopen(uid)?,
         Op::Clone { .. } => w.clone_family()?,
     }
@@ -140,7 +142,7 @@ struct Work<'a> {
     notices: Vec<String>,
     /// The UID allocated for the created task.
     created: Option<String>,
-    /// The UID allocated for the completed copy of a repeating task.
+    /// The UID allocated for the closed copy of a repeating task.
     copy: Option<String>,
     /// The UIDs allocated for the copies of its members, which hang from `copy`, or for the
     /// subtasks of a clone, which hang from `created`.
@@ -178,11 +180,14 @@ impl Work<'_> {
             .collect()
     }
 
-    /// Complete the target: a copy and the live task moved on, the series ended in place, or a
-    /// one-time completion, as the effects decided. Its members follow (design section 5).
-    fn complete(&mut self, uid: &str) -> Result<(), WriteError> {
+    /// Close the target as `how` and its open members as `rest`: a copy and the live task moved
+    /// on, the series ended in place, or a one-time closing, as the effects decided.
+    fn close(&mut self, uid: &str, how: Closing, rest: Closing) -> Result<(), WriteError> {
         use crate::own::Completion;
-        self.kind = "complete";
+        self.kind = match how {
+            Closing::Done => "complete",
+            Closing::Cancelled => "cancel",
+        };
         let t = self.planner.target(self.snap, uid)?;
         self.uids.push(uid.to_owned());
         let members = self.members();
@@ -190,7 +195,7 @@ impl Work<'_> {
             Some(Completion::Advances) => {
                 let copy_uid = new_uid();
                 let repeated =
-                    edit::complete_repeating(&t.cal, self.now, self.snap.tz(), &copy_uid)?;
+                    edit::close_repeating(&t.cal, how, self.now, self.snap.tz(), &copy_uid)?;
                 let edit::Repeated::Advanced { live, copy } = repeated else {
                     return Err(WriteError::Blocked(Blocked(DISAGREE.into())));
                 };
@@ -206,6 +211,7 @@ impl Work<'_> {
                     let tz = self.snap.tz();
                     let adv = edit::advance_member(
                         &m.cal,
+                        rest,
                         &m_copy,
                         uid,
                         &copy_uid,
@@ -230,40 +236,44 @@ impl Work<'_> {
                 self.copy = Some(copy_uid);
             }
             Some(Completion::EndsInPlace) => {
-                let cal = match edit::complete_repeating(&t.cal, self.now, self.snap.tz(), "ended")?
-                {
-                    edit::Repeated::Ended(cal) => cal,
-                    edit::Repeated::Advanced { .. } => {
-                        return Err(WriteError::Blocked(Blocked(DISAGREE.into())));
-                    }
-                };
+                let cal =
+                    match edit::close_repeating(&t.cal, how, self.now, self.snap.tz(), "ended")? {
+                        edit::Repeated::Ended(cal) => cal,
+                        edit::Repeated::Advanced { .. } => {
+                            return Err(WriteError::Blocked(Blocked(DISAGREE.into())));
+                        }
+                    };
                 self.writes.push(t.update(&cal)?);
-                self.members_in_place(members)?;
+                self.members_in_place(members, rest)?;
             }
             _ => {
                 let mut cal = t.cal.clone();
-                edit::complete(&mut cal, self.now)?;
+                edit::close(&mut cal, how, self.now)?;
                 self.writes.push(t.update(&cal)?);
-                self.members_in_place(members)?;
+                self.members_in_place(members, rest)?;
             }
         }
         Ok(())
     }
 
-    /// The open subtasks of a parent that was completed where it is.
-    fn members_in_place(&mut self, members: Vec<(usize, Role)>) -> Result<(), WriteError> {
+    /// The open subtasks of a parent that was closed where it is.
+    fn members_in_place(
+        &mut self,
+        members: Vec<(usize, Role)>,
+        rest: Closing,
+    ) -> Result<(), WriteError> {
         for (idx, _) in members {
             let uid = self.snap.tasks[idx].uid.clone();
             let m = self.planner.target(self.snap, &uid)?;
             let mut cal = m.cal.clone();
-            edit::complete_in_place(&mut cal, self.now)?;
+            edit::close_in_place(&mut cal, rest, self.now)?;
             self.writes.push(m.update(&cal)?);
             self.uids.push(uid);
         }
         Ok(())
     }
 
-    /// Reopen the target and every completed subtask, a series that ended included.
+    /// Reopen the target and every subtask closed the same way, a series that ended included.
     fn reopen(&mut self, uid: &str) -> Result<(), WriteError> {
         self.kind = "reopen";
         let mut all = vec![uid.to_owned()];

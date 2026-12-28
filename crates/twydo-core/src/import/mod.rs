@@ -359,7 +359,8 @@ fn check_read_back(c: &Classified, new: &crate::views::Snapshot) -> Result<(), I
                     "{key}: converted, but the new reader blocks it: {why}"
                 )));
             }
-            (Class::ReadOnly(_), None) => {
+            // The import leaves a cancelled task alone; the new format can write one.
+            (Class::ReadOnly(_), None) if task.status != crate::model::Status::Cancelled => {
                 return Err(ImportError::Refused(format!(
                     "{key}: preserved as read-only, but the new reader would let it be edited"
                 )));

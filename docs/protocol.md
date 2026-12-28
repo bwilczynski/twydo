@@ -87,7 +87,7 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   default list for the others; `today` also sets its due date).
 - `dashboard` is for a display device: one result composed from the core views, with its own
   title, `Dashboard` (it is not a sidebar view), with the default list as `capture`. Its sections come in this order: `overdue`
-  (Today's overdue group), `today`, `completed` (Done's group for today, with `date` set to
+  (Today's overdue group), `today`, `completed` (Done's group for today without the cancelled tasks, with `date` set to
   today), `tomorrow`, `day_after_tomorrow` (Next 7 Days' groups), then All's `next7_days`,
   `next2_weeks`, `next30_days` and `future`. Only top-level rows (`depth` 0) appear, and a
   task appears once: completed today wins over overdue, overdue over a day, a day over
@@ -113,8 +113,9 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
 - `tasks.get` takes `{uid}` and returns one task for a thin client's task screen, with the daemon
   clock and snapshot revision. `task` includes UID, title, list, due and start text, overdue and
   due-today flags, repeat text, alerts, load warnings, edit-block reason, conflict/pending state,
-  completion state, note, parent, subtask count and family-link facts. `children` lists subtasks
-  (open in sibling order, then completed newest first), with their due/status and edit-block
+  completion state (`completed` is true for a cancelled task too, which also has `cancelled`; so do
+  view rows and `children`), note, parent, subtask count and family-link facts. `children` lists subtasks
+  (open in sibling order, then completed and cancelled newest first), with their due/status and edit-block
   details. `form` contains the fields, starting values, previews, alert editability and opaque
   basis needed to open the TUI-equivalent edit form. Unknown UIDs are refused as invalid.
 - `tasks.query` takes `{query}`, a [search query](tasks.md#search), and returns the matching tasks:
@@ -208,7 +209,9 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   outcome and never writes twice, so a client may retry after a lost answer. `op.get` looks an
   outcome up by `op_id` or `request_id`. A refusal names a kind and a message to show as is.
   `{"Clone": {"uid": "trip"}}` is an addition to generation 8: its answer names the new task in `created`, also
-  when it is `queued`. In the schema only the calls list it, as no answer carries it.
+  when it is `queued`. `{"Cancel": {"uid": "trip"}}` [cancels](tasks.md#cancelling) a task with its open
+  subtasks, and `{"CompleteCancelRest": {"uid": "trip"}}` completes a parent and cancels them; they are
+  additions too. In the schema only the calls list the three, as no answer carries them.
 - Read-only reports: `op.check` checks a proposed operation against a snapshot. It takes `based_on` and `op`, and
   returns `{allowed, reason?}`; it does not write.
   `export` returns `{skipped, document}`, the schema 2 document of `tdo export-json`.

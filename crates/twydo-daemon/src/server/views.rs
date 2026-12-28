@@ -215,7 +215,11 @@ fn dashboard_parts(
         .into_iter()
         .flat_map(|g| take(&today_view, g))
         .collect(),
-        completed_today: take(&done, DateGroup::CompletedOn(today)),
+        // A display that does not know the `cancelled` mark would show such a row as done.
+        completed_today: take(&done, DateGroup::CompletedOn(today))
+            .into_iter()
+            .filter(|r| !r.cancelled)
+            .collect(),
         tomorrow: take(&next, DateGroup::Tomorrow),
         day_after: take(&next, DateGroup::DayAfterTomorrow),
         upcoming: [
@@ -458,6 +462,7 @@ fn row(
         overdue,
         due_today,
         completed: t.status != Status::Open,
+        cancelled: t.status == Status::Cancelled,
         note: t.description.clone(),
         repeats: t.rrule.is_some(),
         list: RowList {
@@ -501,6 +506,7 @@ mod tests {
             overdue: false,
             due_today: false,
             completed: false,
+            cancelled: false,
             note: None,
             repeats: false,
             list: RowList {

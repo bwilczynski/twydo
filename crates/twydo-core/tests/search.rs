@@ -43,6 +43,7 @@ fn task(uid: &str) -> Task {
         start: None,
         status: Status::Open,
         completed: None,
+        cancelled: None,
         created: None,
         last_modified: None,
         rrule: None,
@@ -1169,7 +1170,7 @@ fn ordered(s: &Snapshot) -> Vec<&str> {
 }
 
 #[test]
-fn open_by_due_then_done_newest_first_then_cancelled() {
+fn open_by_due_then_done_and_cancelled_newest_first() {
     let s = snap(vec![
         picked(cancelled("cancel-b")),
         picked(completed("done-unknown", None)),
@@ -1180,7 +1181,7 @@ fn open_by_due_then_done_newest_first_then_cancelled() {
         }),
         picked(completed("done-older", Some("2026-01-01"))),
         picked(Task {
-            completed: Some(IcalDateTime::Date(date("2026-11-04"))),
+            cancelled: Some(IcalDateTime::Date(date("2026-11-02"))),
             ..cancelled("cancel-a")
         }),
         picked(Task {
@@ -1203,10 +1204,10 @@ fn open_by_due_then_done_newest_first_then_cancelled() {
                 DateGroup::Done,
                 vec![
                     ("done-newer", 0),
-                    ("done-older", 0),
-                    ("done-unknown", 0),
                     ("cancel-a", 0),
+                    ("done-older", 0),
                     ("cancel-b", 0),
+                    ("done-unknown", 0),
                 ]
             ),
         ]

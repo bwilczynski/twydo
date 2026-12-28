@@ -241,10 +241,16 @@ fn every_subtask_is_open_and_in_the_order_of_the_checklist() {
 
 #[test]
 fn a_cancelled_task_is_cloned_as_open() {
-    let env = env(&[("trip", ics("trip", "STATUS:CANCELLED\n"))]);
-    assert!(env.task("trip").blocked.is_some());
+    let env = env(&[(
+        "trip",
+        ics(
+            "trip",
+            "STATUS:CANCELLED\nX-TWYDO-CANCELLED:20270201T080000Z\n",
+        ),
+    )]);
     let (head, _) = cloned(&env, "trip");
     assert_eq!(value(&head, "STATUS").as_deref(), Some("NEEDS-ACTION"));
+    assert_eq!(value(&head, "X-TWYDO-CANCELLED"), None);
 }
 
 // ---- repeating checklists ----
@@ -321,7 +327,8 @@ fn history_without_its_step_gives_one_step() {
     assert_eq!(titles(&subs), ["new"]);
 }
 
-/// Only a completed copy is history: a cancelled step may carry the link too.
+/// Only what Twydo left behind is history: a step that another program cancelled may carry the
+/// link too.
 #[test]
 fn a_cancelled_step_with_a_copy_link_is_cloned() {
     let env = env(&[
@@ -401,12 +408,10 @@ fn a_read_only_task_or_subtask_refuses_the_clone() {
     );
 }
 
-/// The status is the first reason given; the clone looks behind it.
 #[test]
 fn a_cancelled_task_with_another_defect_refuses_the_clone() {
     let twice = "STATUS:CANCELLED\nRRULE:FREQ=HOURLY\nDUE;VALUE=DATE:20270305\n";
     let alone = env(&[("trip", ics("trip", twice))]);
-    assert_eq!(alone.task("trip").blocked.as_deref(), Some("cancelled"));
     let why = refused(&alone, "trip");
     assert!(why.contains("repeat rule not supported"), "{why}");
     let member = env(&[("trip", ics("trip", "")), ("a", sub("a", "trip", twice))]);
@@ -654,7 +659,7 @@ fn an_interrupted_clone_is_finished() {
 
 #[test]
 fn the_message_counts_the_cloned_subtasks() {
-    let said = |env: &OwnEnv, uid: &str| success_message(&env.snap(), &op(uid));
+    let said = |env: &OwnEnv, uid: &str| success_message(&env.snap(), &op(uid), now());
     let env = checklist();
     assert_eq!(
         said(&env, "trip"),

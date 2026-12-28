@@ -149,7 +149,8 @@ Cloning needs two changes. A clone does not get `X-TWYDO-CANCELLED`. And today e
 a step, but a skipped occurrence is history: a cancelled subtask with both `X-TWYDO-COPY-OF` and
 `X-TWYDO-CANCELLED` is treated like a completed copy, so it is left out when the subtask it came from is cloned
 itself, and otherwise the latest copy of either kind is used. One with the link alone was cancelled by another
-program and stays a step, as today.
+program and stays a step, as today, also when its parent repeats or is reopened. The first write to it records
+the time (section 8) and removes the link, so that it does not become history.
 
 ## 8. In the file
 
@@ -162,7 +163,7 @@ program and stays a step, as today.
   counts as missing.
 - The first time Twydo writes to such a task and leaves it cancelled, it stores that time in
   `X-TWYDO-CANCELLED`, before the new change stamp. Otherwise each edit or move would make it look cancelled
-  today. With no known time, it gets the time of that write.
+  today. With no known time, it gets the time of that write. `COMPLETED` is removed then too.
 - Two `X-TWYDO-CANCELLED` lines make a task read-only, as for other single Twydo properties.
 
 **Other devices.** An older Twydo keeps the new property and shows a cancelled task as read-only. If a

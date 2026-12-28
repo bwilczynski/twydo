@@ -93,6 +93,9 @@ pub struct Task {
     pub start: Option<IcalDateTime>,
     pub status: Status,
     pub completed: Option<IcalDateTime>,
+    /// When a cancelled task was cancelled, as far as its file tells; none for any other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancelled: Option<IcalDateTime>,
     pub created: Option<IcalDateTime>,
     pub last_modified: Option<IcalDateTime>,
     /// Raw RRULE value; parsed elsewhere.
@@ -129,6 +132,17 @@ pub struct Task {
     /// The `CATEGORIES` of the task, each once ([`super::tags`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+}
+
+impl Task {
+    /// When the task was completed or cancelled; none while it is open.
+    pub fn closed_at(&self) -> Option<&IcalDateTime> {
+        match self.status {
+            Status::Open => None,
+            Status::Completed => self.completed.as_ref(),
+            Status::Cancelled => self.cancelled.as_ref(),
+        }
+    }
 }
 
 /// Whether a relative alert was counted from the date it names.

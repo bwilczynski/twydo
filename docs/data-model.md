@@ -27,14 +27,15 @@ are named from their UID; existing filenames are preserved.
 | `SUMMARY`, `DESCRIPTION` | Title and notes; empty descriptions are omitted |
 | `DUE` | Optional date or date-time due value |
 | `DTSTART` | Optional start value; it shares the due's value type when both exist |
-| `STATUS`, `COMPLETED`, `PERCENT-COMPLETE` | Open or completed state and completion time |
+| `STATUS`, `COMPLETED`, `PERCENT-COMPLETE` | Open, completed or cancelled state and completion time |
+| `X-TWYDO-CANCELLED` | When the task was [cancelled](#cancelled-tasks), in UTC |
 | `RELATED-TO;RELTYPE=PARENT` | Parent UID for a subtask |
 | `RRULE` | Repeat rule |
 | `CATEGORIES` | [Tags](#tags), on one or several lines |
 | `X-TWYDO-REPEAT-FROM` | `COMPLETION` for completion-anchored repeats; absent means due/start anchored |
 | `X-TWYDO-START-DAY` | Original day anchor needed to preserve monthly/yearly repeat semantics |
 | `X-TWYDO-SERIES-DUE` | The due the series gives an occurrence whose due was moved on its own |
-| `X-TWYDO-COPY-OF` | UID of the live repeating task represented by a completed copy |
+| `X-TWYDO-COPY-OF` | UID of the live repeating task represented by a completed or cancelled copy |
 | `X-TWYDO-ORDER` | Subtask order key |
 | `X-TWYDO-FIELD` | A [custom field](#custom-fields), one property per field |
 | `X-TWYDO-OCCURRENCE` | Tells one [occurrence](#custom-fields) of a repeating task from the next |
@@ -213,12 +214,30 @@ Tags alone need no upgrade of every device: an older Twydo keeps these lines whe
 upgrades that [custom fields](#custom-fields) and [moved occurrences](#a-moved-occurrence) need
 still apply. How other CalDAV programs show or rewrite these lines has not been tested.
 
+## Cancelled tasks
+
+A [cancelled](tasks.md#cancelling) task has `STATUS:CANCELLED` and `X-TWYDO-CANCELLED` with the time in
+UTC. It has no `COMPLETED`: other programs would show the task as done. Reopening or completing removes
+`X-TWYDO-CANCELLED`.
+
+A task cancelled by another program has no such line, or one that is not a time. Its time is then
+`COMPLETED`, else `LAST-MODIFIED`. The first write Twydo makes to the file records that time in
+`X-TWYDO-CANCELLED`, or an edit would change it. If there is neither, the time of that write is recorded.
+That write also removes `COMPLETED`.
+Two `X-TWYDO-CANCELLED` lines make the task read-only.
+
+A cancelled task with `X-TWYDO-COPY-OF` is a skipped occurrence only if it has a readable
+`X-TWYDO-CANCELLED` too. Without one, another program cancelled an ordinary task that has the link: Twydo
+treats it as such, and its first write removes the link.
+
+Versions before cancelling was added treat a cancelled task as read-only.
+
 ## Clones
 
 A [clone](tasks.md#cloning) is an ordinary new task: nothing in its file names the original. It is made from
 the original's file:
 
-- These lines go: `DUE`, `DTSTART`, `DURATION`, `RRULE`, `COMPLETED`, every `VALARM`, and
+- These lines go: `DUE`, `DTSTART`, `DURATION`, `RRULE`, `COMPLETED`, `X-TWYDO-CANCELLED`, every `VALARM`, and
   `X-TWYDO-REPEAT-FROM`, `-START-DAY`, `-SERIES-DUE`, `-COPY-OF` and `-OCCURRENCE`.
 - These are written anew: `UID`, `CREATED`, `DTSTAMP`, `LAST-MODIFIED`, `SEQUENCE:0`,
   `STATUS:NEEDS-ACTION` and `PERCENT-COMPLETE:0`.
@@ -244,7 +263,7 @@ An unparseable file stays on disk and appears in the TUI's `:errors` panel.
 A task may have one level of subtasks. A subtask is a full VTODO with its own optional due, start,
 repeat, alerts, notes and status. `RELATED-TO;RELTYPE=PARENT` links it to its parent, and
 `X-TWYDO-ORDER` sorts siblings. Nested subtasks are not supported. Completing all subtasks does
-not complete their parent. A repeating completion creates a completed copy linked by
+not complete their parent. A repeating completion or cancellation creates a closed copy linked by
 `X-TWYDO-COPY-OF`, then advances the live task and its family according to the repeat rule.
 
 Lists, groups, default-list selection and local view settings live in config. Journal, undo, sync,

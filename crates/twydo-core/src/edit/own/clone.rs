@@ -11,10 +11,10 @@ use crate::edit::complete::mark_open;
 use crate::edit::{EditError, the_todo, touch};
 use crate::ical::{Calendar, Property};
 use crate::model::fields::OCCURRENCE;
-use crate::model::own::SERIES_DUE;
+use crate::model::own::{CANCELLED, SERIES_DUE};
 
 /// What belongs to the original's dates, series or occurrence.
-const LEFT_BEHIND: [&str; 9] = [
+const LEFT_BEHIND: [&str; 10] = [
     "DUE",
     "DTSTART",
     "DURATION",
@@ -24,6 +24,7 @@ const LEFT_BEHIND: [&str; 9] = [
     SERIES_DUE,
     COPY_OF,
     OCCURRENCE,
+    CANCELLED,
 ];
 
 /// A new open task made from `cal`: its UID becomes `map[uid]`, references to a task in `map`

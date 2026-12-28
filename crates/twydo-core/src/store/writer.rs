@@ -293,6 +293,22 @@ fn check_plain_path(path: &str) -> Result<(), WriteError> {
     }
 }
 
+/// Whether `prepared` deals with every task `op` changes on the files of `snap`. A plan made by
+/// an earlier version may pass over a subtask that would now be changed.
+pub(super) fn covers(snap: &Snapshot, op: &Op, prepared: &Prepared) -> Result<(), WriteError> {
+    let e = crate::own::effects(snap, op, prepared.entry.created).map_err(WriteError::Blocked)?;
+    let vdir = &snap.config.vdir;
+    for m in &e.changed {
+        let path = &snap.tasks[m.idx].path;
+        let rel = path.strip_prefix(vdir).unwrap_or(path).to_string_lossy();
+        let written = prepared.entry.writes.iter().any(|w| w.path == rel);
+        if !written && prepared.holds.iter().all(|(held, _)| *held != rel) {
+            return Err(WriteError::Stale(path.clone()));
+        }
+    }
+    Ok(())
+}
+
 impl Locked<'_> {
     /// The writer this lock belongs to.
     pub fn writer(&self) -> &Writer {
@@ -535,6 +551,7 @@ impl Locked<'_> {
                     let snap = Snapshot::new(report.clone(), ctx.config.clone());
                     admission::check(&snap, op, prepared.entry.created)
                         .map_err(WriteError::Blocked)
+                        .and_then(|()| covers(&snap, op, &prepared))
                         .and_then(|()| self.commit_inner(prepared, Some(from_queue), now))
                 }
                 Kind::Revert { entry, .. } => {

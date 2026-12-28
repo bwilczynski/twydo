@@ -47,6 +47,7 @@ fn task(uid: &str, status: Status, tags: &[&str]) -> Task {
         start: None,
         status,
         completed: None,
+        cancelled: None,
         created: None,
         last_modified: None,
         rrule: None,

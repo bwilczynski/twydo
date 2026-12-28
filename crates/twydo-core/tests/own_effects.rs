@@ -96,11 +96,12 @@ fn new_in(list: &str, summary: &str, parent: Option<&str>) -> NewTask {
 
 #[test]
 fn a_blocked_target_returns_its_reason_first() {
-    let s = snap_of(&[("work", "a", "STATUS:CANCELLED\n")]);
-    assert_eq!(blocked(&s, &reopen("a")), "cancelled");
+    let s = snap_of(&[("work", "a", "STATUS:IN-PROCESS\n")]);
+    let why = "status in progress is not supported";
+    assert_eq!(blocked(&s, &reopen("a")), why);
     assert_eq!(
         blocked(&s, &complete("a")),
-        "cancelled",
+        why,
         "the reason, not a lifecycle refusal"
     );
 }
@@ -132,11 +133,11 @@ fn complete_only_an_open_task() {
 }
 
 #[test]
-fn reopen_only_a_completed_task() {
+fn reopen_only_a_closed_task() {
     let s = family();
     assert_eq!(
         blocked(&s, &reopen("open")),
-        "only a completed task can be reopened"
+        "only a completed or cancelled task can be reopened"
     );
 }
 
@@ -390,6 +391,7 @@ fn completing_a_repeating_parent_copies_and_shifts_its_live_members() {
             ("open", Role::OpenSub),
             ("done", Role::CompletedSub),
             ("ended", Role::ExhaustedSub),
+            ("cancelled", Role::CancelledSub),
         ]))
     );
     // The copy's head does not exist yet.
@@ -510,7 +512,7 @@ fn a_new_subtask_holds_its_parent_and_every_live_sibling() {
     let mut held = uids(&s, &e.holds);
     held.sort();
     // The copy (order 9) is not live and not held; every live sibling is.
-    let want = ["done", "ended", "open", "top"].map(String::from).to_vec();
+    let want = ["cancelled", "done", "ended", "open", "top"].map(String::from);
     assert_eq!(held, want);
     assert!(e.heads.contains(&Head::Allocated {
         slot: Slot::Created,

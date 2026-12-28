@@ -86,6 +86,7 @@ pub fn get(shared: &Arc<Shared>, p: TasksGetParams) -> Result<Value, RpcError> {
         conflict: conflicts.contains(&t.uid),
         note: note_of(&t.description),
         completed: t.status != Status::Open,
+        cancelled: t.status == Status::Cancelled,
         pending: snap.is_pending(idx),
         parent: snap.parent(idx).map(|p| TaskParent {
             uid: snap.tasks[p].uid.clone(),
@@ -112,6 +113,7 @@ pub fn get(shared: &Arc<Shared>, p: TasksGetParams) -> Result<Value, RpcError> {
                 overdue,
                 due_today,
                 completed: ct.status != Status::Open,
+                cancelled: ct.status == Status::Cancelled,
                 pending: snap.is_pending(c),
                 has_note: note_of(&ct.description).is_some(),
                 child_count: snap.children(c).len() as u32,

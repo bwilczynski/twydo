@@ -264,16 +264,21 @@ fn parent_repeats_per_member_state() {
     assert_eq!(line(&c, "DUE").as_deref(), Some("20270110"));
 
     // A completed series with a rule: copied, the live one stays completed.
-    unchanged(&env, &before, &["ended", "cancelled", "copy"]);
+    unchanged(&env, &before, &["ended", "copy"]);
     let c = copy_under(&env, "ended", Some(&pc));
     assert_eq!(line(&c, "STATUS").as_deref(), Some("COMPLETED"));
     assert_eq!(line(&c, "COMPLETED").as_deref(), Some("20270102T090000Z"));
     assert_eq!(line(&c, "RRULE"), None);
     assert_eq!(line(&c, "DUE").as_deref(), Some("20270105"));
-    // The completed copy and the cancelled subtask are not copied.
+    // Cancelled: copied as it is, reopened and shifted.
+    let cancelled = env.file("work/cancelled.ics");
+    assert_eq!(line(&cancelled, "STATUS").as_deref(), Some("NEEDS-ACTION"));
+    assert_eq!(line(&cancelled, "DUE").as_deref(), Some("20270211"));
+    let c = copy_under(&env, "cancelled", Some(&pc));
+    assert_eq!(line(&c, "STATUS").as_deref(), Some("CANCELLED"));
+    // The completed copy is not copied.
     assert!(copies_of(&env, "copy").is_empty());
-    assert!(copies_of(&env, "cancelled").is_empty());
-    assert_eq!(env.files().len(), before.len() + 4);
+    assert_eq!(env.files().len(), before.len() + 5);
     // The old copy keeps its place under the live parent.
     assert_eq!(
         line(&env.file("work/copy.ics"), "RELATED-TO").as_deref(),
@@ -483,9 +488,11 @@ fn repeating_parent_copies_every_live_subtask() {
         .map(|t| line(t, "X-TWYDO-COPY-OF").unwrap())
         .collect();
     of.sort();
-    assert_eq!(of, ["done", "ended", "open"]);
+    assert_eq!(of, ["cancelled", "done", "ended", "open"]);
     for t in &under {
-        assert_eq!(line(t, "STATUS").as_deref(), Some("COMPLETED"));
+        let skipped = line(t, "X-TWYDO-COPY-OF").as_deref() == Some("cancelled");
+        let want = if skipped { "CANCELLED" } else { "COMPLETED" };
+        assert_eq!(line(t, "STATUS").as_deref(), Some(want));
         assert_eq!(line(t, "RELTYPE"), None);
     }
 }
@@ -1221,20 +1228,12 @@ fn ignored_properties_go_on_completion() {
         assert_eq!(line(&t, "X-TWYDO-SERIES-DUE"), None, "{uid}");
     }
 
-    // A member the step does not move; ended and cancelled ones keep their bytes.
+    // A member the step does not move; an ended one keeps its bytes.
     let ended = format!("{DONE}{stale_due}RRULE:FREQ=DAILY;COUNT=1\n");
     let env = OwnEnv::from_files(&[
         ("work", "p", &ics("p", ZERO_STEP)),
         ("work", "still", &ics("still", &sub(1, &stale_due))),
         ("work", "ended", &ics("ended", &sub(2, &ended))),
-        (
-            "work",
-            "cancelled",
-            &ics(
-                "cancelled",
-                &sub(3, &format!("STATUS:CANCELLED\n{stale_due}")),
-            ),
-        ),
     ]);
     let before = every_file(&env);
     let mut store = env.store();
@@ -1242,7 +1241,7 @@ fn ignored_properties_go_on_completion() {
     let still = env.file("work/still.ics");
     assert_eq!(line(&still, "DUE").as_deref(), Some("20270110"));
     assert_eq!(line(&still, "X-TWYDO-SERIES-DUE"), None);
-    unchanged(&env, &before, &["ended", "cancelled"]);
+    unchanged(&env, &before, &["ended"]);
 }
 
 #[test]
