@@ -2147,8 +2147,16 @@ fn emptying_fake(fx: &Fx, emptied: &str) -> PathBuf {
     calls
 }
 
-/// Seeds the tasks and runs a clean first sync, so the manifest lists them.
+/// Seeds a task in both lists and runs a clean first sync, so the manifest lists them.
 fn synced_once(fx: &mut Fx) {
+    let other = fx.cfg.vdir.join("Twydo test");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("other.ics"), task("other", "Other")).unwrap();
+    synced_once_as_it_is(fx);
+}
+
+/// [`synced_once`] with a task in `c1` only.
+fn synced_once_as_it_is(fx: &mut Fx) {
     seed_tasks(fx);
     write_script(
         Path::new(&fx.cfg.sync.as_ref().unwrap().command),
@@ -2644,6 +2652,47 @@ fn a_new_list_is_no_proof_that_the_server_is_well() {
         let r = run(&fx.cfg, &manual(), now()).unwrap();
         assert!(!forced(&calls));
         assert_server_suspect(&r, &["c1", "Twydo test"]);
+    }
+}
+
+/// vdirsyncer reports a list as emptied only when it had tasks and one side still has some, so
+/// one without tasks looks well on a server that lost everything.
+#[test]
+fn a_list_without_tasks_is_no_proof_that_the_server_is_well() {
+    let mut empty_before = Fx::new("");
+    synced_once_as_it_is(&mut empty_before);
+    let mut emptied_here_too = Fx::new("");
+    synced_once(&mut emptied_here_too);
+    fs::remove_file(emptied_here_too.cfg.vdir.join("Twydo test/other.ics")).unwrap();
+
+    for fx in [empty_before, emptied_here_too] {
+        let calls = emptying_fake(&fx, "emptied-remote.txt");
+        for _ in 0..2 {
+            let r = run(&fx.cfg, &manual(), now()).unwrap();
+            assert!(!forced(&calls));
+            assert_server_suspect(&r, &["c1"]);
+        }
+    }
+}
+
+/// Its upload says nothing about the tasks the server had before.
+#[test]
+fn a_task_that_was_never_synced_is_no_proof_that_the_server_is_well() {
+    let mut fx = Fx::new("");
+    synced_once_as_it_is(&mut fx);
+    let other = fx.cfg.vdir.join("Twydo test");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("new.ics"), task("new", "New")).unwrap();
+    let body = "printf 'Syncing twydo/c1\\nSyncing twydo/Twydo test\\n\
+                error: twydo/Twydo test: Cannot connect\\n' >&2\nexit 1";
+    scripted_fake(&fx, "calls-failed", body);
+    run(&fx.cfg, &manual(), now()).unwrap();
+
+    let calls = emptying_fake(&fx, "emptied-remote.txt");
+    for _ in 0..2 {
+        let r = run(&fx.cfg, &manual(), now()).unwrap();
+        assert!(!forced(&calls));
+        assert_server_suspect(&r, &["c1"]);
     }
 }
 
