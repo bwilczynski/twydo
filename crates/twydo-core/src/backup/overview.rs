@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::compare::{Diff, Filter, Side, diff};
 use super::retention::Health;
-use super::store::{Affected, Manifest, Reason, Store, is_damage, read_backup};
+use super::store::{Affected, Listed, Manifest, Reason, Store, is_damage, read_backup};
 
 /// One line of `tdo backup list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -83,8 +83,20 @@ pub fn resolve(store: &Store, name: &str) -> io::Result<String> {
         .find_map(|l| l.manifest.as_ref().ok())
         .map(|m| m.id.clone())
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "there is no readable backup"))?;
-    // Ids begin with the time they were made.
-    match all.iter().find(|l| l.manifest.is_err() && l.id > newest) {
+    let failed = |l: &Listed| {
+        let e = l.manifest.as_ref().err();
+        e.is_some_and(|e| Health::of_error(e) != Health::Damaged)
+    };
+    if let Some(l) = all.iter().find(|l| failed(l)) {
+        return Err(io::Error::other(format!(
+            "backup {} cannot be read now and may be the latest; name the one you mean",
+            l.id
+        )));
+    }
+    // Ids begin with the second they were made; the rest is random.
+    let second = |id: &str| id.split('-').next().unwrap_or(id).to_string();
+    let newer = |l: &Listed| second(&l.id) >= second(&newest);
+    match all.iter().find(|l| l.manifest.is_err() && newer(l)) {
         Some(l) => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
