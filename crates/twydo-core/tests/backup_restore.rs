@@ -654,6 +654,28 @@ fn a_list_held_for_the_server_stays_so_through_a_failed_sync() {
     assert!(state(&p, "a").1.contains("emptied on the server"));
 }
 
+/// A sync with errors of its own can name such a list and find nothing wrong with it.
+#[test]
+fn a_list_lost_with_all_others_is_not_written_to_after_a_sync_that_only_named_it() {
+    use twydo_core::sync::manifest::Manifest;
+    use twydo_core::sync::status::CollState;
+    let env = env();
+    let src = backup(&env);
+    rm(&env, &["home/a"]);
+    sync_state(&env, "home", "ok", &["b", "p", "s1", "s2"]);
+    let mut m = Manifest::load(&env.state).unwrap();
+    m.held.insert("home".into());
+    m.all_emptied.insert("home".into());
+    let named = BTreeMap::from([("home".to_string(), CollState::Ok)]);
+    m.update(&env.vdir, &named, true).unwrap();
+    m.save(&env.state).unwrap();
+    assert!(m.held.is_empty() && m.all_emptied.contains("home"));
+
+    let p = planned(&env, &src, &all());
+    assert!(restored(&p).is_empty(), "{:?}", restored(&p));
+    assert!(state(&p, "a").1.contains("emptied on the server"));
+}
+
 #[test]
 fn undoing_a_restore_is_no_wish_to_empty_the_list_on_the_server() {
     use twydo_core::sync::manifest::Manifest;

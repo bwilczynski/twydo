@@ -117,7 +117,10 @@ impl Now {
         for (list, tasks) in &lists {
             let seen = status.collections.get(list);
             // Held also while later syncs fail.
-            if seen == Some(&CollState::EmptiedRemote) || known.held.contains(list) {
+            if seen == Some(&CollState::EmptiedRemote)
+                || known.held.contains(list)
+                || known.all_emptied.contains(list)
+            {
                 held.insert(list.clone(), Held::OnServer);
             } else if *tasks == 0 {
                 match known.expected(list, &pending) {
