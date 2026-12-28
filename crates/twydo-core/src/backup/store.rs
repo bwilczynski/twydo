@@ -267,6 +267,28 @@ fn at(path: &Path, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{}: {e}", path.display()))
 }
 
+/// A file that is there, but not with the bytes that were backed up.
+#[derive(Debug)]
+struct Altered(String);
+
+impl std::fmt::Display for Altered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Altered {}
+
+fn altered(what: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, Altered(what))
+}
+
+/// Whether an error passed to `bad` (see [`read_backup`]) says that a file is lost or has other
+/// bytes. Any other one may come from the disk, or from a folder that is no backup any more.
+pub fn is_damage(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::NotFound || e.get_ref().is_some_and(|x| x.is::<Altered>())
+}
+
 /// Reads a plain file with one name, through a handle that was checked, never a link.
 fn read_plain(path: &Path, max: u64) -> io::Result<Vec<u8>> {
     let f = OpenOptions::new()
@@ -283,7 +305,7 @@ fn read_plain(path: &Path, max: u64) -> io::Result<Vec<u8>> {
         .read_to_end(&mut bytes)
         .map_err(|e| at(path, e))?;
     if bytes.len() as u64 > max {
-        return Err(invalid(format!("{}: too large", path.display())));
+        return Err(altered(format!("{}: too large", path.display())));
     }
     Ok(bytes)
 }
@@ -488,11 +510,14 @@ pub fn read_backup(
             bad(name, invalid(format!("{folder} is not a plain folder")))?;
             continue;
         }
-        let read = read_plain(&dir.join(name), info.size.min(left)).and_then(|b| {
+        if info.size > left {
+            return Err(invalid("more than 256 MB of task files"));
+        }
+        let read = read_plain(&dir.join(name), info.size).and_then(|b| {
             if b.len() as u64 == info.size && sha256(&b) == info.sha256 {
                 Ok(b)
             } else {
-                Err(invalid(format!("{name} does not match its hash")))
+                Err(altered(format!("{name} does not match its hash")))
             }
         });
         match read {
@@ -710,13 +735,22 @@ impl Store {
         check_id(id)?;
         let _lock = self.read_lock();
         self.check_id_on_disk()?;
-        let v = match read_backup(&self.dir.join(id), bad) {
+        let mut failed = false;
+        let mut bad = |file: &str, e: io::Error| {
+            failed = true;
+            bad(file, e)
+        };
+        let v = match read_backup(&self.dir.join(id), &mut bad) {
             Err(e) => {
                 self.still_there(&e)?;
                 return Err(e);
             }
             Ok(v) => v,
         };
+        // What was lost may have gone with the disk.
+        if failed {
+            self.check_id_on_disk()?;
+        }
         if v.manifest.id != id {
             return Err(invalid("the manifest names another backup"));
         }

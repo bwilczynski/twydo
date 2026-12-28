@@ -14,7 +14,7 @@ use super::capture::{EVERYTHING, read_vdir};
 use super::compare::{FieldChange, Side, fields, list_id, may_have_moved, parent};
 use super::copy::{copy_uid, rewrite};
 use super::overview::resolve;
-use super::store::{Store, Verified, sha256};
+use super::store::{Store, Verified, is_damage, sha256};
 use crate::config::StorageFormat;
 use crate::conflicts::{ConflictState, ConflictStore};
 use crate::model::{Status, Task};
@@ -63,11 +63,14 @@ pub struct Source {
 }
 
 impl Source {
-    /// Reads backup `name` (or `latest`). A damaged file is left out; a damaged manifest is an
-    /// error.
+    /// Reads backup `name` (or `latest`). A file that is lost or altered is left out. Any other
+    /// trouble is an error, as is a damaged manifest: the disk may be going away.
     pub fn read(store: &Store, name: &str) -> io::Result<Source> {
         let mut damaged = Vec::new();
-        let backup = store.read_with(&resolve(store, name)?, &mut |file, _| {
+        let backup = store.read_with(&resolve(store, name)?, &mut |file, e| {
+            if !is_damage(&e) {
+                return Err(e);
+            }
             if let Some(rel) = file.strip_prefix("data/").filter(|f| f.ends_with(".ics")) {
                 damaged.push(rel.to_string());
             }
