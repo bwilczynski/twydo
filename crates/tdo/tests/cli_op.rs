@@ -548,6 +548,65 @@ fn clone_prints_the_operation_and_its_undo_removes_it() {
     assert!(err(&o).contains("task not found"), "{}", err(&o));
 }
 
+/// `cl-p` with one open subtask, `cl-s`.
+fn write_family(env: &Env) {
+    write_checklist(env);
+    fs::write(
+        env.vdir().join("list1/cl-s.ics"),
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//synthetic//EN\r\nBEGIN:VTODO\r\n\
+         UID:cl-s\r\nSUMMARY:Synthetic step\r\nRELATED-TO;RELTYPE=PARENT:cl-p\r\n\
+         END:VTODO\r\nEND:VCALENDAR\r\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn cancel_asks_for_all_and_reopen_takes_it_back() {
+    let env = Env::new();
+    write_family(&env);
+    let read = |uid: &str| fs::read_to_string(env.vdir().join(format!("list1/{uid}.ics"))).unwrap();
+    let before = [read("cl-p"), read("cl-s")];
+    let o = env.op(&["cancel", "cl-p"]);
+    assert_eq!(o.status.code(), Some(1));
+    let want = "\"Synthetic list\" has 1 open subtask; pass --all to cancel them too";
+    assert!(err(&o).contains(want), "{}", err(&o));
+    assert_eq!([read("cl-p"), read("cl-s")], before);
+
+    let o = env.op(&["cancel", "cl-p", "--all"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(op_id_ok(&out(&o)), "stdout was {:?}", out(&o));
+    for uid in ["cl-p", "cl-s"] {
+        assert!(read(uid).contains("STATUS:CANCELLED"), "{}", read(uid));
+        assert!(read(uid).contains("X-TWYDO-CANCELLED:"), "{}", read(uid));
+    }
+    let o = env.op(&["reopen", "cl-p"]);
+    assert!(o.status.success(), "{}", err(&o));
+    for uid in ["cl-p", "cl-s"] {
+        assert!(!read(uid).contains("CANCELLED"), "{}", read(uid));
+    }
+}
+
+#[test]
+fn complete_can_cancel_the_rest() {
+    let env = Env::new();
+    write_family(&env);
+    let read = |uid: &str| fs::read_to_string(env.vdir().join(format!("list1/{uid}.ics"))).unwrap();
+    let o = env.op(&["complete", "cl-p", "--all", "--cancel-rest"]);
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+    let o = env.op(&["complete", "cl-p", "--cancel-rest"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        read("cl-p").contains("STATUS:COMPLETED"),
+        "{}",
+        read("cl-p")
+    );
+    assert!(
+        read("cl-s").contains("STATUS:CANCELLED"),
+        "{}",
+        read("cl-s")
+    );
+}
+
 /// The clone waits for a sync, and `--wait` for the clone.
 #[test]
 fn clone_waits_behind_a_sync() {
