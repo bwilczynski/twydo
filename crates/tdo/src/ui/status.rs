@@ -8,6 +8,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
+use twydo_core::sync::report::force_name;
 use twydo_core::views::View;
 use twydo_daemon::protocol::methods::WireCollState;
 
@@ -426,8 +427,11 @@ fn sync_segment(app: &App) -> Vec<(String, Style)> {
             _ => continue,
         };
         let name = list_name(&app.snapshot, coll);
+        let lists = app.snapshot.collections.iter();
+        let lists = lists.map(|c| (c.id.as_str(), list_name(&app.snapshot, &c.id)));
+        let arg = force_name(lists, coll, &name);
         out.push((
-            format!(" · \"{name}\" emptied {where_} (:sync! {name})"),
+            format!(" · \"{name}\" emptied {where_} (:sync! {arg})"),
             yellow,
         ));
     }

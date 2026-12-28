@@ -106,7 +106,7 @@ fn list_names(cfg: &Config, r: &RunReport) -> BTreeMap<String, String> {
         .map(|v| {
             v.collections
                 .into_iter()
-                .filter_map(|c| c.display_name.map(|n| (c.id, n)))
+                .map(|c| (c.id.clone(), c.display_name.unwrap_or(c.id)))
                 .collect()
         })
         .unwrap_or_default()
@@ -115,6 +115,20 @@ fn list_names(cfg: &Config, r: &RunReport) -> BTreeMap<String, String> {
 /// The list's display name when known, else its collection id.
 fn name_of<'a>(names: &'a BTreeMap<String, String>, coll: &'a str) -> &'a str {
     names.get(coll).map_or(coll, String::as_str)
+}
+
+/// What to give `--force-delete` or `:sync!` for the list `coll`, whose name is `name`: the
+/// name, unless [`collection_id`] would take it for another of `lists` (id and name) too.
+pub fn force_name<'a>(
+    lists: impl IntoIterator<Item = (&'a str, String)>,
+    coll: &str,
+    name: &str,
+) -> String {
+    let other = |(id, n): (&str, String)| id != coll && (id == name || n == name);
+    match lists.into_iter().any(other) {
+        true => coll.to_string(),
+        false => name.to_string(),
+    }
 }
 
 /// One line per thing the user should know about after a run.
@@ -139,8 +153,10 @@ fn problems(r: &RunReport, names: &BTreeMap<String, String>) -> Vec<String> {
                 } else {
                     ("on the server", "here")
                 };
+                let lists = names.iter().map(|(id, n)| (id.as_str(), n.clone()));
+                let arg = force_name(lists, coll, n);
                 out.push(format!(
-                    "list \"{n}\" was emptied {where_}; to apply that {to} run: tdo sync --force-delete \"{n}\""
+                    "list \"{n}\" was emptied {where_}; to apply that {to} run: tdo sync --force-delete \"{arg}\""
                 ));
             }
             other => out.push(format!("list \"{coll}\": {}", describe(other))),
@@ -200,6 +216,25 @@ pub fn collection_id(cfg: &Config, name: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_command_to_apply_an_emptying_names_no_other_list() {
+        let r = RunReport {
+            collections: ["a", "b", "c", "d"]
+                .map(|c| (c.to_string(), CollState::EmptiedRemote))
+                .into(),
+            ..RunReport::default()
+        };
+        let names = [("a", "b"), ("b", "Work"), ("c", "Same"), ("d", "Same")];
+        let names = names.map(|(id, n)| (id.to_string(), n.to_string())).into();
+        let text = problems(&r, &names).join("\n");
+        let commands: Vec<&str> = text
+            .lines()
+            .map(|l| l.rsplit("--force-delete ").next().unwrap())
+            .collect();
+        assert_eq!(commands, ["\"a\"", "\"Work\"", "\"c\"", "\"d\""]);
+        assert!(text.contains("list \"b\" was emptied"), "{text}");
+    }
 
     #[test]
     fn missing_lists_identify_every_target_and_the_confirmation_command() {
