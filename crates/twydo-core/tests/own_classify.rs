@@ -70,7 +70,7 @@ fn reason_3_status() {
         blocked(&load_case("in-process"), "t"),
         Some("status in progress is not supported")
     );
-    assert_eq!(blocked(&load_case("cancelled"), "t"), Some("cancelled"));
+    assert_eq!(blocked(&load_case("cancelled"), "t"), None);
 }
 
 #[test]
@@ -147,18 +147,21 @@ fn reason_10_start_and_due() {
 
 #[test]
 fn an_earlier_reason_wins_but_the_tree_is_still_fixed() {
-    // A cancelled task under a missing parent: blocked as cancelled, shown top-level.
+    // A task in progress under a missing parent: blocked for its status, shown top-level.
     let tmp = std::env::temp_dir().join(format!("twydo-own-classify-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(tmp.join("work")).unwrap();
     fs::write(
         tmp.join("work/c.ics"),
-        "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:c\r\nSUMMARY:C\r\nSTATUS:CANCELLED\r\nRELATED-TO:nobody\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
+        "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:c\r\nSUMMARY:C\r\nSTATUS:IN-PROCESS\r\nRELATED-TO:nobody\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
     )
     .unwrap();
     let r = load_as(&tmp, StorageFormat::New, WARSAW).unwrap();
     let _ = fs::remove_dir_all(&tmp);
-    assert_eq!(blocked(&r, "c"), Some("cancelled"));
+    assert_eq!(
+        blocked(&r, "c"),
+        Some("status in progress is not supported")
+    );
     assert_eq!(task(&r, "c").parent, None);
 }
 

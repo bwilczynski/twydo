@@ -207,6 +207,7 @@ fn read_todo(c: &Component, collection: &str, path: &Path) -> Task {
             start,
             status,
             completed,
+            cancelled: None,
             created,
             last_modified,
             rrule: c.prop("RRULE").map(|p| p.value.trim().to_string()),

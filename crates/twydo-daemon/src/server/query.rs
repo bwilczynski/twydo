@@ -49,6 +49,7 @@ fn row(settled: &Settled, i: usize) -> QueryTask {
         list_name: list_name(snap, &t.collection),
         status: status_name(t.status).to_string(),
         completed: t.completed.as_ref().map(|d| date_string(d, snap)),
+        cancelled: t.cancelled.as_ref().map(|d| date_string(d, snap)),
         due: t.due.as_ref().map(|d| date_string(d, snap)),
         series_due: t.series_due.as_ref().map(|d| date_string(d, snap)),
         repeat: t.rrule.clone(),

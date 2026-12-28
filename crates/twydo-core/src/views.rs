@@ -711,10 +711,10 @@ impl Clock {
     }
 
     /// The last 30 local calendar days, including today. Unknown dates stay in Done only.
-    fn recently_completed(&self, t: &Task) -> bool {
-        t.status == Status::Completed
+    fn recently_closed(&self, t: &Task) -> bool {
+        t.status != Status::Open
             && self
-                .when(t.completed.as_ref())
+                .when(t.closed_at())
                 .is_some_and(|w| (0..30).contains(&(self.today - w.date()).num_days()))
     }
 }
@@ -731,9 +731,9 @@ fn eligible(s: &Snapshot, idx: usize, v: &View, c: &Clock) -> bool {
         View::Today => {
             open && visible && p.show_in_today && (c.due_today(t) || c.overdue(t) || c.started(t))
         }
-        View::All => (open || c.recently_completed(t)) && visible && p.show_in_all,
-        View::List(id) => (open || c.recently_completed(t)) && &t.collection == id,
-        View::Done => t.status == Status::Completed && p.show_in_done && !p.hidden,
+        View::All => (open || c.recently_closed(t)) && visible && p.show_in_all,
+        View::List(id) => (open || c.recently_closed(t)) && &t.collection == id,
+        View::Done => !open && p.show_in_done && !p.hidden,
         View::NextDays(n) => {
             open && visible
                 && p.show_in_all
@@ -856,11 +856,7 @@ fn compare(s: &Snapshot, c: &Clock, key: Key, descending: bool, a: usize, b: usi
             let o = ta.summary.to_lowercase().cmp(&tb.summary.to_lowercase());
             if descending { o.reverse() } else { o }
         }
-        Key::Completed => date_cmp(
-            c.when(ta.completed.as_ref()),
-            c.when(tb.completed.as_ref()),
-            !descending,
-        ),
+        Key::Completed => date_cmp(c.when(ta.closed_at()), c.when(tb.closed_at()), !descending),
     };
     primary
         .then_with(|| ta.summary.to_lowercase().cmp(&tb.summary.to_lowercase()))
@@ -986,24 +982,24 @@ impl Expansion {
 }
 
 /// Whether child `k` of an open parent belongs beneath it in flat view `v`, when it is not a
-/// row of its own: any child in Search, completed children in Done, open ones elsewhere (in
+/// row of its own: any child in Search, closed children in Done, open ones elsewhere (in
 /// Today only those already started).
 fn flat_child(s: &Snapshot, v: &View, c: &Clock, k: usize) -> bool {
     let t = &s.tasks[k];
     match v {
         View::Search | View::Filter(_) => true,
-        View::Done => t.status == Status::Completed,
+        View::Done => t.status != Status::Open,
         _ => t.status == Status::Open && !c.future_start(t),
     }
 }
 
 fn group_of(s: &Snapshot, v: &View, plan: &Plan, c: &Clock, idx: usize) -> DateGroup {
-    if plan.tree && s.tasks[idx].status == Status::Completed {
+    if plan.tree && s.tasks[idx].status != Status::Open {
         return DateGroup::Done;
     }
     match (v, plan.key) {
         (View::Done, _) => c
-            .when(s.tasks[idx].completed.as_ref())
+            .when(s.tasks[idx].closed_at())
             .map_or(DateGroup::Ungrouped, |w| DateGroup::CompletedOn(w.date())),
         (_, Key::Field(SortField::Title | SortField::Creation) | Key::Completed) => {
             DateGroup::Ungrouped
@@ -1053,11 +1049,11 @@ impl<'a> Layout<'a> {
         self.in_view[i]
             && (!self.plan.tree
                 || s.parent(i)
-                    .is_none_or(|p| !self.in_view[p] || self.is_done(p) != self.is_done(i)))
+                    .is_none_or(|p| !self.in_view[p] || self.is_closed(p) != self.is_closed(i)))
     }
 
-    fn is_done(&self, idx: usize) -> bool {
-        self.s.tasks[idx].status == Status::Completed
+    fn is_closed(&self, idx: usize) -> bool {
+        self.s.tasks[idx].status != Status::Open
     }
 
     /// The children shown beneath `parent` when it is open, in item order. Tree views nest
@@ -1070,7 +1066,7 @@ impl<'a> Layout<'a> {
             .copied()
             .filter(|&k| {
                 if self.plan.tree {
-                    self.in_view[k] && self.is_done(k) == self.is_done(parent)
+                    self.in_view[k] && self.is_closed(k) == self.is_closed(parent)
                 } else {
                     !self.is_root(k) && flat_child(s, self.v, &self.c, k)
                 }
@@ -1088,8 +1084,8 @@ impl<'a> Layout<'a> {
             if matches!(self.v, View::Search | View::Filter(_)) {
                 search_order(s, c, a, b)
             } else if plan.tree {
-                let a_done = s.tasks[a].status == Status::Completed;
-                let b_done = s.tasks[b].status == Status::Completed;
+                let a_done = self.is_closed(a);
+                let b_done = self.is_closed(b);
                 a_done.cmp(&b_done).then_with(|| {
                     if a_done {
                         compare(s, c, Key::Completed, false, a, b)
@@ -1144,12 +1140,11 @@ impl<'a> Layout<'a> {
     }
 }
 
-/// The order of search results: open by due, completed newest first, cancelled by title.
+/// The order of search results: open by due, then completed and cancelled ones, newest first.
 fn search_order(s: &Snapshot, c: &Clock, a: usize, b: usize) -> Ordering {
     let rank = |i: usize| match s.tasks[i].status {
         Status::Open => (0, Key::Field(SortField::Due)),
-        Status::Completed => (1, Key::Completed),
-        Status::Cancelled => (2, Key::Field(SortField::Title)),
+        Status::Completed | Status::Cancelled => (1, Key::Completed),
     };
     let ((ra, key), (rb, _)) = (rank(a), rank(b));
     ra.cmp(&rb).then_with(|| compare(s, c, key, false, a, b))

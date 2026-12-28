@@ -1,5 +1,5 @@
 //! What a family operation does to one member (design sections 5 and 7). The parent's own
-//! completion is [`super::complete_repeating`]; this carries its calendar step to the members.
+//! completion is [`super::close_repeating`]; this carries its calendar step to the members.
 //! Reopening a member is [`super::reopen`], which keeps its rule.
 
 use std::collections::BTreeMap;
@@ -12,7 +12,7 @@ use super::fields::{leaving, next_occurrence};
 use super::{
     START_DAY, drop_ignored_series_due, read_date, recur_err, series_dates, set_date_prop,
 };
-use crate::edit::complete::{State, mark_completed, mark_open, state};
+use crate::edit::complete::{Closing, State, keep_cancelled_at, mark_closed, mark_open, state};
 use crate::edit::{EditError, the_todo, touch};
 use crate::ical::value::IcalDateTime;
 use crate::ical::{Calendar, Component, Param, Property};
@@ -52,14 +52,18 @@ pub fn parent_step(before: &Calendar, after: &Calendar) -> Result<Step, EditErro
     }
 }
 
-/// Complete a member where it is, its rule and dates kept: the parent's series ended, or the
+/// Complete or cancel a member where it is, its rule and dates kept: the parent's series ended, or the
 /// parent does not repeat.
-pub fn complete_in_place(cal: &mut Calendar, now: DateTime<Utc>) -> Result<(), EditError> {
+pub fn close_in_place(
+    cal: &mut Calendar,
+    how: Closing,
+    now: DateTime<Utc>,
+) -> Result<(), EditError> {
     let mut work = cal.clone();
     let todo = the_todo(&mut work)?;
-    open_only(todo)?;
+    open_only(todo, how)?;
     drop_ignored_series_due(todo);
-    mark_completed(todo, now);
+    mark_closed(todo, how, now);
     touch(todo, now);
     *cal = work;
     Ok(())
@@ -70,20 +74,21 @@ pub fn complete_in_place(cal: &mut Calendar, now: DateTime<Utc>) -> Result<(), E
 pub struct Advanced {
     /// The member moved on, or `None` when its series ended and it stays as it is.
     pub live: Option<Calendar>,
-    /// The completed copy that goes under the parent's copy.
+    /// The closed copy that goes under the parent's copy.
     pub copy: Calendar,
 }
 
-/// A member of a parent that repeats. An open one is copied and stays open, a completed one
-/// is copied, reopened and moved, and a completed one with a rule (its series ended) is copied
-/// and stays completed. Dates move by `step`, the parent's, each on the member's own
+/// A member of a parent that repeats. An open one is copied, the copy closed as `how` says, and
+/// stays open. A completed or cancelled one is copied as it is, reopened and moved; with a rule
+/// (its series ended) it is copied and stays closed. Dates move by `step`, the parent's, each on the member's own
 /// remembered start day; its rule and `COUNT` are not touched, and an undated step does not
 /// move. Every member that moves on, dated or not, loses its "this time" values and gets its
 /// own new stamp, which takes in `parent_stamp`, the parent's new one. A live member with a changed due returns to its series due before the
-/// step. The copy keeps the member's completion time if it had one, else takes `now`.
+/// step. The copy keeps the time the member was closed if it had one, else takes `now`.
 #[allow(clippy::too_many_arguments)]
 pub fn advance_member(
     cal: &Calendar,
+    how: Closing,
     copy_uid: &str,
     parent_uid: &str,
     parent_copy_uid: &str,
@@ -94,6 +99,8 @@ pub fn advance_member(
 ) -> Result<Advanced, EditError> {
     let mut live = cal.clone();
     let todo = the_todo(&mut live)?;
+    // Before the copy gets its link, and while the live one still has its state.
+    keep_cancelled_at(todo, now);
     let uid = todo
         .prop("UID")
         .map(|p| p.value.clone())
@@ -101,14 +108,11 @@ pub fn advance_member(
     if copy_uid.is_empty() || copy_uid == uid {
         return refuse("the copy needs a new UID");
     }
-    let done = match state(todo) {
-        State::Open => false,
-        State::Completed => true,
-        State::Cancelled => return refuse("a cancelled subtask is not copied"),
-    };
-    let ended = done && todo.prop("RRULE").is_some();
+    let closed = state(todo) != State::Open;
+    let ended = closed && todo.prop("RRULE").is_some();
 
-    let mut copy = cal.clone();
+    let mut copy = live.clone();
+    let todo = the_todo(&mut live)?;
     let c = the_todo(&mut copy)?;
     if let Some(p) = c.prop_mut("UID") {
         p.set_value(copy_uid);
@@ -135,8 +139,8 @@ pub fn advance_member(
         .find(|n| c.prop(n).is_some());
     let link = crate::ical::value::escape_text(uid.trim());
     c.insert_prop(Property::new(COPY_OF, Vec::new(), &link), after);
-    if !done {
-        mark_completed(c, now);
+    if !closed {
+        mark_closed(c, how, now);
     }
     touch(c, now);
 
@@ -144,7 +148,7 @@ pub fn advance_member(
         return Ok(Advanced { live: None, copy });
     }
     let left = leaving(todo);
-    if done {
+    if closed {
         mark_open(todo);
     }
     let dates = series_dates(

@@ -2,6 +2,7 @@ use crate::ical::{
     Component, Property,
     value::{IcalDateTime, format_date_time},
 };
+use crate::model::own::{CANCELLED, cancelled_at, cancelled_here};
 use crate::model::repeat::{End, Freq, RRule};
 use chrono::{DateTime, Utc};
 #[derive(Debug, PartialEq, Eq)]
@@ -47,8 +48,9 @@ fn set_status(todo: &mut Component, value: &str) {
 }
 
 /// `STATUS:COMPLETED`, `PERCENT-COMPLETE:100` and `COMPLETED:<now UTC>` after `STATUS`.
-pub(super) fn mark_completed(todo: &mut Component, now: DateTime<Utc>) {
+fn mark_completed(todo: &mut Component, now: DateTime<Utc>) {
     set_status(todo, "COMPLETED");
+    todo.remove_props(CANCELLED);
     set_plain(todo, "PERCENT-COMPLETE", "100", &["STATUS"]);
     let at = IcalDateTime::Utc(now);
     let (_, stamp) = format_date_time(&at);
@@ -60,10 +62,54 @@ pub(super) fn mark_completed(todo: &mut Component, now: DateTime<Utc>) {
     set_plain(todo, "COMPLETED", &stamp, &["PERCENT-COMPLETE", "STATUS"]);
 }
 
-/// `STATUS:NEEDS-ACTION`, `COMPLETED` removed, `PERCENT-COMPLETE:0` (after `STATUS` if absent).
+/// How a task is closed: done, or not needed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closing {
+    Done,
+    Cancelled,
+}
+
+/// Close `todo` at `now`.
+pub(super) fn mark_closed(todo: &mut Component, how: Closing, now: DateTime<Utc>) {
+    match how {
+        Closing::Done => mark_completed(todo, now),
+        Closing::Cancelled => {
+            set_status(todo, "CANCELLED");
+            todo.remove_props("COMPLETED");
+            let (_, stamp) = format_date_time(&IcalDateTime::Utc(now));
+            todo.remove_props(CANCELLED);
+            set_plain(todo, CANCELLED, &stamp, &["STATUS"]);
+        }
+    }
+}
+
+/// Before a cancelled task gets a new change stamp: keep the time it was cancelled, which for
+/// one another program cancelled may be known from that stamp only ([`cancelled_at`]). Such a
+/// one is no copy, so with the time recorded it must not keep a copy link ([`cancelled_here`]).
+pub(super) fn keep_cancelled_at(todo: &mut Component, now: DateTime<Utc>) {
+    if state(todo) != State::Cancelled {
+        return;
+    }
+    if !cancelled_here(todo) {
+        let known = match cancelled_at(todo) {
+            Some((p, _)) => Property::new(CANCELLED, p.params.clone(), &p.value),
+            None => {
+                let (_, stamp) = format_date_time(&IcalDateTime::Utc(now));
+                Property::new(CANCELLED, Vec::new(), &stamp)
+            }
+        };
+        todo.remove_props(CANCELLED);
+        todo.insert_prop(known, Some("STATUS"));
+        todo.remove_props("X-TWYDO-COPY-OF");
+    }
+    todo.remove_props("COMPLETED");
+}
+
+/// `STATUS:NEEDS-ACTION`, `COMPLETED` and the cancelled time removed, `PERCENT-COMPLETE:0` (after `STATUS` if absent).
 pub(super) fn mark_open(todo: &mut Component) {
     set_status(todo, "NEEDS-ACTION");
     todo.remove_props("COMPLETED");
+    todo.remove_props(CANCELLED);
     set_plain(todo, "PERCENT-COMPLETE", "0", &["STATUS"]);
 }
 /// The rule as RRULE text, for messages.

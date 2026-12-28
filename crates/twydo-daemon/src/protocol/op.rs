@@ -8,7 +8,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use twydo_core::edit::Op;
 
 /// The operations added since generation 8 was released. Empty it with the next generation.
-const LATER: [&str; 1] = ["Clone"];
+const LATER: [&str; 3] = ["Clone", "Cancel", "CompleteCancelRest"];
 
 /// An operation in an answer: the published definition `Op`, as it was released.
 pub struct ReceivedOp;

@@ -20,8 +20,9 @@ Undated subtasks appear beneath their parent, in views that include them: Next 7
 undated and completed subtasks out, so an expanded parent there shows only its subtasks due in
 the window. Dated subtasks also appear in their own date views; views deduplicate them. Parents start collapsed, except that parents with undated subtasks start
 expanded in Today. Completing all subtasks does not complete the parent. Completing
-a parent with open subtasks asks for confirmation, then completes the parent and every open
-subtask. Reopening a parent reopens its completed subtasks. Family operations refuse atomically
+a parent with open subtasks asks what to do with them: complete them too, or [cancel](#cancelling)
+them. Reopening a parent reopens the subtasks that were closed the same way: the completed ones of a
+completed parent, the cancelled ones of a cancelled parent. Family operations refuse atomically
 when a member cannot safely be changed.
 
 ## Dates
@@ -48,15 +49,35 @@ reported and can make a task read-only; unfamiliar properties alone do not.
 ## Completing, reopening, moving, deleting
 
 Completing a repeating task keeps a completed copy and advances the live task. The copy records
-its relationship to the live series. Parent repeats copy the family; the parent's own completion
-tick is retained, and completed subtasks are reopened in the next live occurrence according to
-the repeat semantics. Reopening a completed occurrence reopens it without advancing the series.
+its relationship to the live series. Parent repeats copy the family, each subtask in the state it had,
+and in the next live occurrence completed and cancelled subtasks are open again. A subtask with a
+repeat of its own that has ended stays closed. Reopening a completed occurrence reopens it without advancing the series.
 
 Moving a task to another list gives it a new UID and updates family links. Moving a parent moves
 its subtasks. Deleting a parent deletes its family after confirmation when open subtasks exist.
 
 Undo and recovery preserve exact file bytes for changes outside the operation and guard against
 stale family membership.
+
+## Cancelling
+
+Cancel a task that is not needed any more. It is closed like a completed one, but does not count as
+done. `X` does it in the [TUI](tui.md#cancelling-a-task), `tdo op cancel <uid>` in a script. The
+[phone app](gateway.md) shows cancelled tasks and can reopen them, but not cancel.
+
+- **A task without a repeat** gets the cancelled state and the time. Reopening it takes both away.
+- **A repeating task** skips this occurrence: a cancelled copy stays behind and the live task moves
+  to the next date, as it does when completed. One of "10 times" is used up. The last occurrence is
+  cancelled in place.
+- **A parent** takes its open subtasks with it. Subtasks already closed keep their state. A script says
+  so with `--all`; without it the command is refused.
+- **Complete a parent, cancel the rest:** what you did not need of a checklist this time.
+  `tdo op complete <uid> --cancel-rest` in a script.
+- **Only an open task** can be cancelled. Reopen a completed one first.
+
+If a sync changes one of the affected subtasks before the write, it is refused and nothing changes.
+Tasks cancelled in another program work the same way; without a recorded time, the time of their last
+change counts.
 
 ## Cloning
 
@@ -67,14 +88,13 @@ use again, such as one for travel. The original stays as it is. `c` does it in t
 - **Kept:** list, title, notes, tags, subtasks in their order, "every time" custom fields, the names of
   "this time" fields, and properties Twydo does not know.
 - **Cleared:** due, start, repeat, alerts and the values of "this time" fields.
-- Completed and cancelled subtasks are cloned as open ones. The completed copies that a repeating
+- Completed and cancelled subtasks are cloned as open ones. The closed copies that a repeating
   subtask has left are not cloned beside it. If only such copies are left of a subtask, the latest is.
 - A finished round of a repeating checklist can be cloned too. The clone does not repeat.
 - A subtask is cloned alone, after its open and completed siblings, under the same parent.
 
 A clone is refused, with nothing written, when the task or one of its subtasks is
-[read-only](data-model.md#read-only-resources) for another reason than being cancelled, when its subtasks
-are unclear (a third level), when a task file in any list cannot be read, or when the original changed
+[read-only](data-model.md#read-only-resources), when its subtasks are unclear (a third level), when a task file in any list cannot be read, or when the original changed
 before the clone was written, for example in a sync it waited for. Undo removes the whole clone.
 
 ## Repeats
@@ -87,7 +107,7 @@ last-day anchor. The repeat editor previews parsed input; invalid or unsupported
 refused without writing.
 
 Completing a repeating task creates a completed copy and advances the live task. Subtasks are
-copied with their family; cancelled subtasks are left untouched. Repeats with an end complete in
+copied with their family. Repeats with an end complete in
 place at their final occurrence. See [data-model.md](data-model.md) for the iCalendar properties.
 
 ### Moving one occurrence
@@ -277,10 +297,10 @@ stored stays. [data-model.md](data-model.md#tags) has the storage.
 | View | Shows |
 |---|---|
 | **Today** | Open tasks overdue, due today or started |
-| **All** | Open tasks, including future-start tasks, and recent completed tasks |
-| **Done** | Completed tasks grouped by completion date |
+| **All** | Open tasks, including future-start tasks, and tasks completed or cancelled recently |
+| **Done** | Completed and cancelled tasks, grouped by the day they were closed |
 | **Next 7 Days** | All, trimmed to open tasks due within the next seven days: overdue tasks and future-start tasks included, undated and completed tasks left out |
-| **a list** | That list's open and recent completed tasks |
+| **a list** | That list's open tasks and those completed or cancelled recently |
 
 There is no Scheduled view. All and list views include future-start tasks in their due-date groups; a task without a due date
 uses Future. Today puts started tasks in In Progress unless due today or overdue. Date groups run through Later Today,
@@ -390,6 +410,7 @@ It takes exactly one argument, so quote the whole query for the shell. It prints
   "tasks": [
     {"uid": "…", "rev": "…", "title": "Pay electricity",
      "list": "bills", "list_name": "Bills", "status": "open", "completed": null,
+     "cancelled": null,
      "due": "2026-12-28", "series_due": null,
      "repeat": "FREQ=MONTHLY;BYMONTHDAY=28", "after_done": false,
      "fields": [{"name": "Amount", "value": "", "per": "occurrence"}],
@@ -401,7 +422,7 @@ It takes exactly one argument, so quote the whole query for the shell. It prints
 ```
 
 - `tasks` are in the order of the Search view. Notes are left out.
-- `status` is `open`, `completed` or `cancelled`. `repeat` is the raw rule. `fields`, dates and
+- `status` is `open`, `completed` or `cancelled`; `completed` and `cancelled` hold the time. `repeat` is the raw rule. `fields`, dates and
   `occurrence` are written as in `tdo export-json`. `parent` is a UID and `subtasks` a list of UIDs.
 - `blocked` says why a task is read-only. It and `problems` are text for people: do not match on it.
 - `pending` and `conflicts` count the task ids with a queued edit (deletes too) or an unresolved
@@ -456,7 +477,7 @@ The daemon raises a desktop notification for:
 
 Nothing notifies for a completed or cancelled task, a task in a hidden or archived list, or a
 undated subtask. Dated subtasks notify on their own. A start date
-in the future does not suppress an alert. A completion that is still queued behind a sync
+in the future does not suppress an alert. A completion or cancellation that is still queued behind a sync
 already stops the task's reminders.
 
 **Catch-up.** A reminder that fell due while the daemon was not running or the machine slept is

@@ -861,7 +861,13 @@ fn family() -> OwnEnv {
     ])
 }
 
-const ADVANCING: [(&str, u32); 4] = [("dated", 1), ("undated", 2), ("done", 3), ("own", 4)];
+const ADVANCING: [(&str, u32); 5] = [
+    ("dated", 1),
+    ("undated", 2),
+    ("done", 3),
+    ("own", 4),
+    ("cancelled", 6),
+];
 
 #[test]
 fn a_family_advances_its_fields_together() {
@@ -890,7 +896,7 @@ fn a_family_advances_its_fields_together() {
         );
     }
     // The ended series is copied and kept; the others are left alone.
-    for uid in ["ended", "cancelled", "old"] {
+    for uid in ["ended", "old"] {
         let file = format!("work/{uid}.ics");
         let was = &before.iter().find(|(f, _)| *f == file).unwrap().1;
         assert_eq!(&env.file(&file), was, "{uid}");

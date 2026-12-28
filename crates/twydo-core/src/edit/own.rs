@@ -28,11 +28,11 @@ mod family;
 mod fields;
 mod tags;
 
+pub use crate::edit::complete::Closing;
 pub use clone::cloned;
-pub use complete::{Repeated, complete, complete_repeating, reopen, reopen_ended};
+pub use complete::{Repeated, close, close_repeating, reopen, reopen_ended};
 pub use family::{
-    advance_member, complete_in_place, moved, moved_alone, parent_step, remap_references,
-    reparented,
+    advance_member, close_in_place, moved, moved_alone, parent_step, remap_references, reparented,
 };
 pub use tags::has_effect;
 

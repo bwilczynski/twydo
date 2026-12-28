@@ -65,27 +65,24 @@ pub fn alert_lines(t: &Task, tz: Tz) -> Vec<String> {
 }
 
 /// A parent's children: the open ones in sibling order, then the finished ones, newest
-/// completion first; those without a completion time keep their order, last.
+/// first; those without a time they were closed keep their order, last.
 pub fn child_order(snap: &Snapshot, tz: Tz, idx: usize) -> Vec<usize> {
     let (mut open, mut done): (Vec<usize>, Vec<usize>) = snap
         .children(idx)
         .iter()
-        .partition(|&&c| !matches!(snap.tasks[c].status, Status::Completed | Status::Cancelled));
+        .partition(|&&c| snap.tasks[c].status == Status::Open);
     open.sort_by(|&a, &b| compare_items(snap, tz, a, b));
     let stamp = |c: usize| {
-        snap.tasks[c]
-            .completed
-            .as_ref()
-            .map(|v| match v.resolve(tz).0 {
-                Resolved::Instant(t) => t.timestamp(),
-                Resolved::Date(d) => tz
-                    .from_local_datetime(&d.and_hms_opt(0, 0, 0).unwrap())
-                    .earliest()
-                    .map_or_else(
-                        || d.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp(),
-                        |t| t.timestamp(),
-                    ),
-            })
+        snap.tasks[c].closed_at().map(|v| match v.resolve(tz).0 {
+            Resolved::Instant(t) => t.timestamp(),
+            Resolved::Date(d) => tz
+                .from_local_datetime(&d.and_hms_opt(0, 0, 0).unwrap())
+                .earliest()
+                .map_or_else(
+                    || d.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp(),
+                    |t| t.timestamp(),
+                ),
+        })
     };
     // Sibling order first, so the stable sort below keeps it among equal times and for every
     // child without one; `None` sorts after every `Some`.
@@ -121,6 +118,7 @@ mod tests {
             start: None,
             status: Status::Open,
             completed: None,
+            cancelled: None,
             created: None,
             last_modified: None,
             rrule: None,

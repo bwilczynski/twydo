@@ -442,15 +442,15 @@ fn a_relative_whose_file_cannot_be_copied_keeps_its_place_in_the_family() {
 #[test]
 fn a_task_that_was_read_only_is_copied_when_missing_and_replaces_nothing() {
     let env = with_list();
-    let cancelled = ics("a", "Alpha", "STATUS:CANCELLED\r\n");
-    put(&env, "home/a", &cancelled);
+    let started = ics("a", "Alpha", "STATUS:IN-PROCESS\r\n");
+    put(&env, "home/a", &started);
     let src = backup(&env);
     rm(&env, &["home/a"]);
     let sel = to(tasks(&["a"]));
     run(&env, &planned(&env, &src, &sel)).unwrap();
     assert_eq!(
         files(&env)[&format!("data/{}.ics", at("a"))],
-        copied(&cancelled)
+        copied(&started)
     );
     for now in [
         String::from_utf8(copied(&ics("a", "Mine", ""))).unwrap(),

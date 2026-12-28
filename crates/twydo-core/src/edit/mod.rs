@@ -167,6 +167,14 @@ pub enum Op {
     Delete {
         uid: String,
     },
+    /// Close a task as not needed, with its open subtasks. A repeating one skips this occurrence.
+    Cancel {
+        uid: String,
+    },
+    /// Complete a task and cancel its open subtasks.
+    CompleteCancelRest {
+        uid: String,
+    },
     /// A new open task made from an existing one, with all its subtasks open and without dates.
     Clone {
         uid: String,
@@ -201,8 +209,10 @@ fn unsupported(msg: impl Into<String>) -> EditError {
 }
 
 /// Set `DTSTAMP` and `LAST-MODIFIED` to `now` (UTC). A missing one is inserted: `DTSTAMP`
-/// after `CREATED` (or at the default position), `LAST-MODIFIED` after `DTSTAMP`.
+/// after `CREATED` (or at the default position), `LAST-MODIFIED` after `DTSTAMP`. A cancelled
+/// task keeps the time it was cancelled.
 pub fn touch(todo: &mut Component, now: DateTime<Utc>) {
+    complete::keep_cancelled_at(todo, now);
     let stamp = now.format("%Y%m%dT%H%M%SZ").to_string();
     for (name, after) in [("DTSTAMP", "CREATED"), ("LAST-MODIFIED", "DTSTAMP")] {
         match todo.prop_mut(name) {

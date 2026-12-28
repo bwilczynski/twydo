@@ -77,7 +77,6 @@ const RDATE_REASON: &str = "recurrence overrides or extra dates are not supporte
 #[test]
 fn each_reason_of_the_target_surfaces_through_the_gate() {
     for (body, want) in [
-        ("STATUS:CANCELLED\n", "cancelled"),
         ("STATUS:IN-PROCESS\n", "status in progress is not supported"),
         (RDATE, RDATE_REASON),
         (

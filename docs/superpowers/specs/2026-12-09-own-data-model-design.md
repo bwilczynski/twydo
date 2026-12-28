@@ -7,7 +7,8 @@ Twydo will have once it is no longer bound by 2Do's format, and how the user's d
 it. How the work is split into plans is decided after this design is approved.
 
 Where this design and the [main design](2026-10-31-terminal-tasks-design.md) disagree, this one
-wins. It supersedes in particular: the anti-goal about damaging 2Do's data and the constraint that
+wins. For cancelled tasks (§5, §7, §10) the
+[cancel design](2026-12-28-cancel-tasks-design.md) takes precedence over this one. This design supersedes in particular: the anti-goal about damaging 2Do's data and the constraint that
 the 2Do iPhone app keeps working (§2, §3), "Repeat rules vs the iPhone" and "Parent tasks" (§5),
 the data model as 2Do writes it (§6), and the
 [operation-contract design](2026-11-11-operation-evidence-design.md) as a whole. The main

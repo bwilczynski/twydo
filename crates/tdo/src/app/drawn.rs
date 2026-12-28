@@ -18,7 +18,7 @@ use crate::write::Request;
 
 pub(super) const VIEW_CHANGED: &str = "the view changed; check the selection and try again";
 /// The keys that write, edit or open the selected task, besides Enter.
-const ROW_KEYS: &str = "xc tT[]{}dm><airAFoOJK#";
+const ROW_KEYS: &str = "xXc tT[]{}dm><airAFoOJK#";
 /// The keys whose effect also depends on the rows next to the selected one.
 const NEIGHBOUR_KEYS: &str = "JK><";
 /// The conflicts panel's choices for the conflict under its cursor.
@@ -132,7 +132,10 @@ impl OwnWrite {
                     hide_due(&mut t, before);
                 }
             }
-            Op::Complete { .. } | Op::Reopen { .. } => t.completed = None,
+            Op::Complete { .. }
+            | Op::CompleteCancelRest { .. }
+            | Op::Cancel { .. }
+            | Op::Reopen { .. } => (t.completed, t.cancelled) = (None, None),
             Op::Reorder { .. } => t.order = None,
             Op::Reparent { .. } => (t.parent, t.order) = (None, None),
             // A moved task gets a new UID, and a deleted one goes: neither row is compared.
@@ -351,6 +354,8 @@ impl App {
             Op::Reorder { uid, .. }
             | Op::Edit { uid, .. }
             | Op::Complete { uid }
+            | Op::CompleteCancelRest { uid }
+            | Op::Cancel { uid }
             | Op::Reopen { uid }
             | Op::Move { uid, .. }
             | Op::Delete { uid }

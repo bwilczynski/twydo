@@ -81,7 +81,7 @@ pub enum Head {
     Allocated { slot: Slot, collection: String },
 }
 
-/// How completing the target ends, decided once from its rule, its repeat basis and the
+/// How completing or cancelling the target ends, decided once from its rule, its repeat basis and the
 /// operation instant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Completion {
@@ -109,10 +109,10 @@ pub struct Effects {
     pub passed_over: Vec<usize>,
     /// The original's family, whose membership must not change before the clone is written.
     pub cloned_head: Option<Head>,
-    /// The subtasks that a completion or a reopening passes over because of their state. They may
+    /// The subtasks that closing or reopening their parent passes over because of their state. They may
     /// change otherwise, but must still be passed over when it is written.
     pub bystanders: Vec<usize>,
-    /// Set for a completion only.
+    /// Set when a task is completed or cancelled only.
     pub completion: Option<Completion>,
     /// The rank a task being created takes; none for a top-level one.
     pub new_rank: Option<i64>,
@@ -159,6 +159,17 @@ pub fn cloned_subtasks(snap: &Snapshot, uid: &str) -> usize {
         .map_or(0, |e| e.cloned.len().saturating_sub(1))
 }
 
+/// Whether cancelling the task `uid` at `now` skips an occurrence: the task goes on repeating.
+pub fn skips(snap: &Snapshot, uid: &str, now: DateTime<Utc>) -> bool {
+    let cx = Cx {
+        snap,
+        now,
+        notes: Default::default(),
+    };
+    snap.find(uid)
+        .is_some_and(|i| cx.completion(i) == Ok(Completion::Advances))
+}
+
 /// What `op` would change, or why it is refused. `now` is the operation instant: a queued
 /// operation passes the instant it was planned at.
 pub fn effects(snap: &Snapshot, op: &Op, now: DateTime<Utc>) -> Result<Effects, Blocked> {
@@ -199,7 +210,10 @@ fn plan_effects(cx: &Cx<'_>, op: &Op) -> Result<Effects, Blocked> {
             cx.dry_edit(i, changes)?;
             Ok(cx.only(i))
         }
-        Op::Complete { uid } => cx.complete(uid),
+        Op::Complete { uid } | Op::CompleteCancelRest { uid } => {
+            cx.close(uid, "only an open task can be completed")
+        }
+        Op::Cancel { uid } => cx.close(uid, "only an open task can be cancelled"),
         Op::Reopen { uid } => cx.reopen(uid),
         Op::Clone { uid } => cx.clone_task(uid),
         Op::Delete { uid } => cx.delete(uid),
@@ -385,12 +399,12 @@ impl Cx<'_> {
         }
     }
 
-    /// The members that take part in ranking: not copies, not cancelled.
+    /// The members that take part in ranking: all but copies.
     fn live(&self, members: &[usize]) -> Vec<usize> {
         members
             .iter()
             .copied()
-            .filter(|&j| !matches!(self.role(j), Role::Copy | Role::CancelledSub))
+            .filter(|&j| self.role(j) != Role::Copy)
             .collect()
     }
 
@@ -679,10 +693,11 @@ impl Cx<'_> {
         )
     }
 
-    fn complete(&self, uid: &str) -> Result<Effects, Blocked> {
+    /// Complete or cancel a task; `closed` is said of one that is not open.
+    fn close(&self, uid: &str, closed: &str) -> Result<Effects, Blocked> {
         let i = self.ready(uid)?;
         if self.task(i).status != Status::Open {
-            return refuse("only an open task can be completed");
+            return refuse(closed);
         }
         let completion = self.completion(i)?;
         let mut e = self.only(i);
@@ -698,10 +713,7 @@ impl Cx<'_> {
         for j in self.members(i)? {
             let role = self.role(j);
             let touched = match completion {
-                Completion::Advances => matches!(
-                    role,
-                    Role::OpenSub | Role::CompletedSub | Role::ExhaustedSub
-                ),
+                Completion::Advances => role != Role::Copy,
                 _ => role == Role::OpenSub,
             };
             if touched {
@@ -722,8 +734,9 @@ impl Cx<'_> {
 
     fn reopen(&self, uid: &str) -> Result<Effects, Blocked> {
         let i = self.ready(uid)?;
-        if self.task(i).status != Status::Completed {
-            return refuse("only a completed task can be reopened");
+        let closed = self.task(i).status;
+        if closed == Status::Open {
+            return refuse("only a completed or cancelled task can be reopened");
         }
         let mut e = self.only(i);
         if self.is_subtask(i)? {
@@ -731,7 +744,8 @@ impl Cx<'_> {
         }
         for j in self.members(i)? {
             let role = self.role(j);
-            if matches!(role, Role::CompletedSub | Role::ExhaustedSub) {
+            // The subtasks that were closed the way their parent was.
+            if role != Role::Copy && self.task(j).status == closed {
                 e.changed.push(Member { idx: j, role });
             } else {
                 e.bystanders.push(j);
@@ -742,7 +756,7 @@ impl Cx<'_> {
     }
 
     /// Clone a task with its subtasks, or a subtask alone under the same parent. Read-only
-    /// originals are left to the gate, which knows the defect behind a cancelled status.
+    /// originals are left to the gate.
     fn clone_task(&self, uid: &str) -> Result<Effects, Blocked> {
         let i = self.find(uid)?;
         let collection = self.task(i).collection.clone();
@@ -810,17 +824,18 @@ impl Cx<'_> {
         let mut out = Vec::new();
         let mut copies: BTreeMap<&str, usize> = BTreeMap::new();
         let done = |j: usize| {
-            let at = self.task(j).completed.as_ref();
-            at.map(|v| match v.resolve(self.snap.tz()).0 {
-                Resolved::Instant(t) => t.naive_utc(),
-                Resolved::Date(d) => d.and_time(chrono::NaiveTime::MIN),
-            })
+            self.task(j)
+                .closed_at()
+                .map(|v| match v.resolve(self.snap.tz()).0 {
+                    Resolved::Instant(t) => t.naive_utc(),
+                    Resolved::Date(d) => d.and_time(chrono::NaiveTime::MIN),
+                })
         };
         for &j in members {
             let t = self.task(j);
-            // Only a finished round leaves history: a cancelled step is a step.
+            // An open one with the link is a step.
             let of = t.copy_of.as_deref();
-            let Some(of) = of.filter(|_| t.status == Status::Completed) else {
+            let Some(of) = of.filter(|_| t.status != Status::Open) else {
                 out.push(j);
                 continue;
             };

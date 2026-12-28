@@ -1044,6 +1044,7 @@ fn answers_with_exactly_the_documented_json() {
             "tasks": [
                 {"uid": "power", "rev": rev("power"), "title": "Pay electricity",
                  "list": "bills", "list_name": "Bills", "status": "open", "completed": null,
+                 "cancelled": null,
                  "due": "2026-12-28", "series_due": "2026-12-26",
                  "repeat": "FREQ=MONTHLY;BYMONTHDAY=26", "after_done": false,
                  "fields": [
@@ -1056,6 +1057,7 @@ fn answers_with_exactly_the_documented_json() {
                  "pending": false, "conflict": true, "blocked": null},
                 {"uid": "water", "rev": rev("water"), "title": "Pay water",
                  "list": "bills", "list_name": "Bills", "status": "open", "completed": null,
+                 "cancelled": null,
                  "due": "2026-12-29T09:00:00+00:00", "series_due": null,
                  "repeat": null, "after_done": false,
                  "fields": [], "tags": [], "occurrence": null, "copy_of": null, "parent": null,
@@ -1083,6 +1085,26 @@ fn context_rows_are_not_results() {
     assert_eq!(meter["due"], "2026-12-27T18:00:00Z");
     assert_eq!(meter["copy_of"], "old-meter");
     assert_eq!(found(&query(&td, "electricity").unwrap()), ["power"]);
+}
+
+#[test]
+fn a_cancelled_task_tells_when() {
+    let (fx, td) = bills();
+    fx.write(
+        "bills/gas.ics",
+        &todo(
+            "gas",
+            "Pay gas",
+            "STATUS:CANCELLED\r\nX-TWYDO-CANCELLED:20261224T101500Z\r\n",
+        ),
+    );
+    let find = || query(&td, "gas is:cancelled").unwrap()["tasks"][0].clone();
+    until("the new file is read", || !find().is_null());
+    let gas = find();
+    assert_eq!(gas["status"], "cancelled");
+    assert_eq!(gas["completed"], Value::Null);
+    assert_eq!(gas["cancelled"], "2026-12-24T10:15:00Z");
+    assert_eq!(gas["blocked"], Value::Null);
 }
 
 #[test]

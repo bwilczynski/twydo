@@ -75,6 +75,7 @@ fn task_json(t: &Task, snap: &Snapshot) -> Value {
         "start": opt_date(&t.start, snap),
         "start_is_date": is_date(&t.start),
         "completed": opt_date(&t.completed, snap),
+        "cancelled": opt_date(&t.cancelled, snap),
         "rrule": t.rrule,
         "from_completion": t.from_completion,
         "parent": t.parent,

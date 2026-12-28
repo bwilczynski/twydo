@@ -35,43 +35,16 @@ pub fn check_with_notices(
     now: DateTime<Utc>,
 ) -> Result<Vec<String>, Blocked> {
     let (e, notices) = effects_with_notices(snap, op, now)?;
-    admit(snap, op, &e)?;
+    admit(snap, &e)?;
     Ok(notices)
 }
 
 /// The member admission of [`check`] over effects already computed (the edit form asks the
 /// editor for them and must not accept what the gate would refuse).
-pub fn admit(snap: &Snapshot, op: &Op, e: &Effects) -> Result<(), Blocked> {
-    let travels = matches!(
-        op,
-        Op::Move { .. } | Op::Delete { .. } | Op::Save { to: Some(_), .. }
-    );
-    let mut lone: Option<Vec<Option<String>>> = None;
-    for (n, m) in e.changed.iter().enumerate() {
-        let Some(why) = &snap.tasks[m.idx].blocked else {
-            continue;
-        };
-        if n == 0 && m.role == Role::Target {
-            return Err(Blocked(why.clone()));
-        }
-        // Only a cancelled subtask goes along with its parent, and only when that is its
-        // sole defect.
-        if travels && m.role == Role::CancelledSub {
-            let rest = lone.get_or_insert_with(|| without_cancelled(snap));
-            if rest[m.idx].is_none() {
-                continue;
-            }
-            return Err(read_only(snap, m, rest[m.idx].as_deref().unwrap_or(why)));
-        }
-        return Err(read_only(snap, m, why));
-    }
-    // A clone only reads its originals, so being cancelled is no defect there.
-    for m in &e.cloned {
-        if snap.tasks[m.idx].blocked.is_none() {
-            continue;
-        }
-        let rest = lone.get_or_insert_with(|| without_cancelled(snap));
-        match &rest[m.idx] {
+pub fn admit(snap: &Snapshot, e: &Effects) -> Result<(), Blocked> {
+    // The originals a clone reads must be sound too: what is copied is all of a task.
+    for m in e.changed.iter().chain(&e.cloned) {
+        match &snap.tasks[m.idx].blocked {
             Some(why) if m.role == Role::Target => return Err(Blocked(why.clone())),
             Some(why) => return Err(read_only(snap, m, why)),
             None => {}
@@ -85,11 +58,4 @@ fn read_only(snap: &Snapshot, m: &Member, why: &str) -> Blocked {
         "subtask \"{}\" is read-only: {why}",
         snap.tasks[m.idx].summary
     ))
-}
-
-/// Every task's reason with the status reason left out.
-fn without_cancelled(snap: &Snapshot) -> Vec<Option<String>> {
-    let mut tasks = snap.tasks.clone();
-    crate::model::own::classify_ignoring_cancelled(&mut tasks, snap.sources(), snap.tz());
-    tasks.into_iter().map(|t| t.blocked).collect()
 }

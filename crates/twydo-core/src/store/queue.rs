@@ -61,7 +61,7 @@ pub struct Prepared {
     /// entry. Empty on the legacy format.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notices: Vec<String>,
-    /// The subtasks a completion or a reopening passes over because of their state: each must
+    /// The subtasks that closing or reopening their parent passes over because of their state: each must
     /// still have it when the entry is committed. Not kept in the entry, so an undo does not
     /// depend on it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -303,8 +303,9 @@ fn drain_takes(
     }
 }
 
-/// Whether the gate the drain runs allows `op`. It needs a snapshot of its own, so it runs only
-/// when a task the edit touches is already read-only.
+/// Whether the checks the drain makes on the tasks allow `op`. They need a snapshot of their own,
+/// so they run only when a task the edit touches is already read-only, or when the plan passes
+/// over a member of the family without its state, as those of earlier versions do.
 fn gate_allows(op: &Op, prepared: &Prepared, report: &LoadReport, cfg: &Config) -> bool {
     let parent = match op {
         Op::Create(task) => task.parent.as_deref(),
@@ -314,13 +315,27 @@ fn gate_allows(op: &Op, prepared: &Prepared, report: &LoadReport, cfg: &Config) 
         t.blocked.is_some()
             && (prepared.entry.uids.contains(&t.uid) || parent == Some(t.uid.as_str()))
     });
-    !suspect
-        || admission::check(
-            &Snapshot::new(report.clone(), cfg.clone()),
-            op,
-            prepared.entry.created,
-        )
-        .is_ok()
+    let closing = matches!(
+        op,
+        Op::Complete { .. } | Op::CompleteCancelRest { .. } | Op::Cancel { .. } | Op::Reopen { .. }
+    );
+    let mut known = prepared
+        .family
+        .iter()
+        .chain(&prepared.families)
+        .flat_map(|f| &f.loaded);
+    let passed_over = closing
+        && known.any(|rel| {
+            prepared.entry.writes.iter().all(|w| w.path != *rel)
+                && prepared.holds.iter().all(|(path, _)| path != rel)
+                && prepared.standings.iter().all(|(path, _)| path != rel)
+        });
+    if !suspect && !passed_over {
+        return true;
+    }
+    let snap = Snapshot::new(report.clone(), cfg.clone());
+    admission::check(&snap, op, prepared.entry.created).is_ok()
+        && super::writer::covers(&snap, op, prepared).is_ok()
 }
 
 /// The snapshot of `report` with the queued items laid over it, so a queued edit shows as if
@@ -428,7 +443,7 @@ pub fn lay_over(mut report: LoadReport, cfg: Config, items: Vec<Item>, entries: 
         laid.extend(uids.iter().cloned());
         match &item.kind {
             Kind::Op {
-                op: Op::Complete { .. },
+                op: Op::Complete { .. } | Op::CompleteCancelRest { .. } | Op::Cancel { .. },
                 ..
             } => {
                 completing.extend(uids.iter().cloned());

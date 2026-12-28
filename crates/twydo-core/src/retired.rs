@@ -279,8 +279,7 @@ pub fn preview(cfg: &Config, name: &str) -> io::Result<Preview> {
 }
 
 /// Call 12: a list holding a read-only task is neither retired nor deleted on the new format
-/// (design section 10: Twydo never deletes a resource it cannot write). A cancelled subtask
-/// whose only defect is its status travels with its parent and does not count.
+/// (design section 10: Twydo never deletes a resource it cannot write).
 pub fn check_deletable(cfg: &Config, collection: &str) -> io::Result<()> {
     let report = vdir::load_as(&cfg.vdir, cfg.storage.format, cfg.tz())?;
     check_report(&report, &cfg.vdir.join(collection), false)
@@ -307,8 +306,7 @@ pub(crate) fn check_report(
     if let Some(path) = sources.first() {
         return Err(unreadable(path, "it holds no task"));
     }
-    let mut lone: Option<Vec<Option<String>>> = None;
-    for (i, t) in report.tasks.iter().enumerate() {
+    for t in &report.tasks {
         let Some(why) = &t.blocked else { continue };
         if t.path.parent() != Some(dir) {
             continue;
@@ -327,21 +325,6 @@ pub(crate) fn check_report(
                 error
             }
         };
-        if why == "cancelled" && t.parent.is_some() {
-            let rest = lone.get_or_insert_with(|| {
-                let mut tasks = report.tasks.clone();
-                crate::model::own::classify_ignoring_cancelled(
-                    &mut tasks,
-                    &report.sources,
-                    report.tz,
-                );
-                tasks.into_iter().map(|t| t.blocked).collect()
-            });
-            match &rest[i] {
-                None => continue,
-                Some(other) => return Err(refuse(other)),
-            }
-        }
         return Err(refuse(why));
     }
     Ok(())

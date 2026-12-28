@@ -1301,6 +1301,48 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Close a task as not needed, with its open subtasks. A repeating one skips this occurrence.",
+                "properties": {
+                  "Cancel": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Cancel"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Complete a task and cancel its open subtasks.",
+                "properties": {
+                  "CompleteCancelRest": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "CompleteCancelRest"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "description": "A new open task made from an existing one, with all its subtasks open and without dates.",
                 "properties": {
                   "Clone": {
@@ -1419,6 +1461,10 @@
               "string",
               "null"
             ]
+          },
+          "cancelled": {
+            "description": "Of a `completed` one: cancelled, not done.",
+            "type": "boolean"
           },
           "child_count": {
             "description": "How many children this child has.",
@@ -4317,6 +4363,14 @@
               "null"
             ]
           },
+          "cancelled": {
+            "default": null,
+            "description": "When a cancelled task was cancelled, as far as its file tells. A daemon from before\ncancelling leaves it out.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "completed": {
             "type": [
               "string",
@@ -5568,6 +5622,48 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Close a task as not needed, with its open subtasks. A repeating one skips this occurrence.",
+                "properties": {
+                  "Cancel": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Cancel"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Complete a task and cancel its open subtasks.",
+                "properties": {
+                  "CompleteCancelRest": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "CompleteCancelRest"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "description": "A new open task made from an existing one, with all its subtasks open and without dates.",
                 "properties": {
                   "Clone": {
@@ -6093,6 +6189,10 @@
               "string",
               "null"
             ]
+          },
+          "cancelled": {
+            "description": "Of a `completed` one: cancelled, not done.",
+            "type": "boolean"
           },
           "completed": {
             "description": "The task is completed or cancelled.",
@@ -6655,6 +6755,10 @@
               "string",
               "null"
             ]
+          },
+          "cancelled": {
+            "description": "Of a `completed` one: cancelled, not done.",
+            "type": "boolean"
           },
           "completed": {
             "description": "The task is completed or cancelled: shown done, not tappable on a phone.",
@@ -7360,6 +7464,17 @@
               "string",
               "null"
             ]
+          },
+          "cancelled": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IcalDateTime"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When a cancelled task was cancelled, as far as its file tells; none for any other."
           },
           "collection": {
             "type": "string"

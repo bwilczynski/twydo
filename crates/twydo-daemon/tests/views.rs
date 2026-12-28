@@ -908,6 +908,32 @@ fn all_upcoming(td: &TestDaemon) -> Vec<String> {
         .collect()
 }
 
+/// A display that knows nothing of cancelling would show the row as done.
+#[test]
+fn the_dashboard_leaves_cancelled_tasks_out() {
+    let fx = dash_fx();
+    fx.write(
+        "work/skip.ics",
+        &ics(
+            "skip",
+            "Synthetic cancelled",
+            "DUE;VALUE=DATE:20261117\r\nSTATUS:CANCELLED\r\nX-TWYDO-CANCELLED:20261117T080000Z\r\n",
+        ),
+    );
+    let td = start(&fx, |_| {});
+    let uids = |v: &ViewsGetResult| -> Vec<String> {
+        let rows = v.sections.iter().flat_map(|s| &s.rows);
+        rows.map(|r| r.uid.clone()).collect()
+    };
+    let dash = uids(&dashboard(&td));
+    assert!(dash.contains(&"fin".to_string()), "{dash:?}");
+    assert!(!dash.contains(&"skip".to_string()), "{dash:?}");
+    let done = get(&td, "done");
+    let (skip, fin) = (row(&done, "skip"), row(&done, "fin"));
+    assert!(skip.completed && skip.cancelled);
+    assert!(fin.completed && !fin.cancelled);
+}
+
 #[test]
 fn dashboard_sections_in_order() {
     let td = start(&dash_fx(), |_| {});

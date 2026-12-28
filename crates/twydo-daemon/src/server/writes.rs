@@ -681,7 +681,7 @@ fn run_submit(
     s.history.record(label, &submitted);
     let message = format!(
         "{}{}",
-        success_message(&view.snap, &p.op),
+        success_message(&view.snap, &p.op, ctx.now),
         queued_note(&submitted)
     );
     let result = match &submitted {

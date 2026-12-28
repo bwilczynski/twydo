@@ -110,6 +110,28 @@ fn fields(before: &str, after: &str) -> Vec<(String, Option<String>, Option<Stri
 }
 
 #[test]
+fn a_task_cancelled_again_shows_both_times_even_when_they_read_alike() {
+    let at = |s: &str| format!("STATUS:CANCELLED\r\nX-TWYDO-CANCELLED:{s}\r\n");
+    for (first, second) in [
+        ("20261220T080005Z", "20261220T080035Z"),
+        // Each clock change of autumn 2026 repeats an hour: Europe, then North America.
+        ("20261025T003005Z", "20261025T013005Z"),
+        ("20261101T053005Z", "20261101T063005Z"),
+    ] {
+        for (more, count) in [("", 1), ("DESCRIPTION:note\r\n", 2)] {
+            let got = fields(&at(first), &format!("{}{more}", at(second)));
+            assert_eq!(got.len(), count, "{got:?}");
+            let (name, before, after) = &got[0];
+            assert_eq!(name, "cancelled");
+            assert!(
+                before.is_some() && after.is_some() && before != after,
+                "{got:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn changed_fields_are_shown_one_by_one() {
     let s = |t: &str| Some(t.to_string());
     for (before, after, want) in [

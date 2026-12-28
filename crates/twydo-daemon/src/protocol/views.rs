@@ -229,6 +229,9 @@ pub struct ViewRow {
     pub due_today: bool,
     /// The task is completed or cancelled: shown done, not tappable on a phone.
     pub completed: bool,
+    /// Of a `completed` one: cancelled, not done.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
     pub note: Option<String>,
     pub repeats: bool,
     pub list: RowList,
