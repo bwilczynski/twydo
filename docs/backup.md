@@ -5,7 +5,8 @@ other devices, but it also carries a mistake to all of them within minutes. A ba
 sync does not touch.
 
 `tdo backup restore` [puts missing tasks back](#restoring-missing-tasks), and on request
-[old versions](#putting-old-versions-back) of tasks that changed or were damaged. The reasons behind
+[old versions](#putting-old-versions-back) of tasks that changed or were damaged. It can also
+[rebuild your lists on an empty account](#starting-again-with-an-empty-account). The reasons behind
 all this are in the [design](superpowers/specs/2026-12-27-task-backups-design.md).
 
 ## When backups are made
@@ -86,7 +87,33 @@ with `tdo op undo <operation>`, which takes the whole restore back; in the TUI, 
 A list whose files **vanished here** (`emptied here` in `tdo status`) can only be restored whole: after a part
 of it, the next sync would take the rest for deleted. A list that was **emptied on the server** while the
 files are still here is not written to; see [emptied lists](sync.md#emptied-lists). A list whose folder
-is gone cannot be restored to yet.
+is gone needs [another list](#into-another-list) to go to.
+
+## Into another list
+
+```sh
+tdo backup list <id>                               # the lists in a backup: id, number of tasks, name
+tdo backup restore <id> --list Home --to Recovered
+```
+
+`--to` copies the tasks into a list that exists, given by id or name. Use it when the old list is gone or
+held as emptied on the server. It goes with `--list` or `--task`, not with `--all`.
+
+- The copies get **new ids**, because the old list may still exist on the server and come back. All
+  else stays as it was, and subtasks stay with their parents. The same task always gets the same new id in
+  a list, so doing it twice, or on two devices, makes no second copy.
+- A task that **still exists** in any list is left alone. `--task` copies it anyway, and so does `--list` when
+  the list is held as emptied on the server, where the files here may be the last ones. You then have it twice.
+  The preview counts those that changed since the backup apart: the copy is the old version, and the newer one
+  stays where it is.
+- A subtask whose parent still exists in another list is blocked, because a family cannot be in two lists,
+  unless a copy of the parent is already in the new list. Name both with `--task`, or restore without `--to`.
+- `--changed` and the other options below are about copies that are already in the list.
+- For a repeating task with copies you completed since the backup, the preview warns that the same one may now
+  be there twice.
+
+`tdo op undo` removes the copies again. If they were the only tasks of the list and had already synced, the
+list then counts as `emptied here`, and only `tdo sync --force-delete <list>` empties it on the server too.
 
 ## Putting old versions back
 
@@ -122,6 +149,46 @@ If a new version of Twydo damaged your tasks, and sync carried that to the serve
 4. Repair, on **one** machine: `tdo backup restore <id> --all --changed --replace-damaged`. Add `--rewind` if
    the fault completed or advanced tasks.
 5. `tdo sync on`. The repaired tasks go to the server and from there to your other devices.
+
+## Starting again with an empty account
+
+`--from <folder>` reads another folder of backups: one from another machine, or a copy you kept elsewhere.
+`tdo backup status` on the old machine prints which folder that is. Twydo writes nothing to it. The daemon reads
+it, so its machine or container must see the folder.
+
+1. Set up Twydo with the new account and a new, empty vdir.
+2. Look at what there is, and choose one backup for everything:
+
+   ```sh
+   tdo backup list --from /mnt/copy            # the backups
+   tdo backup list <id> --from /mnt/copy       # the lists of one
+   ```
+
+3. Create the lists in the TUI. Their names, colors and order do not come back by themselves.
+4. Restore list by list, by name. Where two lists have the same name, use the ids: those of the backup are
+   in step 2, and those of the new lists are the names of the folders in your vdir, each with the list's name in
+   its file `displayname`. The command also prints the ids to choose from when a name fits several lists. It
+   helps to note which became which:
+
+   | In the backup | Name | New list |
+   |---|---|---|
+   | `inbox` | Home | `new-id-1` |
+   | `old-id-2` | Home | `new-id-2` |
+
+   ```sh
+   tdo backup restore <id> --from /mnt/copy --list inbox --to new-id-1
+   ```
+
+   Every blocked task is named with its file and the reason. If one of the runs is cut off, run it again: what is
+   already there is left alone.
+5. Run `tdo sync`, then compare the lists with step 2. What was blocked can be
+   [taken out](#taking-tasks-out-of-a-backup) of the backup as files.
+
+`--from` also works without `--to`, for a machine that has the same lists. `latest` then means the newest
+backup in that folder, and the `before-restore` backup goes to this machine's own.
+
+If the command says that the daemon is older than itself, nothing was restored: stop it with
+`tdo daemon stop`, so that the next command starts the new one.
 
 ## Taking tasks out of a backup
 

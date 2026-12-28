@@ -438,6 +438,7 @@ fn hints(p: &Preview, sel: &Selection) -> Hints {
             moved_on: again.into(),
             damaged: again.into(),
             maybe_moved: String::new(),
+            still_here: String::new(),
         };
     }
     let what = match &sel.list {
@@ -455,6 +456,7 @@ fn hints(p: &Preview, sel: &Selection) -> Hints {
         moved_on: all("--changed --rewind"),
         damaged: all("--replace-damaged"),
         maybe_moved: "go back and use r on one to restore it anyway".into(),
+        still_here: String::new(),
     }
 }
 

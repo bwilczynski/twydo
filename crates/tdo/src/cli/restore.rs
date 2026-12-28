@@ -1,12 +1,13 @@
 //! `tdo backup restore`: shows what a restore would do, asks, and waits for the daemon's job
 //! (task backups design, section 8.4).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use clap::Args;
-use twydo_core::backup::restore::{Preview, Selection, State};
+use twydo_core::backup::restore::{Asked, Item, Preview, Selection, State};
 use twydo_daemon::protocol::backup::{RestoreParams, RestorePreviewParams};
 use twydo_daemon::protocol::jobs::{JobResult, JobStarted, JobState};
 use twydo_daemon::protocol::methods::SubscribeResult;
@@ -15,7 +16,7 @@ use super::backup::{as_json, ask, empty, fail, tz};
 use super::config::prompt::{Prompter, TerminalPrompter};
 use super::query::print;
 use super::sync::{await_job, change, client_error, connect};
-use crate::backups::{Hints, cautions, count, groups, unusable, when};
+use crate::backups::{Hints, cautions, count, groups, outdated, unusable, when};
 use crate::client::{self, CLI_TIMEOUT, Target};
 use crate::ui::flatten;
 
@@ -28,6 +29,13 @@ pub struct RestoreArgs {
     id: String,
     #[command(flatten)]
     what: What,
+    /// Copy the tasks into this list (id or name) under new ids, for a list that is gone or an
+    /// account that is new. A task that still exists is copied only with --task
+    #[arg(long, value_name = "LIST", conflicts_with = "all", add = super::completions::lists())]
+    to: Option<String>,
+    /// Read this backup folder instead, as the daemon sees it. Nothing is written to it
+    #[arg(long, value_name = "FOLDER")]
+    from: Option<PathBuf>,
     /// Also put back the old version of tasks that changed since
     #[arg(long)]
     changed: bool,
@@ -73,14 +81,30 @@ pub fn run(target: &Target, args: RestoreArgs) -> Result<i32, i32> {
         changed: args.changed,
         rewind: args.rewind,
         replace_damaged: args.replace_damaged,
-        to: None,
+        to: args.to,
+    };
+    // The daemon has another working directory.
+    let from = match args.from {
+        Some(dir) => Some(std::path::absolute(dir).map_err(fail)?),
+        None => None,
     };
     let p = RestorePreviewParams {
         id: args.id,
         selection: selection.clone(),
-        from: None,
+        from: from.clone(),
     };
     let preview: Preview = ask(target, "backup.preview", p)?;
+    // An older daemon ignores what it does not know and would do something else.
+    let asked = Asked {
+        to: selection.to.clone(),
+        from: from.clone(),
+    };
+    if asked != Asked::default() && preview.asked.as_ref() != Some(&asked) {
+        return Err(fail(
+            "nothing was restored: the daemon is older than this tdo and ignores --to or --from; \
+             restart it with tdo daemon stop",
+        ));
+    }
     let blocked = preview.items.iter().any(|i| i.state == State::Blocked);
     let left_out =
         i32::from(blocked || !preview.damaged.is_empty() || !preview.unreadable.is_empty());
@@ -118,7 +142,7 @@ pub fn run(target: &Target, args: RestoreArgs) -> Result<i32, i32> {
             return Ok(1);
         }
     }
-    let result = carry_out(target, &preview, selection)?;
+    let result = carry_out(target, &preview, selection, from)?;
     if args.json {
         answer(Some(&result))?;
         return Ok(left_out);
@@ -133,7 +157,12 @@ pub fn run(target: &Target, args: RestoreArgs) -> Result<i32, i32> {
     Ok(left_out)
 }
 
-fn carry_out(target: &Target, p: &Preview, selection: Selection) -> Result<JobResult, i32> {
+fn carry_out(
+    target: &Target,
+    p: &Preview,
+    selection: Selection,
+    from: Option<PathBuf>,
+) -> Result<JobResult, i32> {
     let mut client = connect(target)?;
     let _: SubscribeResult = client
         .caller()
@@ -145,7 +174,7 @@ fn carry_out(target: &Target, p: &Preview, selection: Selection) -> Result<JobRe
         id: p.backup.clone(),
         selection,
         digest: p.digest.clone(),
-        from: None,
+        from,
     };
     let started: JobStarted = change(
         target,
@@ -174,24 +203,49 @@ fn preview_text(p: &Preview, sel: &Selection, verbose: bool, now: DateTime<Utc>,
         moved_on: "--changed with --rewind or --task puts the old version back".into(),
         damaged: "--replace-damaged puts the old version back".into(),
         maybe_moved: "--task restores one anyway".into(),
+        still_here: "--task copies one anyway".into(),
     };
-    let mut out = vec![format!("From {}{list}:", when(p.created, now, tz))];
+    let into = match &p.to {
+        // By its id: another list may have the same name.
+        Some(d) if sel.to.as_ref() != Some(&d.name) => {
+            format!(", into {} ({})", flatten(&d.name), flatten(&d.id))
+        }
+        Some(d) => format!(", into {}", flatten(&d.name)),
+        None => String::new(),
+    };
+    let folder = p.store.as_ref().map(|f| {
+        let path = f.path.display().to_string();
+        let own = if f.own { ", your own backups" } else { "" };
+        format!(" in {}{own}", flatten(&path))
+    });
+    let mut out = vec![
+        format!("From {}{list}{into}:", when(p.created, now, tz)),
+        format!("  backup {}{}", p.backup, folder.unwrap_or_default()),
+    ];
+    let mut lists: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for i in &p.items {
+        lists.entry(&i.list).or_default().insert(list_of(i));
+    }
+    let several = p.to.is_some() && lists.values().map(BTreeSet::len).sum::<usize>() > 1;
+    // With its id where another one has the same name.
+    let named = |i: &Item| match lists[i.list.as_str()].len() {
+        _ if !several => None,
+        1 => Some(flatten(&i.list).to_string()),
+        _ => Some(format!("{}, {}", flatten(&i.list), flatten(list_of(i)))),
+    };
     for (what, words, items) in groups(&p.items, sel, &hints) {
         out.push(format!("  {what:<12} {words}"));
         // What stays as it is needs no names, unless asked for.
         let unchanged = items[0].state == State::Same;
-        let shown = match verbose {
+        // Neither what is not restored nor an old version beside a newer one goes unsaid.
+        let always = items[0].state == State::Blocked || outdated(items[0]);
+        let shown = match verbose || always {
             true => items.len(),
             false if unchanged => 0,
             false => SHOWN,
         };
         for i in items.iter().take(shown) {
-            let why = i.why.as_deref().map(|w| format!(": {}", flatten(w)));
-            out.push(format!(
-                "                 {}{}",
-                flatten(&i.title),
-                why.unwrap_or_default()
-            ));
+            out.push(format!("                 {}", item_line(i, named(i))));
         }
         if items.len() > shown && shown > 0 {
             let more = items.len() - shown;
@@ -211,6 +265,26 @@ fn preview_text(p: &Preview, sel: &Selection, verbose: bool, now: DateTime<Utc>,
     out.extend(unusable(p).into_iter().map(|l| format!("  {l}")));
     out.extend(cautions(p));
     out.join("\n")
+}
+
+/// The id of the list a task has in the backup.
+fn list_of(i: &Item) -> &str {
+    i.path.split('/').next().unwrap_or_default()
+}
+
+/// A task's title, its list if that needs saying, and what is wrong with it.
+fn item_line(i: &Item, list: Option<String>) -> String {
+    let mut out = flatten(&i.title).to_string();
+    if let Some(list) = list {
+        out.push_str(&format!(" ({list})"));
+    }
+    if let Some(why) = &i.why {
+        out.push_str(&format!(": {}", flatten(why)));
+    }
+    if i.state == State::Blocked {
+        out.push_str(&format!(" [{}]", flatten(&i.path)));
+    }
+    out
 }
 
 #[cfg(test)]
