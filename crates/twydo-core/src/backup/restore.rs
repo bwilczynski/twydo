@@ -1322,7 +1322,7 @@ pub fn plan(
         .filter_map(|l| Some((l, format!("{:?}", current.held.get(l)?))))
         .collect();
     let relied = serde_json::json!({
-        "backup": src.backup.manifest,
+        "backup": (&src.backup.manifest, &src.backup.manifest_sha256),
         "selection": sel,
         "items": items,
         "writes": writes
