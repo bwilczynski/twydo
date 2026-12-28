@@ -660,7 +660,7 @@ fn row_line(app: &App, r: &Row, selected: bool, width: usize, cols: &Cols) -> Li
     spans.extend([
         Span::styled(
             title,
-            if t.status == Status::Completed {
+            if t.status != Status::Open {
                 text.add_modifier(Modifier::CROSSED_OUT)
             } else {
                 text

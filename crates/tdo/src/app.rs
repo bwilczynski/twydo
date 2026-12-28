@@ -346,14 +346,19 @@ fn with_not_saved(message: String, not_saved: &[String]) -> String {
 pub(crate) const DETAILS_MIN_TERMINAL: u16 = 110;
 
 const RELOAD_FAILED: &str = "reload failed: ";
-/// The end of the question a parent's `x` asks before completing its open items.
-const CONFIRM_X: &str = "? x to confirm";
+/// The ends of the question a parent's `x` asks about its one or more open items.
+const CHOOSE_X: [&str; 2] = [
+    ": x complete it · X cancel it",
+    ": x complete them · X cancel them",
+];
+/// The end of the question a parent's `X` asks before cancelling its open items.
+const CONFIRM_CANCEL: &str = "? press X again";
 /// The end of the question a parent's `d` asks before deleting its open subtasks.
 const CONFIRM_D: &str = "? d to confirm";
 /// The message a sync that went well leaves.
 pub const SYNC_DONE: &str = "sync done";
 /// The keys that write or edit, ignored while an overlay hides the task list.
-const BEHIND_OVERLAY: &str = "xtT[]{}duimroOac JK<>#";
+const BEHIND_OVERLAY: &str = "xXtT[]{}duimroOac JK<>#";
 /// How long a success message stays.
 const MESSAGE_SECS: i64 = 5;
 
@@ -563,10 +568,16 @@ impl App {
         }
     }
 
+    /// Whether the message is a question about the selected task, which the next key answers.
+    pub(crate) fn asking(&self) -> bool {
+        matches!(self.pending, Some('x' | 'X' | 'D')) && self.message.is_some()
+    }
+
     /// Forget a pending `d`, `g`, `x` or `a`; the question of an `x` or `a` goes with it.
     fn drop_pending(&mut self) {
         let asked = match self.pending.take() {
-            Some('x') => |m: &str| m.ends_with(CONFIRM_X),
+            Some('x') => |m: &str| CHOOSE_X.iter().any(|end| m.ends_with(end)),
+            Some('X') => |m: &str| m.ends_with(CONFIRM_CANCEL),
             Some('D') => |m: &str| m.ends_with(CONFIRM_D),
             _ => return,
         };
@@ -591,9 +602,9 @@ impl App {
             self.message =
                 Some("relocation cancelled after reload; choose the destination again".into());
         }
-        let was_completed = self
+        let was_closed = self
             .cursor_row()
-            .is_some_and(|r| self.snapshot.tasks[r.task].status == Status::Completed);
+            .is_some_and(|r| self.snapshot.tasks[r.task].status != Status::Open);
         let completing = self.completing.take();
         let uid = self
             .selected_uid()
@@ -636,7 +647,7 @@ impl App {
         self.recheck_found();
         // Reopening a detached Done child can nest it beneath a collapsed parent.
         // Reveal its ancestors before restoring the cursor to the reopened task.
-        if was_completed
+        if was_closed
             && matches!(self.view, View::All | View::List(_))
             && let Some(i) = uid.as_deref().and_then(|u| self.snapshot.find(u))
             && self.snapshot.tasks[i].status == Status::Open
@@ -652,7 +663,7 @@ impl App {
         if completing.is_some()
             && self
                 .cursor_row()
-                .is_some_and(|r| self.snapshot.tasks[r.task].status == Status::Completed)
+                .is_some_and(|r| self.snapshot.tasks[r.task].status != Status::Open)
             && let Some(row) = self
                 .visible_rows()
                 .iter()
@@ -911,7 +922,10 @@ impl App {
             }
         }
         let pending = self.pending.take();
-        if pending == Some('x') && !matches!(k.code, KeyCode::Char('x' | ' ')) {
+        if pending == Some('x') && !matches!(k.code, KeyCode::Char('x' | ' ' | 'X')) {
+            self.message = None;
+        }
+        if pending == Some('X') && !matches!(k.code, KeyCode::Char('X')) {
             self.message = None;
         }
         if pending == Some('D') && !matches!(k.code, KeyCode::Char('d')) {
@@ -1177,7 +1191,7 @@ impl App {
         let task = &self.snapshot.tasks[idx];
         let uid = task.uid.clone();
         // On the new format a read-only row takes no completion: say why, write nothing.
-        if matches!(c, 'x' | ' ')
+        if matches!(c, 'x' | ' ' | 'X')
             && let Some(reason) = &task.blocked
         {
             self.message = Some(format!("\"{}\" is read-only: {reason}", task.summary));
@@ -1199,24 +1213,40 @@ impl App {
             return None;
         }
         let shift = match c {
-            'x' | ' ' if task.status == Status::Completed => return Some(Op::Reopen { uid }),
-            'x' | ' ' => {
+            'X' if task.status == Status::Completed => {
+                self.message = Some(format!(
+                    "\"{}\" is done; reopen it before you cancel it",
+                    task.summary
+                ));
+                return None;
+            }
+            'x' | ' ' | 'X' if task.status != Status::Open => return Some(Op::Reopen { uid }),
+            'X' if pending == Some('x') => return Some(Op::CompleteCancelRest { uid }),
+            'x' | ' ' | 'X' => {
                 // The new format counts the subtasks the files name (never the display's);
                 // the legacy format its open items.
                 let (open, word) = match self.snapshot.family(idx) {
                     Some(f) => (f.open_subtasks as usize, "subtask"),
                     None => (self.snapshot.open_items(idx), "item"),
                 };
-                if open > 0 && pending != Some('x') {
-                    self.message = Some(format!(
-                        "complete \"{}\" and its {open} open {word}{}{CONFIRM_X}",
-                        task.summary,
-                        if open == 1 { "" } else { "s" }
-                    ));
-                    self.pending = Some('x');
+                let asked = if c == 'X' { 'X' } else { 'x' };
+                if open > 0 && pending != Some(asked) {
+                    let title = &task.summary;
+                    let s = if open == 1 { "" } else { "s" };
+                    self.message = Some(if asked == 'X' {
+                        format!("cancel \"{title}\" and its {open} open {word}{s}{CONFIRM_CANCEL}")
+                    } else {
+                        let answers = CHOOSE_X[usize::from(open > 1)];
+                        format!("complete \"{title}\"? {open} open {word}{s}{answers}")
+                    });
+                    self.pending = Some(asked);
                     return None;
                 }
-                return Some(Op::Complete { uid });
+                return Some(if asked == 'X' {
+                    Op::Cancel { uid }
+                } else {
+                    Op::Complete { uid }
+                });
             }
             'd' if matches!(pending, Some('d' | 'D')) => return Some(Op::Delete { uid }),
             'c' => return Some(Op::Clone { uid }),
@@ -1707,10 +1737,12 @@ impl App {
         }
     }
 
-    /// Remember a completion that should leave the cursor in place on reload.
+    /// Remember a completed or cancelled task that should leave the cursor in place on reload.
     fn note_completion(&mut self, req: &Request) {
         self.completing = match req {
-            Request::Apply(Op::Complete { uid }) => Some(uid.clone()),
+            Request::Apply(
+                Op::Complete { uid } | Op::CompleteCancelRest { uid } | Op::Cancel { uid },
+            ) => Some(uid.clone()),
             _ => None,
         };
     }

@@ -3206,7 +3206,7 @@ fn details_of_a_completed_task_say_when_it_was_done() {
 }
 
 #[test]
-fn details_of_a_cancelled_task_have_no_done_line() {
+fn details_of_a_cancelled_task_say_when_it_was_cancelled() {
     let (_dir, mut a) = bill_app("STATUS:CANCELLED\r\nCOMPLETED:20261102T193200Z\r\n");
     a.focus = Pane::Tasks;
     press(&mut a, 'f');
@@ -3214,6 +3214,7 @@ fn details_of_a_cancelled_task_have_no_done_line() {
     a.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     let body = details_body(&mut a, 110);
     assert_eq!(body[0], "Pay electricity", "{body:#?}");
+    assert_eq!(body[3], "Cancelled Mon 2 Nov 14:32");
     assert!(!body.iter().any(|l| l.starts_with("Done")), "{body:#?}");
 }
 

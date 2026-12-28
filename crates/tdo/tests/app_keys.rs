@@ -1572,7 +1572,7 @@ fn x_on_parent_with_open_items_needs_second_x() {
     assert!(matches!(a.handle_key(key('x')), Outcome::Continue));
     assert_eq!(
         a.message.as_deref(),
-        Some("complete \"Prepare tax return\" and its 2 open subtasks? x to confirm")
+        Some("complete \"Prepare tax return\"? 2 open subtasks: x complete them · X cancel them")
     );
     assert_eq!(
         write_op(a.handle_key(key('x'))),
@@ -1690,7 +1690,7 @@ fn x_on_parent_with_one_open_item_uses_the_singular() {
     a.handle_key(key('x'));
     assert_eq!(
         a.message.as_deref(),
-        Some("complete \"Prepare tax return\" and its 1 open subtask? x to confirm")
+        Some("complete \"Prepare tax return\"? 1 open subtask: x complete it · X cancel it")
     );
 }
 
