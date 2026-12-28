@@ -13,13 +13,13 @@ use serde::de::DeserializeOwned;
 use twydo_core::backup::compare::{Diff, Filter, Kind};
 use twydo_core::backup::extract::{Request, extract};
 use twydo_core::backup::find::{FindResult, find};
-use twydo_core::backup::overview::{self, Checked, Entry};
+use twydo_core::backup::overview::{self, Checked, Entry, ListEntry};
 use twydo_core::backup::store::Store;
 use twydo_core::config::Config;
 use twydo_daemon::client::ClientError;
 use twydo_daemon::protocol::backup::{
-    BackupDiffParams, BackupDismissParams, BackupFindParams, BackupInitResult, BackupMade,
-    BackupSettleParams, BackupStatus, BackupVerifyParams,
+    BackupDiffParams, BackupDismissParams, BackupFindParams, BackupInitResult, BackupListsParams,
+    BackupMade, BackupSettleParams, BackupStatus, BackupVerifyParams,
 };
 use twydo_daemon::protocol::rpc::METHOD_NOT_FOUND;
 
@@ -45,8 +45,10 @@ pub enum BackupCommand {
         #[arg(long)]
         json: bool,
     },
-    /// List the backups, newest first
+    /// List the backups, newest first, or the lists in one of them
     List {
+        /// A backup id, or latest: show its lists
+        id: Option<String>,
         /// Read this backup folder, without the daemon
         #[arg(long, value_name = "FOLDER")]
         from: Option<PathBuf>,
@@ -202,7 +204,24 @@ fn carry_out(target: &Target, command: BackupCommand) -> Result<i32, i32> {
             marks(&e);
             Ok(0)
         }
-        BackupCommand::List { from, json } => {
+        BackupCommand::List {
+            id: Some(id),
+            from,
+            json,
+        } => {
+            let rows: Vec<ListEntry> = match &from {
+                Some(dir) => {
+                    let store = Store::open_read_only(dir).map_err(fail)?;
+                    overview::lists(&store, &id).map_err(fail)?
+                }
+                None => ask(target, "backup.lists", BackupListsParams { id })?,
+            };
+            if json {
+                return as_json(serde_json::json!({ "lists": rows }));
+            }
+            Ok(lists(&rows))
+        }
+        BackupCommand::List { from, json, .. } => {
             let rows: Vec<Entry> = match &from {
                 Some(dir) => {
                     overview::entries(&Store::open_read_only(dir).map_err(fail)?).map_err(fail)?
@@ -369,6 +388,22 @@ fn list(rows: &[Entry]) -> i32 {
             e.tasks
         );
         lines.push(line.trim_end().to_string());
+    }
+    print(&lines.join("\n"))
+}
+
+fn lists(rows: &[ListEntry]) -> i32 {
+    if rows.is_empty() {
+        eprintln!("no lists");
+        return 0;
+    }
+    let id = rows.iter().map(|l| l.id.chars().count()).max();
+    let id = id.unwrap_or(0);
+    let mut lines = vec![format!("{:id$}  {:>5}  NAME", "ID", "TASKS")];
+    for l in rows {
+        let name = l.name.as_deref().map(flatten);
+        let name = name.map_or("? (its name is damaged)".into(), |n| n.to_string());
+        lines.push(format!("{:id$}  {:>5}  {name}", flatten(&l.id), l.tasks));
     }
     print(&lines.join("\n"))
 }

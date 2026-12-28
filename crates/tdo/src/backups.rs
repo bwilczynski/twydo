@@ -155,6 +155,19 @@ pub struct Hints {
     pub moved_on: String,
     pub damaged: String,
     pub maybe_moved: String,
+    pub still_here: String,
+}
+
+/// Whether an old version is copied beside a newer one.
+pub fn outdated(i: &Item) -> bool {
+    let original = i.copy.as_ref().and_then(|c| c.original.as_ref());
+    i.restore && original.is_some_and(|o| o.changed)
+}
+
+/// Whether the restore replaces a copy made earlier.
+fn has_copy(i: &Item) -> bool {
+    use State::{Changed, MovedOn, ReadOnly, Unidentified};
+    matches!(i.state, Changed | MovedOn | ReadOnly | Unidentified)
 }
 
 /// The groups in the order they are shown, with what is said of each.
@@ -188,9 +201,29 @@ pub fn groups<'a>(
     add("put back", of(State::MovedOn, true, false), &moved_on);
     add("replace", of(State::ReadOnly, true, false), &locked);
     add("replace", of(State::Unidentified, true, false), &broken);
-    let added = items.iter().filter(|i| i.restore && i.added).collect();
+    let survivors = |old: bool| {
+        let it = items
+            .iter()
+            .filter(|i| i.restore && !i.added || outdated(i));
+        it.filter(|i| i.state == State::StillHere && outdated(i) == old)
+            .collect::<Vec<_>>()
+    };
+    add("copy", survivors(false), &|n| {
+        format!("{n} still in your tasks, so you get a second one")
+    });
+    add("copy", survivors(true), &|n| {
+        format!("{n} as in the backup; the newer version stays where it is")
+    });
+    let added = items.iter();
+    let added = added.filter(|i| i.restore && i.added && !outdated(i));
+    let added = added.collect();
     add("restore", added, &|n| {
         format!("{n} more of the same families")
+    });
+    let newer = items.iter();
+    let newer = newer.filter(|i| outdated(i) && i.state != State::StillHere && has_copy(i));
+    add("leave alone", newer.collect(), &|n| {
+        format!("{n} newer in your tasks than what is put back")
     });
     // What stays, and what would change that.
     let how = |text: String, off: bool, hint: &str| match off && !hint.is_empty() {
@@ -220,6 +253,9 @@ pub fn groups<'a>(
             &hints.maybe_moved,
         )
     });
+    add("leave alone", left(State::StillHere), &|n| {
+        how(format!("{n} still in your tasks"), true, &hints.still_here)
+    });
     add("leave alone", left(State::Same), &|n| {
         format!("{n} unchanged")
     });
@@ -245,6 +281,12 @@ pub fn cautions(p: &Preview) -> Vec<String> {
                 .into(),
         );
         out.extend(p.repeats.iter().map(|t| format!("  {}", flatten(t))));
+    }
+    if !p.histories.is_empty() {
+        out.push(
+            "Repeating, with copies completed since; the same one may now be there twice:".into(),
+        );
+        out.extend(p.histories.iter().map(|t| format!("  {}", flatten(t))));
     }
     out
 }
