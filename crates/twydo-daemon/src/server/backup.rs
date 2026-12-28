@@ -22,8 +22,8 @@ use twydo_core::backup::compare::{Filter, Side, diff};
 use twydo_core::backup::find::{FindResult, find};
 use twydo_core::backup::keeper::{Keeper, Outcome, is_unusable};
 use twydo_core::backup::overview::{self, Entry};
-use twydo_core::backup::restore::{self, Now, Plan, Source};
-use twydo_core::backup::store::{Draft, Manifest, Reason, Store};
+use twydo_core::backup::restore::{self, Asked, Folder, Now, Plan, Source};
+use twydo_core::backup::store::{Draft, Manifest, Reason, Store, same_folder};
 use twydo_core::store::journal::RequestRef;
 use twydo_core::store::journal::{Journal, RecoveryReport, Stage};
 use twydo_core::store::{Ctx, Locked, Submitted, WriteError, Writer};
@@ -34,8 +34,8 @@ use super::writes;
 use super::{ConnState, Shared};
 use crate::protocol::backup::{
     BackupBrief, BackupDiffParams, BackupDismissParams, BackupFindParams, BackupInitResult,
-    BackupMade, BackupSettleParams, BackupStatus, BackupVerifyParams, RestoreParams,
-    RestorePreviewParams,
+    BackupListsParams, BackupMade, BackupSettleParams, BackupStatus, BackupVerifyParams,
+    RestoreParams, RestorePreviewParams,
 };
 use crate::protocol::events::Cause;
 use crate::protocol::jobs::{JobKind, JobResult, JobState};
@@ -59,8 +59,13 @@ enum Ask {
     /// What startup has just read, however lately another backup failed.
     Held,
     Now(Sender<Result<Manifest, String>>),
-    /// What a restore has read before it changes anything.
-    Save(Box<Draft>, Sender<Result<Manifest, String>>),
+    /// What a restore has read before it changes anything, and the folder it restores from when
+    /// that is not Twydo's own: nothing may be written there.
+    Save(
+        Box<Draft>,
+        Option<PathBuf>,
+        Sender<Result<Manifest, String>>,
+    ),
     Init(Sender<Result<PathBuf, String>>),
 }
 
@@ -267,10 +272,10 @@ fn carry_out(shared: &Arc<Shared>, ask: Ask) {
             }
         }
         Ask::Now(reply) => {
-            let _ = reply.send(make(shared, || read(shared, Reason::Manual)));
+            let _ = reply.send(make(shared, None, || read(shared, Reason::Manual)));
         }
-        Ask::Save(draft, reply) => {
-            let _ = reply.send(make(shared, || Ok(*draft)));
+        Ask::Save(draft, source, reply) => {
+            let _ = reply.send(make(shared, source.as_deref(), || Ok(*draft)));
         }
         Ask::Init(reply) => {
             let done = keeper(shared)
@@ -289,14 +294,24 @@ fn carry_out(shared: &Arc<Shared>, ask: Ask) {
     shared.request_status_refresh();
 }
 
-/// A backup somebody waits for, after the one that is still held.
+/// A backup somebody waits for, after the one that is still held. Never one in `source`.
 fn make(
     shared: &Arc<Shared>,
+    source: Option<&Path>,
     draft: impl FnOnce() -> Result<Draft, String>,
 ) -> Result<Manifest, String> {
     let k = keeper(shared)?;
     let dir = folder(shared);
     let dir = dir.as_deref();
+    // The configuration or a link may have changed since the restore looked.
+    if let (Some(source), Some(own)) = (source, k.store_dir(dir))
+        && same_folder(source, &own).unwrap_or(false)
+    {
+        return Err(format!(
+            "{} is now the folder of your own backups; look again",
+            source.display()
+        ));
+    }
     write_held(shared, k, dir)?;
     match save(shared, k, dir, draft()?)? {
         Outcome::Made(m) => Ok(*m),
@@ -681,6 +696,11 @@ pub fn list(shared: &Arc<Shared>) -> Result<Value, RpcError> {
     }
 }
 
+pub fn lists(shared: &Arc<Shared>, p: BackupListsParams) -> Result<Value, RpcError> {
+    let s = store(shared)?;
+    answer(overview::lists(&s, &p.id).map_err(refused)?)
+}
+
 pub fn find_tasks(shared: &Arc<Shared>, p: BackupFindParams) -> Result<Value, RpcError> {
     let mut r = match open(shared)? {
         Some(s) => find(&s, &p.text).map_err(refused)?,
@@ -761,9 +781,14 @@ fn read_now(locked: &Locked<'_>) -> Result<Now, String> {
 }
 
 pub fn preview(shared: &Arc<Shared>, p: RestorePreviewParams) -> Result<Value, RpcError> {
-    let src = read_source(shared, store(shared)?, &p.id).map_err(refused)?;
+    let place = Place::of(shared, p.from.clone())?;
+    let src = read_source(shared, &place, &p.id).map_err(refused)?;
     let now = under_lock(shared, false, read_now).map_err(refused)?;
-    let plan = plan(shared, &src, &now, &p.selection).map_err(refused)?;
+    let mut plan = plan(shared, &src, &now, &p.selection).map_err(refused)?;
+    plan.preview.asked = Some(Asked {
+        to: p.selection.to,
+        from: p.from,
+    });
     answer(plan.preview)
 }
 
@@ -784,9 +809,9 @@ pub fn restore(
     let kind = JobKind::Restore;
     shared.start_job_with(&rid, session.as_deref(), kind, LongKind::Restore, || {
         // Not recorded: the disk with the backups may be back at the next try.
-        let store = store(shared).map_err(NotStarted::Unrecorded)?;
+        let place = Place::of(shared, p.from.clone()).map_err(NotStarted::Unrecorded)?;
         Ok(Box::new(move |shared: &Arc<Shared>| {
-            carry_out_restore(shared, &store, &p, request)
+            carry_out_restore(shared, &place, &p, request)
                 .map_err(|m| RpcError::refused(ErrorKind::Blocked, m))
         }))
     })
@@ -796,11 +821,11 @@ pub fn restore(
 /// again from the last check to the end of the commit, never while the backup disk is in use.
 fn carry_out_restore(
     shared: &Arc<Shared>,
-    store: &Store,
+    place: &Place,
     p: &RestoreParams,
     request: RequestRef,
 ) -> Result<JobResult, String> {
-    let src = read_source(shared, store.clone(), &p.id)?;
+    let src = read_source(shared, place, &p.id)?;
     let as_previewed = |now: &Now| {
         let plan = plan(shared, &src, now, &p.selection)?;
         if plan.preview.digest != p.digest {
@@ -827,11 +852,15 @@ fn carry_out_restore(
     })?;
     note_recovery(shared, recovered);
     let mut draft = read?;
+    let other = src.store.as_ref().filter(|f| !f.own);
+    let other = other.map(|f| f.path.clone());
     // Making room for it must not cost the backup in use.
-    draft.keeps = Some(src.backup.manifest.id.clone());
+    if other.is_none() {
+        draft.keeps = Some(src.backup.manifest.id.clone());
+    }
     draft.version = shared.version.clone();
     shared.test_point("restore:read");
-    let saved = save_first(shared, draft)
+    let saved = save_first(shared, draft, other)
         .map_err(|e| format!("no backup could be made first, so nothing was restored: {e}"))?;
     shared.test_point("restore:saved");
     let cfg = shared.publisher.config();
@@ -882,13 +911,61 @@ fn not_finished(shared: &Shared, request: &RequestRef, why: String) -> String {
 
 /// Reads the backup in a thread of its own: a disk that hangs must not hold up the caller, who
 /// may hold the lane, for longer than the wait for the safety backup.
-fn read_source(shared: &Shared, store: Store, id: &str) -> Result<Source, String> {
+fn read_source(shared: &Arc<Shared>, place: &Place, id: &str) -> Result<Source, String> {
     let (tx, rx) = channel();
     let id = id.to_string();
+    let (one, place) = (Arc::clone(shared), place.clone());
     std::thread::spawn(move || {
-        let _ = tx.send(Source::read(&store, &id).map_err(|e| e.to_string()));
+        let read = match place {
+            Place::Own(store) => Source::read(&store, &id).map_err(|e| e.to_string()),
+            Place::At(dir) => read_at(&one, &dir, &id),
+        };
+        let _ = tx.send(read);
     });
     answer_of(shared, &rx)
+}
+
+/// Where a restore reads.
+#[derive(Clone)]
+enum Place {
+    Own(Store),
+    /// A folder the user named. Nothing about it is known before the thread that reads it looks.
+    At(PathBuf),
+}
+
+impl Place {
+    fn of(shared: &Shared, from: Option<PathBuf>) -> Result<Place, RpcError> {
+        match from {
+            None => store(shared).map(Place::Own),
+            Some(dir) if dir.is_absolute() => Ok(Place::At(dir)),
+            Some(dir) => Err(refused(format!(
+                "{}: a backup folder needs its whole path",
+                dir.display()
+            ))),
+        }
+    }
+}
+
+/// Reads backup `id` in folder `dir`, which may be Twydo's own under another name.
+fn read_at(shared: &Shared, dir: &Path, id: &str) -> Result<Source, String> {
+    let path = dir
+        .canonicalize()
+        .map_err(|e| format!("cannot open the backup folder {}: {e}", dir.display()))?;
+    // Once: the setting may change meanwhile.
+    let (k, configured) = (keeper(shared)?, folder(shared));
+    let own = k.store_dir(configured.as_deref());
+    // One that is not there now is not the one just opened.
+    let own = own.is_some_and(|o| same_folder(&path, &o).unwrap_or(false));
+    let s = if own {
+        let s = k.store_to_read(configured.as_deref());
+        s.map_err(|e| e.to_string())?
+            .ok_or("there is no backup yet")?
+    } else {
+        Store::open_read_only(&path).map_err(|e| e.to_string())?
+    };
+    let mut src = Source::read(&s, id).map_err(|e| e.to_string())?;
+    src.store = Some(Folder { path, own });
+    Ok(src)
 }
 
 /// Waits for work on the backup folder, but not for one that hangs.
@@ -912,10 +989,10 @@ fn answer_of<T>(shared: &Shared, rx: &Receiver<Result<T, String>>) -> Result<T, 
     }
 }
 
-/// Has the backup thread write `draft`.
-fn save_first(shared: &Shared, draft: Draft) -> Result<Manifest, String> {
+/// Has the backup thread write `draft`, but not to `source`.
+fn save_first(shared: &Shared, draft: Draft, source: Option<PathBuf>) -> Result<Manifest, String> {
     let (tx, rx) = channel();
-    shared.backups.ask(Ask::Save(Box::new(draft), tx));
+    shared.backups.ask(Ask::Save(Box::new(draft), source, tx));
     answer_of(shared, &rx)
 }
 

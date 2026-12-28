@@ -289,6 +289,16 @@ pub fn is_damage(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::NotFound || e.get_ref().is_some_and(|x| x.is::<Altered>())
 }
 
+/// Whether two paths lead to the same folder on disk.
+pub fn same_folder(a: &Path, b: &Path) -> io::Result<bool> {
+    let id = |p: &Path| {
+        fs::metadata(p)
+            .map(|m| (m.dev(), m.ino()))
+            .map_err(|e| at(p, e))
+    };
+    Ok(id(a)? == id(b)?)
+}
+
 /// Reads a plain file with one name, through a handle that was checked, never a link.
 fn read_plain(path: &Path, max: u64) -> io::Result<Vec<u8>> {
     let f = OpenOptions::new()

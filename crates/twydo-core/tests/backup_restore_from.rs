@@ -1,4 +1,5 @@
-//! Reading a backup to restore from it: what may be damaged and what stops.
+//! Reading a backup to restore from it, in this store or another: what may be damaged, what
+//! stops, and what a damaged list name does.
 mod common;
 
 use std::fs;
@@ -7,8 +8,9 @@ use std::path::{Path, PathBuf};
 
 use common::own::OwnEnv;
 use common::restore::*;
-use twydo_core::backup::restore::Source;
-use twydo_core::backup::store::Store;
+use twydo_core::backup::overview::{ListEntry, lists};
+use twydo_core::backup::restore::{Folder, Now, Selection, Source, plan};
+use twydo_core::backup::store::{Store, same_folder};
 
 /// Tasks with a named list, a backup of them, and that backup's folder.
 fn saved() -> (OwnEnv, Store, String, PathBuf) {
@@ -82,4 +84,117 @@ fn a_store_that_goes_away_while_it_is_read_stops_the_restore() {
         fs::remove_file(d.join("../store.json")).unwrap();
     });
     assert!(read.unwrap_err().contains("mounted"));
+}
+
+#[test]
+fn a_damaged_list_name_leaves_only_the_ids() {
+    for harm in [
+        (|f: &Path| fs::write(f, "Work").unwrap()) as fn(&Path),
+        |f| fs::remove_file(f).unwrap(),
+    ] {
+        let (env, store, id, folder) = saved();
+        harm(&folder.join("data/home/displayname"));
+        fs::remove_file(folder.join("data/home/a.ics")).unwrap();
+        let src = Source::read(&store, &id).unwrap();
+        assert!(src.names_damaged);
+        rm(&env, &["home/b", "work/w"]);
+        let now_ = Now::read(&env.vdir, &env.state).unwrap();
+        let of = |name: &str, to: Option<&str>| {
+            let sel = Selection {
+                list: Some(name.into()),
+                to: to.map(Into::into),
+                ..Selection::default()
+            };
+            plan(&src, &now_, &sel, now(), env.cfg.tz()).map(|p| restored(&p).len())
+        };
+        assert_eq!(of("home", None), Ok(1));
+        assert_eq!(of("home", Some("empty")), Ok(1));
+        for to in [None, Some("empty")] {
+            let why = of("Home", to).unwrap_err();
+            assert!(
+                why.contains("damaged") && why.contains("empty, home, work"),
+                "{why}"
+            );
+        }
+        let entry = |id: &str, name: Option<&str>, tasks| ListEntry {
+            id: id.into(),
+            name: name.map(Into::into),
+            tasks,
+        };
+        assert_eq!(
+            lists(&store, &id).unwrap(),
+            [
+                entry("empty", Some("empty"), 0),
+                entry("home", None, 5),
+                entry("work", Some("work"), 1)
+            ]
+        );
+    }
+}
+
+#[test]
+fn the_lists_of_a_backup_are_shown_with_names_and_counts_also_of_the_latest() {
+    let (env, store, id, folder) = saved();
+    fs::write(env.vdir.join("work/displayname"), "Home").unwrap();
+    backup(&env);
+    let named = |v: Vec<ListEntry>| -> Vec<(String, Option<String>, u32)> {
+        v.into_iter().map(|l| (l.id, l.name, l.tasks)).collect()
+    };
+    let home = Some("Home".to_string());
+    let empty = ("empty".to_string(), Some("empty".to_string()), 0);
+    assert_eq!(
+        named(lists(&store, "latest").unwrap()),
+        [
+            empty.clone(),
+            ("home".into(), home.clone(), 5),
+            ("work".into(), home.clone(), 1)
+        ]
+    );
+    // What the tasks look like does not matter for that.
+    fs::write(folder.join("data/home/more.ics"), "x").unwrap();
+    fs::write(folder.join("data/home/a.ics"), "x").unwrap();
+    assert_eq!(
+        named(lists(&store, &id).unwrap()),
+        [
+            empty,
+            ("home".into(), home, 5),
+            ("work".into(), Some("work".into()), 1)
+        ]
+    );
+}
+
+#[test]
+fn a_folder_is_the_same_through_a_link_and_a_copy_is_another() {
+    let (env, store, ..) = saved();
+    let link = env.vdir.with_file_name("link");
+    symlink(store.path(), &link).unwrap();
+    assert!(same_folder(store.path(), &link).unwrap());
+    assert!(!same_folder(store.path(), &env.vdir).unwrap());
+    assert!(same_folder(store.path(), &env.vdir.with_file_name("none")).is_err());
+}
+
+#[test]
+fn the_folder_and_what_is_damaged_in_it_change_the_digest() {
+    let (env, store, id, folder) = saved();
+    let current = Now::read(&env.vdir, &env.state).unwrap();
+    let digest = |src: &Source| {
+        let p = plan(src, &current, &tasks(&["b"]), now(), env.cfg.tz()).unwrap();
+        assert_eq!(p.preview.store, src.store);
+        p.preview.digest
+    };
+    let mut src = Source::read(&store, &id).unwrap();
+    let mut seen = vec![digest(&src)];
+    for (path, own) in [("/one", false), ("/two", false), ("/two", true)] {
+        src.store = Some(Folder {
+            path: path.into(),
+            own,
+        });
+        seen.push(digest(&src));
+    }
+    fs::remove_file(folder.join("data/home/a.ics")).unwrap();
+    seen.push(digest(&Source::read(&store, &id).unwrap()));
+    let n = seen.len();
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), n);
 }

@@ -78,6 +78,7 @@ pub fn run(target: &Target, args: RestoreArgs) -> Result<i32, i32> {
     let p = RestorePreviewParams {
         id: args.id,
         selection: selection.clone(),
+        from: None,
     };
     let preview: Preview = ask(target, "backup.preview", p)?;
     let blocked = preview.items.iter().any(|i| i.state == State::Blocked);
@@ -144,6 +145,7 @@ fn carry_out(target: &Target, p: &Preview, selection: Selection) -> Result<JobRe
         id: p.backup.clone(),
         selection,
         digest: p.digest.clone(),
+        from: None,
     };
     let started: JobStarted = change(
         target,
@@ -243,6 +245,8 @@ mod tests {
             repeats: Vec::new(),
             histories: Vec::new(),
             to: None,
+            store: None,
+            asked: None,
         };
         let shown = preview_text(&p, &Selection::default(), false, Utc::now(), Tz::UTC);
         assert!(shown.contains("4 more"), "{shown}");

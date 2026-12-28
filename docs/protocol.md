@@ -131,10 +131,11 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   they are refused. `snapshot.get` carries the filters in `filters`, beside `config`, and what was left out in
   `config_warnings`. Paired phones and display devices cannot call these methods. They are an addition to
   generation 8, like `tasks.query`.
-- `backup.status`, `backup.create`, `backup.init`, `backup.list`, `backup.find` (`{text}`), `backup.diff`
+- `backup.status`, `backup.create`, `backup.init`, `backup.list`, `backup.lists` (`{id}`: the lists of one backup
+  with id, name and number of tasks), `backup.find` (`{text}`), `backup.diff`
   (`{id, against?, list?, task?}`), `backup.verify` (`{id?}`), `backup.dismiss` (`{id}`) and
   `backup.settle` (`{operation}`) are what [`tdo backup`](backup.md) calls. The `id` of `backup.diff`, its `against` and that of
-  `backup.verify` may be `latest`.
+  `backup.verify` may be `latest`, as may that of `backup.lists`.
   `backup.create` and `backup.init` answer when they are done, which may be after a running sync; sending
   `backup.create` again makes another backup. `status.get` has `backup`: the last backup and check, the
   `error` that keeps backups from being made and `warnings` about sudden losses.
@@ -143,9 +144,15 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   (`{request_id, id, selection, digest}`) is a job that does it, or fails when the digest would now be another. It
   finishes with a `restored` result: the `op_id` for `journal.revert`, and how many `tasks`. It is also a step
   for `op.undo` of the calling session. An item of the preview that replaces a task has `fields`: each difference with
-  the task as it is now (`before`) and as it would be (`after`). Edits made while
+  the task as it is now (`before`) and as it would be (`after`). With `to` in the selection, the id or name
+  of a list that exists, the tasks are copied there under new UIDs: each item has a `copy`, and `still_here` stands
+  for a task that still exists and was not named. `from` beside `selection` names another backup folder by its
+  whole path, as the daemon sees it; only the daemon reads it, and nothing is written there. `backup.restore` needs
+  the same `from`. The preview gives the list as `to`, the folder without links as `store`, and repeats the two
+  request fields in `asked`. A daemon that does not know them ignores them: a client that sent one must not go on
+  unless `asked` has it. Edits made while
   it runs are queued. A job cut off by a crash ends as `restored` when recovery finished its operation. Paired phones and display
-  devices cannot call these methods. They are additions to generation 8.
+  devices cannot call these methods. They are additions to generation 8, as are `to`, `from` and `backup.lists`.
 - `tasks.form` uses the daemon's form parser for edits and new tasks. Pass exactly one of `uid`
   or `new` (`{collection, parent?, due?}`), optional `initial` and `opened` from when the form was
   opened, and typed `values`. It returns `epoch` and `revision` for submission, the interpreted

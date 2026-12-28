@@ -134,7 +134,7 @@ fn shown_preview(items: serde_json::Value) -> (tempfile::TempDir, App) {
                    "items": items, "reminders": 0});
     answer(
         &mut app,
-        BackupAnswer::Preview(serde_json::from_value(p).unwrap()),
+        BackupAnswer::Preview(Box::new(serde_json::from_value(p).unwrap())),
     );
     (dir, app)
 }
@@ -151,7 +151,7 @@ fn preview_of(n: usize) -> BackupAnswer {
         "reminders": 0
     }))
     .unwrap();
-    BackupAnswer::Preview(p)
+    BackupAnswer::Preview(Box::new(p))
 }
 
 fn read_it() {
@@ -450,7 +450,7 @@ fn a_task_with_a_namesake_shows_its_file_before_and_in_its_own_preview() {
                    "items": item, "reminders": 0});
     answer(
         &mut app,
-        BackupAnswer::Preview(serde_json::from_value(p).unwrap()),
+        BackupAnswer::Preview(Box::new(serde_json::from_value(p).unwrap())),
     );
     assert!(screen(&app, 100, 30).contains("Call · Home (c1/b.ics)"));
 }
