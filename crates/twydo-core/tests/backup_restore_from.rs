@@ -245,3 +245,28 @@ fn a_damaged_backup_stops_latest_only_when_it_may_be_newer() {
     }
     assert_eq!(resolve(&store, "latest").unwrap(), other);
 }
+
+#[test]
+fn a_change_of_the_manifest_that_this_version_does_not_know_changes_the_digest() {
+    let (env, store, id, folder) = saved();
+    let current = Now::read(&env.vdir, &env.state).unwrap();
+    let digest = || {
+        let src = Source::read(&store, &id).unwrap();
+        let p = plan(&src, &current, &tasks(&["b"]), now(), env.cfg.tz()).unwrap();
+        p.preview.digest
+    };
+    let before = digest();
+    let (file, sums) = (folder.join("manifest.json"), folder.join("SHA256SUMS"));
+    let old = fs::read(&file).unwrap();
+    let mut v: serde_json::Value = serde_json::from_slice(&old).unwrap();
+    v["from_a_newer_version"] = serde_json::json!(true);
+    fs::write(&file, v.to_string()).unwrap();
+    let hash = |b: &[u8]| twydo_core::backup::store::sha256(b);
+    let text = fs::read_to_string(&sums).unwrap();
+    fs::write(
+        &sums,
+        text.replace(&hash(&old), &hash(v.to_string().as_bytes())),
+    )
+    .unwrap();
+    assert_ne!(digest(), before);
+}

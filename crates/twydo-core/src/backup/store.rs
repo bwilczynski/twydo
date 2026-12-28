@@ -184,6 +184,8 @@ pub struct Listed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verified {
     pub manifest: Manifest,
+    /// Of the file itself, which may say more than this version understands.
+    pub manifest_sha256: String,
     pub files: BTreeMap<String, Vec<u8>>,
 }
 
@@ -386,12 +388,14 @@ fn parse_sums(bytes: &[u8]) -> io::Result<BTreeMap<String, String>> {
     Ok(out)
 }
 
-/// The manifest of the backup folder `dir`, checked against its hash, with all hashes.
-fn read_manifest(dir: &Path) -> io::Result<(Manifest, BTreeMap<String, String>)> {
+/// The manifest of the backup folder `dir`, checked against its hash, with that hash and those
+/// of the other files.
+fn read_manifest(dir: &Path) -> io::Result<(Manifest, String, BTreeMap<String, String>)> {
     plain_dir(dir)?;
     let mut sums = parse_sums(&read_plain(&dir.join(SUMS), MAX_BYTES)?)?;
     let bytes = read_plain(&dir.join(MANIFEST), MAX_BYTES)?;
-    if sums.remove(MANIFEST).as_deref() != Some(sha256(&bytes).as_str()) {
+    let hash = sha256(&bytes);
+    if sums.remove(MANIFEST).as_deref() != Some(hash.as_str()) {
         return Err(invalid("manifest.json does not match its hash"));
     }
     let m: Manifest =
@@ -415,7 +419,7 @@ fn read_manifest(dir: &Path) -> io::Result<(Manifest, BTreeMap<String, String>)>
     if tasks != m.lists {
         return Err(invalid("manifest.json counts other tasks than it lists"));
     }
-    Ok((m, sums))
+    Ok((m, hash, sums))
 }
 
 /// Reads the backup folder `dir`; every file is hashed as it is read. What is damaged, lost or
@@ -424,7 +428,7 @@ pub fn read_backup(
     dir: &Path,
     bad: &mut dyn FnMut(&str, io::Error) -> io::Result<()>,
 ) -> io::Result<Verified> {
-    let (manifest, sums) = read_manifest(dir)?;
+    let (manifest, manifest_sha256, sums) = read_manifest(dir)?;
     let listed: BTreeMap<&String, &String> =
         manifest.files.iter().map(|(n, f)| (n, &f.sha256)).collect();
     if listed != sums.iter().collect() {
@@ -538,7 +542,11 @@ pub fn read_backup(
             Err(e) => bad(name, e)?,
         }
     }
-    Ok(Verified { manifest, files })
+    Ok(Verified {
+        manifest,
+        manifest_sha256,
+        files,
+    })
 }
 
 impl Store {
@@ -717,7 +725,7 @@ impl Store {
                 continue;
             }
             let read = check_id(&id).and_then(|()| read_manifest(&e.path()));
-            let manifest = read.and_then(|(m, _)| {
+            let manifest = read.and_then(|(m, _, _)| {
                 if m.id == id {
                     Ok(m)
                 } else {
