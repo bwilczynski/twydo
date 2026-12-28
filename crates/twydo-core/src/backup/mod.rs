@@ -3,6 +3,7 @@
 //! `docs/superpowers/specs/2026-12-27-task-backups-design.md`.
 pub mod capture;
 pub mod compare;
+pub mod copy;
 pub mod drops;
 pub mod extract;
 pub mod find;

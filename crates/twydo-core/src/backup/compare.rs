@@ -293,17 +293,18 @@ fn moved_key(t: &Task) -> Option<(String, String)> {
     Some((format!("{:?}", t.created.as_ref()?), t.summary.clone()))
 }
 
-/// The tasks of `after` whose UID is new, by what a move keeps.
+/// The tasks of `after` whose UID is new, by what a move keeps. Those in `known` are not new.
 fn fresh<'a>(
     before: &LoadReport,
     after: &'a LoadReport,
+    known: &HashSet<String>,
 ) -> HashMap<(String, String), Vec<&'a Task>> {
     let old = by_uid(before);
     let mut out: HashMap<(String, String), Vec<&Task>> = HashMap::new();
     for t in after
         .tasks
         .iter()
-        .filter(|t| !old.contains_key(t.uid.as_str()))
+        .filter(|t| !old.contains_key(t.uid.as_str()) && !known.contains(&t.uid))
     {
         if let Some(k) = moved_key(t) {
             out.entry(k).or_default().push(t);
@@ -313,9 +314,13 @@ fn fresh<'a>(
 }
 
 /// The UIDs of all tasks of `before` that a new one of `after` may stand for, also when it can
-/// stand for only one of them.
-pub(super) fn may_have_moved(before: &LoadReport, after: &LoadReport) -> HashSet<String> {
-    let fresh = fresh(before, after);
+/// stand for only one of them. The UIDs in `known` stand for themselves.
+pub(super) fn may_have_moved(
+    before: &LoadReport,
+    after: &LoadReport,
+    known: &HashSet<String>,
+) -> HashSet<String> {
+    let fresh = fresh(before, after, known);
     let moved = |t: &&Task| moved_key(t).is_some_and(|k| fresh.contains_key(&k));
     let tasks = before.tasks.iter().filter(moved);
     tasks.map(|t| t.uid.clone()).collect()
@@ -324,7 +329,7 @@ pub(super) fn may_have_moved(before: &LoadReport, after: &LoadReport) -> HashSet
 /// The tasks of `after` that may be `before`'s under a new UID, by the old UID.
 fn maybe_moved<'a>(before: &LoadReport, after: &'a LoadReport) -> HashMap<String, &'a Task> {
     let new = by_uid(after);
-    let mut fresh = fresh(before, after);
+    let mut fresh = fresh(before, after, &HashSet::new());
     let mut out = HashMap::new();
     for t in before
         .tasks
