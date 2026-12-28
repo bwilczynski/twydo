@@ -4631,11 +4631,66 @@
         ],
         "type": "object"
       },
+      "RestoreCopy": {
+        "description": "What a task becomes in another list.",
+        "properties": {
+          "original": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RestoreOriginal"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task itself, when it still exists."
+          },
+          "path": {
+            "description": "`<collection>/<file>`.",
+            "type": "string"
+          },
+          "uid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "uid",
+          "path"
+        ],
+        "type": "object"
+      },
+      "RestoreDestination": {
+        "description": "The list that copies go to.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
       "RestoreItem": {
         "properties": {
           "added": {
             "description": "Not in the selection, but in the family of a task that is.",
             "type": "boolean"
+          },
+          "copy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RestoreCopy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With `to`: the copy. `uid`, `list` and `path` are those of the task in the backup."
           },
           "fields": {
             "description": "What a restore changes in a task that is there now: `before` is the task as it is,\n`after` as it was in the backup. The digest covers it.",
@@ -4679,6 +4734,23 @@
           "list",
           "path",
           "restore"
+        ],
+        "type": "object"
+      },
+      "RestoreOriginal": {
+        "properties": {
+          "changed": {
+            "description": "It is not as it was in the backup: the copy is an older version.",
+            "type": "boolean"
+          },
+          "list": {
+            "description": "The name of the list it is in now.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "list",
+          "changed"
         ],
         "type": "object"
       },
@@ -4728,6 +4800,13 @@
             "description": "Stands for everything the plan relied on.",
             "type": "string"
           },
+          "histories": {
+            "description": "With `to`: repeating tasks that are there already and have completed copies made since\nthe backup, of which only older completed copies are restored.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/RestoreItem"
@@ -4746,6 +4825,17 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "to": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RestoreDestination"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The list the tasks are copied to."
           },
           "unreadable": {
             "description": "Chosen files that no reader understood when they were backed up, and that differ now.",
@@ -4812,24 +4902,40 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "to": {
+            "description": "A list that exists now, by id or unique name: the tasks are copied there under new UIDs\n(design, section 8.5). Not with `all`.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "type": "object"
       },
       "RestoreState": {
         "description": "What a task of the backup is now (design, section 8.1).",
-        "enum": [
-          "blocked",
-          "same",
-          "unidentified",
-          "read_only",
-          "moved_on",
-          "changed",
-          "elsewhere",
-          "maybe_moved",
-          "missing"
+        "oneOf": [
+          {
+            "enum": [
+              "blocked",
+              "same",
+              "unidentified",
+              "read_only",
+              "moved_on",
+              "changed",
+              "elsewhere",
+              "maybe_moved",
+              "missing"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "still_here",
+            "description": "With `to`: the task itself still exists and nobody asked for a copy of it.",
+            "type": "string"
+          }
         ],
-        "type": "string",
         "x-open": true
       },
       "RetiredBackupView": {

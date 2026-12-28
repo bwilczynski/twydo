@@ -73,6 +73,7 @@ pub fn run(target: &Target, args: RestoreArgs) -> Result<i32, i32> {
         changed: args.changed,
         rewind: args.rewind,
         replace_damaged: args.replace_damaged,
+        to: None,
     };
     let p = RestorePreviewParams {
         id: args.id,
@@ -227,6 +228,7 @@ mod tests {
             added: false,
             why: Some(why.into()),
             fields: Vec::new(),
+            copy: None,
         };
         let mut items: Vec<Item> = (0..13).map(|n| item(n, "two due dates")).collect();
         items.push(item(13, "status X is not supported"));
@@ -239,6 +241,8 @@ mod tests {
             unreadable: Vec::new(),
             reminders: 0,
             repeats: Vec::new(),
+            histories: Vec::new(),
+            to: None,
         };
         let shown = preview_text(&p, &Selection::default(), false, Utc::now(), Tz::UTC);
         assert!(shown.contains("4 more"), "{shown}");
