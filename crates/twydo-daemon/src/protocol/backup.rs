@@ -112,12 +112,23 @@ pub struct BackupSettleParams {
     pub operation: String,
 }
 
+/// `backup.lists`: the lists of one backup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BackupListsParams {
+    /// A backup id, or `latest`.
+    pub id: String,
+}
+
 /// `backup.preview`: what a restore would do, without doing it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RestorePreviewParams {
     /// A backup id, or `latest`.
     pub id: String,
     pub selection: Selection,
+    /// Another backup folder to read, as the daemon sees it: a whole path. Nothing is written
+    /// to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<PathBuf>,
 }
 
 /// `backup.restore`: starts the job that carries out a preview.
@@ -129,4 +140,7 @@ pub struct RestoreParams {
     pub selection: Selection,
     /// The preview's: if a restore would now do something else, it is refused.
     pub digest: String,
+    /// The preview's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<PathBuf>,
 }

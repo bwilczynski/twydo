@@ -37,7 +37,7 @@ pub enum BackupAsk {
 pub enum BackupAnswer {
     List(Vec<Entry>),
     Diff(Diff),
-    Preview(Preview),
+    Preview(Box<Preview>),
 }
 
 /// What the user confirmed: the restore of a preview, or taking one back.
@@ -449,7 +449,7 @@ impl App {
             }
             Ok(BackupAnswer::Preview(p)) => {
                 if let Some(step) = &mut panel.preview {
-                    step.preview = Some(p);
+                    step.preview = Some(*p);
                 }
             }
             Err(e) => self.backup_read_failed(e),

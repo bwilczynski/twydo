@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::compare::{Diff, Filter, Side, diff};
 use super::retention::Health;
-use super::store::{Affected, Manifest, Reason, Store, read_backup};
+use super::store::{Affected, Manifest, Reason, Store, is_damage, read_backup};
 
 /// One line of `tdo backup list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -94,6 +94,47 @@ pub fn resolve(store: &Store, name: &str) -> io::Result<String> {
         )),
         None => Ok(newest),
     }
+}
+
+/// One list of a backup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "BackupList")]
+pub struct ListEntry {
+    pub id: String,
+    /// The id when it had none; absent when its name in the backup is damaged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub tasks: u32,
+}
+
+/// The lists of backup `name`, empty ones included, also when task files are damaged.
+pub fn lists(store: &Store, name: &str) -> io::Result<Vec<ListEntry>> {
+    let mut unknown = std::collections::BTreeSet::new();
+    let b = store.read_with(&resolve(store, name)?, &mut |file, e| {
+        let list = file.strip_prefix("data/");
+        match list.and_then(|f| f.strip_suffix("/displayname")) {
+            Some(list) if is_damage(&e) => {
+                unknown.insert(list.to_string());
+                Ok(())
+            }
+            Some(_) => Err(e),
+            None if Health::of_error(&e) == Health::Unsure => Err(e),
+            None => Ok(()),
+        }
+    })?;
+    let name = |id: &String| {
+        let file = b.files.get(&format!("data/{id}/displayname"));
+        let text = file.map(|f| String::from_utf8_lossy(f).trim().to_string());
+        text.filter(|t| !t.is_empty()).unwrap_or_else(|| id.clone())
+    };
+    let all = b.manifest.lists.iter();
+    Ok(all
+        .map(|(id, tasks)| ListEntry {
+            name: (!unknown.contains(id)).then(|| name(id)),
+            id: id.clone(),
+            tasks: *tasks,
+        })
+        .collect())
 }
 
 /// The result of reading one backup in full.

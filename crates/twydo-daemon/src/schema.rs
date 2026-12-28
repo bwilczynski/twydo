@@ -15,8 +15,9 @@ use crate::protocol::admin::{
     RecoverResult, ResolveResult,
 };
 use crate::protocol::backup::{
-    BackupDiffParams, BackupDismissParams, BackupFindParams, BackupInitResult, BackupMade,
-    BackupSettleParams, BackupStatus, BackupVerifyParams, RestoreParams, RestorePreviewParams,
+    BackupDiffParams, BackupDismissParams, BackupFindParams, BackupInitResult, BackupListsParams,
+    BackupMade, BackupSettleParams, BackupStatus, BackupVerifyParams, RestoreParams,
+    RestorePreviewParams,
 };
 use crate::protocol::events::{EventEnvelope, Heartbeat, Missed};
 use crate::protocol::filters::{
@@ -39,7 +40,7 @@ use crate::protocol::views::{SettingsGetResult, ViewsGetParams, ViewsGetResult, 
 use crate::protocol::wire::WireSnapshot;
 use twydo_core::backup::compare::Diff;
 use twydo_core::backup::find::FindResult;
-use twydo_core::backup::overview::{Checked, Entry};
+use twydo_core::backup::overview::{Checked, Entry, ListEntry};
 use twydo_core::backup::restore::Preview;
 
 /// An empty params or result object.
@@ -161,6 +162,12 @@ pub const METHODS: &[MethodSpec] = &[
     m("backup.create", false, of::<Empty>, of::<BackupMade>),
     m("backup.init", false, of::<Empty>, of::<BackupInitResult>),
     m("backup.list", false, of::<Empty>, of::<Vec<Entry>>),
+    m(
+        "backup.lists",
+        false,
+        of::<BackupListsParams>,
+        of::<Vec<ListEntry>>,
+    ),
     m(
         "backup.find",
         false,

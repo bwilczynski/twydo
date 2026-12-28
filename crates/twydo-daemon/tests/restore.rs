@@ -4,6 +4,8 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -602,4 +604,301 @@ fn a_restore_the_disk_stopped_says_that_it_goes_on_and_how_to_take_it_back() {
         .unwrap()
         .unwrap();
     assert_eq!(e.writes.len(), 3);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Another backup folder, and another list
+// ---------------------------------------------------------------------------------------------
+
+/// The backup folder of a fixture's daemon.
+fn own_store(fx: &Fixture) -> PathBuf {
+    let base = fx.config().state_dir().join("backups");
+    base.join(fx.state().file_name().unwrap())
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap() {
+        let p = e.unwrap().path();
+        let dest = to.join(p.file_name().unwrap());
+        if p.is_dir() {
+            copy_tree(&p, &dest);
+        } else {
+            fs::copy(&p, dest).unwrap();
+        }
+    }
+}
+
+/// Every file and folder below `dir` with its bytes.
+fn tree(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut out = BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            let bytes = (!p.is_dir()).then(|| fs::read(&p).unwrap());
+            if p.is_dir() {
+                todo.push(p.clone());
+            }
+            out.insert(p, bytes);
+        }
+    }
+    out
+}
+
+/// The backup folder of another machine with all tasks of [`fx`], and the id of its backup.
+fn another_machine(at: &Path) -> (PathBuf, String) {
+    let theirs = fx();
+    let td = TestDaemon::start(&theirs);
+    let id = make(&td.client());
+    drop(td);
+    copy_tree(&own_store(&theirs), at);
+    // As on a disk of its own: without the lock file.
+    let _ = fs::remove_file(at.join(".lock"));
+    (at.canonicalize().unwrap(), id)
+}
+
+fn ask_for(id: &str, from: Option<&Path>, sel: serde_json::Value) -> serde_json::Value {
+    json!({"id": id, "from": from, "selection": sel})
+}
+
+fn preview_of(c: &Client, params: &serde_json::Value) -> Result<Preview, String> {
+    c.call("backup.preview", params.clone())
+        .map_err(|e| e.to_string())
+}
+
+fn start_restore(c: &Client, params: &serde_json::Value, p: &Preview) -> JobState {
+    let mut v = params.clone();
+    v["request_id"] = json!(c.next_request_id());
+    v["id"] = json!(p.backup);
+    v["digest"] = json!(p.digest);
+    let j: JobStarted = c.call("backup.restore", v).unwrap();
+    finished(c, &j.job_id)
+}
+
+/// A new account: no tasks, one empty list and no backup yet.
+fn new_account() -> (Fixture, tempfile::TempDir, PathBuf, String) {
+    let fx = Fixture::new(&[]);
+    fs::create_dir_all(fx.vdir().join("new")).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let (theirs, id) = another_machine(&tmp.path().join("theirs"));
+    (fx, tmp, theirs, id)
+}
+
+#[test]
+fn a_new_account_gets_its_tasks_from_the_folder_of_another_machine() {
+    let (fx, _tmp, theirs, id) = new_account();
+    let before = tree(&theirs);
+    let td = TestDaemon::start(&fx);
+    let c = client(&td);
+    let what = ask_for("latest", Some(&theirs), json!({"list": "c1", "to": "new"}));
+    let p = preview_of(&c, &what).unwrap();
+    assert_eq!(p.backup, id);
+    let folder = p.store.as_ref().unwrap();
+    assert_eq!((&folder.path, folder.own), (&theirs, false));
+    let asked = p.asked.as_ref().unwrap();
+    assert_eq!(asked.to.as_deref(), Some("new"));
+    assert_eq!(asked.from.as_ref(), Some(&theirs));
+    assert!(!own_store(&fx).exists(), "a preview makes no store");
+    assert!(reasons(&c).is_empty());
+
+    let (_, n) = restored(start_restore(&c, &what, &p));
+    assert_eq!(n, 12);
+    assert_eq!(fs::read_dir(fx.vdir().join("new")).unwrap().count(), 12);
+    // The backup made first is this machine's own.
+    assert_eq!(reasons(&c), [Reason::BeforeRestore]);
+    assert!(own_store(&fx).is_dir());
+    assert_eq!(tree(&theirs), before);
+    let again = preview_of(&c, &what).unwrap();
+    assert!(again.items.iter().all(|i| !i.restore));
+}
+
+#[test]
+fn a_plain_preview_repeats_that_nothing_special_was_asked_for() {
+    let fx = fx();
+    let td = TestDaemon::start(&fx);
+    let c = client(&td);
+    let id = make(&c);
+    let p = preview(&c, &id);
+    assert_eq!(p.asked, Some(Default::default()));
+    assert_eq!((p.store, p.to), (None, None));
+}
+
+#[test]
+fn a_link_to_the_own_folder_is_an_ordinary_restore() {
+    let fx = fx();
+    let before = files(&fx);
+    let tmp = tempfile::tempdir().unwrap();
+    let link = tmp.path().join("link");
+    let td = TestDaemon::start(&fx);
+    let c = client(&td);
+    let id = make(&c);
+    symlink(own_store(&fx), &link).unwrap();
+    lose(&fx, 3);
+    let what = ask_for(&id, Some(&link), json!({"all": true}));
+    let p = preview_of(&c, &what).unwrap();
+    let folder = p.store.as_ref().unwrap();
+    assert!(folder.own);
+    assert_eq!(folder.path, own_store(&fx).canonicalize().unwrap());
+    assert_eq!(p.asked.as_ref().unwrap().from.as_ref(), Some(&link));
+    assert_eq!(restored(start_restore(&c, &what, &p)).1, 3);
+    assert_eq!(files(&fx), before);
+    assert_eq!(reasons(&c), [Reason::BeforeRestore, Reason::Manual]);
+}
+
+#[test]
+fn a_folder_that_cannot_be_used_says_so_and_changes_nothing() {
+    let (fx, tmp, theirs, id) = new_account();
+    let td = TestDaemon::start(&fx);
+    let c = client(&td);
+    let no = |from: &Path| {
+        preview_of(
+            &c,
+            &ask_for(&id, Some(from), json!({"list": "c1", "to": "new"})),
+        )
+        .unwrap_err()
+    };
+    let missing = tmp.path().join("missing");
+    let why = no(&missing);
+    assert!(
+        why.contains("cannot open") && why.contains("missing"),
+        "{why}"
+    );
+    assert!(no(tmp.path()).contains("is not a backup folder"));
+    assert!(no(Path::new("theirs")).contains("whole path"));
+    // Without a folder, there is nothing to restore from yet.
+    let plain = preview_of(&c, &ask_for(&id, None, json!({"list": "c1", "to": "new"})));
+    assert!(plain.unwrap_err().contains("no backup yet"));
+    // Another folder than this machine's, and one that is configured but not set up.
+    drop(td);
+    let mut cfg = fx.config();
+    cfg.backup.dir = Some(tmp.path().join("later"));
+    let td = TestDaemon::start_cfg(&fx, cfg, |_| {});
+    let c = client(&td);
+    let what = ask_for(&id, Some(&theirs), json!({"list": "c1", "to": "new"}));
+    let p = preview_of(&c, &what).unwrap();
+    assert!(failure(start_restore(&c, &what, &p)).contains("tdo backup init"));
+    assert_eq!(fs::read_dir(fx.vdir().join("new")).unwrap().count(), 0);
+}
+
+#[test]
+fn a_named_folder_that_does_not_answer_holds_up_nothing() {
+    let (fx, _tmp, theirs, id) = new_account();
+    let td = TestDaemon::start_with(&fx, |o| o.backup_wait = Duration::from_millis(50));
+    let c = client(&td);
+    let what = ask_for(&id, Some(&theirs), json!({"list": "c1", "to": "new"}));
+    let p = preview_of(&c, &what).unwrap();
+    let lock = fs::File::create(theirs.join(".lock")).unwrap();
+    lock.lock().unwrap();
+    assert!(
+        preview_of(&c, &what)
+            .unwrap_err()
+            .contains("does not answer")
+    );
+    assert!(failure(start_restore(&c, &what, &p)).contains("does not answer"));
+    let t = Instant::now();
+    drop(td);
+    assert!(t.elapsed() < BOUND);
+    lock.unlock().unwrap();
+}
+
+/// What `change` does after the preview stops the restore before it writes anything.
+fn stopped_by(change: impl FnOnce(&Path, &Path)) {
+    let (fx, tmp, theirs, id) = new_account();
+    let link = tmp.path().join("link");
+    symlink(&theirs, &link).unwrap();
+    let td = TestDaemon::start(&fx);
+    let c = client(&td);
+    let what = ask_for(&id, Some(&link), json!({"list": "c1", "to": "new"}));
+    let p = preview_of(&c, &what).unwrap();
+    change(&theirs, &link);
+    let why = failure(start_restore(&c, &what, &p));
+    assert!(!why.is_empty());
+    assert_eq!(fs::read_dir(fx.vdir().join("new")).unwrap().count(), 0);
+    assert!(reasons(&c).is_empty(), "not even a backup: {why}");
+}
+
+#[test]
+fn a_folder_that_changed_after_the_preview_stops_the_restore() {
+    // The same backup elsewhere.
+    stopped_by(|theirs, link| {
+        let other = theirs.with_file_name("other");
+        copy_tree(theirs, &other);
+        fs::remove_file(link).unwrap();
+        symlink(&other, link).unwrap();
+    });
+    let file = |theirs: &Path| {
+        let backup = fs::read_dir(theirs).unwrap().map(|e| e.unwrap().path());
+        let backup = backup.into_iter().find(|p| p.is_dir()).unwrap();
+        backup.join("data/c1/u0.ics")
+    };
+    stopped_by(|theirs, _| fs::write(file(theirs), "x").unwrap());
+    stopped_by(|theirs, _| {
+        fs::remove_file(file(theirs)).unwrap();
+        fs::create_dir(file(theirs)).unwrap();
+    });
+}
+
+/// The folder is read, and becomes the one for this machine's backups before the first is made.
+#[test]
+fn the_backup_made_first_never_goes_to_the_folder_that_is_read() {
+    let fx = fx();
+    let tmp = tempfile::tempdir().unwrap();
+    let theirs = tmp.path().join("theirs");
+    let (own, swapped) = (own_store(&fx), theirs.clone());
+    let td = TestDaemon::start_with(&fx, move |o| {
+        o.test_point = Some(Arc::new(move |p: &str| {
+            if p == "restore:read" {
+                fs::rename(&own, own.with_extension("away")).unwrap();
+                symlink(&swapped, &own).unwrap();
+            }
+        }));
+    });
+    let c = client(&td);
+    let id = make(&c);
+    copy_tree(&own_store(&fx), &theirs);
+    let before = tree(&theirs);
+    lose(&fx, 3);
+    let lost = files(&fx);
+    let what = ask_for(&id, Some(&theirs), json!({"all": true}));
+    let p = preview_of(&c, &what).unwrap();
+    assert!(!p.store.as_ref().unwrap().own, "a copy is another folder");
+    let why = failure(start_restore(&c, &what, &p));
+    assert!(why.contains("your own backups"), "{why}");
+    assert_eq!(files(&fx), lost);
+    assert_eq!(tree(&theirs), before);
+}
+
+#[test]
+fn the_same_request_copies_once() {
+    let (fx, _tmp, theirs, id) = new_account();
+    let td = TestDaemon::start(&fx);
+    let c = client(&td);
+    let mut what = ask_for(&id, Some(&theirs), json!({"list": "c1", "to": "new"}));
+    let p = preview_of(&c, &what).unwrap();
+    what["request_id"] = json!("same");
+    what["digest"] = json!(p.digest);
+    let first: JobStarted = c.call("backup.restore", what.clone()).unwrap();
+    restored(finished(&c, &first.job_id));
+    let again: JobStarted = c.call("backup.restore", what).unwrap();
+    assert_eq!(again.job_id, first.job_id);
+    assert_eq!(Journal::open(&fx.state()).unwrap().list().unwrap().len(), 1);
+}
+
+#[test]
+fn the_lists_of_a_backup_can_be_asked_for() {
+    let fx = fx();
+    fs::create_dir_all(fx.vdir().join("empty")).unwrap();
+    fs::write(fx.vdir().join("c1/displayname"), "First").unwrap();
+    let td = TestDaemon::start(&fx);
+    let c = client(&td);
+    make(&c);
+    let l: serde_json::Value = c.call("backup.lists", json!({"id": "latest"})).unwrap();
+    assert_eq!(
+        l,
+        json!([
+            {"id": "c1", "name": "First", "tasks": 12},
+            {"id": "empty", "name": "empty", "tasks": 0}
+        ])
+    );
 }

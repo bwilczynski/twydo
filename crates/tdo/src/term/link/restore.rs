@@ -81,8 +81,16 @@ fn answer(caller: &Caller, ask: BackupAsk) -> Result<BackupAnswer, ClientError> 
             BackupAnswer::Diff(caller.call_timeout("backup.diff", params, READ)?)
         }
         BackupAsk::Preview { id, selection } => {
-            let params = RestorePreviewParams { id, selection };
-            BackupAnswer::Preview(caller.call_timeout("backup.preview", params, READ)?)
+            let params = RestorePreviewParams {
+                id,
+                selection,
+                from: None,
+            };
+            BackupAnswer::Preview(Box::new(caller.call_timeout(
+                "backup.preview",
+                params,
+                READ,
+            )?))
         }
     })
 }
@@ -123,6 +131,7 @@ impl Thread {
                     id: id.clone(),
                     selection: selection.clone(),
                     digest: digest.clone(),
+                    from: None,
                 };
                 match call::<_, JobStarted>(caller, "backup.restore", &params) {
                     Ok(s) => {

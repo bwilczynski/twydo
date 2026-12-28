@@ -60,6 +60,20 @@ pub struct Source {
     pub backup: Verified,
     /// Task files that do not match their hash, `<collection>/<file>`.
     pub damaged: Vec<String>,
+    /// The name of a list is damaged: a name may now stand for the wrong one.
+    pub names_damaged: bool,
+    /// The backup folder, when the user named one.
+    pub store: Option<Folder>,
+}
+
+/// A backup folder named by the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "RestoreFolder")]
+pub struct Folder {
+    /// Without links.
+    pub path: PathBuf,
+    /// Whether it is the one Twydo writes its backups to.
+    pub own: bool,
 }
 
 impl Source {
@@ -67,16 +81,23 @@ impl Source {
     /// trouble is an error, as is a damaged manifest: the disk may be going away.
     pub fn read(store: &Store, name: &str) -> io::Result<Source> {
         let mut damaged = Vec::new();
+        let mut names_damaged = false;
         let backup = store.read_with(&resolve(store, name)?, &mut |file, e| {
             if !is_damage(&e) {
                 return Err(e);
             }
+            names_damaged |= file.ends_with("/displayname");
             if let Some(rel) = file.strip_prefix("data/").filter(|f| f.ends_with(".ics")) {
                 damaged.push(rel.to_string());
             }
             Ok(())
         })?;
-        Ok(Source { backup, damaged })
+        Ok(Source {
+            backup,
+            damaged,
+            names_damaged,
+            store: None,
+        })
     }
 }
 
@@ -228,6 +249,16 @@ pub struct Item {
     pub copy: Option<Copy>,
 }
 
+/// The parts of a request that older daemons ignore, word for word.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "RestoreAsked")]
+pub struct Asked {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "RestorePreview")]
 pub struct Preview {
@@ -254,6 +285,13 @@ pub struct Preview {
     /// The list the tasks are copied to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<Destination>,
+    /// The backup folder that was named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<Folder>,
+    /// What the client asked for. A daemon that does not repeat `to` or `from` ignored them, and
+    /// this preview is about something else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<Asked>,
 }
 
 pub struct Plan {
@@ -413,6 +451,19 @@ impl<'a> Planner<'a> {
 
     fn backup(&self) -> &Side {
         self.backup.as_ref().unwrap_or(&self.before)
+    }
+
+    /// The list of the backup that `name` stands for.
+    fn list(&self, name: &str) -> Result<String, String> {
+        let names = &self.backup().names;
+        if self.src.names_damaged && !names.contains_key(name) {
+            let ids: Vec<&str> = names.keys().map(String::as_str).collect();
+            return Err(format!(
+                "the name of a list is damaged in this backup; use an id: {}",
+                ids.join(", ")
+            ));
+        }
+        list_id(names, name)
     }
 
     /// The task as the backup has it.
@@ -720,7 +771,7 @@ impl<'a> Planner<'a> {
             return Err("choose tasks, one list or everything".into());
         }
         let list = match &sel.list {
-            Some(l) => Some(list_id(&self.backup().names, l)?),
+            Some(l) => Some(self.list(l)?),
             None => None,
         };
         for uid in &sel.tasks {
@@ -1155,7 +1206,7 @@ pub fn plan(
 
     let lists = names(current);
     let list = match &sel.list {
-        Some(l) => Some(list_id(&p.before.names, l)?),
+        Some(l) => Some(p.list(l)?),
         None => None,
     };
     // Another list may have a task with the same UID.
@@ -1283,6 +1334,7 @@ pub fn plan(
         "repeats": repeats,
         "histories": histories,
         "to": p.to,
+        "store": src.store,
         "survivors": survivors,
         "held": held,
         "damaged": src.damaged,
@@ -1297,6 +1349,8 @@ pub fn plan(
             repeats,
             histories,
             to: p.to.clone(),
+            store: src.store.clone(),
+            asked: None,
             damaged: src.damaged.clone(),
             unreadable,
             items,

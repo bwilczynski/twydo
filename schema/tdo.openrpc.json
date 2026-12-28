@@ -431,6 +431,44 @@
         ],
         "type": "object"
       },
+      "BackupList": {
+        "description": "One list of a backup.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "description": "The id when it had none; absent when its name in the backup is damaged.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tasks": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "tasks"
+        ],
+        "type": "object"
+      },
+      "BackupListsParams": {
+        "description": "`backup.lists`: the lists of one backup.",
+        "properties": {
+          "id": {
+            "description": "A backup id, or `latest`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
       "BackupMade": {
         "description": "`backup.create`.",
         "properties": {
@@ -4631,6 +4669,24 @@
         ],
         "type": "object"
       },
+      "RestoreAsked": {
+        "description": "The parts of a request that older daemons ignore, word for word.",
+        "properties": {
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "RestoreCopy": {
         "description": "What a task becomes in another list.",
         "properties": {
@@ -4672,6 +4728,24 @@
         "required": [
           "id",
           "name"
+        ],
+        "type": "object"
+      },
+      "RestoreFolder": {
+        "description": "A backup folder named by the user.",
+        "properties": {
+          "own": {
+            "description": "Whether it is the one Twydo writes its backups to.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "Without links.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "own"
         ],
         "type": "object"
       },
@@ -4761,6 +4835,13 @@
             "description": "The preview's: if a restore would now do something else, it is refused.",
             "type": "string"
           },
+          "from": {
+            "description": "The preview's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "description": "The previewed backup's id.",
             "type": "string"
@@ -4782,6 +4863,17 @@
       },
       "RestorePreview": {
         "properties": {
+          "asked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RestoreAsked"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the client asked for. A daemon that does not repeat `to` or `from` ignored them, and\nthis preview is about something else."
+          },
           "backup": {
             "type": "string"
           },
@@ -4826,6 +4918,17 @@
             },
             "type": "array"
           },
+          "store": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RestoreFolder"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The backup folder that was named."
+          },
           "to": {
             "anyOf": [
               {
@@ -4857,6 +4960,13 @@
       "RestorePreviewParams": {
         "description": "`backup.preview`: what a restore would do, without doing it.",
         "properties": {
+          "from": {
+            "description": "Another backup folder to read, as the daemon sees it: a whole path. Nothing is written\nto it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "description": "A backup id, or `latest`.",
             "type": "string"
@@ -8114,6 +8224,28 @@
         "schema": {
           "items": {
             "$ref": "#/components/schemas/BackupEntry"
+          },
+          "type": "array"
+        }
+      },
+      "x-lifecycle": false
+    },
+    {
+      "name": "backup.lists",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/BackupListsParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/BackupList"
           },
           "type": "array"
         }

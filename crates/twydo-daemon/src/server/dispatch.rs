@@ -145,6 +145,7 @@ pub fn dispatch(
         "backup.create" => super::backup::create(shared),
         "backup.init" => super::backup::init(shared),
         "backup.list" => super::backup::list(shared),
+        "backup.lists" => super::backup::lists(shared, parse(params)?),
         "backup.find" => super::backup::find_tasks(shared, parse(params)?),
         "backup.diff" => super::backup::compare(shared, parse(params)?),
         "backup.verify" => super::backup::verify(shared, parse(params)?),
