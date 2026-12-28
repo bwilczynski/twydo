@@ -397,6 +397,25 @@ pub struct Laid {
     pub duplicates: bool,
 }
 
+/// Whether reverting `e` closes its task again: the redo of a completion or a cancellation, not
+/// its undo. Only the redo brings back the copy of an occurrence or closes the task in place.
+fn closes_again(e: &Entry, writes: &[Write]) -> bool {
+    let closed = |w: &Write| {
+        let cal = w
+            .after
+            .as_ref()
+            .and_then(|t| ical::parse(t.as_bytes()).ok());
+        let tasks = cal.map(|c| crate::model::own::tasks_from_calendar(&c, "", Path::new("")));
+        tasks.is_some_and(|tasks| {
+            tasks
+                .iter()
+                .any(|t| Some(&t.uid) == e.uids.first() && t.status != crate::model::Status::Open)
+        })
+    };
+    matches!(e.kind.as_str(), "complete" | "cancel")
+        && writes.iter().any(|w| w.before.is_none() || closed(w))
+}
+
 /// Lays the queued `items`, in order, over `report`. An item is laid over only while every
 /// file it was planned against is as it expected: otherwise the drain will refuse it and the
 /// row shows the file. An item that an applied entry of `entries` names is done and skipped.
@@ -448,7 +467,11 @@ pub fn lay_over(mut report: LoadReport, cfg: Config, items: Vec<Item>, entries: 
             } => {
                 completing.extend(uids.iter().cloned());
             }
-            Kind::Revert { .. } if reverted.is_none() => unplaced += 1,
+            Kind::Revert { writes, .. } => match reverted {
+                Some(e) if closes_again(e, writes) => completing.extend(uids.iter().cloned()),
+                Some(_) => {}
+                None => unplaced += 1,
+            },
             _ => {}
         }
     }
