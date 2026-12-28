@@ -207,6 +207,16 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       ics(`t-${tag}`, `Synthetic trip ${tag}`),
     );
   }
+  // Too long ago for the Inbox, so only its parent's screen shows it.
+  writeFileSync(
+    join(vdir, "inbox", "skip.ics"),
+    ics(
+      "skip",
+      "Synthetic umbrella",
+      undefined,
+      "RELATED-TO;RELTYPE=PARENT:chk1\nSTATUS:CANCELLED\nX-TWYDO-CANCELLED:20260105T080000Z",
+    ),
+  );
   writeFileSync(join(vdir, "work", "w1.ics"), ics("w1", "Synthetic due today", t));
   writeFileSync(join(vdir, "work", "w2.ics"), ics("w2", "Synthetic also due today", t));
   writeFileSync(
