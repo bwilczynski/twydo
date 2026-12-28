@@ -348,7 +348,11 @@ fn one_pass(
     }
     manifest.storage = bound;
     let empty = |m: &Manifest| {
-        m.lists.is_empty() && m.held.is_empty() && m.all_emptied.is_empty() && m.known.is_empty()
+        m.lists.is_empty()
+            && m.held.is_empty()
+            && m.all_emptied.is_empty()
+            && m.known.is_empty()
+            && m.last_clean.is_empty()
     };
     let held = manifest.held_only();
     let consumed = if empty(&held) {
@@ -826,9 +830,9 @@ fn not_finished(states: &mut BTreeMap<String, CollState>, message: &str) {
 /// collection the journal does not fully account for (files removed by hand, a broken
 /// vdir, no Twydo sync yet) is held.
 ///
-/// Emptied on the server: another collection, one with a record from before, was well in the
-/// run (a server on which none is more likely broken than cleaned up, and a new one says
-/// nothing about the old; an only list, seen by a complete run, is taken at its word), nor did an earlier run find that of the list without a sync since (see
+/// Emptied on the server: another collection, one that still has a task of its record from
+/// before, was well in the run (a server on which none is more likely broken than cleaned up,
+/// and a new or empty one says nothing about the others; an only list, seen by a complete run, is taken at its word), nor did an earlier run find that of the list without a sync since (see
 /// [`Manifest::all_emptied`]), no unresolved conflict, no pending write in the list, a
 /// manifest record, and no file in the list that the record lacks. Then the force deletes
 /// only what the server already lost. A run that is not complete leaves it to the next one.
@@ -854,8 +858,14 @@ fn auto_force(
         .filter(|(_, s)| !emptied(s) && !matches!(s, CollState::Error { .. }))
         .map(|(c, _)| c)
         .collect();
+    // vdirsyncer says that a list was emptied only when the other side still has tasks. So the
+    // server has some of a list emptied here, but one without any here looks well also on a
+    // server that lost everything.
+    let proves = |c: &String| {
+        states.get(c) == Some(&CollState::EmptiedLocal) || manifest.had_before(vdir, c)
+    };
     let only_list = states.len() == 1 && complete;
-    let server_suspect = !only_list && !well.iter().any(|c| recorded(c));
+    let server_suspect = !only_list && !well.iter().any(|c| proves(c));
     let mut auto = AutoForce {
         local: Vec::new(),
         remote: Vec::new(),

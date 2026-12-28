@@ -32,6 +32,10 @@ pub struct Manifest {
     /// with a list that vanished here (task backups design, section 9), never what may be
     /// deleted.
     pub known: BTreeMap<String, Vec<String>>,
+    /// The same lists with the files of the last clean run only. A list that is well and still
+    /// has one of them is a sign that the server did not lose its data (see
+    /// [`Manifest::had_before`]).
+    pub last_clean: BTreeMap<String, Vec<String>>,
     /// The storage format the evidence was recorded under (absent on disk means legacy).
     /// Evidence from the other format authorizes no automatic force-delete.
     pub storage: StorageFormat,
@@ -51,6 +55,8 @@ enum OnDisk {
         all_emptied: Option<BTreeSet<String>>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         known: BTreeMap<String, Vec<String>>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        last_clean: BTreeMap<String, Vec<String>>,
         #[serde(default, skip_serializing_if = "StorageFormat::is_legacy")]
         storage: StorageFormat,
     },
@@ -73,6 +79,7 @@ impl Manifest {
                     held,
                     all_emptied,
                     known,
+                    last_clean,
                     storage,
                 }) => Ok(Manifest {
                     lists,
@@ -84,6 +91,7 @@ impl Manifest {
                     }),
                     held,
                     known,
+                    last_clean,
                     storage,
                 }),
                 Ok(OnDisk::Plain(lists)) => Ok(Manifest {
@@ -91,6 +99,7 @@ impl Manifest {
                     held: BTreeSet::new(),
                     all_emptied: BTreeSet::new(),
                     known: BTreeMap::new(),
+                    last_clean: BTreeMap::new(),
                     storage: StorageFormat::Legacy,
                 }),
                 Err(e) => Err(io::Error::new(io::ErrorKind::InvalidData, e)),
@@ -108,6 +117,7 @@ impl Manifest {
             held: self.held.clone(),
             all_emptied: Some(self.all_emptied.clone()),
             known: self.known.clone(),
+            last_clean: self.last_clean.clone(),
             storage: self.storage,
         };
         let mut json = serde_json::to_string_pretty(&on_disk).map_err(io::Error::other)?;
@@ -137,11 +147,14 @@ impl Manifest {
     /// `known`.
     pub fn held_only(&self) -> Manifest {
         let mut known = self.known.clone();
+        let mut last_clean = self.last_clean.clone();
         for (c, f) in &self.lists {
             known.entry(c.clone()).or_insert_with(|| f.clone());
+            last_clean.insert(c.clone(), f.clone());
         }
         Manifest {
             known,
+            last_clean,
             lists: self
                 .lists
                 .iter()
@@ -212,7 +225,7 @@ impl Manifest {
         )
     }
 
-    /// Keeps in `known` the lists that this run did not sync cleanly.
+    /// Keeps in `known` and `last_clean` the lists that this run did not sync cleanly.
     fn remember(
         &mut self,
         vdir: &Path,
@@ -222,10 +235,12 @@ impl Manifest {
         let mut known = std::mem::take(&mut self.known);
         for (c, files) in &self.lists {
             known.entry(c.clone()).or_insert_with(|| files.clone());
+            self.last_clean.insert(c.clone(), files.clone());
         }
         for (c, files) in known {
             let clean = matches!(states.get(&c), Some(CollState::Ok | CollState::Conflict));
             if clean && !uncertain {
+                self.last_clean.remove(&c);
                 continue;
             }
             // What the run brought before it failed.
@@ -236,6 +251,12 @@ impl Manifest {
             self.known.insert(c, all.into_iter().collect());
         }
         Ok(())
+    }
+
+    /// Whether a file that `coll` had after its last clean run is still in `vdir`.
+    pub fn had_before(&self, vdir: &Path, coll: &str) -> bool {
+        let files = self.lists.get(coll).or(self.last_clean.get(coll));
+        files.is_some_and(|files| files.iter().any(|f| vdir.join(f).is_file()))
     }
 
     /// The files of `coll` that the server may still have and Twydo did not remove (see
