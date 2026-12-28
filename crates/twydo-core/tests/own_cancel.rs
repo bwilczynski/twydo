@@ -650,6 +650,34 @@ fn a_waiting_plan_without_states_is_not_shown_when_a_step_changed() {
     }
 }
 
+/// While it waits for a sync, a redo holds the reminders of what it closes; an undo does not.
+#[test]
+fn a_waiting_redo_holds_reminders_and_a_waiting_undo_does_not() {
+    let daily = "DUE;VALUE=DATE:20270112\nRRULE:FREQ=DAILY\n";
+    for body in ["DUE;VALUE=DATE:20270112\n", daily] {
+        for op in [cancel("p"), complete("p")] {
+            // The skipped step is open in the next round, so an undo closes it again.
+            let env = env(&[("p", ics("p", body)), ("s", sub("s", 1, SKIPPED))]);
+            let mut store = env.store();
+            store.apply(&env.snap(), &op, now()).unwrap();
+            store.set_vdir_busy(true);
+            store.undo_last(later(1)).unwrap();
+            assert!(!shown(&env).is_completing("p"), "undo of {op:?}, {body}");
+            store.set_vdir_busy(false);
+            store.drain(later(2)).unwrap();
+            assert_eq!(status(&env, "p"), Open);
+
+            let env = family(body);
+            let mut store = env.store();
+            store.apply(&env.snap(), &op, now()).unwrap();
+            store.undo_last(later(1)).unwrap();
+            store.set_vdir_busy(true);
+            store.redo_last(later(2)).unwrap();
+            assert!(shown(&env).is_completing("p"), "redo of {op:?}, {body}");
+        }
+    }
+}
+
 /// The reader takes the first component that is not an override; so must the check at the write.
 #[test]
 fn a_step_replaced_by_an_open_one_behind_an_override_refuses_the_write() {
