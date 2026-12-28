@@ -1110,6 +1110,8 @@ fn a_restore_whose_answer_got_lost_is_done_once_and_told_after_the_reconnect() {
         .call("backup.list", json!({}))
         .unwrap();
     assert_eq!(list.len(), 2, "one backup before one restore");
+    // The changes are read again; a key pressed just before they arrive is refused.
+    t.see("nothing changed since");
     // By name, so it needs nothing of the old connection.
     t.press("u");
     t.see("the restore is undone");
