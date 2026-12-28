@@ -1,7 +1,10 @@
 //! The sync summary of `views.get`: the TUI status line's wording, minus its `:command` hints,
 //! for a client that can only inform (the phone). The first thing that needs a person wins.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, FixedOffset};
+use twydo_core::sync::report::force_name;
 
 use crate::protocol::methods::{SyncView, WireCollState};
 use crate::protocol::views::SyncSummary;
@@ -62,8 +65,9 @@ pub fn summary(
     sync: &SyncView,
     conflicts: usize,
     now: DateTime<FixedOffset>,
-    list_name: &dyn Fn(&str) -> String,
+    lists: &BTreeMap<String, String>,
 ) -> SyncSummary {
+    let list_name = |id: &String| lists.get(id).unwrap_or(id).clone();
     let attention = |headline: String, detail: String| SyncSummary {
         attention: true,
         headline,
@@ -96,24 +100,28 @@ pub fn summary(
     if let Some(err) = discovery_in_error.or(sync.discovery_error.as_deref()) {
         return attention("List discovery failed".into(), err.to_string());
     }
-    let emptied: Vec<(String, bool)> = sync
+    let emptied: Vec<(&String, String, bool)> = sync
         .collections
         .iter()
         .filter_map(|(id, st)| match st {
-            WireCollState::EmptiedRemote => Some((list_name(id), true)),
-            WireCollState::EmptiedLocal => Some((list_name(id), false)),
+            WireCollState::EmptiedRemote => Some((id, list_name(id), true)),
+            WireCollState::EmptiedLocal => Some((id, list_name(id), false)),
             _ => None,
         })
         .collect();
     if !emptied.is_empty() {
         let headline = match emptied.as_slice() {
-            [(name, true)] => format!("\"{name}\" was emptied on the server"),
-            [(name, false)] => format!("\"{name}\" was emptied here"),
+            [(_, name, true)] => format!("\"{name}\" was emptied on the server"),
+            [(_, name, false)] => format!("\"{name}\" was emptied here"),
             many => format!("{} lists were emptied", many.len()),
         };
         let runs: Vec<String> = emptied
             .iter()
-            .map(|(name, _)| format!("Run: tdo sync --force-delete \"{name}\""))
+            .map(|(id, name, _)| {
+                let all = lists.iter().map(|(id, n)| (id.as_str(), n.clone()));
+                let arg = force_name(all, id, name);
+                format!("Run: tdo sync --force-delete \"{arg}\"")
+            })
             .collect();
         let detail = if emptied.len() == 1 {
             format!("Not applied automatically. {}", runs[0])

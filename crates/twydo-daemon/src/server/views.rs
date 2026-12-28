@@ -322,8 +322,9 @@ pub(crate) fn status_summaries(
         .map(|error| RemindersSummary { error });
     let sync = status.and_then(|s| {
         let conflicts = s.conflicts;
-        s.sync
-            .map(|v| summary(&v, conflicts, now, &|id: &str| list_name(snap, id)))
+        let ids = snap.collections.iter().map(|c| c.id.clone());
+        let lists = ids.map(|id| (id.clone(), list_name(snap, &id))).collect();
+        s.sync.map(|v| summary(&v, conflicts, now, &lists))
     });
     (sync, reminders)
 }

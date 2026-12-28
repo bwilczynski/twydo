@@ -29,16 +29,14 @@ fn well() -> SyncView {
     }
 }
 
-fn name(id: &str) -> String {
-    match id {
-        "c1" => "Inbox".into(),
-        "c2" => "Work".into(),
-        other => other.into(),
-    }
+fn lists() -> BTreeMap<String, String> {
+    [("c1", "Inbox"), ("c2", "Work")]
+        .map(|(id, n)| (id.into(), n.into()))
+        .into()
 }
 
 fn run(s: &SyncView, conflicts: usize) -> twydo_daemon::protocol::views::SyncSummary {
-    summary(s, conflicts, now(), &name)
+    summary(s, conflicts, now(), &lists())
 }
 
 #[test]
@@ -97,6 +95,21 @@ fn emptied_not_applied() {
     assert_eq!(
         r.detail.as_deref(),
         Some("Run: tdo sync --force-delete \"Inbox\"; Run: tdo sync --force-delete \"Work\"")
+    );
+}
+
+/// `tdo sync --force-delete` takes a directory name first, also of a list the last sync did not
+/// get to.
+#[test]
+fn an_emptied_list_with_the_name_of_another_is_given_by_its_id() {
+    let mut s = well();
+    s.collections
+        .insert("c1".into(), WireCollState::EmptiedRemote);
+    let mut lists = lists();
+    lists.insert("Inbox".into(), "Other".into());
+    assert_eq!(
+        summary(&s, 0, now(), &lists).detail.as_deref(),
+        Some("Not applied automatically. Run: tdo sync --force-delete \"c1\"")
     );
 }
 
