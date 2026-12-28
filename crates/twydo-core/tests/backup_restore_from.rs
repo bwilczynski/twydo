@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 
 use common::own::OwnEnv;
 use common::restore::*;
-use twydo_core::backup::overview::{ListEntry, lists};
+use twydo_core::backup::capture::capture;
+use twydo_core::backup::overview::{ListEntry, lists, resolve};
 use twydo_core::backup::restore::{Folder, Now, Selection, Source, plan};
-use twydo_core::backup::store::{Store, same_folder};
+use twydo_core::backup::store::{Reason, Store, same_folder};
 
 /// Tasks with a named list, a backup of them, and that backup's folder.
 fn saved() -> (OwnEnv, Store, String, PathBuf) {
@@ -197,4 +198,50 @@ fn the_folder_and_what_is_damaged_in_it_change_the_digest() {
     seen.sort();
     seen.dedup();
     assert_eq!(seen.len(), n);
+}
+
+/// Two backups, the second one hour before the first by the clock.
+fn clock_set_back() -> (OwnEnv, Store, PathBuf, String) {
+    let (env, store, first, _) = saved();
+    let w = writer(&env);
+    let early = now() - chrono::Duration::hours(1);
+    let draft = capture(&w.lock_waiting().unwrap(), Reason::Manual, early).unwrap();
+    let second = store.publish(&draft).unwrap().id;
+    assert!(second < first);
+    let folder = env.vdir.with_file_name("store").join(second);
+    (env, store, folder, first)
+}
+
+#[test]
+fn latest_is_not_an_older_backup_while_one_cannot_be_read() {
+    let (_env, store, folder, first) = clock_set_back();
+    let file = folder.join("manifest.json");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads it all the same.
+    if fs::read(&file).is_ok() {
+        return;
+    }
+    let e = resolve(&store, "latest").unwrap_err().to_string();
+    assert!(e.contains("cannot be read"), "{e}");
+    assert_eq!(resolve(&store, &first).unwrap(), first);
+}
+
+#[test]
+fn a_damaged_backup_stops_latest_only_when_it_may_be_newer() {
+    let (_env, store, folder, first) = clock_set_back();
+    fs::write(folder.join("manifest.json"), "{}").unwrap();
+    assert_eq!(resolve(&store, "latest").unwrap(), first);
+
+    // Made in the same second: the rest of the id says nothing about the order.
+    let (env, store, id, folder) = saved();
+    let other = backup(&env).backup.manifest.id;
+    for damaged in [&id, &other] {
+        let file = folder.with_file_name(damaged).join("manifest.json");
+        let good = fs::read(&file).unwrap();
+        fs::write(&file, "{}").unwrap();
+        let e = resolve(&store, "latest").unwrap_err().to_string();
+        assert!(e.contains(damaged.as_str()), "{e}");
+        fs::write(&file, good).unwrap();
+    }
+    assert_eq!(resolve(&store, "latest").unwrap(), other);
 }
