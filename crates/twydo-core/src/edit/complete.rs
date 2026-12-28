@@ -5,7 +5,7 @@ use crate::ical::{
 use crate::model::repeat::{End, Freq, RRule};
 use chrono::{DateTime, Utc};
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum State {
+pub(crate) enum State {
     Open,
     Completed,
     Cancelled,
@@ -13,7 +13,7 @@ pub(super) enum State {
 
 /// The task's state, read the way the model reads it: an explicit `STATUS` wins, and
 /// `COMPLETED` alone means completed only without `STATUS`.
-pub(super) fn state(todo: &Component) -> State {
+pub(crate) fn state(todo: &Component) -> State {
     let status = todo
         .prop("STATUS")
         .map(|p| p.value.trim().to_ascii_uppercase());

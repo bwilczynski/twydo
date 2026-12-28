@@ -7,7 +7,8 @@ use chrono::{DateTime, TimeZone, Utc};
 use common::own::OwnEnv;
 use twydo_core::admission;
 use twydo_core::edit::{Change, Due, Op};
-use twydo_core::store::WriteError;
+use twydo_core::store::fsio::VdirLock;
+use twydo_core::store::{DrainOutcome, WriteError};
 
 fn now() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2027, 1, 12, 8, 0, 0).unwrap()
@@ -1304,4 +1305,59 @@ fn a_zero_step_keeps_the_date_line() {
         let m = env.file("work/m.ics");
         assert!(m.contains(&format!("{want}\r\n")), "{want}: {m}");
     }
+}
+
+// ---- a subtask whose state changed before the write ----
+
+/// Give `uid` the state lines `body`, as a sync would.
+fn resync(env: &OwnEnv, uid: &str, order: u32, body: &str) {
+    let path = env.vdir.join(format!("work/{uid}.ics"));
+    std::fs::write(path, ics(uid, &sub(order, body))).unwrap();
+}
+
+#[test]
+fn a_subtask_that_another_device_reopened_is_not_left_open_under_a_completed_parent() {
+    for parent in ["", "DUE;VALUE=DATE:20270105\nRRULE:FREQ=WEEKLY;COUNT=1\n"] {
+        let env = every_state(parent);
+        let snap = env.snap();
+        resync(&env, "done", 2, "");
+        let before = every_file(&env);
+        let err = env.store().apply(&snap, &complete("p"), now()).unwrap_err();
+        assert!(matches!(err, WriteError::Stale(_)), "{err:?}");
+        assert_eq!(every_file(&env), before);
+    }
+}
+
+#[test]
+fn a_waiting_family_write_is_refused_when_a_sync_changes_what_it_passes_over() {
+    let open_parent = every_state("");
+    let done_parent = every_state(DONE);
+    for (env, op, uid, state) in [
+        (&open_parent, complete("p"), "done", ""),
+        (&done_parent, reopen("p"), "open", DONE),
+    ] {
+        let mut store = env.store();
+        let held = VdirLock::exclusive(&env.state).unwrap();
+        store.submit(&env.snap(), &op, "p", "test", now()).unwrap();
+        resync(env, uid, 1, state);
+        let before = every_file(env);
+        drop(held);
+        let drained = store.drain(later(1)).unwrap();
+        let refused = matches!(drained[0].outcome, DrainOutcome::Refused(_));
+        assert!(refused, "{op:?}: {drained:?}");
+        assert_eq!(every_file(env), before, "{op:?}");
+    }
+}
+
+#[test]
+fn other_changes_to_a_subtask_that_is_passed_over_do_not_refuse_the_write() {
+    let env = every_state("");
+    let snap = env.snap();
+    resync(&env, "done", 2, &format!("{DONE}DESCRIPTION:a new note\n"));
+    std::fs::remove_file(env.vdir.join("work/ended.ics")).unwrap();
+    env.store().apply(&snap, &complete("p"), now()).unwrap();
+    assert_eq!(
+        line(&env.file("work/open.ics"), "STATUS").as_deref(),
+        Some("COMPLETED")
+    );
 }

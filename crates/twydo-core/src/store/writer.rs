@@ -21,6 +21,7 @@ use super::{DrainOutcome, DrainStep, Drained, WriteError, bind_vdir_state, io_er
 use crate::admission::{self, Blocked};
 use crate::config::Config;
 use crate::edit::Op;
+use crate::own::standing;
 use crate::views::Snapshot;
 
 /// How often a lock wait retries the vdir lock.
@@ -259,16 +260,19 @@ impl Writer {
 
     /// The file at vdir-relative `rel` must hold `want` (`None`: must not exist).
     pub(super) fn check_holds(&self, rel: &str, want: Option<&str>) -> Result<(), WriteError> {
-        let path = self.vdir.join(rel);
-        let current = match fs::read(&path) {
-            Ok(b) => Some(b),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.into()),
-        };
-        if current.as_deref() == want.map(str::as_bytes) {
+        if self.read(rel)?.as_deref() == want.map(str::as_bytes) {
             Ok(())
         } else {
-            Err(WriteError::Stale(path))
+            Err(WriteError::Stale(self.vdir.join(rel)))
+        }
+    }
+
+    /// The bytes of the file at vdir-relative `rel`, or `None` without one.
+    fn read(&self, rel: &str) -> io::Result<Option<Vec<u8>>> {
+        match fs::read(self.vdir.join(rel)) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
         }
     }
 }
@@ -332,6 +336,9 @@ impl Locked<'_> {
         }
         for (rel, source) in &p.holds {
             self.writer.check_holds(rel, Some(source))?;
+        }
+        if let Some(rel) = standing::moved(&p.standings, |rel| self.writer.read(rel))? {
+            return Err(WriteError::Stale(self.writer.vdir.join(rel)));
         }
         self.writer
             .check_families(p.family.iter().chain(&p.families))?;
