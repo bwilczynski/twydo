@@ -12,6 +12,7 @@ mod hint;
 mod list_move;
 mod lists;
 mod lookup;
+mod modifiers;
 mod newrow;
 mod panels;
 mod recovery;
@@ -901,6 +902,12 @@ impl App {
     }
 
     pub fn handle_key(&mut self, k: KeyEvent) -> Outcome {
+        let y = k.code == KeyCode::Char('y');
+        let k = self.without_unbound(k);
+        // With Alt it answers nothing, but it was the same key held down (`App::y_came`).
+        if y && k.code == KeyCode::Null {
+            self.y_came();
+        }
         let before = self.selected_uid();
         let from = self.focus;
         let out = self.dispatch_key(k);

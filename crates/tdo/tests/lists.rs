@@ -852,3 +852,16 @@ mod caret {
         assert_eq!(f.color, "yx#ff0000");
     }
 }
+
+#[test]
+fn a_modified_character_answers_no_delete_confirmation() {
+    let (_d, _cfg, _path, mut app) = setup();
+    open_delete_confirmation(&mut app, "a");
+    for c in "yn".chars() {
+        for mods in [KeyModifiers::ALT, KeyModifiers::CONTROL] {
+            let out = app.handle_key(KeyEvent::new(KeyCode::Char(c), mods));
+            assert_eq!(out, Outcome::Continue, "{c:?} {mods:?}");
+            assert!(app.confirmation.is_some(), "{c:?} {mods:?}");
+        }
+    }
+}

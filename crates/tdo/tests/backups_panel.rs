@@ -1145,3 +1145,40 @@ fn an_undo_during_a_sync_is_told_when_it_is_done() {
     t.see("the restore is undone");
     assert!(!file(&t.env, "b").exists());
 }
+
+#[test]
+fn a_modified_character_restores_nothing() {
+    let (_d, mut app) = shown_preview(json!([
+        {"state": "missing", "uid": "a", "title": "Gone", "list": "Home", "path": "c1/a.ics",
+         "restore": true}
+    ]));
+    screen(&app, 100, 30);
+    read_it();
+    let alt = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
+    for c in "ynurRq:".chars() {
+        assert_eq!(app.handle_key(alt(c)), Outcome::Continue, "{c:?}");
+    }
+    assert!(app.backups.as_ref().unwrap().preview.is_some());
+    assert!(app.backup_asks().is_empty());
+    read_it();
+    assert!(matches!(
+        app.handle_key(key(KeyCode::Char('y'))),
+        Outcome::Restore(_)
+    ));
+}
+
+#[test]
+fn a_y_held_with_alt_and_then_without_it_does_not_confirm() {
+    let (_d, mut app) = shown_preview(json!([
+        {"state": "missing", "uid": "a", "title": "Gone", "list": "Home", "path": "c1/a.ics",
+         "restore": true}
+    ]));
+    screen(&app, 100, 30);
+    read_it();
+    // Held down, its repeats arriving as presses, and only Alt let go.
+    let alt = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::ALT);
+    for k in [alt, alt, key(KeyCode::Char('y'))] {
+        assert_eq!(app.handle_key(k), Outcome::Continue);
+        std::thread::sleep(Duration::from_millis(33));
+    }
+}

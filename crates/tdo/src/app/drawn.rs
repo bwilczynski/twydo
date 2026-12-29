@@ -295,6 +295,8 @@ impl App {
         }
         let current = self.drawn();
         let y = k.code == KeyCode::Char('y');
+        // What the key stands for; `handle_key` takes it as it came.
+        let code = self.without_unbound(k).code;
         if current.owner != drawn.owner {
             if y {
                 self.y_came();
@@ -310,7 +312,7 @@ impl App {
         if !ctrl
             && drawn
                 .asked
-                .is_some_and(|asked| answers(asked, k.code) || k.code == KeyCode::Esc)
+                .is_some_and(|asked| answers(asked, code) || code == KeyCode::Esc)
             && current.asked.is_none()
             && self.message.is_some()
             && self.message != drawn.message
@@ -325,7 +327,7 @@ impl App {
             return Outcome::Continue;
         }
         let unseen = !ctrl
-            && match (drawn.owner, k.code) {
+            && match (drawn.owner, code) {
                 // It answers what to do with the open subtasks; alone it would cancel the parent.
                 (Owner::Rows, KeyCode::Char('X'))
                     if drawn.asked == Some('x') && current.asked != drawn.asked =>
