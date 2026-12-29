@@ -371,7 +371,10 @@ impl App {
                     discover: true,
                 };
             }
-            Cmd::Conflicts => self.show_conflicts = !self.show_conflicts,
+            Cmd::Conflicts => {
+                self.show_conflicts = !self.show_conflicts;
+                self.show_errors = false;
+            }
             Cmd::ForgetList => self.forget_command(arg),
             Cmd::Lists if arg.is_empty() => self.manage_lists(),
             Cmd::Backups if arg.is_empty() => self.open_backups(),
@@ -389,6 +392,7 @@ impl App {
             Cmd::Recover => self.recover_command(arg),
             Cmd::Errors => {
                 self.show_errors = !self.show_errors;
+                self.show_conflicts = false;
                 self.errors_scroll = 0;
             }
             Cmd::List => match self.opened_by(arg) {

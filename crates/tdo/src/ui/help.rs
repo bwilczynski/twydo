@@ -85,7 +85,7 @@ const ANYWHERE: &[Entry] = &[
     ("u  Ctrl-r", "undo / redo"),
     (":", "type a command"),
     ("?", "this help"),
-    ("Esc", "clear the filter and the message"),
+    ("Esc", "close a panel, else clear filter and message"),
     ("Ctrl-c", "quit"),
 ];
 const NUMBERS: &str = "0-9";

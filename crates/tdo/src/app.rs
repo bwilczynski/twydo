@@ -13,6 +13,7 @@ mod list_move;
 mod lists;
 mod lookup;
 mod newrow;
+mod panels;
 mod recovery;
 mod search;
 mod structure;
@@ -374,8 +375,6 @@ const CONFIRM_CANCEL: &str = "? press X again";
 const CONFIRM_D: &str = "? d to confirm";
 /// The message a sync that went well leaves.
 pub const SYNC_DONE: &str = "sync done";
-/// The keys that write or edit, ignored while an overlay hides the task list.
-const BEHIND_OVERLAY: &str = "xXtT[]{}duimroOac JK<>#";
 /// How long a success message stays.
 const MESSAGE_SECS: i64 = 5;
 
@@ -791,34 +790,6 @@ impl App {
         self.conflicts().iter().find(|c| c.uid == uid)
     }
 
-    fn overlay_key(&mut self, k: KeyEvent) -> Option<Outcome> {
-        let n = self.conflicts().len();
-        match k.code {
-            KeyCode::Esc => self.show_conflicts = false,
-            KeyCode::Char('j') => {
-                self.conflict_cursor = (self.conflict_cursor + 1).min(n.saturating_sub(1))
-            }
-            KeyCode::Char('k') => self.conflict_cursor = self.conflict_cursor.saturating_sub(1),
-            KeyCode::Char(c @ ('l' | 'r' | 'c')) => {
-                let keep = match c {
-                    'l' => Keep::Local,
-                    'r' => Keep::Remote,
-                    _ => Keep::Current,
-                };
-                if !self.conflict_hidden.get()
-                    && let Some(c) = self.conflicts().get(self.conflict_cursor)
-                {
-                    return Some(Outcome::Resolve {
-                        id: c.id.clone(),
-                        keep,
-                    });
-                }
-            }
-            _ => return None,
-        }
-        Some(Outcome::Continue)
-    }
-
     fn sync_sidebar(&mut self) {
         let items = self.sidebar_items();
         self.sidebar_cursor = items
@@ -956,18 +927,12 @@ impl App {
         if self.filter_move.is_some() {
             return self.filter_move_key(k);
         }
+        // `:conflicts` is drawn over `:errors`.
+        if self.show_conflicts {
+            return self.conflicts_key(k);
+        }
         if self.show_errors {
-            match k.code {
-                KeyCode::Char('j') | KeyCode::Down => {
-                    self.errors_scroll = self.errors_scroll.saturating_add(1);
-                    return Outcome::Continue;
-                }
-                KeyCode::Char('k') | KeyCode::Up => {
-                    self.errors_scroll = self.errors_scroll.saturating_sub(1);
-                    return Outcome::Continue;
-                }
-                _ => {}
-            }
+            return self.errors_key(k);
         }
         // A question that another message replaced, or that has no room, cannot be answered.
         let asking = self.asking();
@@ -977,12 +942,6 @@ impl App {
             self.message = None;
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-        if self.show_conflicts
-            && !ctrl
-            && let Some(o) = self.overlay_key(k)
-        {
-            return o;
-        }
         let half = self.page.max(1) as isize;
         match (k.code, ctrl) {
             (KeyCode::Char('c'), true) => return Outcome::Quit,
@@ -994,17 +953,15 @@ impl App {
             }
             (KeyCode::Char('d'), true) => self.move_cursor(half),
             (KeyCode::Char('u'), true) => self.move_cursor(-half),
-            (KeyCode::Char('r'), true) if !self.overlay_open() => {
+            (KeyCode::Char('r'), true) => {
                 return Outcome::Write(Request::Redo);
             }
-            (KeyCode::Char('s'), true) if self.view == View::Search && !self.overlay_open() => {
+            (KeyCode::Char('s'), true) if self.view == View::Search => {
                 self.save_search();
             }
             (_, true) => {}
             (KeyCode::Esc, _) => {
                 self.message = None;
-                self.show_errors = false;
-                self.show_conflicts = false;
                 self.search = None;
                 self.cursor = self.cursor.min(self.visible_rows().len().saturating_sub(1));
             }
@@ -1060,10 +1017,6 @@ impl App {
     fn normal_char(&mut self, c: char, pending: Option<char>) -> Outcome {
         if self.focus == Pane::Sidebar && c == 'l' {
             self.open_sidebar();
-            return Outcome::Continue;
-        }
-        // An overlay hides the task list: keys that write or edit must not reach it.
-        if self.overlay_open() && BEHIND_OVERLAY.contains(c) {
             return Outcome::Continue;
         }
         if self.focus == Pane::Sidebar

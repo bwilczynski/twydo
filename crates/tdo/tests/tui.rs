@@ -1179,16 +1179,13 @@ fn x_is_dropped_when_a_change_follows_the_queued_row() {
 }
 
 #[test]
-fn keys_that_open_a_card_under_the_conflicts_panel_need_the_drawn_row() {
+fn keys_that_open_a_card_do_nothing_under_a_panel() {
     for event in [code(KeyCode::Enter), key('A'), key('F')] {
-        let (env, _daemon, mut app, mut session) = on_all(&two_tasks());
+        let (_env, _daemon, mut app, mut session) = on_all(&two_tasks());
         app.show_conflicts = true;
-        fs::remove_file(env.vdir().join("inbox/a.ics")).unwrap();
-        published_unseen(&env, &session, |a| a.snapshot.tasks.len() == 1);
-
         step(&mut app, &mut session, Some(event.clone()), now());
         assert!(app.form.is_none(), "{event:?} opened a card");
-        assert_eq!(app.message.as_deref(), Some(CHANGED));
+        assert_eq!(app.message, None);
     }
 }
 
