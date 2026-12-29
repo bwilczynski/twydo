@@ -1,11 +1,16 @@
 //! The words for a write: the title of the task an operation touches and the success message.
-//! Pure: reads the snapshot, does no I/O.
+//! Pure: reads the snapshot and the planned entry, does no I/O.
 
 use chrono::{DateTime, Utc};
 
 use crate::edit::Op;
+use crate::format::next_date;
+use crate::ical;
+use crate::ical::value::IcalDateTime;
 use crate::model::Status;
+use crate::model::own::tasks_from_calendar;
 use crate::own::{cloned_subtasks, skips};
+use crate::store::journal::Entry;
 use crate::views::Snapshot;
 
 /// The title of the task an operation writes, as it is before the write.
@@ -61,8 +66,55 @@ fn family_size(snap: &Snapshot, op: &Op, now: DateTime<Utc>) -> usize {
     }
 }
 
-/// `now` tells whether a repeating task has another occurrence to go to.
-pub fn success_message(snap: &Snapshot, op: &Op, now: DateTime<Utc>) -> String {
+/// The date the task `uid` has once `written` is on disk: its due, else its start.
+fn written_date(snap: &Snapshot, uid: &str, written: &Entry) -> Option<IcalDateTime> {
+    let t = &snap.tasks[snap.find(uid)?];
+    let w = written.writes.iter().find(|w| t.path.ends_with(&w.path))?;
+    let cal = ical::parse(w.after.as_ref()?.as_bytes()).ok()?;
+    let task = tasks_from_calendar(&cal, &t.collection, &t.path).pop()?;
+    task.due.or(task.start)
+}
+
+/// What closing a repeating task says: how it ended, the task, and the next occurrence as
+/// `written` has it. `None` for any other operation, or a task that does not repeat.
+///
+/// The TUI shortens the title to keep the rest: it relies on the quotes and on what follows.
+fn repeat_message(snap: &Snapshot, op: &Op, written: &Entry, now: DateTime<Utc>) -> Option<String> {
+    let (Op::Complete { uid } | Op::CompleteCancelRest { uid } | Op::Cancel { uid }) = op else {
+        return None;
+    };
+    snap.tasks[snap.find(uid)?].rrule.as_ref()?;
+    let goes_on = skips(snap, uid, now);
+    let how = match op {
+        Op::Cancel { .. } if goes_on => "Skipped",
+        Op::Cancel { .. } => "Cancelled",
+        _ => "Done",
+    };
+    let n = family_size(snap, op, now);
+    let items = if n == 1 { "item" } else { "items" };
+    let family = match op {
+        _ if n == 0 => String::new(),
+        Op::CompleteCancelRest { .. } => format!(", {n} {items} cancelled"),
+        _ => format!(" and {n} {items}"),
+    };
+    let then = if goes_on {
+        let next = written_date(snap, uid, written);
+        next.map_or_else(String::new, |d| {
+            format!(" · Next {}", next_date(&d, now.with_timezone(&snap.tz())))
+        })
+    } else {
+        " · Series ended".into()
+    };
+    let title = op_title(snap, op);
+    Some(format!("{how} · \"{title}\"{family}{then} · u undo"))
+}
+
+/// What a write of `op` says when it went well. `written` is its planned entry; `now` tells
+/// whether a repeating task has another occurrence to go to.
+pub fn success_message(snap: &Snapshot, op: &Op, written: &Entry, now: DateTime<Utc>) -> String {
+    if let Some(said) = repeat_message(snap, op, written, now) {
+        return said;
+    }
     let n = family_size(snap, op, now);
     let title = op_title(snap, op);
     let items = if n == 1 { "item" } else { "items" };
@@ -79,7 +131,6 @@ pub fn success_message(snap: &Snapshot, op: &Op, now: DateTime<Utc>) -> String {
             format!("done: \"{title}\", {n} {items} cancelled")
         }
         Op::CompleteCancelRest { .. } => with("done"),
-        Op::Cancel { uid } if skips(snap, uid, now) => with("skipped"),
         Op::Cancel { .. } => with("cancelled"),
         Op::Reopen { .. } => with("reopened"),
         Op::Clone { .. } => format!("{} · u to undo", with("cloned")),

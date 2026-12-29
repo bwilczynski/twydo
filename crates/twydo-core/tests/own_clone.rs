@@ -659,7 +659,11 @@ fn an_interrupted_clone_is_finished() {
 
 #[test]
 fn the_message_counts_the_cloned_subtasks() {
-    let said = |env: &OwnEnv, uid: &str| success_message(&env.snap(), &op(uid), now());
+    let said = |env: &OwnEnv, uid: &str| {
+        let snap = env.snap();
+        let planned = twydo_core::store::plan::plan(&snap, &op(uid), now()).unwrap();
+        success_message(&snap, &op(uid), &planned.entry, now())
+    };
     let env = checklist();
     assert_eq!(
         said(&env, "trip"),

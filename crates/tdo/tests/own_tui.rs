@@ -402,6 +402,123 @@ fn a_question_goes_before_the_sync_state_on_a_narrow_line() {
 }
 
 #[test]
+fn a_long_title_gives_way_to_the_next_date() {
+    let mut a = app_on("views");
+    let long = "Water \"big\" plants · Next to the window on the second floor, then the others";
+    let mut last = |message: String, sync: bool| {
+        a.message = Some(message);
+        a.set_sync(sync.then(|| {
+            common::client_sync(&twydo_core::sync::SyncSummary {
+                status: twydo_core::sync::status::SyncStatus {
+                    last_error: Some("the server is not there and will not be back".into()),
+                    ..Default::default()
+                },
+                pending: 0,
+                conflicts: Vec::new(),
+                off: false,
+                queued: 1,
+            })
+        }));
+        render(&mut a, 80, 20).lines().last().unwrap().to_string()
+    };
+    for (how, then) in [
+        ("Done", " · Next Tue 5 Jan 09:00"),
+        ("Skipped", " and 5 items · Next Tue 5 Jan 09:00"),
+        ("Done", ", 1 item cancelled · Next Tue 5 Jan"),
+        ("Cancelled", " · Series ended"),
+    ] {
+        let said = |title: &str| format!("{how} · \"{title}\"{then} · u undo");
+        let line = last(said(long), false);
+        assert!(line.contains(&format!("{how} · \"Wat")), "{line}");
+        assert!(line.contains(&format!("…\"{then} · u undo")), "{line}");
+        // The sync state gives way too, and a queued write still says so.
+        let line = last(said(long), true);
+        assert!(line.contains(&format!("{how} · \"")), "{line}");
+        assert!(line.contains(then), "{line}");
+        let line = last(said(long) + " · queued (a sync is running)", true);
+        assert!(
+            line.contains(&format!("{then} · u undo · queued")),
+            "{line}"
+        );
+        // One that fits is left alone.
+        assert!(last(said("Plants"), false).contains(&said("Plants")));
+    }
+}
+
+/// The status line saying `message`, with or without a failed sync before it.
+fn said_on(width: u16, message: &str, failed: bool) -> String {
+    let error = "the server is not there and will not be back";
+    said_after(width, message, failed.then_some(error))
+}
+
+/// The status line saying `message` after the sync error `failed`.
+fn said_after(width: u16, message: &str, failed: Option<&str>) -> String {
+    let mut a = app_on("views");
+    a.message = Some(message.into());
+    a.set_sync(failed.map(|error| {
+        common::client_sync(&twydo_core::sync::SyncSummary {
+            status: twydo_core::sync::status::SyncStatus {
+                last_error: Some(error.into()),
+                ..Default::default()
+            },
+            pending: 0,
+            conflicts: Vec::new(),
+            off: false,
+            queued: 1,
+        })
+    }));
+    let t = render(&mut a, width, 20);
+    t.lines().last().unwrap().to_string()
+}
+
+#[test]
+fn a_queued_outcome_keeps_its_date_and_says_it_waits() {
+    let next = "Next Tue 15 Jan 2030 09:00";
+    let said = format!(
+        "Done · \"Trip to the coast\", 1 item cancelled · {next} · u undo · queued (a sync is running)"
+    );
+    for failed in [false, true] {
+        let line = said_on(80, &said, failed);
+        assert!(line.contains(&format!("{next} · queued")), "{line}");
+        // Too narrow for all of it, but drawn.
+        for width in 1..80 {
+            said_on(width, &said, failed);
+            said_on(width, "Done · \"Plants\" · Next Tue 5 Jan · u undo", failed);
+        }
+    }
+}
+
+#[test]
+fn a_question_is_drawn_on_any_width() {
+    let mut a = app_on("views");
+    press(&mut a, "3");
+    select(&mut a, "parent");
+    press(&mut a, "x");
+    for width in 1..80 {
+        render(&mut a, width, 20);
+    }
+}
+
+#[test]
+fn a_title_is_measured_as_it_is_drawn() {
+    let then = " · Next Tue 5 Jan · u undo";
+    for (title, shown) in [
+        // Two letters that join into one cell when measured together.
+        ("\u{644}\u{627}".repeat(32), "…\""),
+        ("\u{644}\u{627}".repeat(18), "\""),
+        ("水やり".repeat(20), "…\""),
+        ("Water\nplants".into(), "\"Water plants\""),
+    ] {
+        let line = said_on(80, &format!("Done · \"{title}\"{then}"), false);
+        assert!(line.contains(&format!("{shown}{then}")), "{line}");
+    }
+    // So is the warning before it.
+    let said = "Done · \"Water plants\" · Next Tue 5 Jan · u undo · queued (a sync is running)";
+    let line = said_after(80, said, Some(&"\u{644}\u{627}".repeat(13)));
+    assert!(line.contains("Next Tue 5 Jan · u undo · queued"), "{line}");
+}
+
+#[test]
 fn punctuation_in_a_title_does_not_hide_the_answer() {
     for title in [
         "Trip: Book the train to the coast",

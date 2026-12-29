@@ -648,6 +648,7 @@ fn run_submit(
     };
     let mut drained = Vec::new();
     let mut notices = Vec::new();
+    let mut said = String::new();
     let outcome = with_lane(shared, &lane, |writer, long| {
         if let Some(hook) = &shared.in_commit {
             hook();
@@ -658,6 +659,7 @@ fn run_submit(
         // A long job holds the vdir: plan and queue at once, without trying the lock.
         let prepared = writer.plan(&view.snap, &p.op, ctx.now)?;
         notices.clone_from(&prepared.notices);
+        said = success_message(&view.snap, &p.op, &prepared.entry, ctx.now);
         if long.is_none()
             && let Some(locked) = writer.lock(TRY_LOCK)?
         {
@@ -679,11 +681,7 @@ fn run_submit(
         }
     };
     s.history.record(label, &submitted);
-    let message = format!(
-        "{}{}",
-        success_message(&view.snap, &p.op, ctx.now),
-        queued_note(&submitted)
-    );
+    let message = format!("{said}{}", queued_note(&submitted));
     let result = match &submitted {
         Submitted::Applied(id) => {
             crash_point(shared);

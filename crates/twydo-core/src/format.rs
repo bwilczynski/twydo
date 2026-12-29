@@ -1,6 +1,6 @@
 //! Human-readable text for dates and alerts. Pure functions of their inputs.
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration, Months, NaiveDate, Utc};
 use chrono_tz::Tz;
 
 use crate::ical::value::{IcalDateTime, Resolved};
@@ -41,6 +41,22 @@ pub fn past_date(d: &IcalDateTime, now: DateTime<Tz>) -> String {
         1 => "Yesterday".to_string(),
         _ if day.year() == now.year() => day.format("%a %-d %b").to_string(),
         _ => day.format("%a %-d %b %Y").to_string(),
+    };
+    with_time(text, time)
+}
+
+/// The date of an occurrence, by its day: `Tue 5 Jan`, with the year when it is 11 months or more
+/// from `now`. Timed values (in `now`'s zone) append ` HH:MM`.
+pub fn next_date(d: &IcalDateTime, now: DateTime<Tz>) -> String {
+    let (day, time) = day_and_time(d, now.timezone());
+    let (from, to) = (day.min(now.date_naive()), day.max(now.date_naive()));
+    let near = from
+        .checked_add_months(Months::new(11))
+        .is_some_and(|end| to < end);
+    let text = if near {
+        day.format("%a %-d %b").to_string()
+    } else {
+        day.format("%a %-d %b %Y").to_string()
     };
     with_time(text, time)
 }

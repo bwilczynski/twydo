@@ -1203,3 +1203,54 @@ fn hash_is_dropped_when_a_sync_removed_the_task() {
     assert_eq!(app.message.as_deref(), Some(CHANGED));
     assert!(app.form.is_none());
 }
+
+const WEEKLY: &str = "DUE;VALUE=DATE:20990101\r\nRRULE:FREQ=WEEKLY;COUNT=2\r\n";
+
+#[test]
+fn closing_a_repeating_task_says_when_it_is_next() {
+    for (k, how, ended) in [('x', "Done", "Done"), ('X', "Skipped", "Cancelled")] {
+        let (env, _daemon, mut app, mut session) =
+            on_all(&[("a", task_with("uid-a", "Water plants", WEEKLY))]);
+        step(&mut app, &mut session, Some(key(k)), now());
+        let next = format!("{how} · \"Water plants\" · Next Thu 8 Jan 2099 · u undo");
+        assert_eq!(app.message.as_deref(), Some(&next[..]));
+        assert!(file_of(&env, "a").contains("20990108"));
+
+        step(&mut app, &mut session, Some(key('u')), now());
+        assert_eq!(app.message.as_deref(), Some("undone: Water plants"));
+        assert!(file_of(&env, "a").contains("20990101"));
+
+        step(&mut app, &mut session, Some(key(k)), now());
+        assert_eq!(app.message.as_deref(), Some(&next[..]));
+        app.view = twydo_core::views::View::All;
+        pump(&mut app, &mut session, "the next one selected", |a| {
+            a.selected()
+                .is_some_and(|i| a.snapshot.tasks[i].uid == "uid-a")
+        });
+        step(&mut app, &mut session, Some(key(k)), now());
+        let last = format!("{ended} · \"Water plants\" · Series ended · u undo");
+        assert_eq!(app.message.as_deref(), Some(&last[..]));
+    }
+}
+
+#[test]
+fn a_queued_completion_says_it_waits_and_a_refused_one_loses_its_date() {
+    let (env, daemon, mut app, mut session) =
+        on_all(&[("a", task_with("uid-a", "Water plants", WEEKLY))]);
+    let sync = daemon.hold_long(LongKind::Test);
+    step(&mut app, &mut session, Some(key('x')), now());
+    let said = app.message.clone().unwrap();
+    assert!(
+        said.starts_with("Done · \"Water plants\" · Next Thu 8 Jan 2099 · u undo · queued"),
+        "{said}"
+    );
+    let changed = task_with("uid-a", "From phone", WEEKLY);
+    fs::write(env.vdir().join("inbox/a.ics"), changed).unwrap();
+    drop(sync);
+    pump(&mut app, &mut session, "the refusal", |a| {
+        a.message
+            .as_deref()
+            .is_some_and(|m| m.contains("Not saved"))
+    });
+    assert!(!app.message.unwrap().contains("Next"));
+}
