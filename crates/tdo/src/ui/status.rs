@@ -77,6 +77,14 @@ pub(super) fn shows_message(app: &App) -> bool {
         && message_room(app) >= LEAST_MESSAGE
 }
 
+/// Whether the line, on the terminal as last sized, has room for all that a question says to
+/// press.
+pub(super) fn shows_question(app: &App) -> bool {
+    let room = usize::from(app.size.0).saturating_sub(" NORMAL  ".len());
+    let needs = app.message.as_deref().map_or(0, |m| cells(answers(m)));
+    app.size.1 > 0 && room >= needs
+}
+
 /// The cells left for a message beside the warnings, on the terminal as last sized.
 pub(super) fn message_room(app: &App) -> usize {
     let before: usize = warnings(app).iter().map(|s| cells(&s.content)).sum();
@@ -392,18 +400,19 @@ fn row_prompt(app: &App, draft: &Draft, room: usize) -> String {
 /// A question about a task in at most `room` cells, if it can be: the quoted title gives way
 /// first, then all but the answers.
 fn fit_question(m: &str, room: usize) -> String {
-    let over = m.width().saturating_sub(room);
+    let m = flatten(m);
+    let over = cells(&m).saturating_sub(room);
     if over == 0 {
-        return m.to_string();
+        return m;
     }
     if let (Some(from), Some(to)) = (m.find('"'), m.rfind('"')) {
         let title = &m[from + 1..to.max(from + 1)];
-        if title.width() > over {
-            let short = truncate(title, title.width() - over);
+        if cells(title) > over {
+            let short = cut_text(title, cells(title) - over);
             return format!("{}{short}{}", &m[..=from], &m[to..]);
         }
     }
-    answers(m).to_string()
+    answers(&m).to_string()
 }
 
 /// The cells `s` takes on the line, which is drawn grapheme by grapheme: some of them join into

@@ -370,6 +370,119 @@ fn an_answer_whose_question_is_gone_is_dropped() {
     assert_eq!(a.message.as_deref(), Some(said));
 }
 
+/// A parent with an open step, asked about with `keys`.
+fn asked_with(keys: &str) -> (tempfile::TempDir, App) {
+    let (dir, mut a) = family(&[("top", None), ("step", Some("top"))]);
+    press(&mut a, "3");
+    select(&mut a, "top");
+    press(&mut a, keys);
+    assert!(a.message.as_deref().unwrap().contains("\"top\""));
+    (dir, a)
+}
+
+/// The keys that ask about a parent, and each key that answers.
+const QUESTIONS: [(&str, char); 5] = [("dd", 'd'), ("x", 'x'), ("x", ' '), ("x", 'X'), ("X", 'X')];
+
+#[test]
+fn a_message_in_place_of_a_question_takes_its_answer_away() {
+    let messages: [fn(&mut App); 4] = [
+        |a| a.message = Some("Configuration changed".into()),
+        |a| a.sync_finished("sync failed: no server".into()),
+        |a| a.daemon_restarted(),
+        |a| a.reload_failed("no such file"),
+    ];
+    for (keys, answer) in QUESTIONS {
+        for say in messages {
+            let (_dir, mut a) = asked_with(keys);
+            let question = a.message.clone();
+            say(&mut a);
+            let key = KeyEvent::new(KeyCode::Char(answer), KeyModifiers::NONE);
+            // Pressed with the message in sight, the key starts afresh: it writes nothing.
+            assert_eq!(a.handle_key(key), Outcome::Continue, "{keys} {answer}");
+            if keys == "dd" {
+                assert_eq!(a.handle_key(key), Outcome::Continue);
+                assert_eq!(a.message, question);
+            }
+            // The question is back in sight, and can be answered.
+            assert!(a.message.as_deref().unwrap().contains("\"top\""));
+            assert!(matches!(a.handle_key(key), Outcome::Write(_)), "{keys}");
+        }
+    }
+}
+
+#[test]
+fn an_answer_that_crosses_a_message_leaves_it_in_sight() {
+    for (keys, answer) in QUESTIONS {
+        let (_dir, mut a) = asked_with(keys);
+        let drawn = a.drawn();
+        a.message = Some("Configuration changed".into());
+        let key = KeyEvent::new(KeyCode::Char(answer), KeyModifiers::NONE);
+        assert_eq!(a.key_drawn(key, a.now, &drawn), Outcome::Continue);
+        assert_eq!(a.message.as_deref(), Some("Configuration changed"));
+    }
+}
+
+#[test]
+fn esc_for_a_question_leaves_a_message_that_has_just_replaced_it() {
+    let (_dir, mut a) = asked_with("x");
+    let drawn = a.drawn();
+    a.message = Some("Configuration changed".into());
+    let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+    a.key_drawn(esc, a.now, &drawn);
+    assert_eq!(a.message.as_deref(), Some("Configuration changed"));
+    // Pressed again, with the message in sight, it clears it.
+    let drawn = a.drawn();
+    a.key_drawn(esc, a.now, &drawn);
+    assert_eq!(a.message, None);
+}
+
+#[test]
+fn a_question_without_room_is_not_answered() {
+    for (keys, answer) in QUESTIONS {
+        let key = KeyEvent::new(KeyCode::Char(answer), KeyModifiers::NONE);
+        for (width, height) in [(9, 20), (20, 20), (80, 0)] {
+            let (_dir, mut a) = asked_with(keys);
+            a.resize(width, height);
+            for _ in 0..4 {
+                assert_eq!(a.handle_key(key), Outcome::Continue, "{keys} {width}");
+            }
+        }
+        let (_dir, mut a) = asked_with(keys);
+        // Every choice in full, or none: each names what the others do.
+        let whole = 9 + match keys {
+            "dd" => "d to confirm".len(),
+            "X" => "press X again".len(),
+            _ => "x complete it · X cancel it".chars().count(),
+        } as u16;
+        a.resize(whole, 20);
+        assert!(matches!(a.handle_key(key), Outcome::Write(_)), "{keys}");
+        let (_dir, mut a) = asked_with(keys);
+        a.resize(whole - 1, 20);
+        assert_eq!(a.handle_key(key), Outcome::Continue, "{keys}");
+    }
+}
+
+#[test]
+fn the_choices_of_a_question_are_drawn_whole_after_any_title() {
+    // Pairs that join into one cell when measured together and are drawn in two.
+    let title = "\u{644}\u{627}".repeat(15);
+    let (_dir, mut a) = family(&[(&title, None), ("step", Some(&title))]);
+    press(&mut a, "3");
+    select(&mut a, &title);
+    press(&mut a, "x");
+    let t = render(&mut a, 80, 20);
+    let line = t.lines().last().unwrap();
+    assert!(line.contains("x complete it · X cancel it"), "{line}");
+}
+
+#[test]
+fn another_key_does_not_clear_the_message_that_replaced_a_question() {
+    let (_dir, mut a) = asked_with("x");
+    a.message = Some("Configuration changed".into());
+    press(&mut a, "j");
+    assert_eq!(a.message.as_deref(), Some("Configuration changed"));
+}
+
 #[test]
 fn a_question_goes_before_the_sync_state_on_a_narrow_line() {
     let mut a = app_on("views");

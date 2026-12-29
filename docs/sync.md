@@ -438,8 +438,8 @@ batch ages from then, not from the drain. The message about a refused edit or ne
 [custom field](tasks.md#custom-fields) values it held first, as in `Not saved: Amount 214; …`, so
 they can be typed again. The TUI shows it once nothing hides the status line, an open question is
 answered and the message of a write that just queued has cleared. Only then it counts it as told; one
-it could not show is reported again after a restart. When several do not fit side by side, `Esc` shows
-the next.
+it could not show is reported again after a restart. One that does not fit beside what the line says
+waits; `Esc` shows the next.
 
 ## Stopping a sync
 

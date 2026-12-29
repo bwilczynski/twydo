@@ -1513,3 +1513,32 @@ fn a_save_refused_meanwhile_does_not_keep_a_stale_date() {
     let refusal = "Not saved: \"Water plants\" changed on another device";
     assert_eq!(app.message.as_deref(), Some(refusal));
 }
+
+#[test]
+fn a_configuration_note_takes_the_answer_of_a_question_away() {
+    for (keys, answer) in [("dd", 'd'), ("x", 'x'), ("X", 'X')] {
+        let (env, _daemon, mut app, mut session) = on_all(&[
+            ("a", task_ics("uid-a", "Trip")),
+            (
+                "b",
+                task_with("uid-b", "Passport", "RELATED-TO;RELTYPE=PARENT:uid-a\r\n"),
+            ),
+        ]);
+        let before = [file_of(&env, "a"), file_of(&env, "b")];
+        assert_eq!(selected_title(&app).as_deref(), Some("Trip"));
+        for k in keys.chars() {
+            step(&mut app, &mut session, Some(key(k)), now());
+        }
+        assert!(app.message.as_deref().unwrap().contains("\"Trip\""));
+        let text = fs::read_to_string(env.config_path()).unwrap();
+        let moved = text.replace("/state\"", "/other-state\"");
+        fs::write(env.config_path(), moved).unwrap();
+        pump(&mut app, &mut session, "the restart note", |a| {
+            a.message
+                .as_deref()
+                .is_some_and(|m| m.contains("restart the daemon"))
+        });
+        step(&mut app, &mut session, Some(key(answer)), now());
+        assert_eq!([file_of(&env, "a"), file_of(&env, "b")], before, "{keys}");
+    }
+}

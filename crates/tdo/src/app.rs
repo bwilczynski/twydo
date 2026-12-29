@@ -309,6 +309,8 @@ pub struct App {
     /// Half-page rows for Ctrl-d / Ctrl-u.
     pub page: usize,
     pending: Option<char>,
+    /// The last question asked in `message`: a pending `x`, `X` or `D` counts only while it is there.
+    question: Option<String>,
     /// The message text that reports a failed reload (alone or after a write's result); a
     /// successful reload clears the message while it still shows this.
     reload_error: Option<String>,
@@ -380,6 +382,21 @@ fn holds(t: &Task, needle: &str) -> bool {
     has(&t.summary) || t.description.as_deref().is_some_and(has)
 }
 
+/// Whether the pending key `c` stands for a question in the message.
+fn asks(c: char) -> bool {
+    matches!(c, 'x' | 'X' | 'D')
+}
+
+/// Whether `k` answers the question the pending key `asked` stands for.
+fn answers(asked: char, k: KeyCode) -> bool {
+    match asked {
+        'x' => matches!(k, KeyCode::Char('x' | ' ' | 'X')),
+        'X' => k == KeyCode::Char('X'),
+        'D' => k == KeyCode::Char('d'),
+        _ => false,
+    }
+}
+
 impl App {
     pub fn new(snapshot: Snapshot, now: DateTime<Tz>) -> App {
         let mut app = App {
@@ -435,6 +452,7 @@ impl App {
             now,
             page: 10,
             pending: None,
+            question: None,
             reload_error: None,
             details_visible: true,
             size: (u16::MAX, u16::MAX),
@@ -590,20 +608,23 @@ impl App {
 
     /// Whether the message is a question about the selected task, which the next key answers.
     pub(crate) fn asking(&self) -> bool {
-        matches!(self.pending, Some('x' | 'X' | 'D')) && self.message.is_some()
+        self.pending.is_some_and(asks) && self.message.is_some() && self.message == self.question
     }
 
-    /// Forget a pending `d`, `g`, `x` or `a`; the question of an `x` or `a` goes with it.
+    /// Ask `text` on the status line; the next key answers it as `key`. A message that takes its
+    /// place takes the pending key too.
+    pub(crate) fn ask(&mut self, key: char, text: String) {
+        self.pending = Some(key);
+        self.question = Some(text.clone());
+        self.message = Some(text);
+    }
+
+    /// Forget the pending key; the question it stands for goes with it.
     fn drop_pending(&mut self) {
-        let asked = match self.pending.take() {
-            Some('x') => |m: &str| CHOOSE_X.iter().any(|end| m.ends_with(end)),
-            Some('X') => |m: &str| m.ends_with(CONFIRM_CANCEL),
-            Some('D') => |m: &str| m.ends_with(CONFIRM_D),
-            _ => return,
-        };
-        if self.message.as_deref().is_some_and(asked) {
+        if self.asking() {
             self.message = None;
         }
+        self.pending = None;
     }
 
     /// Swap in a freshly loaded snapshot, keeping the cursor on the same UID if it survives.
@@ -944,14 +965,11 @@ impl App {
                 _ => {}
             }
         }
-        let pending = self.pending.take();
-        if pending == Some('x') && !matches!(k.code, KeyCode::Char('x' | ' ' | 'X')) {
-            self.message = None;
-        }
-        if pending == Some('X') && !matches!(k.code, KeyCode::Char('X')) {
-            self.message = None;
-        }
-        if pending == Some('D') && !matches!(k.code, KeyCode::Char('d')) {
+        // A question that another message replaced, or that has no room, cannot be answered.
+        let asking = self.asking();
+        let seen = asking && crate::ui::question_visible(self);
+        let pending = self.pending.take().filter(|p| seen || !asks(*p));
+        if asking && !pending.is_some_and(|p| answers(p, k.code)) {
             self.message = None;
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
@@ -1226,12 +1244,12 @@ impl App {
             && f.open_subtasks > 0
         {
             let open = f.open_subtasks;
-            self.message = Some(format!(
+            let text = format!(
                 "delete \"{}\" and its {open} open subtask{}{CONFIRM_D}",
                 task.summary,
                 if open == 1 { "" } else { "s" }
-            ));
-            self.pending = Some('D');
+            );
+            self.ask('D', text);
             return None;
         }
         let shift = match c {
@@ -1255,13 +1273,13 @@ impl App {
                 if open > 0 && pending != Some(asked) {
                     let title = &task.summary;
                     let s = if open == 1 { "" } else { "s" };
-                    self.message = Some(if asked == 'X' {
+                    let text = if asked == 'X' {
                         format!("cancel \"{title}\" and its {open} open {word}{s}{CONFIRM_CANCEL}")
                     } else {
                         let answers = CHOOSE_X[usize::from(open > 1)];
                         format!("complete \"{title}\"? {open} open {word}{s}{answers}")
-                    });
-                    self.pending = Some(asked);
+                    };
+                    self.ask(asked, text);
                     return None;
                 }
                 return Some(if asked == 'X' {
