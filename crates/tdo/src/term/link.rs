@@ -212,6 +212,21 @@ impl Link {
         }
     }
 
+    /// A link that only delivers `updates`: no thread, no daemon.
+    #[cfg(test)]
+    pub fn scripted(updates: Vec<Update>) -> Link {
+        let (up_tx, rx) = mpsc::channel();
+        for update in updates {
+            up_tx.send(update).unwrap();
+        }
+        Link {
+            tx: mpsc::channel().0,
+            rx,
+            caller: Arc::default(),
+            based_on: Arc::default(),
+        }
+    }
+
     pub fn send(&self, c: Command) {
         let _ = self.tx.send(c);
     }

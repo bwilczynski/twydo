@@ -85,7 +85,7 @@ pub struct Session {
 impl Session {
     /// A session over `link` for `app`. An app that has not seen a snapshot ([`first_app`]
     /// without a daemon) carries a message about the connection, which the first
-    /// `Connected` clears.
+    /// `Connected` or snapshot clears.
     pub fn new(link: Link, app: &App) -> Session {
         Session {
             link,
@@ -428,11 +428,22 @@ fn show_refusals(app: &mut App, session: &mut Session) {
     app.message = Some(shown);
 }
 
+/// The link is connected: takes what was said about the connection off the status line.
+fn clear_down(app: &mut App, session: &mut Session) {
+    if let Some(down) = session.down.take()
+        && app.message.as_deref() == Some(down.as_str())
+    {
+        app.message = None;
+    }
+}
+
 fn apply(app: &mut App, session: &mut Session, update: Update) {
     match update {
         Update::Snapshot {
             based_on, snapshot, ..
         } => {
+            // `first_app` may have taken the `Connected` before a snapshot that came late.
+            clear_down(app, session);
             app.snapshot_based_on = based_on;
             let known = app.snapshot.config.warnings();
             app.reload(snapshot);
@@ -447,11 +458,7 @@ fn apply(app: &mut App, session: &mut Session, update: Update) {
             app.message = Some(message);
         }
         Update::Connected { restarted, .. } => {
-            if let Some(down) = session.down.take()
-                && app.message.as_deref() == Some(down.as_str())
-            {
-                app.message = None;
-            }
+            clear_down(app, session);
             if restarted {
                 app.daemon_restarted();
             }
@@ -800,6 +807,33 @@ mod tests {
             },
         );
         assert_eq!(app.message, None);
+    }
+
+    /// The daemon answered the connection in time but not the first snapshot, so `first_app`
+    /// has already taken the `Connected` update.
+    #[test]
+    fn a_first_snapshot_that_comes_late_clears_the_connecting_message() {
+        let link = Link::scripted(vec![Update::Connected {
+            epoch: "e".into(),
+            restarted: false,
+        }]);
+        let mut app = first_app(&link, None, Duration::from_millis(50));
+        assert_eq!(app.message.as_deref(), Some(CONNECTING));
+        let mut session = Session::new(link, &app);
+
+        handle(&mut app, &mut session, update(1, &["Synthetic task"]));
+        assert_eq!(app.message, None);
+    }
+
+    #[test]
+    fn a_late_first_snapshot_leaves_another_message() {
+        let link = Link::scripted(Vec::new());
+        let mut app = first_app(&link, None, Duration::from_millis(50));
+        let mut session = Session::new(link, &app);
+        app.message = Some("something else".into());
+
+        handle(&mut app, &mut session, update(1, &["Synthetic task"]));
+        assert_eq!(app.message.as_deref(), Some("something else"));
     }
 
     #[test]
