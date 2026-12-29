@@ -685,32 +685,18 @@ fn a_view_opened_by_a_list_answer_leaves_the_query_line() {
 
 #[test]
 fn coming_to_the_tasks_pane_under_a_panel_leaves_it_open() {
+    // Only a resize can do it: the panels and Help keep the keys to themselves.
     for panel in ["help", "errors", "conflicts"] {
-        for by_resize in [false, true] {
-            // Help keeps the keys to itself.
-            if panel == "help" && !by_resize {
-                continue;
-            }
-            let mut a = wrong_in_the_rows();
-            a.focus = if by_resize {
-                Pane::Details
-            } else {
-                Pane::Sidebar
-            };
-            match panel {
-                "help" => a.show_help = true,
-                "errors" => a.show_errors = true,
-                _ => a.show_conflicts = true,
-            }
-            if by_resize {
-                a.resize(80, 24);
-            } else {
-                a.handle_key(code(KeyCode::Tab));
-            }
-            let case = format!("{panel}, resize: {by_resize}");
-            assert_eq!((a.focus, a.mode), (Pane::Tasks, Mode::Normal), "{case}");
-            assert!(a.show_help || a.show_errors || a.show_conflicts, "{case}");
+        let mut a = wrong_in_the_rows();
+        a.focus = Pane::Details;
+        match panel {
+            "help" => a.show_help = true,
+            "errors" => a.show_errors = true,
+            _ => a.show_conflicts = true,
         }
+        a.resize(80, 24);
+        assert_eq!((a.focus, a.mode), (Pane::Tasks, Mode::Normal), "{panel}");
+        assert!(a.show_help || a.show_errors || a.show_conflicts, "{panel}");
     }
 }
 

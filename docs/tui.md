@@ -231,8 +231,8 @@ terminal to use Option as Meta.
 | `:sync on` / `:sync off` | switch automatic sync on or off ([sync.md](sync.md#when-edits-sync)); on starts a sync when edits are unsynced; any other argument shows the usage |
 | `:sync! <list>` | sync and accept that a list was emptied on purpose ([sync.md](sync.md)) |
 | `:discover` | find lists created on another device (local folders only), then sync, and reload the lists ([sync.md](sync.md#new-lists-from-other-devices)); any argument shows the usage |
-| `:conflicts` | show sync conflicts, with the [tags and custom fields](sync.md#conflicts) that differ; `l` keeps the local version, `r` the remote one |
-| `:errors` | show unreadable files and sync errors; j/k scroll |
+| `:conflicts` | show sync conflicts, with the [tags and custom fields](sync.md#conflicts) that differ; `j`/`k` move, `l` keeps the local version, `r` the remote one, `c` the current one |
+| `:errors` | show unreadable files and sync errors; `j`/`k` or arrows scroll |
 | `:lists` | manage all lists, including hidden and archived lists, or resume a pending list save |
 | `:backups` | see what changed since an automatic backup, and [restore from it](#backups) |
 | `:deleted-lists` | show the copies made before a list was deleted from the server |
@@ -241,6 +241,12 @@ terminal to use Option as Meta.
 | `:recover` | browse preserved lists; Enter previews tasks and notes, r chooses a destination |
 | `:recover <backup-id> <destination-list>` | preview and confirm recovery into a named existing list |
 | `:q`, `:quit` | quit |
+
+While `:errors` or `:conflicts` is open it takes every key. Besides the keys above, `Esc` closes it and
+keeps the `/` filter, `?` opens help over it, `:` types a command, `f` leaves it for
+[search](#search) and `/` with the sidebar focused leaves it to find an entry. `Ctrl-c` quits. Every
+other key does nothing, so the task, selection, focus and view behind it stay as they are. Opening one
+of the two panels closes the other.
 
 Behind the text the line lists what can be typed next: the commands with what they take, then the lists
 of `:list` and `:forget-list` (in the sidebar's order, hidden and archived ones last) and `on · off` for

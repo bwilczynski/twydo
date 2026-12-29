@@ -13,7 +13,7 @@ use twydo_core::views::{Row, Snapshot};
 
 use super::backups::PanelSeen;
 use super::find::Seen;
-use super::{App, BEHIND_OVERLAY, Mode, Outcome, Pane, answers};
+use super::{App, Mode, Outcome, Pane, answers};
 use crate::write::Request;
 
 pub(super) const VIEW_CHANGED: &str = "the view changed; check the selection and try again";
@@ -44,6 +44,7 @@ enum Owner {
     Help,
     Move,
     Conflicts,
+    Errors,
     Sidebar,
     /// The task rows, or the Details of the selected one.
     Rows,
@@ -223,6 +224,8 @@ impl App {
             Owner::Move
         } else if self.show_conflicts {
             Owner::Conflicts
+        } else if self.show_errors {
+            Owner::Errors
         } else if self.focus == Pane::Sidebar {
             Owner::Sidebar
         } else {
@@ -315,8 +318,6 @@ impl App {
             self.drop_pending();
             return Outcome::Continue;
         }
-        // Keys the conflicts panel does not take still reach the task behind it.
-        let task_focus = self.focus != Pane::Sidebar;
         let filter_changed = drawn.filter != current.filter;
         // The card has followed a change of the file: a key was meant for the text before it.
         // The card says what happened.
@@ -326,7 +327,7 @@ impl App {
         let unseen = !ctrl
             && match (drawn.owner, k.code) {
                 // It answers what to do with the open subtasks; alone it would cancel the parent.
-                (Owner::Rows | Owner::Conflicts, KeyCode::Char('X'))
+                (Owner::Rows, KeyCode::Char('X'))
                     if drawn.asked == Some('x') && current.asked != drawn.asked =>
                 {
                     true
@@ -336,21 +337,15 @@ impl App {
                     drawn.backups != current.backups
                 }
                 (Owner::Prompt, KeyCode::Enter) => drawn.found != current.found,
-                (Owner::Rows, KeyCode::Char('f')) => filter_changed,
+                (Owner::Rows | Owner::Errors | Owner::Conflicts, KeyCode::Char('f')) => {
+                    filter_changed
+                }
                 (Owner::Rows, KeyCode::Enter) => row_changed(drawn, &current, false),
                 (Owner::Rows, KeyCode::Char(c)) if ROW_KEYS.contains(c) => {
                     row_changed(drawn, &current, NEIGHBOUR_KEYS.contains(c))
                 }
                 (Owner::Conflicts, KeyCode::Char(c)) if CHOICE_KEYS.contains(c) => {
                     drawn.conflict != current.conflict
-                }
-                (Owner::Conflicts, KeyCode::Enter) if task_focus => {
-                    row_changed(drawn, &current, false)
-                }
-                (Owner::Conflicts, KeyCode::Char(c))
-                    if task_focus && ROW_KEYS.contains(c) && !BEHIND_OVERLAY.contains(c) =>
-                {
-                    row_changed(drawn, &current, false)
                 }
                 _ => false,
             };
