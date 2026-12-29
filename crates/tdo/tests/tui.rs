@@ -1254,3 +1254,262 @@ fn a_queued_completion_says_it_waits_and_a_refused_one_loses_its_date() {
     });
     assert!(!app.message.unwrap().contains("Next"));
 }
+
+/// Waits until the row of the task `uid` is drawn as `shown` accepts, so that no change of it can
+/// come with the next key, which would then be dropped.
+fn settle(app: &mut App, session: &mut Session, uid: &str, shown: impl Fn(&App, usize) -> bool) {
+    pump(app, session, "the row as it will stay", |a| {
+        a.snapshot.find(uid).is_some_and(|i| shown(a, i))
+    });
+}
+
+/// The row of a task another device changed, once its queued write was refused.
+fn from_phone(app: &App, i: usize) -> bool {
+    app.snapshot.tasks[i].summary == "From phone" && !app.snapshot.is_pending(i)
+}
+
+#[test]
+fn a_refusal_without_room_takes_back_the_date_it_refuses() {
+    let (env, daemon, mut app, mut session) =
+        on_all(&[("a", task_with("uid-a", "Water plants", WEEKLY))]);
+    let sync = daemon.hold_long(LongKind::Test);
+    step(&mut app, &mut session, Some(key('x')), now());
+    let said = app.message.clone().unwrap();
+    // Warnings that leave no room for the refusal: too many cells before the message.
+    app.resize(20, 24);
+    fs::write(
+        env.vdir().join("inbox/a.ics"),
+        task_with("uid-a", "From phone", WEEKLY),
+    )
+    .unwrap();
+    drop(sync);
+    pump(&mut app, &mut session, "the promise gone", |a| {
+        a.message.as_ref() != Some(&said)
+    });
+    assert_eq!(app.message, None);
+    assert_eq!(unacknowledged(&env), 1, "unseen, so not acknowledged");
+    app.resize(200, 24);
+    pump(&mut app, &mut session, "the refusal", |a| {
+        a.message
+            .as_deref()
+            .is_some_and(|m| m.contains("Not saved"))
+    });
+}
+
+#[test]
+fn a_refusal_without_room_leaves_other_messages_alone() {
+    let (env, daemon, mut app, mut session) = on_all(&[
+        ("a", task_with("uid-a", "Water plants", WEEKLY)),
+        ("b", task_with("uid-b", "Sweep", WEEKLY)),
+        ("c", task_ics("uid-c", "Water · queued (a sync is running)")),
+        (
+            "d",
+            task_with("uid-d", "Can", "RELATED-TO;RELTYPE=PARENT:uid-c\r\n"),
+        ),
+    ]);
+    let select = |app: &mut App, uid: &str| {
+        let rows = app.visible_rows();
+        let at = rows
+            .iter()
+            .position(|r| app.snapshot.tasks[r.task].uid == uid);
+        app.cursor = at.unwrap();
+    };
+    let sync = daemon.hold_long(LongKind::Test);
+    select(&mut app, "uid-a");
+    step(&mut app, &mut session, Some(key('x')), now());
+    app.resize(20, 24);
+    fs::write(
+        env.vdir().join("inbox/a.ics"),
+        task_with("uid-a", "From phone", WEEKLY),
+    )
+    .unwrap();
+    drop(sync);
+    pump(&mut app, &mut session, "the refusal waiting", |a| {
+        a.message.is_none()
+    });
+    settle(&mut app, &mut session, "uid-a", from_phone);
+
+    // Another write that queues while the refusal waits.
+    let sync = daemon.hold_long(LongKind::Test);
+    select(&mut app, "uid-b");
+    step(&mut app, &mut session, Some(key('x')), now());
+    let said = app.message.clone().unwrap();
+    assert!(
+        said.starts_with("Done · \"Sweep\"") && said.contains("queued"),
+        "{said}"
+    );
+    for _ in 0..5 {
+        step(&mut app, &mut session, None, now());
+    }
+    assert_eq!(app.message.as_deref(), Some(&said[..]));
+    drop(sync);
+
+    // A question naming a task whose title reads like such a message.
+    pump(&mut app, &mut session, "the write applied", |a| {
+        a.snapshot.find("uid-b").is_some_and(|i| {
+            let due = a.snapshot.tasks[i].due.as_ref();
+            !a.snapshot.is_pending(i) && format!("{due:?}").contains("2099-01-08")
+        })
+    });
+    select(&mut app, "uid-c");
+    step(&mut app, &mut session, Some(key('d')), now());
+    step(&mut app, &mut session, Some(key('d')), now());
+    let asked = app.message.clone().unwrap();
+    assert!(asked.contains("Water · queued"), "{asked}");
+    for _ in 0..5 {
+        step(&mut app, &mut session, None, now());
+    }
+    assert_eq!(app.message, Some(asked.clone()));
+    // With room for the refusal the question still goes first.
+    app.resize(200, 24);
+    for _ in 0..5 {
+        step(&mut app, &mut session, None, now());
+    }
+    assert_eq!(app.message, Some(asked));
+    assert_eq!(unacknowledged(&env), 1);
+    // The answer queues a write: what it says stays its time, then the refusal is shown.
+    let sync = daemon.hold_long(LongKind::Test);
+    step(&mut app, &mut session, Some(key('d')), now());
+    let shown = app.message.clone().unwrap();
+    assert!(shown.starts_with("deleted \"Water · queued"), "{shown}");
+    for _ in 0..5 {
+        step(&mut app, &mut session, None, now());
+    }
+    assert_eq!(app.message, Some(shown));
+    assert_eq!(unacknowledged(&env), 1);
+    let refusal = "Not saved: \"Water plants\" changed on another device";
+    let later = now() + chrono::Duration::seconds(30);
+    for _ in 0..3 {
+        step(&mut app, &mut session, None, later);
+    }
+    assert_eq!(app.message.as_deref(), Some(refusal));
+    await_refusals(&env, 0);
+    drop(sync);
+}
+
+#[test]
+fn a_second_refusal_takes_back_its_own_message_only() {
+    let (env, daemon, mut app, mut session) = on_all(&[
+        ("a", task_with("uid-a", "Water plants", WEEKLY)),
+        ("b", task_with("uid-b", "Sweep", WEEKLY)),
+    ]);
+    for (name, title) in [("a", "Water plants"), ("b", "Sweep")] {
+        let uid = format!("uid-{name}");
+        let rows = app.visible_rows();
+        let at = rows
+            .iter()
+            .position(|r| app.snapshot.tasks[r.task].uid == uid);
+        app.cursor = at.unwrap();
+        let sync = daemon.hold_long(LongKind::Test);
+        step(&mut app, &mut session, Some(key('x')), now());
+        let said = app.message.clone().unwrap();
+        assert!(
+            said.starts_with(&format!("Done · \"{title}\" · Next")),
+            "{said}"
+        );
+        // The first refusal finds no room and waits.
+        app.resize(20, 24);
+        let file = env.vdir().join(format!("inbox/{name}.ics"));
+        fs::write(file, task_with(&uid, "From phone", WEEKLY)).unwrap();
+        drop(sync);
+        pump(&mut app, &mut session, "the message withdrawn", |a| {
+            a.message.is_none()
+        });
+        settle(&mut app, &mut session, &uid, from_phone);
+    }
+    app.resize(200, 24);
+    pump(&mut app, &mut session, "both refusals", |a| {
+        a.message
+            .as_deref()
+            .is_some_and(|m| m.matches("Not saved").count() == 2)
+    });
+    assert!(!app.message.unwrap().contains("Next"));
+}
+
+#[test]
+fn refusals_that_do_not_fit_together_are_shown_one_after_the_other() {
+    let long = "Water plants on the top floor balcony";
+    // Whether the line gets its room between the refusals or after both.
+    for between in [true, false] {
+        let (env, daemon, mut app, mut session) = on_all(&[
+            ("a", task_with("uid-a", long, WEEKLY)),
+            ("b", task_with("uid-b", "Sweep", WEEKLY)),
+        ]);
+        for (name, wide) in [("a", false), ("b", between)] {
+            let uid = format!("uid-{name}");
+            let rows = app.visible_rows();
+            let at = rows
+                .iter()
+                .position(|r| app.snapshot.tasks[r.task].uid == uid);
+            app.cursor = at.unwrap();
+            let sync = daemon.hold_long(LongKind::Test);
+            step(&mut app, &mut session, Some(key('x')), now());
+            app.resize(if wide { 80 } else { 20 }, 24);
+            let said = app.message.clone();
+            let file = env.vdir().join(format!("inbox/{name}.ics"));
+            fs::write(file, task_with(&uid, "From phone", WEEKLY)).unwrap();
+            drop(sync);
+            pump(&mut app, &mut session, "the message withdrawn", |a| {
+                a.message != said
+            });
+            settle(&mut app, &mut session, &uid, from_phone);
+        }
+        app.resize(80, 24);
+        for (title, left) in [(long, 1), ("Sweep", 0)] {
+            pump(&mut app, &mut session, "a refusal", |a| a.message.is_some());
+            await_refusals(&env, left);
+            for _ in 0..5 {
+                step(&mut app, &mut session, None, now());
+            }
+            let row = bottom_row(&mut app);
+            assert!(row.contains(&format!("Not saved: \"{title}\"")), "{row}");
+            assert_eq!(unacknowledged(&env), left);
+            step(&mut app, &mut session, Some(code(KeyCode::Esc)), now());
+        }
+    }
+}
+
+#[test]
+fn a_save_refused_meanwhile_does_not_keep_a_stale_date() {
+    let (env, daemon, mut app, mut session) = on_all(&[
+        ("a", task_with("uid-a", "Water plants", WEEKLY)),
+        ("b", task_ics("uid-b", "Sweep")),
+    ]);
+    let select = |app: &mut App, uid: &str| {
+        let rows = app.visible_rows();
+        let at = rows
+            .iter()
+            .position(|r| app.snapshot.tasks[r.task].uid == uid);
+        app.cursor = at.unwrap();
+    };
+    let sync = daemon.hold_long(LongKind::Test);
+    select(&mut app, "uid-a");
+    step(&mut app, &mut session, Some(key('x')), now());
+    let said = app.message.clone().unwrap();
+    assert!(said.contains("Next"), "{said}");
+    settle(&mut app, &mut session, "uid-a", |a, i| {
+        a.snapshot.is_pending(i)
+    });
+    // An alert needs a due date: the save is refused and the card stays open.
+    select(&mut app, "uid-b");
+    for k in ['A', '1', '0', 'm'] {
+        step(&mut app, &mut session, Some(key(k)), now());
+    }
+    step(&mut app, &mut session, Some(code(KeyCode::Enter)), now());
+    assert!(app.form.is_some(), "{:?}", app.message);
+    step(&mut app, &mut session, Some(code(KeyCode::Esc)), now());
+    step(&mut app, &mut session, Some(key('y')), now());
+    assert!(app.form.is_none());
+    assert_eq!(app.message.as_deref(), Some(&said[..]));
+
+    let changed = task_with("uid-a", "From phone", WEEKLY);
+    fs::write(env.vdir().join("inbox/a.ics"), changed).unwrap();
+    drop(sync);
+    pump(&mut app, &mut session, "the refusal", |a| {
+        a.message
+            .as_deref()
+            .is_some_and(|m| m.contains("Not saved"))
+    });
+    let refusal = "Not saved: \"Water plants\" changed on another device";
+    assert_eq!(app.message.as_deref(), Some(refusal));
+}

@@ -25,9 +25,8 @@ use twydo_core::sync::resolve::Keep;
 use twydo_core::views::Snapshot;
 use twydo_daemon::protocol::admin::WireKeep;
 use twydo_daemon::protocol::methods::ConfigStatus;
-use twydo_daemon::server::sessions::QUEUED;
 
-use crate::app::{App, ClientSync, Outcome, Pane, SYNC_DONE};
+use crate::app::{App, ClientSync, Mode, Outcome, Pane, SYNC_DONE};
 use crate::ui;
 use crate::write::Request;
 use link::{Command, Link, NO_ANSWER, Update, WriteRequest};
@@ -51,6 +50,13 @@ pub enum Flow {
     EditNotes(String),
 }
 
+/// What stands between two messages on the status line.
+const SEPARATOR: &str = " \u{b7} ";
+
+/// The answer to a write: the result, the id of the queued item if it waits, and the clone it
+/// makes.
+type Answer = (Result<String, String>, Option<String>, Option<String>);
+
 /// The loop's side of the link: the link itself and what the loop remembers between steps.
 pub struct Session {
     link: Link,
@@ -58,14 +64,17 @@ pub struct Session {
     seq: u64,
     /// The write the loop is waiting for, and its answer once it came.
     awaiting: Option<u64>,
-    /// The result, whether the write is queued, and the clone it makes.
-    answer: Option<(Result<String, String>, bool, Option<String>)>,
+    answer: Option<Answer>,
+    /// The last write that was queued: its id, and what the status line said of it.
+    waits: Option<(String, String)>,
     /// The `Down` text on the status line, cleared when the link connects.
     down: Option<String>,
     /// Refusals already shown (and acknowledged) in this run.
     seen_refusals: HashSet<String>,
     /// Refusals the status line has not shown, as `(id, message)`; not acknowledged.
     unshown: Vec<(String, String)>,
+    /// The line with the refusals last shown, to tell whether it still stands.
+    told: Option<String>,
     /// The daemon's notes about its configuration and queue, as last shown.
     notes: Vec<String>,
     /// Whether the daemon's last status said a sync is running.
@@ -83,11 +92,13 @@ impl Session {
             seq: 0,
             awaiting: None,
             answer: None,
+            waits: None,
             down: (app.snapshot_based_on.revision == 0)
                 .then(|| app.message.clone())
                 .flatten(),
             seen_refusals: HashSet::new(),
             unshown: Vec::new(),
+            told: None,
             notes: Vec::new(),
             running: false,
             last_tick: Instant::now(),
@@ -96,6 +107,24 @@ impl Session {
 
     pub fn link(&self) -> &Link {
         &self.link
+    }
+
+    /// Whether `message` is what was said when the last write queued. It is never joined with
+    /// another: it goes once its time is up, or when that write is refused.
+    fn waits_for(&self, message: &str) -> bool {
+        self.waits.as_ref().is_some_and(|(_, said)| said == message)
+    }
+
+    /// Whether `message` is of a queued write that was refused since: neither its outcome nor
+    /// its undo hint, which would undo another write, holds any more.
+    fn refuses(&self, message: &str) -> bool {
+        let id = self.waits.as_ref().map(|(id, _)| id);
+        self.waits_for(message) && self.unshown.iter().any(|(refused, _)| Some(refused) == id)
+    }
+
+    /// Whether `message` can stay beside a refusal or a note.
+    fn stays(&self, message: &str) -> bool {
+        message != SYNC_DONE && !self.waits_for(message)
     }
 }
 
@@ -321,7 +350,7 @@ fn write(app: &mut App, session: &mut Session, request: Request) {
         if left.is_zero() {
             // The link still holds the write and sends it again after it reconnects; a late
             // answer is ignored, and the data arrives as a snapshot.
-            break (Err(NO_ANSWER.to_string()), false, None);
+            break (Err(NO_ANSWER.to_string()), None, None);
         }
         if let Some(update) = session.link.next_update(left) {
             apply(app, session, update);
@@ -331,10 +360,16 @@ fn write(app: &mut App, session: &mut Session, request: Request) {
     if result.is_err() {
         app.write_refused();
     }
-    if queued && let Some(target) = target {
+    if queued.is_some()
+        && let Some(target) = target
+    {
         app.write_queued(target);
     }
     app.write_finished(result);
+    // Any other write may leave what was said of the queued one on the line.
+    if queued.is_some() {
+        session.waits = queued.zip(app.message.clone());
+    }
     if let Some(uid) = cloned {
         app.follow_clone(uid);
     }
@@ -349,20 +384,53 @@ pub fn handle(app: &mut App, session: &mut Session, update: Update) {
 /// Puts the refusals nobody has seen on the status line and acknowledges them, once the user
 /// can read it (see [`ui::message_visible`]). Until then they stay unacknowledged, so a later
 /// run shows them.
+///
+/// A question waits for its answer first: the next key gives it, so it must stay in sight. So
+/// does what was said of a write that is still queued, for the seconds it shows. Refusals that
+/// do not fit beside those on the line wait until these are dismissed.
 fn show_refusals(app: &mut App, session: &mut Session) {
-    if session.unshown.is_empty() || !ui::message_visible(app) {
+    if session.unshown.is_empty() || app.asking() {
         return;
     }
-    let (ids, mut shown): (Vec<String>, Vec<String>) = session.unshown.drain(..).unzip();
+    let visible = ui::message_visible(app);
+    if (visible || app.mode == Mode::Normal)
+        && let Some(said) = &app.message
+        && session.waits_for(said)
+    {
+        if !session.refuses(said) {
+            return;
+        }
+        app.message = None;
+    }
+    if !visible {
+        return;
+    }
+    let told = app
+        .message
+        .clone()
+        .filter(|m| session.told.as_ref() == Some(m));
+    let line = |n: usize| {
+        let new = session.unshown[..n].iter().map(|(_, text)| text.as_str());
+        new.chain(told.as_deref())
+            .collect::<Vec<_>>()
+            .join(SEPARATOR)
+    };
+    let least = usize::from(told.is_none());
+    let fits = |n: &usize| *n == least || ui::message_fits(app, &line(*n));
+    let n = (least..=session.unshown.len()).take_while(fits).last();
+    let Some(n) = n.filter(|n| *n > 0) else {
+        return;
+    };
+    let mut shown = line(n);
+    if told.is_none()
+        && let Some(said) = app.message.take().filter(|m| session.stays(m))
+    {
+        shown = format!("{shown}{SEPARATOR}{said}");
+    }
+    let ids = session.unshown.drain(..n).map(|(id, _)| id).collect();
     session.link.send(Command::Ack(ids));
-    shown.extend(app.message.take().filter(|m| outlives_refusal(m)));
-    app.message = Some(shown.join(" \u{b7} "));
-}
-
-/// Whether `message` still holds when a queued write was refused. What was said when a write
-/// queued does not: its `u to undo` would undo another one.
-fn outlives_refusal(message: &str) -> bool {
-    message != SYNC_DONE && !message.contains(QUEUED)
+    session.told = Some(shown.clone());
+    app.message = Some(shown);
 }
 
 fn apply(app: &mut App, session: &mut Session, update: Update) {
@@ -433,7 +501,7 @@ fn status_update(app: &mut App, session: &mut Session, status: ClientSync) {
             let mut shown = notes.clone();
             // Refusals about to be shown keep what the line said.
             if session.unshown.len() > before {
-                shown.extend(app.message.take().filter(|m| outlives_refusal(m)));
+                shown.extend(app.message.take().filter(|m| session.stays(m)));
             }
             app.message = Some(shown.join(" \u{b7} "));
         }
@@ -503,7 +571,7 @@ mod tests {
     use crate::client::ConnectError;
     use twydo_core::views::View;
     use twydo_daemon::protocol::events::Cause;
-    use twydo_daemon::protocol::methods::{BasedOn, RefusalView};
+    use twydo_daemon::protocol::methods::{BasedOn, RefusalView, SyncState, SyncView};
 
     const FORCE_DELETE: &str = "list \"inbox\" was emptied on the server; to apply that here run: tdo sync --force-delete \"inbox\"";
 
@@ -782,6 +850,33 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_behind_a_warning_as_wide_as_it_is_drawn_waits() {
+        let (mut app, mut session) = inbox();
+        app.resize(80, 24);
+        let mut s = refusal("op-1", "Not saved: changed on disk");
+        // Pairs that join into one cell when measured together and are drawn in two.
+        s.sync = Some(SyncView {
+            state: SyncState::Idle,
+            auto: true,
+            last_success: None,
+            last_attempt: None,
+            next_attempt: None,
+            failures: 1,
+            last_error: Some("\u{644}\u{627}".repeat(30)),
+            job_id: None,
+            collections: Default::default(),
+            metasync_error: None,
+            discovery_error: None,
+        });
+        handle(&mut app, &mut session, Update::Status(s.clone()));
+        assert_eq!(app.message, None);
+        assert_eq!(session.unshown.len(), 1, "not acknowledged");
+        app.resize(120, 24);
+        handle(&mut app, &mut session, Update::Status(s));
+        assert_eq!(app.message.as_deref(), Some("Not saved: changed on disk"));
+    }
+
+    #[test]
     fn refusals_and_config_notes_in_one_status_are_both_shown() {
         let (mut app, mut session) = inbox();
         let mut s = refusal(
@@ -830,7 +925,7 @@ mod tests {
             Update::Written {
                 seq: 9,
                 result: Ok("late".into()),
-                queued: false,
+                queued: None,
                 cloned: None,
             },
         );

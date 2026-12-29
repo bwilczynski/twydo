@@ -136,6 +136,11 @@ pub(crate) fn message_visible(app: &App) -> bool {
     overlays(app).iter().all(free) && status::shows_message(app)
 }
 
+/// Whether all of `text` fits in the place the status line has for a message.
+pub(crate) fn message_fits(app: &App, text: &str) -> bool {
+    status::cells(text) <= status::message_room(app)
+}
+
 /// A centred, cleared rectangle of at most `width` x `height` cells.
 fn overlay_rect(area: Rect, width: u16, height: u16) -> Rect {
     let width = width.min(area.width.saturating_sub(2)).max(1);

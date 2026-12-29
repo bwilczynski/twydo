@@ -436,8 +436,10 @@ lock, or `tdo op --wait`. Rebasing is strict for now: an item whose file changed
 device is refused, never merged. A queued edit counts as unsynced from when it was queued, so a
 batch ages from then, not from the drain. The message about a refused edit or new task names the
 [custom field](tasks.md#custom-fields) values it held first, as in `Not saved: Amount 214; …`, so
-they can be typed again. The TUI shows it once nothing hides the status line, and only then counts it
-as told; one it could not show is reported again after a restart.
+they can be typed again. The TUI shows it once nothing hides the status line, an open question is
+answered and the message of a write that just queued has cleared. Only then it counts it as told; one
+it could not show is reported again after a restart. When several do not fit side by side, `Esc` shows
+the next.
 
 ## Stopping a sync
 
