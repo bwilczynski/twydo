@@ -138,8 +138,9 @@ pub enum Update {
     Written {
         seq: u64,
         result: Result<String, String>,
-        /// The write waits behind a running sync; its pending row comes later.
-        queued: bool,
+        /// The queued item's id when the write waits behind a running sync; its pending row
+        /// comes later, and a refusal names the id.
+        queued: Option<String>,
         /// The UID of the clone the write makes, queued or not.
         cloned: Option<String>,
     },
@@ -405,7 +406,7 @@ impl Thread {
                 } else {
                     why
                 }),
-                queued: false,
+                queued: None,
                 cloned: None,
             }),
             Command::Sync { .. } | Command::SetAuto(_) | Command::Resolve { .. } => {
@@ -818,7 +819,7 @@ impl Thread {
                 self.send(Update::Written {
                     seq,
                     result: Ok(crate::write::result_text(&r)),
-                    queued: r.outcome == WriteOutcome::Queued,
+                    queued: (r.outcome == WriteOutcome::Queued).then(|| r.op_id.clone()),
                     cloned: r.created.filter(|_| cloned).map(|c| c.uid),
                 });
                 fetched.map_err(Lost::Failed)
@@ -847,7 +848,7 @@ impl Thread {
                 self.send(Update::Written {
                     seq: i.seq,
                     result: Err(write::refusal_text(&e, |uid| held.titles.get(uid).cloned())),
-                    queued: false,
+                    queued: None,
                     cloned: None,
                 });
                 Ok(())
@@ -856,7 +857,7 @@ impl Thread {
                 self.send(Update::Written {
                     seq: i.seq,
                     result: Err(m),
-                    queued: false,
+                    queued: None,
                     cloned: None,
                 });
                 Ok(())
@@ -871,7 +872,7 @@ impl Thread {
                         self.send(Update::Written {
                             seq,
                             result: Err(NO_ANSWER.to_string()),
-                            queued: false,
+                            queued: None,
                             cloned: None,
                         });
                         NO_ANSWER.to_string()
@@ -998,7 +999,7 @@ impl Thread {
             Job::Recover(seq) => self.send(Update::Written {
                 seq,
                 result: write::recover_outcome(state),
-                queued: false,
+                queued: None,
                 cloned: None,
             }),
             Job::Restore => self.send(Update::Restore(restore::ended(state))),
