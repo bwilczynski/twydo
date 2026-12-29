@@ -14,7 +14,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use tdo::app::{App, Mode, Outcome};
+use tdo::app::{AddedTask, App, Mode, Outcome};
 use tdo::ui::draw;
 use tdo::write::{Request, result_text};
 use twydo_core::config::{Config, StorageFormat};
@@ -481,6 +481,82 @@ fn another_key_does_not_clear_the_message_that_replaced_a_question() {
     a.message = Some("Configuration changed".into());
     press(&mut a, "j");
     assert_eq!(a.message.as_deref(), Some("Configuration changed"));
+}
+
+/// The status line after adding `title` to `list`, with or without a failed sync before it.
+fn added_on(width: u16, title: &str, list: &str, waits: bool, failed: bool) -> String {
+    let mut a = app_on("views");
+    let added = AddedTask {
+        title: title.into(),
+        list: list.into(),
+        waits,
+    };
+    a.message = Some(added.text());
+    a.added = Some(added);
+    if failed {
+        a.set_sync(Some(common::client_sync(&twydo_core::sync::SyncSummary {
+            status: twydo_core::sync::status::SyncStatus {
+                last_error: Some("the server is not there and will not be back".into()),
+                ..Default::default()
+            },
+            pending: 0,
+            conflicts: Vec::new(),
+            off: false,
+            queued: 1,
+        })));
+    }
+    let t = render(&mut a, width, 20);
+    t.lines().last().unwrap().to_string()
+}
+
+#[test]
+fn a_long_title_gives_way_to_the_list_a_task_was_added_to() {
+    let long = "Compare \"the\" prices to of garden furniture for the terrace and the balcony before spring";
+    let line = added_on(80, long, "Inbox", false, false);
+    assert!(line.contains("Added \"Compare"), "{line}");
+    assert!(line.contains("…\" to Inbox"), "{line}");
+    let line = added_on(80, long, "Inbox", false, true);
+    assert!(
+        line.contains("Added \"") && line.contains("…\" to Inbox"),
+        "{line}"
+    );
+    let line = added_on(80, long, "Inbox", true, false);
+    assert!(
+        line.contains("…\" to Inbox · queued (a sync is running)"),
+        "{line}"
+    );
+    // With less room, why it waits goes before the list.
+    let line = added_on(40, long, "Inbox", true, true);
+    assert!(line.contains("\" to Inbox · queued"), "{line}");
+    // Wide characters and a long list name are measured as drawn.
+    let line = added_on(80, &"買い物👩‍👩‍👧".repeat(12), "Inbox", false, false);
+    assert!(line.contains("…\" to Inbox"), "{line}");
+    let line = added_on(80, "Rake", &"Garden ".repeat(20), true, false);
+    assert!(line.contains("… · queued"), "{line}");
+    // Just enough room to say that it waits.
+    let line = added_on(18, long, "Inbox", true, false);
+    assert!(line.ends_with(" · queued"), "{line}");
+    // One that fits is left alone.
+    let line = added_on(80, "Rake", "Inbox", false, false);
+    assert!(line.contains("Added \"Rake\" to Inbox"), "{line}");
+    // A list may be named like any part of the message; every width is drawn.
+    for list in [
+        "A\" to B",
+        "Inbox · queued (a sync is running)",
+        "\" to ",
+        "",
+    ] {
+        for waits in [false, true] {
+            let line = added_on(80, "Rake", list, waits, false);
+            assert!(
+                line.contains(format!("Added \"Rake\" to {list}").trim_end()),
+                "{line}"
+            );
+            for width in 1..80 {
+                added_on(width, long, list, waits, true);
+            }
+        }
+    }
 }
 
 #[test]

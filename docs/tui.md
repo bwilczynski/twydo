@@ -487,7 +487,8 @@ On the row:
 
 - `Enter` saves. The cursor goes to the new task; when the view does not show it (a task
   without dates added in a date-filtered view, say), the status line says `Added "…" to Inbox` and the
-  cursor stays. `Enter` on an empty row closes it.
+  cursor stays. A long title is shortened, not the list's name. During a sync the line ends in `queued (a sync is
+  running)`. `Enter` on an empty row closes it.
 - When adding subtasks, each saved row is its own write and undo step.
 - `Tab` opens the [edit card](#the-edit-card) for the new task, keeping the title.
 - `Esc` closes the row and writes nothing. Items already saved by `Enter` stay.
