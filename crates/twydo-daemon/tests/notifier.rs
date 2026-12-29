@@ -866,6 +866,33 @@ fn a_sleep_during_a_hold_restarts_the_hold() {
     until("never delivered after the sync", || count(&sink) == 1);
 }
 
+#[test]
+fn a_wake_during_backoff_holds_until_the_next_sync() {
+    let fx = fx();
+    let cfg = sync_cfg(&fx, OK_SYNC);
+    let state = twydo_core::store::bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap();
+    twydo_core::sync::status::SyncStatus {
+        failures: 6,
+        next_attempt: Some(Utc::now() + chrono::Duration::hours(1)),
+        ..Default::default()
+    }
+    .save(&state)
+    .unwrap();
+    let clock = FakeClock::at(t(4, 0, 0));
+    let sink = Arc::new(RecordingSink::default());
+    let td = start_cfg(&fx, cfg, &clock, Some(&sink), |_| {});
+    let c = subscribed(&td);
+    std::thread::sleep(QUIET);
+    // The scheduler does not run here: it has not ended the backoff yet.
+    move_to(&td, &clock, t(7, 0, 0));
+    std::thread::sleep(QUIET);
+    assert_eq!(count(&sink), 0, "the backoff must not end the hold");
+    let id = sync_run(&c);
+    open_gate(&fx);
+    sync_ended(&c, &id);
+    until("never delivered after the sync", || count(&sink) == 1);
+}
+
 // ---- the other versions of a conflicted task (new-format daemon) ----
 
 use twydo_core::config::StorageFormat;

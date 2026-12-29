@@ -31,10 +31,10 @@ use super::status::{
 use super::vdirsyncer::{self, Control, LOCAL_STORAGE, Outcome, PAIR, Ran, Vdirsyncer};
 use crate::config::{Config, SyncConfig};
 use crate::conflicts::{ConflictKind, ConflictStore, NewConflict, Side};
-use crate::store::bind_vdir_state;
 use crate::store::fsio::{VdirLock, remove_durable, write_atomic};
 use crate::store::journal::{Journal, Stage, recover_locked_as};
 use crate::store::{Ctx, DrainOutcome, Drained, Writer};
+use crate::store::{bind_vdir_state, existing_vdir_state};
 
 /// How `run` was asked to run.
 #[derive(Debug, Clone, Default)]
@@ -149,6 +149,9 @@ impl std::fmt::Display for HeldReason {
         })
     }
 }
+
+/// `last_error` of a run that was stopped on request.
+pub const SYNC_STOPPED: &str = "sync stopped";
 
 /// A requested rerun happens at most this many times per call.
 const MAX_RERUNS: usize = 2;
@@ -611,7 +614,7 @@ fn one_pass(
     // A pass stopped on request backs off even when only metasync was stopped: the next
     // attempt would most likely get stuck the same way.
     let transient = transient(sync, &ran, &out, &collections)
-        .or_else(|| pass_stopped.then(|| "sync stopped".to_string()));
+        .or_else(|| pass_stopped.then(|| SYNC_STOPPED.to_string()));
     // Discovery did not sync these lists. Keep its reports for the UI without letting
     // historical errors count as fresh evidence for reconciliation or force-delete.
     for (id, error) in discovery_reports {
@@ -766,8 +769,37 @@ pub(crate) fn record_orphan_stop(cfg: &Config, state: &Path) -> io::Result<()> {
     // Not an attempt that began: `last_attempt` stays, so the edits the stopped run did not
     // sync still count for batching.
     let mut status = SyncStatus::load(state)?;
-    record_failure(&mut status, sync, "sync stopped", Utc::now());
+    record_failure(&mut status, sync, SYNC_STOPPED, Utc::now());
     status.save(state)
+}
+
+/// Lets the next background run go ahead whatever failed before, for a caller that knows the
+/// circumstances changed (the machine woke). `wanted` decides on the status under the run lock;
+/// if it says no, the backoff stays. The last error stays, and one failure stays
+/// counted: the last attempt did fail, which [`super::freeze`] relies on. Returns the status
+/// as it now is, or `None` when another runner holds the run lock: its status is still to
+/// come, so ask again later.
+pub fn end_backoff(
+    cfg: &Config,
+    wanted: impl FnOnce(&SyncStatus) -> bool,
+) -> io::Result<Option<SyncStatus>> {
+    let Some(state) = existing_vdir_state(&cfg.state_dir(), &cfg.vdir)? else {
+        return Ok(Some(SyncStatus::default()));
+    };
+    let sync_dir = state.join("sync");
+    if !sync_dir.is_dir() {
+        return Ok(Some(SyncStatus::default()));
+    }
+    let Some(_run_lock) = run_lock(&sync_dir, true)? else {
+        return Ok(None);
+    };
+    let mut status = SyncStatus::load(&state)?;
+    if status.next_attempt.is_some() && wanted(&status) {
+        status.next_attempt = None;
+        status.failures = status.failures.min(1);
+        status.save(&state)?;
+    }
+    Ok(Some(status))
 }
 
 /// What [`auto_force`] decided about the emptied collections.
@@ -785,7 +817,7 @@ struct AutoForce {
 fn killed(outcome: &Outcome) -> Option<&'static str> {
     match outcome {
         Outcome::TimedOut => Some("sync timed out"),
-        Outcome::Stopped => Some("sync stopped"),
+        Outcome::Stopped => Some(SYNC_STOPPED),
         Outcome::Exited(st) if st.code().is_none_or(|code| code > 128) => Some("sync was killed"),
         Outcome::Exited(_) | Outcome::SpawnFailed(_) => None,
     }
@@ -952,7 +984,7 @@ fn transient(
 ) -> Option<String> {
     match &ran.outcome {
         Outcome::SpawnFailed(msg) => return Some(msg.clone()),
-        Outcome::Stopped => return Some("sync stopped".into()),
+        Outcome::Stopped => return Some(SYNC_STOPPED.into()),
         Outcome::TimedOut => {
             return Some(format!(
                 "{} sync timed out after {} s",
