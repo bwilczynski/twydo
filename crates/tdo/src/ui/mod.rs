@@ -34,6 +34,9 @@ use crate::listform::ListForm;
 const DETAILS_MIN: u16 = 36;
 const DETAILS_MAX: u16 = 80;
 
+/// Said of a task not saved yet, in Details and the status line.
+const NO_DUE: &str = "No due date";
+
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
     if area.width == 0 || area.height == 0 {
@@ -247,6 +250,7 @@ pub(crate) fn pane_block(title: String, app: &App, pane: Pane) -> Block<'static>
         ))
 }
 
+pub(crate) use status::cut_text;
 pub(crate) use twydo_core::views::{list_name, view_name};
 
 /// The list colour for a `▌` bar, or dark grey when the list has none.

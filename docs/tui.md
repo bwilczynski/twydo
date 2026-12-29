@@ -33,7 +33,7 @@
   A parent shows its live subtask count, for example `[2/3]`. The bar on the left is
   the list's colour. Overdue rows are red. Titles of completed and cancelled tasks are struck through, including
   selected rows, parents and subtasks. A task's [tags](#tags) follow its title, dim.
-- **Details** (right): the selected task's list, dates, repeat, alerts, [tags](#tags), [custom fields](#custom-fields), warnings, its subtasks and notes. A completed task has a `Done` line with the day and time it was completed, as in `Mon 2 Nov 14:32`, when they are recorded; a cancelled one has a `Cancelled` line. The pane appears when the terminal is at least 110 columns wide, and is empty while the sidebar has focus.
+- **Details** (right): the selected task's list, dates, repeat, alerts, [tags](#tags), [custom fields](#custom-fields), warnings, its subtasks and notes. A completed task has a `Done` line with the day and time it was completed, as in `Mon 2 Nov 14:32`, when they are recorded; a cancelled one has a `Cancelled` line. The pane appears when the terminal is at least 110 columns wide, and is empty while the sidebar has focus. While you [add a task](#adding-tasks) it shows that task.
 - **Status line**: the mode (`NORMAL`, `INSERT`, `COMMAND`), the focused pane, key hints or the
   last message, and the open view with the task cursor's position in it (only the
   view's name while the sidebar has focus). An indicator appears when files could not be read
@@ -456,8 +456,15 @@ goes before other messages.
 ## Adding tasks
 
 `o` opens an empty row below the selected task, `O` above it. Type the title straight into the
-list; the status line shows where the task will go:
-`New task in Inbox · Enter save  Tab more  Esc cancel`.
+list; the status line shows where the task will go and when it is due:
+`Inbox · Due Today · Enter save  Tab more  Esc cancel`, or `Under Plan trip · …` for a subtask.
+
+When the open view will not show the new task, the line says why, and that `Tab` opens the card to change it:
+`Inbox · No due date · Next 7 Days needs a due date · Tab card`. The reason can also be the `/` filter, a query
+the title does not match yet, or a list that the view leaves out. On a narrow terminal the other keys, the sync
+state and the end of a long name give way to it.
+
+Details shows the new task as it will be saved, not the selected one, until the row closes.
 
 | Where the cursor is | The new task |
 |---|---|
@@ -493,6 +500,9 @@ to add items to.
 
 The task's row opens in place into a card; the rows below move down, and the list and the
 Details pane stay in view. The view scrolls so the whole card shows.
+
+On a new task's card, Details follows what you type: a date it cannot read yet says `can't be read yet`. The
+status line starts with the reason while the open view would not show the task.
 
 ```
 │ LATER TODAY                                     1 │
