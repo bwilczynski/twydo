@@ -239,15 +239,17 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
             .filter(|_| under_shown)
             .map(|(text, _)| text.width()),
     };
-    // A question keeps its answers and a closed repeating task its next date, whatever that
-    // leaves of the warnings.
+    // A question keeps its answers, a closed repeating task its next date and an added task its
+    // list, whatever that leaves of the warnings.
     let kept = app
         .message
         .as_deref()
         .filter(|_| app.mode == Mode::Normal && moving(app).is_none() && !error_first)
         .and_then(|m| match app.asking() {
             true => Some(answers(m).width()),
-            false => Outcome::of(m).map(|o| o.kept(avail)),
+            false => Outcome::of(m)
+                .map(|o| o.kept(avail))
+                .or_else(|| Added::of(app, m).map(|a| a.kept())),
         })
         .or(draft_kept);
     if let Some(needs) = needs.or(kept) {
@@ -294,8 +296,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
                 let room = avail.saturating_sub(width(&rest));
                 let text = if app.asking() {
                     fit_question(m, room)
+                } else if let Some(o) = Outcome::of(m) {
+                    o.fit(room)
                 } else {
-                    Outcome::of(m).map_or_else(|| m.clone(), |o| o.fit(room))
+                    Added::of(app, m).map_or_else(|| m.clone(), |a| a.fit(room))
                 };
                 Span::styled(text, theme::warning())
             }
@@ -486,6 +490,61 @@ impl<'a> Outcome<'a> {
         let others = cells(self.how) + cells(self.next) + cells(rest);
         let title = cut_text(&self.title, room.saturating_sub(others).max(1));
         format!("{}{title}{}{rest}", self.how, self.next)
+    }
+}
+
+/// What a new task the view does not show says (see `App::follow_created`), in parts.
+struct Added {
+    title: String,
+    /// From the closing quote to the end of the list's name.
+    to: String,
+    /// Why the write waits, if it does.
+    queued: &'static str,
+}
+
+impl Added {
+    const HOW: &'static str = "Added \"";
+
+    /// `None` for any other message.
+    fn of(app: &App, m: &str) -> Option<Self> {
+        let added = app.added.as_ref().filter(|a| a.text() == m)?;
+        Some(Added {
+            title: flatten(&added.title),
+            to: flatten(&format!("\" to {}", added.list)),
+            queued: if added.waits { QUEUED } else { "" },
+        })
+    }
+
+    /// The cells it takes with its title cut to `…` and `queued` at the end.
+    fn least(&self, queued: &str) -> usize {
+        cells(Self::HOW) + cells(&self.title).min(1) + cells(&self.to) + cells(queued)
+    }
+
+    /// That the write waits, in short.
+    fn waits(&self) -> &'static str {
+        if self.queued.is_empty() { "" } else { WAITS }
+    }
+
+    /// The cells to keep for it on the line: without why a write waits.
+    fn kept(&self) -> usize {
+        self.least(self.waits())
+    }
+
+    /// In `room` cells: the title gives way first, then why the write waits, then the list.
+    fn fit(&self, room: usize) -> String {
+        let queued = if self.least(self.queued) <= room {
+            self.queued
+        } else {
+            self.waits()
+        };
+        let others = cells(Self::HOW) + cells(&self.to) + cells(queued);
+        let title = cut_text(&self.title, room.saturating_sub(others).max(1));
+        let line = format!("{}{title}{}", Self::HOW, self.to);
+        let line = match room.saturating_sub(cells(queued)) {
+            0 => String::new(),
+            left => cut_text(&line, left),
+        };
+        cut_text(&format!("{line}{queued}"), room)
     }
 }
 

@@ -27,6 +27,7 @@ pub use draft::{Draft, Unread};
 pub use drawn::{Drawn, WriteTarget};
 pub(crate) use hint::Offer;
 pub use lookup::{DaemonLookup, FileLookup, Lookup};
+pub use newrow::AddedTask;
 pub use recovery::{Confirmation, RecoveryPanel};
 pub use sync_activity::SyncActivity;
 pub use sync_state::ClientSync;
@@ -311,6 +312,8 @@ pub struct App {
     pending: Option<char>,
     /// The last question asked in `message`: a pending `x`, `X` or `D` counts only while it is there.
     question: Option<String>,
+    /// The last added task the view did not show, as the message says it.
+    pub added: Option<AddedTask>,
     /// The message text that reports a failed reload (alone or after a write's result); a
     /// successful reload clears the message while it still shows this.
     reload_error: Option<String>,
@@ -453,6 +456,7 @@ impl App {
             page: 10,
             pending: None,
             question: None,
+            added: None,
             reload_error: None,
             details_visible: true,
             size: (u16::MAX, u16::MAX),

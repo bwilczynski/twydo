@@ -8,6 +8,7 @@ use chrono_tz::Tz;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use twydo_core::edit::{NewTask, Op, Placement};
 use twydo_core::views::{View, default_list};
+use twydo_daemon::server::sessions::QUEUED;
 
 use super::{App, Mode, Outcome};
 use crate::form::{EditForm, NewTarget, one_line};
@@ -29,6 +30,23 @@ pub struct NewRow {
     pub anchor: Option<String>,
     /// Why the last save was refused; typing clears it.
     pub error: Option<String>,
+}
+
+/// A task saved where the open view does not show it.
+pub struct AddedTask {
+    pub title: String,
+    /// The name of the list it went to.
+    pub list: String,
+    /// The write is queued behind a sync.
+    pub waits: bool,
+}
+
+impl AddedTask {
+    /// The message about it.
+    pub fn text(&self) -> String {
+        let queued = if self.waits { QUEUED } else { "" };
+        format!("Added \"{}\" to {}{queued}", self.title, self.list)
+    }
 }
 
 impl NewRow {
@@ -353,9 +371,18 @@ impl App {
             self.restore(Some(uid.clone()));
         } else {
             let list = crate::ui::list_name(&self.snapshot, &t.collection);
-            let text = format!("Added \"{}\" to {list}", t.summary);
-            self.transient = Some((text.clone(), None));
-            self.message = Some(text);
+            // Its row can come before the answer that says the write is queued, which this replaces.
+            let waits = self
+                .snapshot
+                .find(&uid)
+                .is_some_and(|i| self.snapshot.is_pending(i));
+            let added = AddedTask {
+                title: t.summary.clone(),
+                list,
+                waits,
+            };
+            self.notice(added.text());
+            self.added = Some(added);
         }
         let anchor = self
             .new_row

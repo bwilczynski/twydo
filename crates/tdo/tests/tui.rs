@@ -1542,3 +1542,18 @@ fn a_configuration_note_takes_the_answer_of_a_question_away() {
         assert_eq!([file_of(&env, "a"), file_of(&env, "b")], before, "{keys}");
     }
 }
+
+#[test]
+fn a_task_added_during_a_sync_says_that_it_waits() {
+    let (_env, daemon, mut app, mut session) = on_all(&two_tasks());
+    app.view = twydo_core::views::NEXT_7_DAYS;
+    let sync = daemon.hold_long(LongKind::Test);
+    step(&mut app, &mut session, Some(key('o')), now());
+    for k in "Rake".chars() {
+        step(&mut app, &mut session, Some(key(k)), now());
+    }
+    step(&mut app, &mut session, Some(code(KeyCode::Enter)), now());
+    let said = app.message.clone().unwrap();
+    assert!(said.contains("queued (a sync is running)"), "{said}");
+    drop(sync);
+}

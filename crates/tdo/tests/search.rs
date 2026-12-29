@@ -467,6 +467,71 @@ fn query_survives_other_views() {
 }
 
 #[test]
+fn a_queued_task_out_of_view_says_that_it_waits() {
+    let mut a = app();
+    search(&mut a, "rent");
+    a.handle_key(key('o'));
+    type_str(&mut a, "Buy envelopes");
+    let task = created(enter(&mut a));
+    let mut r = report();
+    let inbox = r.tasks.iter().find(|t| t.uid == "sv-inbox-2");
+    let mut new = inbox.unwrap().clone();
+    new.uid = "new".into();
+    new.summary = task.summary.clone();
+    r.tasks.push(new);
+    // The row arrives before the answer.
+    a.reload(snapshot_of(r).with_pending(["new".to_string()].into()));
+    a.write_finished(Ok("added · queued (a sync is running)".into()));
+    assert_eq!(
+        a.message.as_deref(),
+        Some("Added \"Buy envelopes\" to Inbox · queued (a sync is running)")
+    );
+}
+
+#[test]
+fn the_list_of_an_added_task_stays_whole_whatever_the_names_hold() {
+    use ratatui::{Terminal, backend::TestBackend};
+    let tail = format!("{}\" to Inbox", "A".repeat(60));
+    let long = format!("Rake {}", "A".repeat(60));
+    // The name of its own list, and of another that reads like the end of the message.
+    // Without a list called Inbox the first one is the default.
+    for (id, own, other) in [
+        ("bills", "A\" to B", "Other"),
+        ("inbox", "Inbox", &tail[..]),
+    ] {
+        let named = |mut r: LoadReport| {
+            for c in &mut r.collections {
+                let name = if c.id == id { own } else { other };
+                c.display_name = Some(name.into());
+            }
+            r
+        };
+        let mut a = App::new(snapshot_of(named(report())), now());
+        search(&mut a, "rent");
+        a.handle_key(key('o'));
+        type_str(&mut a, &long);
+        let task = created(enter(&mut a));
+        assert_eq!(task.collection, id);
+        let mut r = named(report());
+        let inbox = r.tasks.iter().find(|t| t.uid == "sv-inbox-2");
+        let mut new = inbox.unwrap().clone();
+        new.uid = "new".into();
+        new.collection = id.into();
+        new.summary = task.summary.clone();
+        r.tasks.push(new);
+        a.reload(snapshot_of(r));
+        a.write_finished(Ok("added".into()));
+        a.resize(80, 20);
+        let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        term.draw(|f| tdo::ui::draw(f, &a)).unwrap();
+        let buf = term.backend().buffer();
+        let line: String = (0..80).map(|x| buf[(x, 19)].symbol()).collect();
+        assert!(line.contains("Added \"Rake"), "{line}");
+        assert!(line.contains(&format!("…\" to {own}")), "{line}");
+    }
+}
+
+#[test]
 fn new_task_follows_the_rules_of_today() {
     let mut a = app();
     search(&mut a, "rent");
