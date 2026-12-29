@@ -5,6 +5,42 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.1](https://github.com/bwilczynski/twydo/compare/v0.11.0...v0.11.1) (2026-12-29)
+
+
+### Added
+
+* **backup:** plan a restore into another list ([ca95184](https://github.com/bwilczynski/twydo/commit/ca951840bb8a5a51a9b8b9b47ced897d8ea642e0))
+* **cli:** add tdo op cancel and complete --cancel-rest ([708e9b3](https://github.com/bwilczynski/twydo/commit/708e9b3cf0ada9a07b16f2af14f7851e1f62f045))
+* **cli:** clone a task with its subtasks ([bd0ebda](https://github.com/bwilczynski/twydo/commit/bd0ebda5df0bd5d6a502426b695d4350b3b53edb))
+* **cli:** restore into another list and from another backup folder ([3963287](https://github.com/bwilczynski/twydo/commit/3963287d65a3a978417da4c8634994f7d92717bc))
+* **core:** cancel a task that is not needed ([d876360](https://github.com/bwilczynski/twydo/commit/d876360c3096521173d2d9bdda2f811742496a18))
+* **daemon:** restore from another backup folder and into another list ([6039aff](https://github.com/bwilczynski/twydo/commit/6039aff111e8c306f6384854e70c9ff796b3990e))
+* **tui:** cancel with X and choose what happens to open subtasks ([55faa70](https://github.com/bwilczynski/twydo/commit/55faa70e2aa9541ee11f5d89b9f9edf18a269de2))
+* **tui:** clone the selected task with c ([db1d8f1](https://github.com/bwilczynski/twydo/commit/db1d8f1368b7d991252b0322b0db7b9af79fb3b0))
+* **tui:** show the next date after closing a repeating task ([b7177f8](https://github.com/bwilczynski/twydo/commit/b7177f883c40b11ff1cb3e17e3eeceaa661fc4c7)), refs [#275](https://github.com/bwilczynski/twydo/issues/275)
+* **tui:** show where a new task goes before it is saved ([90324dd](https://github.com/bwilczynski/twydo/commit/90324dd32952be400b68a2f4297d20d9de3e9e64))
+* **web:** show cancelled tasks with a cross ([b3865f2](https://github.com/bwilczynski/twydo/commit/b3865f2b6aa53697e6d6352fee0df2bf9188f679))
+
+
+### Fixed
+
+* **backup:** do not take an older backup for the latest when one cannot be read ([b763192](https://github.com/bwilczynski/twydo/commit/b7631923918e7a42952e22afb2549d17ea386e6e))
+* **backup:** notice every change of a manifest between preview and restore ([a20bd61](https://github.com/bwilczynski/twydo/commit/a20bd617f129aa8bd9d41e9abfd0ad1d47129032))
+* **backup:** refuse a list the server emptied also after a failed sync ([71accc7](https://github.com/bwilczynski/twydo/commit/71accc720a2ec5f3433843928421e435184c9830))
+* **backup:** stop a restore when the backup disk fails while it is read ([7813dcf](https://github.com/bwilczynski/twydo/commit/7813dcf5f8160bdd4ba77321322368ad36bdb1cb))
+* **core:** add a subtask after siblings without a number ([3f3cd9e](https://github.com/bwilczynski/twydo/commit/3f3cd9e18c5dbb318c2b2b5159411131f15aeb87))
+* **core:** hold reminders while a redone completion waits for a sync ([a9cd406](https://github.com/bwilczynski/twydo/commit/a9cd406e583dde11105d586638053a0ef5e7ab22))
+* **core:** refuse a family write when a sync changed what it passes over ([23ce2ea](https://github.com/bwilczynski/twydo/commit/23ce2ea807c76f72a361f29abeb786a8d3b032d5))
+* **daemon:** retry the sync soon after the machine wakes ([3629810](https://github.com/bwilczynski/twydo/commit/3629810b9e458a83e039aa1c3477ecb25af8d3ae))
+* **sync:** keep lists held that the server emptied all at once ([e0c565b](https://github.com/bwilczynski/twydo/commit/e0c565b799320b542b076e419f90cc0380083321))
+* **sync:** name no other list in the command to apply an emptying ([3853d5b](https://github.com/bwilczynski/twydo/commit/3853d5b29102ff96e01451f252fa9339e790dc91))
+* **sync:** take no list without tasks as proof of a healthy server ([29499f6](https://github.com/bwilczynski/twydo/commit/29499f6b596041adb9cd3f96fd2031bc8fa50335))
+* **tui:** drop the undo hint of a refused queued write ([d4efd95](https://github.com/bwilczynski/twydo/commit/d4efd95298c497ae826f709ecb9194b5d393025f))
+* **tui:** keep questions in sight and show every refused write ([7ae409d](https://github.com/bwilczynski/twydo/commit/7ae409d08858bf99ea3e59d60d306dff3354c904))
+* **tui:** keep the active / filter visible and count what it hides ([8e156b9](https://github.com/bwilczynski/twydo/commit/8e156b9b84c91dc690ecc5f0699b577cfc8faa29)), refs [#273](https://github.com/bwilczynski/twydo/issues/273)
+* **tui:** scroll Help and keep its keys away from the view behind ([5815bad](https://github.com/bwilczynski/twydo/commit/5815bad74285783cdfb2193bb3d57165870cf038)), refs [#277](https://github.com/bwilczynski/twydo/issues/277)
+
 ## [0.11.0](https://github.com/bwilczynski/twydo/compare/v0.10.2...v0.11.0) (2026-12-27)
 
 
