@@ -42,6 +42,7 @@ pub use twydo_core::views::{SidebarEntry, default_list, inbox_list, sidebar};
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use chrono::DateTime;
 use chrono_tz::Tz;
@@ -263,6 +264,8 @@ pub struct App {
     pub input_caret: Caret,
     /// The active search filter (live while typing, kept after Enter).
     pub search: Option<String>,
+    /// The task and row selected when the `/` prompt opened.
+    filter_origin: (Option<TaskFile>, usize),
     pub message: Option<String>,
     /// A success note that clears itself, with the time the loop first saw it. Only clears
     /// `message` while it still holds that text.
@@ -346,6 +349,9 @@ pub struct App {
     pub(crate) offer: RefCell<Option<Offer>>,
 }
 
+/// A task's UID and file.
+type TaskFile = (String, PathBuf);
+
 /// The `based_on` of an app that has not seen a snapshot.
 fn no_snapshot() -> BasedOn {
     BasedOn {
@@ -428,6 +434,7 @@ impl App {
             input: String::new(),
             input_caret: Caret::End,
             search: None,
+            filter_origin: (None, 0),
             message: None,
             transient: None,
             show_help: false,
@@ -560,6 +567,35 @@ impl App {
             .map(|r| self.snapshot.tasks[r.task].uid.clone())
     }
 
+    /// The selected task's UID and file: files that share a UID are told apart by the file.
+    fn selected_file(&self) -> Option<TaskFile> {
+        self.cursor_row().map(|r| {
+            let t = &self.snapshot.tasks[r.task];
+            (t.uid.clone(), t.path.clone())
+        })
+    }
+
+    /// Put the cursor back on the task of `file`, or on its UID when the file is gone. A file
+    /// that is only out of sight hands over to no other one.
+    fn restore_file(&mut self, file: Option<TaskFile>) {
+        let at = file.as_ref().and_then(|(uid, path)| {
+            self.visible_rows().iter().position(|r| {
+                let t = &self.snapshot.tasks[r.task];
+                t.uid == *uid && t.path == *path
+            })
+        });
+        match at {
+            Some(at) => self.cursor = at,
+            None => {
+                let kept = file.as_ref().is_some_and(|(uid, path)| {
+                    let mut tasks = self.snapshot.tasks.iter();
+                    tasks.any(|t| t.uid == *uid && t.path == *path)
+                });
+                self.restore(file.filter(|_| !kept).map(|(uid, _)| uid));
+            }
+        }
+    }
+
     /// Put the cursor back on `uid` if it is still visible, else clamp it.
     fn restore(&mut self, uid: Option<String>) {
         let rows = self.visible_rows();
@@ -596,15 +632,15 @@ impl App {
     /// Store `now`; keep the selection on the same task as the view rebuilds around it.
     /// A pending `d`, `g` or `x` is dropped when the selected task leaves the view.
     pub fn tick(&mut self, now: DateTime<Tz>) {
-        let uid = self.selected_uid();
+        let file = self.selected_file();
         let day = self.today();
         self.now = now;
         if self.today() != day {
             self.run_query();
             self.run_filters();
         }
-        self.restore(uid.clone());
-        if self.selected_uid() != uid {
+        self.restore_file(file.clone());
+        if self.selected_file() != file {
             self.drop_pending();
         }
     }
@@ -650,9 +686,10 @@ impl App {
             .cursor_row()
             .is_some_and(|r| self.snapshot.tasks[r.task].status != Status::Open);
         let completing = self.completing.take();
-        let uid = self
-            .selected_uid()
-            .filter(|u| completing.as_ref() != Some(u));
+        let file = self
+            .selected_file()
+            .filter(|(u, _)| completing.as_ref() != Some(u));
+        let uid = file.as_ref().map(|(u, _)| u.clone());
         let side = self.sidebar_items().get(self.sidebar_cursor).cloned();
         self.snapshot = s;
         // The results are indexes into the snapshot: before anything reads a row.
@@ -702,7 +739,7 @@ impl App {
                 parent = self.snapshot.parent(p);
             }
         }
-        self.restore(uid);
+        self.restore_file(file);
         // At the end of unfinished work, prefer the previous open row to entering Done.
         if completing.is_some()
             && self
@@ -962,8 +999,7 @@ impl App {
             (_, true) => {}
             (KeyCode::Esc, _) => {
                 self.message = None;
-                self.search = None;
-                self.cursor = self.cursor.min(self.visible_rows().len().saturating_sub(1));
+                self.clear_filter();
             }
             (KeyCode::Tab, _) => {
                 self.focus = match self.focus {
@@ -1083,10 +1119,7 @@ impl App {
                 }
             }
             '/' if self.focus == Pane::Sidebar => self.open_find(),
-            '/' => {
-                self.open_prompt(Mode::Search);
-                self.search = None;
-            }
+            '/' => self.open_filter_prompt(),
             'f' => self.open_search(),
             'n' => self.step_match(1),
             'N' => self.step_match(-1),
@@ -1712,8 +1745,7 @@ impl App {
                 self.find_edited();
             }
             if self.mode == Mode::Search {
-                self.search = Some(self.input.clone());
-                self.cursor = 0;
+                self.filter_typed();
             }
         }
         Outcome::Continue
@@ -1819,21 +1851,58 @@ impl App {
         self.cursor = (self.cursor as isize + dir).rem_euclid(len) as usize;
     }
 
+    /// `/` on the tasks: a new filter in place of the applied one.
+    fn open_filter_prompt(&mut self) {
+        self.clear_filter();
+        self.filter_origin = (self.selected_file(), self.cursor);
+        self.open_prompt(Mode::Search);
+    }
+
+    /// Drop the filter and keep the selected match; without one, go back to where the prompt
+    /// was opened.
+    fn clear_filter(&mut self) {
+        let file = self.selected_file();
+        let filtered = self.active_filter().is_some();
+        self.search = None;
+        if file.is_none() && filtered {
+            self.restore_filter_origin();
+        } else {
+            self.restore_file(file);
+        }
+    }
+
+    /// Select the task that was selected when the prompt opened, or else its row.
+    fn restore_filter_origin(&mut self) {
+        let (file, row) = self.filter_origin.clone();
+        self.cursor = row;
+        self.restore_file(file);
+    }
+
+    /// The prompt's text changed: its first match is selected, or without text the task from
+    /// before.
+    fn filter_typed(&mut self) {
+        self.search = Some(self.input.clone());
+        if self.input.is_empty() {
+            self.restore_filter_origin();
+        } else {
+            self.cursor = 0;
+        }
+    }
+
     fn search_key(&mut self, k: KeyEvent) {
         match k.code {
             KeyCode::Esc => {
                 self.close_filter();
                 self.search = None;
+                self.restore_filter_origin();
             }
             KeyCode::Enter => self.close_filter(),
             _ => {
-                if lineedit::edit(&mut self.input, &mut self.input_caret, k) != Edit::Changed {
-                    return;
+                if lineedit::edit(&mut self.input, &mut self.input_caret, k) == Edit::Changed {
+                    self.filter_typed();
                 }
-                self.search = Some(self.input.clone());
             }
         }
-        self.cursor = 0;
     }
 
     /// Close the `/` prompt. Over a query that turned wrong meanwhile the keys go to its line.
