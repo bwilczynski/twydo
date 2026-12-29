@@ -90,7 +90,7 @@ gets no answer within 8 seconds, it says
 | `m` in the sidebar | move the selected list or [filter](#saved-filters) within its heading ([Reordering lists](#reordering-lists)) |
 | `Enter` on a parent | expand or collapse its items, in every view |
 | `f` | [search](#search) across all lists, from any pane; on a saved filter, with its query |
-| `/`, then `n` / `N` | with Tasks or Details focused, filter the current view by title and notes; `Enter` keeps the filter, `Esc` clears it. The pane's title shows it while it is on (`Today · /water · Esc clear`); when it hides every task, the pane says how many. The filter is edited like any [text field](#editing-text) |
+| `/`, then `n` / `N` | with Tasks or Details focused, filter the current view by title and notes; `Enter` keeps the filter, `Esc` clears it. `Esc` while typing, or `Enter` or `Backspace` leaving no text, returns to the task selected before; clearing an applied filter keeps the selected match. With no match selected the task from before the prompt is selected again, or if it is gone the task on its row. The pane's title shows it while it is on (`Today · /water · Esc clear`); when it hides every task, the pane says how many. The filter is edited like any [text field](#editing-text) |
 | `?` | help: the keys by where they work, the focused pane first, then the commands. `j` / `k`, the arrows, `Ctrl-d` / `Ctrl-u` and `gg` / `G` scroll it; `Esc` or `?` closes it and changes nothing else. Every other key but `Ctrl-c` does nothing while it is open |
 
 ### Finding a sidebar entry
