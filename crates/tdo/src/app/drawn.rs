@@ -226,6 +226,15 @@ impl App {
         }
     }
 
+    /// Whether `Esc` would clear the `/` filter now, rather than leave what else has the keys.
+    pub(crate) fn esc_clears_filter(&self) -> bool {
+        match self.key_owner() {
+            Owner::Sidebar | Owner::Rows => true,
+            Owner::Prompt => self.mode == Mode::Search,
+            _ => false,
+        }
+    }
+
     /// What the screen shows now; see [`App::key_drawn`].
     pub fn drawn(&self) -> Drawn {
         let rows = self.visible_rows();

@@ -15,6 +15,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{bar_color, card, dim, hint, list_name, pad, pane_block, theme, truncate, view_name};
 use crate::app::{App, Mode, NewRow, Pane};
+use crate::backups::count as count_of;
 use crate::lineedit;
 
 const MAX_HINT: usize = 12;
@@ -35,7 +36,24 @@ const EXAMPLES: [&str; 3] = [
     "is:open due:<7d",
 ];
 
-fn pane_title(app: &App) -> String {
+/// The view's name, and the `/` filter over it with the key that clears it, in `room` cells.
+fn pane_title(app: &App, room: usize) -> String {
+    if let Some(filter) = app.active_filter() {
+        let name = match &app.view {
+            View::Today => "Today".to_string(),
+            v => view_name(&app.snapshot, v),
+        };
+        let clear = if app.esc_clears_filter() {
+            " · Esc clear"
+        } else {
+            ""
+        };
+        // The key stays whole; a long name and a long filter share what it leaves.
+        let room = room.saturating_sub(" · /".width() + clear.width());
+        let filter = truncate(filter, room.saturating_sub(name.width()).max(room / 2));
+        let name = truncate(&name, room.saturating_sub(filter.width()));
+        return format!("{name} · /{filter}{clear}");
+    }
     match &app.view {
         View::Today => format!("Today · {}", app.now.format("%A %-d %b")),
         v => view_name(&app.snapshot, v),
@@ -208,18 +226,26 @@ fn dimmed(mut line: Line<'static>) -> Line<'static> {
 /// What stands in a view without rows.
 fn empty_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     let line = |text: &str| Line::styled(truncate(text, width), dim());
-    if !has_query(app) {
+    let total: usize = app.view_result().groups.iter().map(|(_, r)| r.len()).sum();
+    if !has_query(app) && total == 0 {
         vec![line("No tasks")]
     } else if app.query_wrong() || app.open_found().is_some_and(|f| f.error.is_some()) {
         // The error above says it all.
         Vec::new()
     } else if app.view == View::Search && app.query.text.trim().is_empty() {
         EXAMPLES.iter().map(|e| line(e)).collect()
-    } else if app.view_result().groups.is_empty() {
+    } else if total == 0 {
         vec![line("No tasks found")]
     } else {
-        // A `/` filter hid every result.
-        vec![line("No tasks")]
+        // The view has rows, so the `/` filter hid them all.
+        let filter = app.active_filter().unwrap_or_default();
+        let around = "No matches for \"\"".width();
+        let filter = truncate(filter, width.saturating_sub(around));
+        let mut hidden = format!("{} hidden", count_of(total, "task"));
+        if app.esc_clears_filter() {
+            hidden.push_str(" · Esc show all");
+        }
+        vec![line(&format!("No matches for \"{filter}\"")), line(&hidden)]
     }
 }
 
@@ -308,7 +334,9 @@ pub(super) fn rows_inside(area: Rect) -> u16 {
 /// a new row open, that row next to its anchor (at the top when the anchor is not shown).
 /// Returns whether the card was drawn here (else the caller draws it as an overlay).
 pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
-    let block = pane_block(pane_title(app), app, Pane::Tasks).padding(Padding::horizontal(1));
+    // The title stands between the corners, with a space on each side.
+    let room = usize::from(area.width).saturating_sub(4);
+    let block = pane_block(pane_title(app, room), app, Pane::Tasks).padding(Padding::horizontal(1));
     let inner = block.inner(area);
     f.render_widget(block, area);
     app.rows_hidden.set(inner.width == 0 || inner.height == 0);

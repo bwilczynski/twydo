@@ -90,7 +90,7 @@ gets no answer within 8 seconds, it says
 | `m` in the sidebar | move the selected list or [filter](#saved-filters) within its heading ([Reordering lists](#reordering-lists)) |
 | `Enter` on a parent | expand or collapse its items, in every view |
 | `f` | [search](#search) across all lists, from any pane; on a saved filter, with its query |
-| `/`, then `n` / `N` | with Tasks or Details focused, filter the current view by title and notes; `Enter` keeps the filter, `Esc` clears it. The filter is edited like any [text field](#editing-text) |
+| `/`, then `n` / `N` | with Tasks or Details focused, filter the current view by title and notes; `Enter` keeps the filter, `Esc` clears it. The pane's title shows it while it is on (`Today · /water · Esc clear`); when it hides every task, the pane says how many. The filter is edited like any [text field](#editing-text) |
 | `?` | help; `Esc` closes it |
 
 ### Finding a sidebar entry
@@ -395,7 +395,8 @@ NEXT 7 DAYS                                            1
 - **Subtasks** that match have rows of their own. A parent that matches starts collapsed; `Enter`
   shows its other subtasks, of any status.
 - **A task that stops matching** after an edit leaves the results.
-- **`/`** filters the results by title and notes, as in any view. Editing the query clears that filter.
+- **`/`** filters the results by title and notes, as in any view. `Esc` clears that filter and keeps the
+  query; editing the query clears it too.
 - **The query is kept** while the TUI runs, also while you look at other views. `Ctrl-s` saves it as a
   [filter](#saved-filters).
 
