@@ -1,5 +1,5 @@
 //! The `:` line: its commands, what each takes, and the hint that completes them (completion
-//! design, section 4). One table feeds all three, so they cannot drift apart.
+//! design, section 4). One table feeds all three and Help, so they cannot drift apart.
 
 use std::ops::Range;
 
@@ -26,26 +26,89 @@ pub(super) enum Cmd {
     Quit,
 }
 
-/// Every command with what it takes, in the order the hint lists them.
-const COMMANDS: [(Cmd, &str, &str); 13] = [
-    (Cmd::List, "list", "<name>"),
-    (Cmd::Lists, "lists", ""),
-    (Cmd::Sync, "sync", "[on|off]"),
-    (Cmd::ForceSync, "sync!", "<list>"),
-    (Cmd::Discover, "discover", ""),
-    (Cmd::Conflicts, "conflicts", ""),
-    (Cmd::Errors, "errors", ""),
-    (Cmd::Recover, "recover", "[<backup-id> <list>]"),
-    (Cmd::ForgetList, "forget-list", "[list]"),
-    (Cmd::Backups, "backups", ""),
-    (Cmd::DeletedLists, "deleted-lists", ""),
+/// Every command with what it takes and what Help says of it, in the order both list them.
+const COMMANDS: [(Cmd, &str, &str, &str); 13] = [
+    (
+        Cmd::List,
+        "list",
+        "<name>",
+        "open a list, also a hidden one",
+    ),
+    (
+        Cmd::Lists,
+        "lists",
+        "",
+        "manage lists, including hidden and archived",
+    ),
+    (
+        Cmd::Sync,
+        "sync",
+        "[on|off]",
+        "sync now; on or off switches automatic sync",
+    ),
+    (
+        Cmd::ForceSync,
+        "sync!",
+        "<list>",
+        "sync and apply an emptied list",
+    ),
+    (
+        Cmd::Discover,
+        "discover",
+        "",
+        "find lists created on another device, then sync",
+    ),
+    (
+        Cmd::Conflicts,
+        "conflicts",
+        "",
+        "resolve sync conflicts (l local, r remote)",
+    ),
+    (
+        Cmd::Errors,
+        "errors",
+        "",
+        "unreadable files and sync errors (j/k scroll)",
+    ),
+    (
+        Cmd::Recover,
+        "recover",
+        "[<backup-id> <list>]",
+        "browse preserved lists / recover one into an existing list",
+    ),
+    (
+        Cmd::ForgetList,
+        "forget-list",
+        "[list]",
+        "confirm remote deletion and preserve local copy",
+    ),
+    (
+        Cmd::Backups,
+        "backups",
+        "",
+        "what changed since a backup, and restore from it",
+    ),
+    (
+        Cmd::DeletedLists,
+        "deleted-lists",
+        "",
+        "copies made before a list was deleted from the server",
+    ),
     (
         Cmd::ExportDeletedList,
         "export-deleted-list",
         "<backup-id> <directory>",
+        "copy a deleted list's files into a new directory",
     ),
-    (Cmd::Quit, "quit", ""),
+    (Cmd::Quit, "quit", "", "quit (also :q)"),
 ];
+
+/// Each command as typed, and what it does, for Help.
+pub(crate) fn command_help() -> Vec<(String, String)> {
+    let said =
+        |(cmd, .., what): &(Cmd, &str, &str, &str)| (format!(":{}", cmd.form()), what.to_string());
+    COMMANDS.iter().map(said).collect()
+}
 
 impl Cmd {
     /// The command typed as `word`.
@@ -53,14 +116,14 @@ impl Cmd {
         if word == "q" {
             return Some(Cmd::Quit);
         }
-        let found = COMMANDS.iter().find(|(_, name, _)| *name == word);
+        let found = COMMANDS.iter().find(|(_, name, ..)| *name == word);
         found.map(|(cmd, ..)| *cmd)
     }
 
     /// The command and what it takes, as in `sync! <list>`.
     fn form(self) -> String {
         let found = COMMANDS.iter().find(|(cmd, ..)| *cmd == self);
-        found.map_or_else(String::new, |(_, name, takes)| {
+        found.map_or_else(String::new, |(_, name, takes, _)| {
             format!("{name} {takes}").trim_end().to_string()
         })
     }
@@ -130,7 +193,7 @@ impl App {
         let last = at.end == self.input.len();
         let mut whole = false;
         let mut found = Vec::new();
-        for (cmd, name, takes) in COMMANDS {
+        for (cmd, name, takes, _) in COMMANDS {
             let space = last && !takes.is_empty();
             if name == typed && !space {
                 whole = true;

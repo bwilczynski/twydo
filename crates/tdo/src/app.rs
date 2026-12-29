@@ -6,6 +6,7 @@ mod command;
 mod drawn;
 mod filters;
 mod find;
+mod help;
 mod hint;
 mod list_move;
 mod lists;
@@ -20,6 +21,7 @@ pub use backups::{
     BackupAnswer, BackupAsk, BackupPanel, ChangeRow, Changes, RestoreCall, RestoreEnd,
     RestorePreview, replaces,
 };
+pub(crate) use command::command_help;
 pub use drawn::{Drawn, WriteTarget};
 pub(crate) use hint::Offer;
 pub use lookup::{DaemonLookup, FileLookup, Lookup};
@@ -262,6 +264,14 @@ pub struct App {
     /// `message` while it still holds that text.
     transient: Option<(String, Option<DateTime<Tz>>)>,
     pub show_help: bool,
+    /// Lines Help is scrolled down; the renderer keeps it within what there is to scroll.
+    pub(crate) help_scroll: Cell<u16>,
+    /// The first `g` of Help's `gg`. Not `pending`, which a reload clears.
+    help_g: bool,
+    /// The furthest Help can scroll and the lines it has room for; the renderer sets both on
+    /// each draw.
+    pub(crate) help_max: Cell<u16>,
+    pub(crate) help_room: Cell<u16>,
     /// The `:errors` overlay listing unreadable files.
     pub show_errors: bool,
     /// How the backups stand, also without `[sync]`.
@@ -394,6 +404,10 @@ impl App {
             message: None,
             transient: None,
             show_help: false,
+            help_scroll: Cell::new(0),
+            help_g: false,
+            help_max: Cell::new(0),
+            help_room: Cell::new(0),
             show_errors: false,
             backup: None,
             errors_scroll: 0,
@@ -906,6 +920,9 @@ impl App {
     }
 
     fn normal_key(&mut self, k: KeyEvent) -> Outcome {
+        if self.show_help {
+            return self.help_key(k);
+        }
         if self.list_move.is_some() {
             return self.list_move_key(k);
         }
@@ -962,7 +979,6 @@ impl App {
             (_, true) => {}
             (KeyCode::Esc, _) => {
                 self.message = None;
-                self.show_help = false;
                 self.show_errors = false;
                 self.show_conflicts = false;
                 self.search = None;
@@ -1098,7 +1114,7 @@ impl App {
             'n' => self.step_match(1),
             'N' => self.step_match(-1),
             ':' => self.open_prompt(Mode::Command),
-            '?' => self.show_help = !self.show_help,
+            '?' => self.open_help(),
             'd' if pending != Some('d') => self.pending = Some('d'),
             'u' => return Outcome::Write(Request::Undo),
             'o' | 'O' if self.focus != Pane::Sidebar && !self.query_wrong() => {

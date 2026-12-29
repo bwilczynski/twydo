@@ -40,6 +40,8 @@ enum Owner {
     QueryLine,
     /// The `/` or `:` line.
     Prompt,
+    /// Help, which takes every key.
+    Help,
     Move,
     Conflicts,
     Sidebar,
@@ -215,6 +217,8 @@ impl App {
         } else if self.recovery.is_some() || self.deleted_lists.is_some() || self.backups.is_some()
         {
             Owner::Panel
+        } else if self.show_help {
+            Owner::Help
         } else if self.list_move.is_some() || self.filter_move.is_some() {
             Owner::Move
         } else if self.show_conflicts {

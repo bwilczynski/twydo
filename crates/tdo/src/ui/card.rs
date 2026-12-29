@@ -203,7 +203,7 @@ fn help_rows(
 }
 
 /// Greedy word wrap to `w` cells; a word longer than a line is broken.
-fn wrap(text: &str, w: usize) -> Vec<String> {
+pub(super) fn wrap(text: &str, w: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     if w == 0 {
         return out;

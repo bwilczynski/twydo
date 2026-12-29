@@ -554,18 +554,15 @@ fn wrong_in_the_rows() -> App {
 
 #[test]
 fn f_closes_what_covers_the_line() {
-    for open in ["?", ":errors", ":conflicts"] {
+    for open in [":errors", ":conflicts"] {
         let mut a = app();
         type_str(&mut a, open);
         if open.starts_with(':') {
             enter(&mut a);
         }
-        assert!(a.show_help || a.show_errors || a.show_conflicts, "{open}");
+        assert!(a.show_errors || a.show_conflicts, "{open}");
         a.handle_key(key('f'));
-        assert!(
-            !(a.show_help || a.show_errors || a.show_conflicts),
-            "{open}"
-        );
+        assert!(!(a.show_errors || a.show_conflicts), "{open}");
         assert_eq!(a.mode, Mode::Query);
     }
 }
@@ -625,6 +622,10 @@ fn a_view_opened_by_a_list_answer_leaves_the_query_line() {
 fn coming_to_the_tasks_pane_under_a_panel_leaves_it_open() {
     for panel in ["help", "errors", "conflicts"] {
         for by_resize in [false, true] {
+            // Help keeps the keys to itself.
+            if panel == "help" && !by_resize {
+                continue;
+            }
             let mut a = wrong_in_the_rows();
             a.focus = if by_resize {
                 Pane::Details
