@@ -121,7 +121,7 @@ One run, in order:
    sync. A run that finds the lock taken leaves a request (`requested`); the running runner
    then does one more pass, at most twice.
 2. **Backoff.** A scheduled run does nothing while the status says `next_attempt` is in the
-   future.
+   future. A wake from sleep clears it ([Backoff and timeout](#backoff-and-timeout)).
 3. **Recovery.** Under the exclusive vdir lock (taken on every run, so the run first waits for a
    vdirsyncer left over from a killed run), unfinished journal entries are rolled forward before
    vdirsyncer runs. For an entry that cannot be finished, every write whose file does not hold its
@@ -418,6 +418,13 @@ After `n` failures in a row a background run waits `60 s * 2^(n-1)` before tryin
 count. `tdo status` shows `failures: n (next attempt ...)` and the last error. A failed sync never
 blocks local use or notifications: the runner holds no exclusive lock while it waits on the
 network.
+
+A wake from sleep ends the wait: the daemon syncs within seconds, and because the network is often
+not up yet, it retries a failed sync 5, 10 and 20 seconds after the one before. The count drops to
+one failure at each of these, so if they all fail the usual waits start again from two minutes. A
+sync that succeeds or that you stop, a manual one included, ends the quick retries, and one that
+ran for more than two minutes gets none. While automatic
+sync is off nothing of this happens.
 
 ## The write queue
 

@@ -248,6 +248,8 @@ impl Retry {
 struct Hold {
     since: DateTime<Utc>,
     syncs: u64,
+    /// Started by a wake, after which the scheduler syncs despite any backoff.
+    woke: bool,
 }
 
 /// What the thread remembers between wakes.
@@ -292,8 +294,13 @@ fn record(mem: &mut Memory, key: &str, now: DateTime<Utc>, settings: &Settings) 
 }
 
 /// Is a sync going to come (`[sync]` configured, automatic sync on, not backing off)? Only
-/// then is there anything to hold for.
-fn sync_will_come(shared: &Shared) -> bool {
+/// then is there anything to hold for. A backoff does not count after a wake (`woke`): the
+/// scheduler ends it, perhaps later than this thread looks.
+fn sync_will_come(shared: &Shared, woke: bool) -> bool {
+    if woke {
+        return shared.cfg.sync.is_some()
+            && !matches!(twydo_core::sync::switch::is_off(&shared.cfg), Ok(true));
+    }
     shared.cfg.sync.is_some() && !super::jobs::skip_background(shared)
 }
 
@@ -303,7 +310,7 @@ fn sync_will_come(shared: &Shared) -> bool {
 /// only the surplus counts. The monotonic clock is used here, unlike everywhere else, because
 /// it does not run while the machine sleeps (Linux, macOS) and the injected clock cannot tell
 /// a slow pass from a sleep; a test clock moves only by the test's hand, so `elapsed` is tiny.
-fn is_wake(wall_gap: chrono::Duration, elapsed: Duration) -> bool {
+pub(super) fn is_wake(wall_gap: chrono::Duration, elapsed: Duration) -> bool {
     let elapsed = chrono::Duration::from_std(elapsed).unwrap_or(chrono::Duration::MAX);
     wall_gap
         .checked_sub(&elapsed)
@@ -335,7 +342,8 @@ fn hold_wait(
 
 fn held(shared: &Shared, mem: &mut Memory, now: DateTime<Utc>, syncs: u64) -> Option<Duration> {
     let hold = mem.hold.as_mut()?;
-    let wait = hold_wait(hold, now, syncs, || sync_will_come(shared));
+    let woke = hold.woke;
+    let wait = hold_wait(hold, now, syncs, || sync_will_come(shared, woke));
     if wait.is_none() {
         mem.hold = None;
     }
@@ -407,7 +415,11 @@ fn pass(core: &Core, shared: &Shared, mem: &mut Memory, now: DateTime<Utc>) -> D
         .last
         .is_some_and(|(prev, at)| is_wake(now.signed_duration_since(prev), at.elapsed()))
     {
-        mem.hold = Some(Hold { since: now, syncs });
+        mem.hold = Some(Hold {
+            since: now,
+            syncs,
+            woke: true,
+        });
     }
     let sink = core.sink_for(&cfg).filter(|_| cfg.notifications.enabled);
     let Some(sink) = sink else {
@@ -508,6 +520,7 @@ fn run(core: &Core, shared: &Weak<Shared>) {
         hold: Some(Hold {
             since: core.start,
             syncs: 0,
+            woke: false,
         }),
         last: None,
         panicked: None,
@@ -721,6 +734,7 @@ mod tests {
         let mut hold = Hold {
             since: now + chrono::Duration::minutes(10),
             syncs: 0,
+            woke: false,
         };
         assert!(hold_wait(&mut hold, now, 0, || true).is_some());
         assert_eq!(hold.since, now, "pulled back to the corrected time");
@@ -732,7 +746,11 @@ mod tests {
     fn a_finished_sync_ends_a_hold_even_when_a_sync_will_come() {
         use chrono::TimeZone;
         let since = Utc.with_ymd_and_hms(2030, 1, 10, 4, 0, 0).unwrap();
-        let mut hold = Hold { since, syncs: 3 };
+        let mut hold = Hold {
+            since,
+            syncs: 3,
+            woke: false,
+        };
         let now = since + chrono::Duration::seconds(10);
         assert!(
             hold_wait(&mut hold, now, 3, || true).is_some(),

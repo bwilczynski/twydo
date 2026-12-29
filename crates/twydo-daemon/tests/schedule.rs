@@ -14,6 +14,7 @@ use common::{FakeClock, Fixture, TestDaemon, edit_title, empty, submit, wait_eve
 use twydo_core::config::{Config, SyncConfig};
 use twydo_core::store::bind_vdir_state;
 use twydo_core::store::fsio::VdirLock;
+use twydo_core::sync::status::SyncStatus;
 use twydo_daemon::client::{Client, Notification};
 use twydo_daemon::protocol::events::Event;
 use twydo_daemon::protocol::jobs::JobStarted;
@@ -144,6 +145,34 @@ impl Sched {
         self.clock.advance(d);
         self.td.handle().poke_scheduler();
         self.syncs()
+    }
+
+    /// Moves the clock by exactly `secs` (once it is ahead of the real one,
+    /// [`FakeClock::advance`] does the same) and pokes the scheduler.
+    fn move_exact(&self, secs: i64) {
+        let at = *self.clock.now.lock().unwrap() + chrono::Duration::seconds(secs);
+        self.clock.set(at);
+        self.td.handle().poke_scheduler();
+    }
+
+    /// [`Sched::move_exact`], then the syncs that followed.
+    fn step_exact(&self, secs: i64) -> Vec<SyncReason> {
+        self.move_exact(secs);
+        self.syncs()
+    }
+
+    fn manual(&self) {
+        let _: JobStarted = self
+            .c
+            .call(
+                "sync.run",
+                SyncRunParams {
+                    request_id: self.c.next_request_id(),
+                    force_delete: Vec::new(),
+                    discover: false,
+                },
+            )
+            .unwrap();
     }
 
     fn set_auto(&self, on: bool) {
@@ -285,6 +314,142 @@ fn failing_batch_sync_backs_off_instead_of_looping() {
     );
     assert_eq!(s.step(Duration::from_secs(10)), Vec::<SyncReason>::new());
     assert_eq!(s.calls(), 2);
+}
+
+/// A script body that fails while `offline` exists.
+fn network(fx: &Fixture) -> (PathBuf, String) {
+    let offline = root(fx).join("offline");
+    let body = format!(
+        "echo 'Syncing twydo/c1' >&2\n\
+         [ -e '{}' ] || exit 0\n\
+         echo 'error: synthetic failure' >&2\nexit 1",
+        offline.display()
+    );
+    fs::write(&offline, "").unwrap();
+    (offline, body)
+}
+
+#[test]
+fn a_wake_syncs_at_once_despite_backoff() {
+    let fx = fx();
+    let (offline, body) = network(&fx);
+    let s = start(&fx, &body, |_| {});
+    assert_eq!(s.step(Duration::from_secs(10)), Vec::<SyncReason>::new());
+    fs::remove_file(offline).unwrap();
+    assert_eq!(
+        s.step(Duration::from_secs(3600)),
+        vec![SyncReason::Periodic]
+    );
+    let st: StatusView = s.c.call("status.get", empty()).unwrap();
+    let sync = st.sync.unwrap();
+    assert_eq!((sync.failures, sync.last_error), (0, None));
+    // It succeeded: no retry follows.
+    assert_eq!(s.step(Duration::from_secs(20)), Vec::<SyncReason>::new());
+}
+
+#[test]
+fn a_failing_sync_after_a_wake_is_retried_quickly_then_backs_off() {
+    let fx = fx();
+    let (_offline, body) = network(&fx);
+    let s = start(&fx, &body, |_| {});
+    let none = Vec::<SyncReason>::new();
+    assert_eq!(
+        s.step(Duration::from_secs(3600)),
+        vec![SyncReason::Periodic]
+    );
+    for pause in [5, 10, 20] {
+        assert_eq!(s.step_exact(pause - 1), none, "before {pause} s");
+        assert_eq!(s.step_exact(1), vec![SyncReason::Periodic], "at {pause} s");
+    }
+    // The runner's own backoff again: two failures, two minutes.
+    let state = bind_vdir_state(&fx.config().state_dir(), &fx.vdir()).unwrap();
+    let mut st = SyncStatus::load(&state).unwrap();
+    assert_eq!(st.failures, 2);
+    let wait = st.next_attempt.unwrap() - st.last_attempt.unwrap();
+    assert_eq!(wait.num_seconds(), 120);
+    assert_eq!(s.step_exact(40), none);
+    assert_eq!(s.step_exact(40), none);
+    // The runner reads the real clock, so its backoff is made to pass here.
+    st.next_attempt = Some(chrono::Utc::now());
+    st.save(&state).unwrap();
+    // The periodic sync skipped above moved the next one 60 s on.
+    assert_eq!(s.step_exact(40), none);
+    assert_eq!(s.step_exact(40), vec![SyncReason::Periodic]);
+}
+
+#[test]
+fn a_successful_manual_sync_cancels_the_quick_retry() {
+    let fx = fx();
+    let (offline, body) = network(&fx);
+    let s = start(&fx, &body, |_| {});
+    assert_eq!(
+        s.step(Duration::from_secs(3600)),
+        vec![SyncReason::Periodic]
+    );
+    fs::remove_file(offline).unwrap();
+    s.manual();
+    assert_eq!(s.syncs(), vec![SyncReason::Manual]);
+    assert_eq!(s.step_exact(10), Vec::<SyncReason>::new());
+}
+
+#[test]
+fn stopping_a_sync_that_spans_a_sleep_starts_no_other() {
+    let fx = fx();
+    let s = start(&fx, "echo 'Syncing twydo/c1' >&2", |_| {});
+    let gate = root(&fx).join("gate");
+    fs::remove_file(&gate).unwrap();
+    s.manual();
+    wait_event(&s.c, BOUND, |e| {
+        matches!(
+            e,
+            Event::SyncStarted {
+                reason: SyncReason::Manual,
+                ..
+            }
+        )
+    });
+    let end = Instant::now() + BOUND;
+    while s.calls() < 2 {
+        assert!(Instant::now() < end, "the manual sync never ran");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    s.clock.advance(Duration::from_secs(3600));
+    s.td.handle().poke_scheduler();
+    std::thread::sleep(QUIET);
+    let _: serde_json::Value = s.c.call("sync.stop", empty()).unwrap();
+    wait_event(&s.c, BOUND, |e| matches!(e, Event::SyncFinished { .. }));
+    fs::write(&gate, "").unwrap();
+    assert_eq!(s.syncs(), Vec::<SyncReason>::new());
+    assert_eq!(s.calls(), 2);
+}
+
+#[test]
+fn waiting_for_the_lane_does_not_cost_the_quick_retry() {
+    let fx = fx();
+    let (_offline, body) = network(&fx);
+    let s = start(&fx, &body, |_| {});
+    let lane = s.td.handle().hold_long(LongKind::Test);
+    s.clock.advance(Duration::from_secs(3600));
+    s.td.handle().poke_scheduler();
+    std::thread::sleep(QUIET);
+    for _ in 0..3 {
+        s.move_exact(41);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(lane);
+    assert!(!s.syncs().is_empty());
+    assert_eq!(s.step_exact(5), vec![SyncReason::Periodic]);
+}
+
+#[test]
+fn a_wake_with_automatic_sync_off_leaves_the_backoff() {
+    let fx = fx();
+    let (_offline, body) = network(&fx);
+    let s = start(&fx, &body, |_| {});
+    s.set_auto(false);
+    assert_eq!(s.step(Duration::from_secs(3600)), Vec::<SyncReason>::new());
+    let st: StatusView = s.c.call("status.get", empty()).unwrap();
+    assert!(st.sync.unwrap().next_attempt.is_some());
 }
 
 #[test]

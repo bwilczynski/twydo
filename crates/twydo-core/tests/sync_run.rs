@@ -23,7 +23,7 @@ use twydo_core::sync::manifest::Manifest;
 use twydo_core::sync::output::parse;
 use twydo_core::sync::reconcile::reconcile;
 use twydo_core::sync::report::messages;
-use twydo_core::sync::run::{HeldEmptied, HeldReason, RunOptions, Skip};
+use twydo_core::sync::run::{HeldEmptied, HeldReason, RunOptions, Skip, end_backoff};
 use twydo_core::sync::running::{
     Reaped, Running, StopResult, clear_stop, process_start, reap_orphan, request_stop, running,
 };
@@ -347,6 +347,42 @@ fn failure_backs_off_and_background_respects_it() {
         st.next_attempt,
         Some(later + chrono::Duration::seconds(120))
     );
+}
+
+#[test]
+fn ending_the_backoff_allows_a_background_run_and_keeps_the_failure() {
+    let fx = Fx::new("echo 'error: Connection refused' >&2\nexit 1");
+    for _ in 0..3 {
+        run(&fx.cfg, &manual(), now()).unwrap();
+    }
+    let st = end_backoff(&fx.cfg, |_| true).unwrap().unwrap();
+    assert_eq!(st, SyncStatus::load(&fx.state()).unwrap());
+    assert_eq!((st.failures, st.next_attempt), (1, None));
+    assert_eq!(st.last_error.as_deref(), Some("Connection refused"));
+    assert_eq!(st.last_attempt, Some(now()));
+    let r = run(&fx.cfg, &background(), now()).unwrap();
+    assert!(r.skipped.is_none());
+}
+
+#[test]
+fn an_unwanted_end_of_the_backoff_changes_nothing() {
+    let fx = Fx::new("echo 'error: Connection refused' >&2\nexit 1");
+    run(&fx.cfg, &manual(), now()).unwrap();
+    let before = SyncStatus::load(&fx.state()).unwrap();
+    let st = end_backoff(&fx.cfg, |_| false).unwrap();
+    assert_eq!(st.as_ref(), Some(&before));
+    assert_eq!(SyncStatus::load(&fx.state()).unwrap(), before);
+}
+
+#[test]
+fn ending_the_backoff_leaves_a_running_sync_alone() {
+    let fx = Fx::new("echo 'error: Connection refused' >&2\nexit 1");
+    run(&fx.cfg, &manual(), now()).unwrap();
+    let before = SyncStatus::load(&fx.state()).unwrap();
+    let lock = fs::File::open(fx.state().join("sync/run.lock")).unwrap();
+    lock.lock().unwrap();
+    assert_eq!(end_backoff(&fx.cfg, |_| true).unwrap(), None);
+    assert_eq!(SyncStatus::load(&fx.state()).unwrap(), before);
 }
 
 #[test]

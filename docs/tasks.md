@@ -491,7 +491,7 @@ is sent until the first sync has finished (whatever its result), or two minutes 
 tasks on disk are from before, and the sync brings what changed meanwhile, so a task added on the
 phone overnight is in the digest and one finished there sends nothing. Then everything that fell
 due meanwhile is sent by the catch-up rule. This applies only when syncing is set up, automatic
-sync is on and the sync is not backing off after a failure; `tdo notify test` is not held.
+sync is on and, after a start, the sync is not backing off after a failure (a wake ends the backoff); `tdo notify test` is not held.
 
 **Duplicates.** A reminder is recorded as sent only after its notification command succeeds, in
 `notifier.json` in the vdir's state directory, and entries are dropped after twice the catch-up
