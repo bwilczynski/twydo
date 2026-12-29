@@ -431,6 +431,44 @@
         ],
         "type": "object"
       },
+      "BackupList": {
+        "description": "One list of a backup.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "description": "The id when it had none; absent when its name in the backup is damaged.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tasks": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "tasks"
+        ],
+        "type": "object"
+      },
+      "BackupListsParams": {
+        "description": "`backup.lists`: the lists of one backup.",
+        "properties": {
+          "id": {
+            "description": "A backup id, or `latest`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
       "BackupMade": {
         "description": "`backup.create`.",
         "properties": {
@@ -1080,7 +1118,316 @@
             "$ref": "#/components/schemas/BasedOn"
           },
           "op": {
-            "$ref": "#/components/schemas/Op"
+            "description": "A write operation on the task store.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Create": {
+                    "$ref": "#/components/schemas/NewTask"
+                  }
+                },
+                "required": [
+                  "Create"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "CreateAt": {
+                    "properties": {
+                      "anchor": {
+                        "type": "string"
+                      },
+                      "placement": {
+                        "$ref": "#/components/schemas/Placement"
+                      },
+                      "task": {
+                        "$ref": "#/components/schemas/NewTask"
+                      }
+                    },
+                    "required": [
+                      "task",
+                      "anchor",
+                      "placement"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "CreateAt"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Reorder": {
+                    "properties": {
+                      "anchor": {
+                        "type": "string"
+                      },
+                      "placement": {
+                        "$ref": "#/components/schemas/Placement"
+                      },
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid",
+                      "anchor",
+                      "placement"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Reorder"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Edit": {
+                    "properties": {
+                      "changes": {
+                        "items": {
+                          "$ref": "#/components/schemas/Change"
+                        },
+                        "type": "array"
+                      },
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid",
+                      "changes"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Edit"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Complete": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Complete"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Reopen": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Reopen"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Move": {
+                    "properties": {
+                      "to": {
+                        "type": "string"
+                      },
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid",
+                      "to"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Move"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Delete": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Delete"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Close a task as not needed, with its open subtasks. A repeating one skips this occurrence.",
+                "properties": {
+                  "Cancel": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Cancel"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Complete a task and cancel its open subtasks.",
+                "properties": {
+                  "CompleteCancelRest": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "CompleteCancelRest"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A new open task made from an existing one, with all its subtasks open and without dates.",
+                "properties": {
+                  "Clone": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Clone"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Explicit membership change; collection is always a list id.",
+                "properties": {
+                  "Reparent": {
+                    "properties": {
+                      "collection": {
+                        "type": "string"
+                      },
+                      "parent": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid",
+                      "collection"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Reparent"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The edit form's save: `changes` to the task, then a move to list `to`, as one journal\nentry and one undo step. Either part may be empty (no changes, `to` = `None`).",
+                "properties": {
+                  "Save": {
+                    "properties": {
+                      "changes": {
+                        "items": {
+                          "$ref": "#/components/schemas/Change"
+                        },
+                        "type": "array"
+                      },
+                      "to": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid",
+                      "changes"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Save"
+                ],
+                "type": "object"
+              }
+            ]
           }
         },
         "required": [
@@ -1114,6 +1461,10 @@
               "string",
               "null"
             ]
+          },
+          "cancelled": {
+            "description": "Of a `completed` one: cancelled, not done.",
+            "type": "boolean"
           },
           "child_count": {
             "description": "How many children this child has.",
@@ -4012,6 +4363,14 @@
               "null"
             ]
           },
+          "cancelled": {
+            "default": null,
+            "description": "When a cancelled task was cancelled, as far as its file tells. A daemon from before\ncancelling leaves it out.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "completed": {
             "type": [
               "string",
@@ -4364,11 +4723,102 @@
         ],
         "type": "object"
       },
+      "RestoreAsked": {
+        "description": "The parts of a request that older daemons ignore, word for word.",
+        "properties": {
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "RestoreCopy": {
+        "description": "What a task becomes in another list.",
+        "properties": {
+          "original": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RestoreOriginal"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task itself, when it still exists."
+          },
+          "path": {
+            "description": "`<collection>/<file>`.",
+            "type": "string"
+          },
+          "uid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "uid",
+          "path"
+        ],
+        "type": "object"
+      },
+      "RestoreDestination": {
+        "description": "The list that copies go to.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "RestoreFolder": {
+        "description": "A backup folder named by the user.",
+        "properties": {
+          "own": {
+            "description": "Whether it is the one Twydo writes its backups to.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "Without links.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "own"
+        ],
+        "type": "object"
+      },
       "RestoreItem": {
         "properties": {
           "added": {
             "description": "Not in the selection, but in the family of a task that is.",
             "type": "boolean"
+          },
+          "copy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RestoreCopy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With `to`: the copy. `uid`, `list` and `path` are those of the task in the backup."
           },
           "fields": {
             "description": "What a restore changes in a task that is there now: `before` is the task as it is,\n`after` as it was in the backup. The digest covers it.",
@@ -4415,12 +4865,36 @@
         ],
         "type": "object"
       },
+      "RestoreOriginal": {
+        "properties": {
+          "changed": {
+            "description": "It is not as it was in the backup: the copy is an older version.",
+            "type": "boolean"
+          },
+          "list": {
+            "description": "The name of the list it is in now.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "list",
+          "changed"
+        ],
+        "type": "object"
+      },
       "RestoreParams": {
         "description": "`backup.restore`: starts the job that carries out a preview.",
         "properties": {
           "digest": {
             "description": "The preview's: if a restore would now do something else, it is refused.",
             "type": "string"
+          },
+          "from": {
+            "description": "The preview's.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "id": {
             "description": "The previewed backup's id.",
@@ -4443,6 +4917,17 @@
       },
       "RestorePreview": {
         "properties": {
+          "asked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RestoreAsked"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the client asked for. A daemon that does not repeat `to` or `from` ignored them, and\nthis preview is about something else."
+          },
           "backup": {
             "type": "string"
           },
@@ -4460,6 +4945,13 @@
           "digest": {
             "description": "Stands for everything the plan relied on.",
             "type": "string"
+          },
+          "histories": {
+            "description": "With `to`: repeating tasks that are there already and have completed copies made since\nthe backup, of which only older completed copies are restored.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "items": {
             "items": {
@@ -4479,6 +4971,28 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "store": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RestoreFolder"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The backup folder that was named."
+          },
+          "to": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RestoreDestination"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The list the tasks are copied to."
           },
           "unreadable": {
             "description": "Chosen files that no reader understood when they were backed up, and that differ now.",
@@ -4500,6 +5014,13 @@
       "RestorePreviewParams": {
         "description": "`backup.preview`: what a restore would do, without doing it.",
         "properties": {
+          "from": {
+            "description": "Another backup folder to read, as the daemon sees it: a whole path. Nothing is written\nto it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "description": "A backup id, or `latest`.",
             "type": "string"
@@ -4545,24 +5066,40 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "to": {
+            "description": "A list that exists now, by id or unique name: the tasks are copied there under new UIDs\n(design, section 8.5). Not with `all`.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "type": "object"
       },
       "RestoreState": {
         "description": "What a task of the backup is now (design, section 8.1).",
-        "enum": [
-          "blocked",
-          "same",
-          "unidentified",
-          "read_only",
-          "moved_on",
-          "changed",
-          "elsewhere",
-          "maybe_moved",
-          "missing"
+        "oneOf": [
+          {
+            "enum": [
+              "blocked",
+              "same",
+              "unidentified",
+              "read_only",
+              "moved_on",
+              "changed",
+              "elsewhere",
+              "maybe_moved",
+              "missing"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "still_here",
+            "description": "With `to`: the task itself still exists and nobody asked for a copy of it.",
+            "type": "string"
+          }
         ],
-        "type": "string",
         "x-open": true
       },
       "RetiredBackupView": {
@@ -4902,7 +5439,316 @@
             "$ref": "#/components/schemas/BasedOn"
           },
           "op": {
-            "$ref": "#/components/schemas/Op"
+            "description": "A write operation on the task store.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Create": {
+                    "$ref": "#/components/schemas/NewTask"
+                  }
+                },
+                "required": [
+                  "Create"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "CreateAt": {
+                    "properties": {
+                      "anchor": {
+                        "type": "string"
+                      },
+                      "placement": {
+                        "$ref": "#/components/schemas/Placement"
+                      },
+                      "task": {
+                        "$ref": "#/components/schemas/NewTask"
+                      }
+                    },
+                    "required": [
+                      "task",
+                      "anchor",
+                      "placement"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "CreateAt"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Reorder": {
+                    "properties": {
+                      "anchor": {
+                        "type": "string"
+                      },
+                      "placement": {
+                        "$ref": "#/components/schemas/Placement"
+                      },
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid",
+                      "anchor",
+                      "placement"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Reorder"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Edit": {
+                    "properties": {
+                      "changes": {
+                        "items": {
+                          "$ref": "#/components/schemas/Change"
+                        },
+                        "type": "array"
+                      },
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid",
+                      "changes"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Edit"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Complete": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Complete"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Reopen": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Reopen"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Move": {
+                    "properties": {
+                      "to": {
+                        "type": "string"
+                      },
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid",
+                      "to"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Move"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "Delete": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Delete"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Close a task as not needed, with its open subtasks. A repeating one skips this occurrence.",
+                "properties": {
+                  "Cancel": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Cancel"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Complete a task and cancel its open subtasks.",
+                "properties": {
+                  "CompleteCancelRest": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "CompleteCancelRest"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A new open task made from an existing one, with all its subtasks open and without dates.",
+                "properties": {
+                  "Clone": {
+                    "properties": {
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Clone"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Explicit membership change; collection is always a list id.",
+                "properties": {
+                  "Reparent": {
+                    "properties": {
+                      "collection": {
+                        "type": "string"
+                      },
+                      "parent": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid",
+                      "collection"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Reparent"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The edit form's save: `changes` to the task, then a move to list `to`, as one journal\nentry and one undo step. Either part may be empty (no changes, `to` = `None`).",
+                "properties": {
+                  "Save": {
+                    "properties": {
+                      "changes": {
+                        "items": {
+                          "$ref": "#/components/schemas/Change"
+                        },
+                        "type": "array"
+                      },
+                      "to": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "uid": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "uid",
+                      "changes"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Save"
+                ],
+                "type": "object"
+              }
+            ]
           },
           "request_id": {
             "type": "string"
@@ -5343,6 +6189,10 @@
               "string",
               "null"
             ]
+          },
+          "cancelled": {
+            "description": "Of a `completed` one: cancelled, not done.",
+            "type": "boolean"
           },
           "completed": {
             "description": "The task is completed or cancelled.",
@@ -5905,6 +6755,10 @@
               "string",
               "null"
             ]
+          },
+          "cancelled": {
+            "description": "Of a `completed` one: cancelled, not done.",
+            "type": "boolean"
           },
           "completed": {
             "description": "The task is completed or cancelled: shown done, not tappable on a phone.",
@@ -6610,6 +7464,17 @@
               "string",
               "null"
             ]
+          },
+          "cancelled": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IcalDateTime"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When a cancelled task was cancelled, as far as its file tells; none for any other."
           },
           "collection": {
             "type": "string"
@@ -7474,6 +8339,28 @@
         "schema": {
           "items": {
             "$ref": "#/components/schemas/BackupEntry"
+          },
+          "type": "array"
+        }
+      },
+      "x-lifecycle": false
+    },
+    {
+      "name": "backup.lists",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/BackupListsParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/BackupList"
           },
           "type": "array"
         }
