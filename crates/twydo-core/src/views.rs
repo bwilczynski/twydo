@@ -314,6 +314,27 @@ impl Snapshot {
     pub fn prefs(&self, idx: usize) -> ListPrefs {
         self.config.list_prefs(&self.tasks[idx].collection)
     }
+
+    /// The lists with `task`, one not written yet, and those of its family that decide where a
+    /// view shows it: the tasks above it and the other children of its parent. Returns the
+    /// index of `task` too.
+    pub fn with_draft(&self, task: Task) -> (Snapshot, usize) {
+        let mut tasks = Vec::new();
+        let parent = task.parent.as_deref().and_then(|p| self.find(p));
+        if let Some(p) = parent {
+            let above = std::iter::successors(Some(p), |&i| self.parent(i));
+            tasks.extend(above.map(|i| self.tasks[i].clone()));
+            tasks.extend(self.children(p).iter().map(|&i| self.tasks[i].clone()));
+        }
+        let idx = tasks.len();
+        tasks.push(task);
+        let report = LoadReport {
+            collections: self.collections.clone(),
+            tasks,
+            ..LoadReport::default()
+        };
+        (Snapshot::new(report, self.config.clone()), idx)
+    }
 }
 
 /// Cut the parent link of every task that lies on a cycle, marking it broken.
@@ -742,6 +763,54 @@ fn eligible(s: &Snapshot, idx: usize, v: &View, c: &Clock) -> bool {
         }
         View::Search | View::Filter(_) => false,
     }
+}
+
+/// Why a view does not count an open task among its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftOut {
+    /// The list is archived, hidden or switched off for this view.
+    ByList,
+    /// Today: neither due nor started by now.
+    NotYet,
+    /// Next N Days, without a due date.
+    NoDue,
+    /// Next N Days: due after them.
+    DueLater,
+    /// Done has closed tasks only.
+    Open,
+    /// A list view of another list.
+    OtherList,
+    /// Not among the results of a query.
+    NoHit,
+}
+
+/// Why the open task `idx` does not belong to view `v` on its own merits; `None` when it does.
+/// `hits` are the results that a search or a filter shows.
+pub fn left_out(
+    s: &Snapshot,
+    idx: usize,
+    v: &View,
+    hits: &Hits,
+    now: DateTime<Tz>,
+) -> Option<LeftOut> {
+    if matches!(v, View::Search | View::Filter(_)) {
+        return (!hits.contains(idx)).then_some(LeftOut::NoHit);
+    }
+    if eligible(s, idx, v, &Clock::new(now)) {
+        return None;
+    }
+    let p = s.prefs(idx);
+    let visible = !p.archived && !p.hidden;
+    Some(match v {
+        View::Done => LeftOut::Open,
+        View::List(_) => LeftOut::OtherList,
+        View::Today if visible && p.show_in_today => LeftOut::NotYet,
+        View::NextDays(_) if visible && p.show_in_all => match s.tasks[idx].due {
+            None => LeftOut::NoDue,
+            Some(_) => LeftOut::DueLater,
+        },
+        _ => LeftOut::ByList,
+    })
 }
 
 fn counts_with(s: &Snapshot, v: &View, c: &Clock) -> Counts {

@@ -3,6 +3,7 @@
 
 mod backups;
 mod command;
+mod draft;
 mod drawn;
 mod filters;
 mod find;
@@ -22,6 +23,7 @@ pub use backups::{
     RestorePreview, replaces,
 };
 pub(crate) use command::command_help;
+pub use draft::{Draft, Unread};
 pub use drawn::{Drawn, WriteTarget};
 pub(crate) use hint::Offer;
 pub use lookup::{DaemonLookup, FileLookup, Lookup};
@@ -50,7 +52,7 @@ use twydo_core::dateinput::{DueShift, shift_due};
 use twydo_core::details::series_text;
 use twydo_core::edit::{Change, Op};
 use twydo_core::form::Form;
-use twydo_core::model::Status;
+use twydo_core::model::{Status, Task};
 use twydo_core::own::{DueSave, due_save, movable_rule};
 use twydo_core::sync::resolve::Keep;
 use twydo_core::views::{Expansion, NEXT_7_DAYS, Row, Snapshot, View};
@@ -372,6 +374,12 @@ const BEHIND_OVERLAY: &str = "xXtT[]{}duimroOac JK<>#";
 /// How long a success message stays.
 const MESSAGE_SECS: i64 = 5;
 
+/// Whether the `/` filter `needle`, in lowercase, keeps `t`.
+fn holds(t: &Task, needle: &str) -> bool {
+    let has = |text: &str| text.to_lowercase().contains(needle);
+    has(&t.summary) || t.description.as_deref().is_some_and(has)
+}
+
 impl App {
     pub fn new(snapshot: Snapshot, now: DateTime<Tz>) -> App {
         let mut app = App {
@@ -497,13 +505,7 @@ impl App {
             .flat_map(|(_, rows)| rows)
             .filter(|r| match &needle {
                 None => true,
-                Some(q) => {
-                    let t = &self.snapshot.tasks[r.task];
-                    t.summary.to_lowercase().contains(q)
-                        || t.description
-                            .as_ref()
-                            .is_some_and(|d| d.to_lowercase().contains(q))
-                }
+                Some(q) => holds(&self.snapshot.tasks[r.task], q),
             })
             .collect()
     }

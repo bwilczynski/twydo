@@ -9,13 +9,14 @@ use ratatui::widgets::Paragraph;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use twydo_core::format::relative_date;
 use twydo_core::sync::report::force_name;
 use twydo_core::views::View;
 use twydo_daemon::protocol::methods::WireCollState;
 use twydo_daemon::server::sessions::QUEUED;
 
-use super::{dim, flatten, hint, list_name, tasks, theme, truncate, view_name};
-use crate::app::{App, Mode, Pane};
+use super::{NO_DUE, dim, flatten, hint, list_name, tasks, theme, truncate, view_name};
+use crate::app::{App, Draft, Mode, Pane};
 use crate::form::{EditForm, Field, Spot};
 use crate::lineedit;
 
@@ -148,14 +149,8 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
             };
             ("SEARCH", Some(hint.to_string()))
         }
-        Mode::Insert if let Some(row) = &app.new_row => {
-            let list = list_name(&app.snapshot, &row.target.collection);
-            let hint = match &row.error {
-                Some(e) => format!("{e} · Enter save  Esc cancel"),
-                None => format!("New task in {list} · Enter save  Tab more  Esc cancel"),
-            };
-            ("INSERT", Some(hint))
-        }
+        // Fitted below, once the width left for it is known.
+        Mode::Insert if app.new_row.is_some() => ("INSERT", Some(String::new())),
         Mode::Insert if app.list_form.is_some() => (
             "INSERT",
             Some("Tab next action  Ctrl-s save to CalDAV  Esc close".into()),
@@ -189,6 +184,17 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
             ("INSERT", Some(hint.to_string()))
         }
     };
+    let badge = vec![
+        Span::styled(format!(" {label} "), theme::badge()),
+        Span::raw(" "),
+    ];
+    let badge_w: usize = badge.iter().map(|s| s.content.width()).sum();
+    let avail = usize::from(area.width).saturating_sub(badge_w);
+    // Where a new task goes, or why the view will not show it: kept whole before the warnings.
+    let (prompt, draft_kept) = match draft_prompt(app, prompt.as_deref(), avail) {
+        Some((text, keep)) => (Some(text), Some(keep)),
+        None => (prompt, None),
+    };
     let mut pos = view_name(&app.snapshot, &app.view);
     // The task cursor is not the active one while the sidebar has focus, and a wrong query
     // has none.
@@ -198,10 +204,6 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
         pos.push_str(&format!("·{at}/{rows}"));
     }
 
-    let badge = vec![
-        Span::styled(format!(" {label} "), theme::badge()),
-        Span::raw(" "),
-    ];
     let mut rest = warnings(app);
     // The `/` or `:` prompt gets the width the badge and warnings leave, with its cursor in
     // view; it goes before the focus label and the position.
@@ -215,7 +217,6 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
     // Warnings give way to the prompt, or to a short pane's query error, when both do not fit:
     // that keeps what it needs, up to half the line after the badge (at least 12 cells on a
     // narrow one), and the warnings are cut to what remains.
-    let avail = (area.width as usize).saturating_sub(width(&badge));
     let error_first = app.mode == Mode::Query || error_first(app, task_rows);
     let under_shown =
         error_first || (app.mode == Mode::Normal && moving(app).is_none() && app.message.is_none());
@@ -239,7 +240,8 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
         .and_then(|m| match app.asking() {
             true => Some(answers(m).width()),
             false => Outcome::of(m).map(|o| o.kept(avail)),
-        });
+        })
+        .or(draft_kept);
     if let Some(needs) = needs.or(kept) {
         let least = kept.unwrap_or(0).max(avail / 2).max(avail.min(12));
         let reserve = needs.min(least).min(avail);
@@ -313,6 +315,78 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
         let r = Rect::new(area.x + area.width - w, area.y, w, area.height.min(1));
         f.render_widget(Paragraph::new(pos).alignment(Alignment::Right), r);
     }
+}
+
+/// What the line says of a task not saved yet, in at most `room` cells, and how many of them the
+/// warnings must leave. `None` when `prompt` stays as it is: a question, or a card whose task the
+/// view will show.
+fn draft_prompt(app: &App, prompt: Option<&str>, room: usize) -> Option<(String, usize)> {
+    if app.mode != Mode::Insert {
+        return None;
+    }
+    if let Some(row) = &app.new_row {
+        let text = match &row.error {
+            Some(why) => refused_prompt(&flatten(why), room),
+            None => row_prompt(app, &app.draft()?, room),
+        };
+        let width = cells(&text);
+        return Some((text, width));
+    }
+    let form = app.form.as_ref()?;
+    if form.discarding || form.due_question.is_some() || form.shown_help().is_some() {
+        return None;
+    }
+    let why = app.draft()?.hidden?;
+    let keep = cells(&why).min(room);
+    let text = format!("{why} · {}", prompt.unwrap_or_default());
+    Some((cut_text(&text, room), keep))
+}
+
+/// Why the new row's save was refused, and the keys when they fit after it.
+fn refused_prompt(why: &str, room: usize) -> String {
+    let whole = format!("{why} · Enter save  Esc cancel");
+    if cells(&whole) <= room {
+        whole
+    } else {
+        cut_text(why, room)
+    }
+}
+
+/// The new row's line: where the task goes and its due date, then the keys; or, when the view
+/// will not show it, the reason and the key to the card. The keys at the end go first, then the
+/// name is cut.
+fn row_prompt(app: &App, draft: &Draft, room: usize) -> String {
+    let t = &draft.task;
+    let snap = &app.snapshot;
+    let (under, name) = match t.parent.as_deref().and_then(|p| snap.find(p)) {
+        Some(p) => ("Under ", flatten(&snap.tasks[p].summary)),
+        None => ("", flatten(&list_name(snap, &t.collection))),
+    };
+    let due = t.due.as_ref().map_or_else(
+        || NO_DUE.to_string(),
+        |d| format!("Due {}", relative_date(d, app.now)),
+    );
+    let (facts, keys): (_, &[&str]) = match &draft.hidden {
+        Some(why) => (
+            format!(" · {due} · {why} · Tab card"),
+            &["  Enter save  Esc cancel", "  Enter save", ""],
+        ),
+        None => (
+            format!(" · {due}"),
+            &[
+                " · Enter save  Tab more  Esc cancel",
+                " · Enter save  Tab more",
+                " · Enter save",
+                "",
+            ],
+        ),
+    };
+    let left = room.saturating_sub(cells(under) + cells(&facts));
+    let keys = keys.iter().find(|k| cells(&name) + cells(k) <= left);
+    // The name keeps a cell, and what does not fit after it is cut at the end.
+    let name = cut_text(&name, left.max(1));
+    let line = format!("{under}{name}{facts}{}", keys.unwrap_or(&""));
+    cut_text(&line, room)
 }
 
 /// A question about a task in at most `room` cells, if it can be: the quoted title gives way
@@ -410,7 +484,7 @@ impl<'a> Outcome<'a> {
 const WAITS: &str = " · queued";
 
 /// `text` in at most `room` cells as drawn, ending in `…` when cut.
-fn cut_text(text: &str, room: usize) -> String {
+pub(crate) fn cut_text(text: &str, room: usize) -> String {
     if cells(text) <= room {
         return text.to_string();
     }

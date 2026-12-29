@@ -2239,13 +2239,13 @@ fn status_line_names_target() {
     let s = status(&mut a);
     assert!(s.contains(" INSERT "), "{s}");
     assert!(
-        s.contains("New task in Inbox · Enter save  Tab more  Esc cancel"),
+        s.contains("Inbox · Due Today · Enter save  Tab more  Esc cancel"),
         "{s}"
     );
     a.handle_key(code(KeyCode::Esc));
     on_rent(&mut a);
     a.handle_key(key('o'));
-    assert!(status(&mut a).contains("New task in Bills ·"));
+    assert!(status(&mut a).contains("Bills · No due date ·"));
 }
 
 #[test]

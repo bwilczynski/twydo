@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 
+use chrono_tz::Tz;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use twydo_core::edit::{NewTask, Op, Placement};
 use twydo_core::views::{View, default_list};
@@ -28,6 +29,15 @@ pub struct NewRow {
     pub anchor: Option<String>,
     /// Why the last save was refused; typing clears it.
     pub error: Option<String>,
+}
+
+impl NewRow {
+    /// The card that saves what the row says.
+    pub(super) fn to_form(&self, tz: Tz) -> EditForm {
+        let mut form = EditForm::new_task(self.target.clone(), self.title.clone(), tz);
+        form.insertion = self.insertion.clone();
+        form
+    }
 }
 
 /// A create on its way to the store, to find the new task in the reload that follows.
@@ -206,9 +216,7 @@ impl App {
             self.close_row();
             return Outcome::Continue;
         }
-        let mut form =
-            EditForm::new_task(row.target.clone(), row.title.clone(), self.snapshot.tz());
-        form.insertion = row.insertion.clone();
+        let form = row.to_form(self.snapshot.tz());
         let saved = form.save(self.now.date_naive(), &self.snapshot.config.work_days);
         let row = self.new_row.as_mut().expect("row is open");
         match saved {
@@ -229,8 +237,7 @@ impl App {
         let Some(row) = self.new_row.take() else {
             return;
         };
-        let mut form = EditForm::new_task(row.target, row.title, self.snapshot.tz());
-        form.insertion = row.insertion;
+        let mut form = row.to_form(self.snapshot.tz());
         if let Some(next) = form.fields().get(1) {
             form.set_focus(*next);
         }

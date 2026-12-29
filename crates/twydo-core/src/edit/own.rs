@@ -1,6 +1,7 @@
 //! Field edits in Twydo storage. Untouched lines retain their bytes.
 
 use std::fmt;
+use std::path::Path;
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
 use chrono_tz::Tz;
@@ -13,13 +14,13 @@ use super::{
 use crate::dateinput::local_parts;
 use crate::ical::value::{IcalDateTime, escape_text, format_date_time, parse_date_time};
 use crate::ical::{Calendar, Component, Param, Property, new_calendar};
-use crate::model::AlertOffset;
 use crate::model::alert::CustomAlert;
 use crate::model::fields::{CustomField, read_fields};
 use crate::model::own::{
     SERIES_DUE, custom_alert, instant_in, repeat_problem, series_due, until_fits,
 };
 use crate::model::repeat::{End, RRule};
+use crate::model::{AlertOffset, Task};
 use crate::recur::{self, DayEdit};
 
 mod clone;
@@ -269,6 +270,14 @@ pub fn new_task(
     }
     let notes = apply_changes(&mut cal, &changes, now, tz)?;
     Ok((cal, notes))
+}
+
+/// `t` as the reader gives it back once [`new_task`] has written it, without writing it.
+pub fn draft(t: &NewTask, now: DateTime<Utc>, tz: Tz) -> Result<Task, EditError> {
+    let (cal, _) = new_task(t, "draft", None, now, tz)?;
+    crate::model::own::tasks_from_calendar(&cal, &t.collection, Path::new(""))
+        .pop()
+        .ok_or(EditError::NoTodo)
 }
 
 fn unsupported(msg: impl Into<String>) -> EditError {

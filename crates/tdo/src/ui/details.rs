@@ -8,16 +8,18 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Padding, Paragraph, Wrap};
 use twydo_core::details::{alert_lines, repeat_text, repeats, series_text, subtask_count};
 use twydo_core::format::{past_date, relative_date};
-use twydo_core::model::Status;
+use twydo_core::ical::value::IcalDateTime;
 use twydo_core::model::fields::{CustomField, Per, Unclear};
 use twydo_core::model::tags::shown;
+use twydo_core::model::{Status, Task};
 use twydo_core::views::compare_items;
 use unicode_width::UnicodeWidthStr;
 
 use super::conflicts::shown_name;
 use super::tasks::{glyph, type_mark};
-use super::{dim, label_column, list_name, pad, pane_block, theme, truncate};
-use crate::app::{App, Pane};
+use super::{NO_DUE, dim, flatten, label_column, list_name, pad, pane_block, theme, truncate};
+use crate::app::{App, Draft, Pane, Unread};
+use crate::form::Field;
 
 fn field(label: &str, value: String, column: usize) -> Line<'static> {
     Line::from(vec![
@@ -66,6 +68,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(block, area);
     // The sidebar's cursor is on a view or list, not on a task.
     if app.focus == Pane::Sidebar {
+        return;
+    }
+    if let Some(draft) = app.draft() {
+        let page = Paragraph::new(draft_lines(app, &draft)).wrap(Wrap { trim: false });
+        f.render_widget(page, inner);
         return;
     }
     let Some(idx) = app.selected() else {
@@ -144,11 +151,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         ));
     }
     lines.extend(children(app, idx));
-    if let Some(notes) = t.description.as_deref().filter(|n| !n.trim().is_empty()) {
-        lines.push(Line::raw(""));
-        lines.push(Line::styled("── Notes ──", dim()));
-        lines.extend(notes.lines().map(|l| Line::raw(l.to_string())));
-    }
+    lines.extend(notes(t));
     let page = Paragraph::new(lines).wrap(Wrap { trim: false });
     let rows = page.line_count(inner.width);
     app.details_max.set(
@@ -156,6 +159,60 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
             .min(u16::MAX as usize) as u16,
     );
     f.render_widget(page.scroll((app.details_offset(), 0)), inner);
+}
+
+/// A task not saved yet, in the words of a saved one, and why the view would not show it.
+fn draft_lines(app: &App, draft: &Draft) -> Vec<Line<'static>> {
+    let t = &draft.task;
+    let tz = app.snapshot.tz();
+    let column = label_column(std::iter::empty());
+    let field = |label: &str, value: String| field(label, value, column);
+    let unread = |what: Unread| {
+        let (_, text) = draft.unread.iter().find(|(u, _)| *u == what)?;
+        Some(text.clone())
+    };
+    let date = |d: &IcalDateTime| relative_date(d, app.now);
+
+    let title = if t.summary.is_empty() {
+        Line::styled("New task", dim())
+    } else {
+        Line::styled(
+            flatten(&t.summary),
+            Style::new().add_modifier(Modifier::BOLD),
+        )
+    };
+    let mut lines = vec![
+        title,
+        Line::raw(""),
+        field("List", list_name(&app.snapshot, &t.collection)),
+    ];
+    if let Some(p) = t.parent.as_deref().and_then(|p| app.snapshot.find(p)) {
+        lines.push(field("Parent", flatten(&app.snapshot.tasks[p].summary)));
+    }
+    let due = t.due.as_ref().map(date);
+    let due = unread(Unread::Builtin(Field::Due)).or(due);
+    lines.push(field("Due", due.unwrap_or_else(|| NO_DUE.into())));
+    let repeat = unread(Unread::Builtin(Field::Repeat)).or_else(|| repeat_text(t, tz));
+    lines.extend(repeat.map(|text| field("Repeat", text)));
+    let start = unread(Unread::Builtin(Field::Start)).or_else(|| t.start.as_ref().map(date));
+    lines.extend(start.map(|text| field("Start", text)));
+    let tags: Vec<String> = t.tags.iter().map(|t| shown(t)).collect();
+    let tags = unread(Unread::Tags).or((!tags.is_empty()).then(|| tags.join(" ")));
+    lines.extend(tags.map(|text| field("Tags", text)));
+    if let Some(why) = &draft.hidden {
+        lines.push(Line::styled(format!("! {why}"), theme::warning()));
+    }
+    lines.extend(notes(t));
+    lines
+}
+
+fn notes(t: &Task) -> Vec<Line<'static>> {
+    let Some(notes) = t.description.as_deref().filter(|n| !n.trim().is_empty()) else {
+        return Vec::new();
+    };
+    let mut lines = vec![Line::raw(""), Line::styled("── Notes ──", dim())];
+    lines.extend(notes.lines().map(|l| Line::raw(l.to_string())));
+    lines
 }
 
 /// A parent's tasks: the open ones in sibling order, then how many are done, then how to
