@@ -6,6 +6,7 @@ mod card;
 pub(crate) mod conflicts;
 mod details;
 mod filtercard;
+mod help;
 mod hint;
 mod listcard;
 mod picker;
@@ -73,7 +74,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     status::render(f, bottom, app, tasks::rows_inside(mid));
     for overlay in overlays(app) {
         match overlay {
-            Overlay::Help => render_help(f, area, &app.snapshot),
+            Overlay::Help => help::render(f, area, app),
             Overlay::Errors => render_errors(f, area, app),
             Overlay::Conflicts => conflicts::render(f, area, app),
             Overlay::Card => {
@@ -110,9 +111,10 @@ enum Overlay<'a> {
 fn overlays(app: &App) -> Vec<Overlay<'_>> {
     let recovery = app.recovery.is_some() || app.confirmation.is_some();
     [
-        app.show_help.then_some(Overlay::Help),
         app.show_errors.then_some(Overlay::Errors),
         app.show_conflicts.then_some(Overlay::Conflicts),
+        // Over the two panels it can be opened on.
+        app.show_help.then_some(Overlay::Help),
         app.form.is_some().then_some(Overlay::Card),
         app.picker.as_ref().map(Overlay::Picker),
         app.list_form.as_ref().map(Overlay::ListForm),
@@ -307,140 +309,4 @@ fn label_column<'a>(names: impl Iterator<Item = &'a str>) -> usize {
         .map(|n| flatten(conflicts::shown_name(n)).width())
         .max();
     widest.map_or(8, |w| (w + 2).clamp(8, 14))
-}
-
-const HELP: &[(&str, &str, bool)] = &[
-    ("j/k  gg/G  Ctrl-d/u", "move (in Details: scroll)", false),
-    ("h/l  Tab", "focus pane", false),
-    ("Sidebar o / i / dd", "create / edit / delete list", false),
-    (
-        ":lists",
-        "manage lists, including hidden and archived",
-        false,
-    ),
-    ("Enter", "expand/collapse a parent", false),
-    (
-        "Enter on a leaf, i",
-        "edit task in a card (Tab fields, Enter save, ? formats)",
-        false,
-    ),
-    ("x  Space", "toggle done", false),
-    (
-        "X",
-        "cancel: not needed; a repeating task skips this one",
-        false,
-    ),
-    (
-        "o  O",
-        "new task below / above (Enter save, Tab card)",
-        false,
-    ),
-    ("J  K", "reorder nested items down/up (Tasks pane)", false),
-    ("c", "clone: a new open task with its subtasks", false),
-    ("dd", "delete", false),
-    ("u  Ctrl-r", "undo / redo", false),
-    ("t  T", "due today / tomorrow, this one only", false),
-    (
-        "]  [  }  {",
-        "due +1/-1 day, +1/-1 week, this one only",
-        false,
-    ),
-    ("m", "choose a list or parent (type to filter)", false),
-    (
-        "m",
-        "move the list or filter within its heading (sidebar)",
-        false,
-    ),
-    (
-        ">>  <<",
-        "indent / outdent in list views (evidence gated)",
-        false,
-    ),
-    ("r", "card on the Repeat field", false),
-    ("A", "card on the Alert field", false),
-    ("F", "card on the first this-time field", false),
-    ("#", "card on the Tags row", false),
-    ("a", "add items to a project or checklist", false),
-    ("f", "search all tasks (Enter results, Esc back)", false),
-    ("Ctrl-s in Search", "save the search as a filter", false),
-    (
-        "f / i / dd on filter",
-        "search with it / edit / delete",
-        false,
-    ),
-    ("/  n  N", "search in view", false),
-    (
-        "/ in the sidebar",
-        "find an entry (Enter opens, Esc back)",
-        false,
-    ),
-    ("0-5", "", false),
-    (":list <name>  :q", "open list / quit", false),
-    (
-        ":errors",
-        "unreadable files and sync errors (j/k scroll)",
-        false,
-    ),
-    (
-        ":discover",
-        "find lists created on another device, then sync",
-        false,
-    ),
-    (
-        ":forget-list [list]",
-        "confirm remote deletion and preserve local copy",
-        false,
-    ),
-    (
-        ":recover [id destination]",
-        "browse backups / recover into an existing list",
-        false,
-    ),
-    (
-        ":sync  :sync! <list>",
-        "sync / apply an emptied list",
-        false,
-    ),
-    (
-        ":backups",
-        "what changed since a backup, and restore from it",
-        false,
-    ),
-    (
-        ":conflicts",
-        "resolve sync conflicts (l local, r remote)",
-        false,
-    ),
-    ("?  Esc", "toggle help / clear", false),
-];
-
-fn render_help(f: &mut Frame, area: Rect, snap: &twydo_core::views::Snapshot) {
-    let rect = overlay_rect(area, 70, HELP.len() as u16 + 2);
-    let lines: Vec<Line> = HELP
-        .iter()
-        .map(|(keys, what, gated)| {
-            // The number keys follow the storage format.
-            let (keys, what) = match *keys {
-                "0-5" => crate::app::numbered_help(snap),
-                k => (k.to_string(), (*what).to_string()),
-            };
-            let mut spans = vec![
-                Span::styled(pad(&keys, 21), theme::accent()),
-                Span::raw(what),
-            ];
-            if *gated {
-                spans.push(Span::styled(" (after gate)", dim()));
-            }
-            Line::from(spans)
-        })
-        .collect();
-    f.render_widget(Clear, rect);
-    f.render_widget(
-        Paragraph::new(lines).block(
-            Block::bordered()
-                .border_type(BorderType::Rounded)
-                .title(" Help "),
-        ),
-        rect,
-    );
 }

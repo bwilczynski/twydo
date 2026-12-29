@@ -262,8 +262,9 @@ fn an_empty_search_view_opens_in_its_line() {
 #[test]
 fn slash_closes_what_covers_the_sidebar() {
     let mut a = app();
-    press(&mut a, "?/");
-    assert!(!a.show_help);
+    a.show_errors = true;
+    press(&mut a, "/");
+    assert!(!a.show_errors);
     assert_eq!(a.mode, Mode::Find);
 }
 

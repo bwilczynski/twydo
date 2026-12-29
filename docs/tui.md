@@ -1,7 +1,7 @@
 # The TUI
 
 `tdo` (or `tdo tui`) opens the terminal UI through the daemon for the selected config and vdir.
-`?` shows the current key list.
+`?` shows the keys and commands.
 
 ![The Twydo TUI](demo/tui.gif)
 
@@ -91,7 +91,7 @@ gets no answer within 8 seconds, it says
 | `Enter` on a parent | expand or collapse its items, in every view |
 | `f` | [search](#search) across all lists, from any pane; on a saved filter, with its query |
 | `/`, then `n` / `N` | with Tasks or Details focused, filter the current view by title and notes; `Enter` keeps the filter, `Esc` clears it. The pane's title shows it while it is on (`Today · /water · Esc clear`); when it hides every task, the pane says how many. The filter is edited like any [text field](#editing-text) |
-| `?` | help; `Esc` closes it |
+| `?` | help: the keys by where they work, the focused pane first, then the commands. `j` / `k`, the arrows, `Ctrl-d` / `Ctrl-u` and `gg` / `G` scroll it; `Esc` or `?` closes it and changes nothing else. Every other key but `Ctrl-c` does nothing while it is open |
 
 ### Finding a sidebar entry
 

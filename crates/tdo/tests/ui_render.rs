@@ -388,7 +388,7 @@ fn modes_help_and_messages_render() {
     a.show_help = true;
     let t = text(&render(&mut a, 120, 40));
     assert!(t.contains("Help"), "{t}");
-    assert!(t.contains("reorder nested items"), "{t}");
+    assert!(t.contains("reorder subtasks"), "{t}");
     assert!(t.contains("toggle done"), "{t}");
 }
 
@@ -396,12 +396,12 @@ fn modes_help_and_messages_render() {
 fn help_lists_new_keys() {
     let mut a = app();
     a.show_help = true;
-    let t = text(&render(&mut a, 120, 40));
+    let t = text(&render(&mut a, 120, 100));
     for key in ["o  O", "a ", "c  ", "r ", "#  "] {
         assert!(t.contains(key), "help lacks {key:?}: {t}");
     }
     assert!(t.contains("new task below / above"), "{t}");
-    assert!(t.contains("add items to a project or checklist"), "{t}");
+    assert!(t.contains("add a subtask"), "{t}");
     assert!(!t.contains("change type"), "{t}");
 }
 
@@ -4288,7 +4288,7 @@ fn sidebar_shows_search_after_done() {
 fn help_names_the_search_key() {
     let mut a = app();
     a.show_help = true;
-    let t = text(&render(&mut a, 140, 50));
+    let t = text(&render(&mut a, 140, 100));
     assert!(t.contains("search all tasks"), "{t}");
 }
 

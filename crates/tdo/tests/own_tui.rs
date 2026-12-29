@@ -143,7 +143,7 @@ fn number_keys_skip_scheduled() {
     press(&mut a, "1");
     assert_eq!(a.view, View::Today);
     press(&mut a, "?");
-    let help = render(&mut a, 120, 60);
+    let help = render(&mut a, 120, 100);
     assert!(help.contains("0-4"), "{help}");
     assert!(help.contains("Inbox Today Next 7 Days All Done"), "{help}");
     assert!(!help.contains("Scheduled"), "{help}");
