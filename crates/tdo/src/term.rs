@@ -386,10 +386,14 @@ pub fn handle(app: &mut App, session: &mut Session, update: Update) {
 /// run shows them.
 ///
 /// A question waits for its answer first: the next key gives it, so it must stay in sight. So
-/// does what was said of a write that is still queued, for the seconds it shows. Refusals that
-/// do not fit beside what is on the line wait until that is dismissed.
+/// does what was said of a write that is still queued, for the seconds it shows, and what is said
+/// of a lost connection, which the next one clears. Refusals that do not fit beside what is on
+/// the line wait until that is dismissed.
 fn show_refusals(app: &mut App, session: &mut Session) {
     if session.unshown.is_empty() || app.asking() {
+        return;
+    }
+    if session.down.is_some() && app.message == session.down {
         return;
     }
     let visible = ui::message_visible(app);
@@ -848,6 +852,33 @@ mod tests {
         assert_eq!(app.message, None);
         app.resize(80, 24);
         handle(&mut app, &mut session, Update::Status(status()));
+        assert_eq!(app.message.as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn a_refusal_waits_for_the_connection_and_does_not_keep_the_down_message() {
+        let (mut app, mut session) = inbox();
+        app.resize(12, 24);
+        handle(
+            &mut app,
+            &mut session,
+            Update::Status(refusal("op-1", "first")),
+        );
+        let down = "daemon not running: gone; retrying";
+        handle(&mut app, &mut session, Update::Down(down.into()));
+        app.resize(120, 24);
+        show_refusals(&mut app, &mut session);
+        assert_eq!(app.message.as_deref(), Some(down));
+        assert_eq!(session.unshown.len(), 1, "not acknowledged");
+
+        handle(
+            &mut app,
+            &mut session,
+            Update::Connected {
+                epoch: "e".into(),
+                restarted: false,
+            },
+        );
         assert_eq!(app.message.as_deref(), Some("first"));
     }
 
