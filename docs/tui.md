@@ -222,6 +222,12 @@ cursor at its end each time it gets focus. On the list card's colour, bare `←`
 presets instead. `Alt` keys and modified arrows depend on the terminal: on macOS, set the
 terminal to use Option as Meta.
 
+Outside the text fields, `Alt` with a character is bound to nothing: `Alt-x` does not complete a
+task, `Alt-d` is neither half of `dd`, and neither answers a question. It counts as any other key
+that does nothing, so it ends a `dd` or `gg` begun and drops the question about subtasks. The same
+goes everywhere for a `Ctrl` key with a further modifier, and `Shift` only tells which character
+was typed.
+
 ### Commands
 
 | Command | What it does |

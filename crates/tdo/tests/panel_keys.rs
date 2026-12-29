@@ -258,3 +258,16 @@ fn an_unhandled_key_says_nothing_about_a_row_that_changed_behind_the_panel() {
         }
     }
 }
+
+#[test]
+fn a_modified_character_is_no_panel_command() {
+    let mut a = app(true);
+    run(&mut a, CONFLICTS);
+    let alt = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
+    for c in "lrcj:?fq".chars() {
+        assert_eq!(a.handle_key(alt(c)), Outcome::Continue, "{c:?}");
+        assert!(a.show_conflicts && !a.show_help, "{c:?}");
+        assert_eq!(a.mode, Mode::Normal, "{c:?}");
+    }
+    assert_eq!(a.conflict_cursor, 0);
+}
