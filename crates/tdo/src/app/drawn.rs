@@ -13,7 +13,7 @@ use twydo_core::views::{Row, Snapshot};
 
 use super::backups::PanelSeen;
 use super::find::Seen;
-use super::{App, BEHIND_OVERLAY, Mode, Outcome, Pane};
+use super::{App, BEHIND_OVERLAY, Mode, Outcome, Pane, answers};
 use crate::write::Request;
 
 pub(super) const VIEW_CHANGED: &str = "the view changed; check the selection and try again";
@@ -300,6 +300,19 @@ impl App {
             if self.message.is_none() || self.message == drawn.message {
                 self.message = Some(VIEW_CHANGED.into());
             }
+            return Outcome::Continue;
+        }
+        // It answers or dismisses a question that a message has replaced since the frame: the
+        // message stays, as asking again or `Esc` would hide it unread.
+        if !ctrl
+            && drawn
+                .asked
+                .is_some_and(|asked| answers(asked, k.code) || k.code == KeyCode::Esc)
+            && current.asked.is_none()
+            && self.message.is_some()
+            && self.message != drawn.message
+        {
+            self.drop_pending();
             return Outcome::Continue;
         }
         // Keys the conflicts panel does not take still reach the task behind it.

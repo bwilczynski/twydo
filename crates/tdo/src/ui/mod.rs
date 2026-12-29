@@ -139,6 +139,11 @@ pub(crate) fn message_visible(app: &App) -> bool {
     overlays(app).iter().all(free) && status::shows_message(app)
 }
 
+/// Whether the line has room for what a question says to press: the warnings give way to it.
+pub(crate) fn question_visible(app: &App) -> bool {
+    status::shows_question(app)
+}
+
 /// Whether all of `text` fits in the place the status line has for a message.
 pub(crate) fn message_fits(app: &App, text: &str) -> bool {
     status::cells(text) <= status::message_room(app)

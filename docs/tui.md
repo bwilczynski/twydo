@@ -145,6 +145,9 @@ for a sync does not count when it appears, so `]]]` keeps working; anything else
 does. On a terminal too short to show the selected conflict or preserved list, the keys that choose it
 do nothing.
 
+A question on the status line (`dd`, `x` or `X` on a parent with open subtasks) can be answered only while it
+is there. When another message takes its place, press the key again to be asked again.
+
 ### Cancelling a task
 
 `X` closes a task you do not need ([what is written](tasks.md#cancelling)). The row gets `✗`.

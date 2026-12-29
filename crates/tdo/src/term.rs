@@ -387,7 +387,7 @@ pub fn handle(app: &mut App, session: &mut Session, update: Update) {
 ///
 /// A question waits for its answer first: the next key gives it, so it must stay in sight. So
 /// does what was said of a write that is still queued, for the seconds it shows. Refusals that
-/// do not fit beside those on the line wait until these are dismissed.
+/// do not fit beside what is on the line wait until that is dismissed.
 fn show_refusals(app: &mut App, session: &mut Session) {
     if session.unshown.is_empty() || app.asking() {
         return;
@@ -405,28 +405,23 @@ fn show_refusals(app: &mut App, session: &mut Session) {
     if !visible {
         return;
     }
-    let told = app
+    let beside = app
         .message
         .clone()
-        .filter(|m| session.told.as_ref() == Some(m));
+        .filter(|m| session.told.as_ref() == Some(m) || session.stays(m));
     let line = |n: usize| {
         let new = session.unshown[..n].iter().map(|(_, text)| text.as_str());
-        new.chain(told.as_deref())
+        new.chain(beside.as_deref())
             .collect::<Vec<_>>()
             .join(SEPARATOR)
     };
-    let least = usize::from(told.is_none());
+    let least = usize::from(beside.is_none());
     let fits = |n: &usize| *n == least || ui::message_fits(app, &line(*n));
     let n = (least..=session.unshown.len()).take_while(fits).last();
     let Some(n) = n.filter(|n| *n > 0) else {
         return;
     };
-    let mut shown = line(n);
-    if told.is_none()
-        && let Some(said) = app.message.take().filter(|m| session.stays(m))
-    {
-        shown = format!("{shown}{SEPARATOR}{said}");
-    }
+    let shown = line(n);
     let ids = session.unshown.drain(..n).map(|(id, _)| id).collect();
     session.link.send(Command::Ack(ids));
     session.told = Some(shown.clone());
@@ -499,8 +494,9 @@ fn status_update(app: &mut App, session: &mut Session, status: ClientSync) {
     if notes != session.notes {
         if !notes.is_empty() {
             let mut shown = notes.clone();
-            // Refusals about to be shown keep what the line said.
-            if session.unshown.len() > before {
+            // Refusals about to be shown keep what the line said, but for a question: beside a note
+            // it can no longer be answered.
+            if session.unshown.len() > before && !app.asking() {
                 shown.extend(app.message.take().filter(|m| session.stays(m)));
             }
             app.message = Some(shown.join(" \u{b7} "));
@@ -888,6 +884,42 @@ mod tests {
         let shown = app.message.unwrap();
         assert!(shown.starts_with("Not saved: "), "{shown}");
         assert!(shown.contains(" · Configuration changed (vdir)"), "{shown}");
+    }
+
+    #[test]
+    fn a_note_and_a_refusal_together_leave_no_question_that_cannot_be_answered() {
+        let (mut app, mut session) = inbox();
+        app.ask('D', "delete \"Trip\"? d to confirm".into());
+        let mut s = refusal("op-1", "Not saved: \"Rake\"");
+        s.drain_error = Some("disk full".into());
+        handle(&mut app, &mut session, Update::Status(s));
+        assert!(!app.asking());
+        let shown = app.message.as_deref();
+        assert_eq!(
+            shown,
+            Some("Not saved: \"Rake\" · queued edits not saved: disk full")
+        );
+    }
+
+    #[test]
+    fn a_note_in_place_of_a_question_is_not_hidden_by_the_refusal_that_waited() {
+        let (mut app, mut session) = inbox();
+        app.resize(80, 24);
+        app.ask('D', "delete \"Trip\"? d to confirm".into());
+        let question = app.message.clone();
+        let refused = "Not saved: \"Water plants on the terrace now\" changed on another device";
+        let mut s = refusal("op-1", refused);
+        handle(&mut app, &mut session, Update::Status(s.clone()));
+        assert_eq!(app.message, question);
+
+        s.config.restart_needed = vec!["vdir".into()];
+        handle(&mut app, &mut session, Update::Status(s.clone()));
+        let shown = app.message.take().unwrap();
+        assert!(shown.starts_with("Configuration changed"), "{shown}");
+        assert_eq!(session.unshown.len(), 1, "not acknowledged");
+        // Dismissed, it makes room for the refusal.
+        handle(&mut app, &mut session, Update::Status(s));
+        assert_eq!(app.message.as_deref(), Some(refused));
     }
 
     #[test]
