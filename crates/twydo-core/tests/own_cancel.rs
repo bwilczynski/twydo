@@ -340,8 +340,8 @@ fn cancelling_a_repeating_task_skips_one_occurrence() {
                 X-TWYDO-FIELD;X-NAME=Amount;X-PER=OCCURRENCE:10\n";
     let env = env(&[("a", ics("a", body))]);
     let mut store = env.store();
-    let said = |env: &OwnEnv| success_message(&env.snap(), &cancel("a"), now());
-    assert_eq!(said(&env), "skipped");
+    let said = |env: &OwnEnv| said(env, &cancel("a"), now());
+    assert_eq!(said(&env), "Skipped · \"a\" · Next Tue 19 Jan · u undo");
     store.apply(&env.snap(), &cancel("a"), now()).unwrap();
     let live = file(&env, "a");
     assert_eq!(status(&env, "a"), Open);
@@ -358,7 +358,7 @@ fn cancelling_a_repeating_task_skips_one_occurrence() {
     assert_eq!(line(&text, "RRULE"), None);
 
     // The last one is cancelled where it is.
-    assert_eq!(said(&env), "cancelled");
+    assert_eq!(said(&env), "Cancelled · \"a\" · Series ended · u undo");
     store.apply(&env.snap(), &cancel("a"), later(1)).unwrap();
     assert_eq!(status(&env, "a"), Cancelled);
     assert!(file(&env, "a").contains("RRULE:"));
@@ -430,23 +430,82 @@ fn every_step_is_open_in_the_next_round() {
     }
 }
 
+/// What a write of `op` says.
+fn said(env: &OwnEnv, op: &Op, now: DateTime<Utc>) -> String {
+    let snap = env.snap();
+    let planned = twydo_core::store::plan::plan(&snap, op, now).unwrap();
+    success_message(&snap, op, &planned.entry, now)
+}
+
 #[test]
 fn messages_count_the_steps_that_change() {
-    let say = |body: &str, op: Op| success_message(&family(body).snap(), &op, now());
+    let say = |body: &str, op: Op| said(&family(body), &op, now());
+    assert_eq!(say("", complete("p")), "done: \"p\" and 1 item");
+    assert_eq!(say("", cancel("p")), "cancelled: \"p\" and 1 item");
+    assert_eq!(say("", cancel_rest("p")), "done: \"p\", 1 item cancelled");
     let last = "DUE;VALUE=DATE:20270105\nRRULE:FREQ=WEEKLY;COUNT=1\n";
-    for body in ["", last] {
-        assert_eq!(say(body, complete("p")), "done: \"p\" and 1 item");
-        assert_eq!(say(body, cancel("p")), "cancelled: \"p\" and 1 item");
-        assert_eq!(say(body, cancel_rest("p")), "done: \"p\", 1 item cancelled");
+    for (op, want) in [
+        (complete("p"), "Done · \"p\" and 1 item"),
+        (cancel("p"), "Cancelled · \"p\" and 1 item"),
+        (cancel_rest("p"), "Done · \"p\", 1 item cancelled"),
+    ] {
+        assert_eq!(say(last, op), format!("{want} · Series ended · u undo"));
     }
-    assert_eq!(
-        say(MONTHLY, cancel_rest("p")),
-        "done: \"p\", 1 item cancelled"
-    );
     // All but the copy go to the next round.
-    assert_eq!(say(MONTHLY, cancel("p")), "skipped: \"p\" and 5 items");
+    for (op, want) in [
+        (complete("p"), "Done · \"p\" and 5 items"),
+        (cancel("p"), "Skipped · \"p\" and 5 items"),
+        (cancel_rest("p"), "Done · \"p\", 1 item cancelled"),
+    ] {
+        assert_eq!(
+            say(MONTHLY, op),
+            format!("{want} · Next Fri 5 Feb · u undo")
+        );
+    }
     assert_eq!(say(DONE, reopen("p")), "reopened: \"p\" and 2 items");
     assert_eq!(say(SKIPPED, reopen("p")), "reopened: \"p\" and 2 items");
+}
+
+#[test]
+fn a_repeating_task_says_the_date_that_was_written() {
+    for (body, next) in [
+        // Weekly and overdue: the next one may still be behind.
+        ("DUE;VALUE=DATE:20270101\nRRULE:FREQ=WEEKLY\n", "Fri 8 Jan"),
+        (
+            "DUE;TZID=Europe/Warsaw:20270112T093000\nRRULE:FREQ=WEEKLY\n",
+            "Tue 19 Jan 09:30",
+        ),
+        // Counted from the completion, on 12 Jan.
+        (
+            "DUE;VALUE=DATE:20270101\nRRULE:FREQ=DAILY;INTERVAL=3\nX-TWYDO-REPEAT-FROM:COMPLETION\n",
+            "Fri 15 Jan",
+        ),
+        // Without a due the start repeats.
+        (
+            "DTSTART;VALUE=DATE:20270112\nRRULE:FREQ=DAILY\n",
+            "Wed 13 Jan",
+        ),
+        // The year is said once the day alone could mean another one.
+        (
+            "DUE;VALUE=DATE:20270112\nRRULE:FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=12\n",
+            "Wed 12 Jan 2028",
+        ),
+    ] {
+        for (op, how) in [(complete("a"), "Done"), (cancel("a"), "Skipped")] {
+            let env = env(&[("a", ics("a", body))]);
+            let want = format!("{how} · \"a\" · Next {next} · u undo");
+            assert_eq!(said(&env, &op, now()), want, "{body}");
+        }
+    }
+}
+
+#[test]
+fn a_next_date_in_the_new_year_needs_no_year() {
+    let at = Utc.with_ymd_and_hms(2026, 12, 29, 8, 0, 0).unwrap();
+    let body = "DUE;VALUE=DATE:20261229\nRRULE:FREQ=WEEKLY\n";
+    let env = env(&[("a", ics("a", body))]);
+    let want = "Done · \"a\" · Next Tue 5 Jan · u undo";
+    assert_eq!(said(&env, &complete("a"), at), want);
 }
 
 // ---- cancelled by another program ----

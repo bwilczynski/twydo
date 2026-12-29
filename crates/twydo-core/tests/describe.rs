@@ -6,6 +6,7 @@ use twydo_core::config::Config;
 use twydo_core::edit::describe::success_message;
 use twydo_core::edit::{Change, Op};
 use twydo_core::model::{Status, Task};
+use twydo_core::store::journal::{Entry, Stage};
 use twydo_core::vdir::{Collection, LoadReport};
 use twydo_core::views::Snapshot;
 
@@ -39,6 +40,28 @@ fn task(uid: &str, summary: &str) -> Task {
         fields: Vec::new(),
         occurrence: None,
         tags: Vec::new(),
+    }
+}
+
+/// The entry of a write whose message does not depend on what was written.
+fn nothing_written() -> Entry {
+    Entry {
+        format: 1,
+        id: "synthetic".into(),
+        created: chrono::Utc::now(),
+        kind: "edit".into(),
+        uids: Vec::new(),
+        stage: Stage::Prepared,
+        inverse_of: None,
+        synced: None,
+        writes: Vec::new(),
+        holds: Vec::new(),
+        family: None,
+        families: Vec::new(),
+        from_queue: None,
+        request: None,
+        storage: Default::default(),
+        notices: Vec::new(),
     }
 }
 
@@ -93,7 +116,7 @@ fn success_messages_for_single_tasks() {
         ),
     ] {
         assert_eq!(
-            success_message(&snap, &op, chrono::Utc::now()),
+            success_message(&snap, &op, &nothing_written(), chrono::Utc::now()),
             expected,
             "{op:?}"
         );
@@ -145,7 +168,7 @@ fn family_messages_count_the_children_the_operation_affects() {
             snap.tasks[0].status = Completed;
         }
         assert_eq!(
-            success_message(&snap, &op, chrono::Utc::now()),
+            success_message(&snap, &op, &nothing_written(), chrono::Utc::now()),
             expected,
             "{op:?}: {statuses:?}"
         );

@@ -6,13 +6,15 @@ use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use twydo_core::sync::report::force_name;
 use twydo_core::views::View;
 use twydo_daemon::protocol::methods::WireCollState;
+use twydo_daemon::server::sessions::QUEUED;
 
-use super::{dim, hint, list_name, tasks, theme, truncate, view_name};
+use super::{dim, flatten, hint, list_name, tasks, theme, truncate, view_name};
 use crate::app::{App, Mode, Pane};
 use crate::form::{EditForm, Field, Spot};
 use crate::lineedit;
@@ -68,12 +70,16 @@ pub(super) fn shows_message(app: &App) -> bool {
     if error_first(app, app.size.1.saturating_sub(3)) {
         return false;
     }
-    let (width, height) = app.size;
-    let before: usize = warnings(app).iter().map(|s| s.content.width()).sum();
     app.mode == Mode::Normal
         && moving(app).is_none()
-        && height > 0
-        && usize::from(width) >= " NORMAL  ".len() + before + LEAST_MESSAGE
+        && app.size.1 > 0
+        && message_room(app) >= LEAST_MESSAGE
+}
+
+/// The cells left for a message beside the warnings, on the terminal as last sized.
+pub(super) fn message_room(app: &App) -> usize {
+    let before: usize = warnings(app).iter().map(|s| cells(&s.content)).sum();
+    usize::from(app.size.0).saturating_sub(" NORMAL  ".len() + before)
 }
 
 /// What stands between the mode badge and the message: unreadable files and the sync state.
@@ -199,7 +205,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
     let mut rest = warnings(app);
     // The `/` or `:` prompt gets the width the badge and warnings leave, with its cursor in
     // view; it goes before the focus label and the position.
-    let width = |spans: &[Span]| spans.iter().map(|s| s.content.width()).sum::<usize>();
+    let width = |spans: &[Span]| spans.iter().map(|s| cells(&s.content)).sum::<usize>();
     let prefix = match app.mode {
         Mode::Search | Mode::Find => Some('/'),
         Mode::Command => Some(':'),
@@ -224,15 +230,19 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
             .filter(|_| under_shown)
             .map(|(text, _)| text.width()),
     };
-    // A question keeps its answers, whatever that leaves of the warnings.
-    let answers = app
+    // A question keeps its answers and a closed repeating task its next date, whatever that
+    // leaves of the warnings.
+    let kept = app
         .message
         .as_deref()
-        .filter(|_| app.asking() && !error_first)
-        .map(|m| answers(m).width());
-    if let Some(needs) = needs.or(answers) {
-        let least = answers.unwrap_or(0).max(avail / 2).max(avail.min(12));
-        let reserve = needs.min(least);
+        .filter(|_| app.mode == Mode::Normal && moving(app).is_none() && !error_first)
+        .and_then(|m| match app.asking() {
+            true => Some(answers(m).width()),
+            false => Outcome::of(m).map(|o| o.kept(avail)),
+        });
+    if let Some(needs) = needs.or(kept) {
+        let least = kept.unwrap_or(0).max(avail / 2).max(avail.min(12));
+        let reserve = needs.min(least).min(avail);
         if width(&rest) + reserve > avail {
             rest = cut(rest, avail - reserve);
         }
@@ -275,7 +285,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
                 let text = if app.asking() {
                     fit_question(m, room)
                 } else {
-                    m.clone()
+                    Outcome::of(m).map_or_else(|| m.clone(), |o| o.fit(room))
                 };
                 Span::styled(text, theme::warning())
             }
@@ -322,6 +332,97 @@ fn fit_question(m: &str, room: usize) -> String {
     answers(m).to_string()
 }
 
+/// The cells `s` takes on the line, which is drawn grapheme by grapheme: some of them join into
+/// one when `s` is measured whole.
+pub(super) fn cells(s: &str) -> usize {
+    s.graphemes(true).map(UnicodeWidthStr::width).sum()
+}
+
+/// What closing a repeating task says (see `edit::describe`), in parts.
+struct Outcome<'a> {
+    /// Up to the title, its quote included.
+    how: &'a str,
+    title: String,
+    /// From the closing quote to the end of the next occurrence.
+    next: &'a str,
+    /// The undo hint and what follows it.
+    rest: &'a str,
+}
+
+const UNDO: &str = " · u undo";
+
+impl<'a> Outcome<'a> {
+    /// `None` for any other message.
+    fn of(m: &'a str) -> Option<Self> {
+        let from = ["Done · \"", "Skipped · \"", "Cancelled · \""]
+            .iter()
+            .find(|how| m.starts_with(**how))?
+            .len();
+        // The title may hold anything, so what follows it is looked for from the end.
+        let then = m.rfind(" · Next ").max(m.rfind(" · Series ended"))?;
+        let to = m[..then].rfind('"').filter(|to| *to >= from)?;
+        let undo = then + m[then..].find(UNDO)?;
+        Some(Outcome {
+            how: &m[..from],
+            title: flatten(&m[from..to]),
+            next: &m[to..undo],
+            rest: &m[undo..],
+        })
+    }
+
+    /// What can follow the next occurrence, the fullest first: why a queued write waits goes
+    /// before the undo hint, and that it waits stays.
+    fn rests(&self) -> [String; 3] {
+        let short = self.rest.replacen(QUEUED, WAITS, 1);
+        let bare = short.replacen(UNDO, "", 1);
+        [self.rest.to_string(), short, bare]
+    }
+
+    /// The cells it takes with its title cut to `…` and `rest` at the end.
+    fn least(&self, rest: &str) -> usize {
+        cells(self.how) + cells(&self.title).min(1) + cells(self.next) + cells(rest)
+    }
+
+    /// The cells to keep for it on a line of `avail`: without why a write waits, and without
+    /// the undo hint when that does not fit either.
+    fn kept(&self, avail: usize) -> usize {
+        let [_, short, bare] = self.rests();
+        let least = self.least(&short);
+        if least <= avail {
+            least
+        } else {
+            self.least(&bare)
+        }
+    }
+
+    /// In `room` cells: the title gives way first, then what follows the next occurrence.
+    fn fit(&self, room: usize) -> String {
+        let rests = self.rests();
+        let fits = rests.iter().find(|r| self.least(r) <= room);
+        let rest = fits.unwrap_or(&rests[2]);
+        let others = cells(self.how) + cells(self.next) + cells(rest);
+        let title = cut_text(&self.title, room.saturating_sub(others).max(1));
+        format!("{}{title}{}{rest}", self.how, self.next)
+    }
+}
+
+/// How the line says that a write waits when there is no room for why.
+const WAITS: &str = " · queued";
+
+/// `text` in at most `room` cells as drawn, ending in `…` when cut.
+fn cut_text(text: &str, room: usize) -> String {
+    if cells(text) <= room {
+        return text.to_string();
+    }
+    let mut left = room.saturating_sub(1);
+    let kept = text.graphemes(true).take_while(|g| {
+        let fits = g.width() <= left;
+        left = left.saturating_sub(g.width());
+        fits
+    });
+    kept.chain(["…"]).collect()
+}
+
 /// What a question about a task says to press.
 fn answers(m: &str) -> &str {
     // The title is in quotes and may hold anything.
@@ -353,14 +454,14 @@ fn cut(spans: Vec<Span<'static>>, w: usize) -> Vec<Span<'static>> {
     let mut out = Vec::new();
     let mut used = 0;
     for s in spans {
-        let sw = s.content.width();
+        let sw = cells(&s.content);
         if used + sw <= w {
             used += sw;
             out.push(s);
         } else {
             let left = w - used;
             if left > 0 {
-                out.push(Span::styled(truncate(&s.content, left), s.style));
+                out.push(Span::styled(cut_text(&flatten(&s.content), left), s.style));
             }
             break;
         }

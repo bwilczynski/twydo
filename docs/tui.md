@@ -153,9 +153,23 @@ do nothing.
 - `x` on such a parent offers both: `complete "Trip to Oslo"? 3 open subtasks: x complete them · X cancel them`.
   Take the second when the rest of a checklist was not needed this time. On a narrow terminal the title
   is shortened, never the answers.
-- On a repeating task it skips this occurrence, and the status line says `skipped`.
+- On a repeating task it skips this occurrence, and the status line
+  [names the next one](#closing-a-repeating-task).
 - On a completed task nothing is written: reopen it first.
 - `u` takes back the whole step.
+
+### Closing a repeating task
+
+After `x` or `X` on a repeating task the status line names the task and its next date, with the time
+if it has one:
+
+- `Done · "Water plants" · Next Tue 5 Jan · u undo`
+- `Skipped · "Water plants" · Next Tue 5 Jan 09:00 · u undo`
+- `Done · "Water plants" · Series ended · u undo` when there is no next one. `X` says `Cancelled` then.
+
+Subtasks that change with it are counted after the title. The year is given for a date 11 months or more away.
+During a sync the line ends in `queued (a sync is running)`: the change is not written yet. On a narrow terminal the
+title is shortened first, then the reason for waiting and `u undo` go.
 
 ### Cloning a task
 
