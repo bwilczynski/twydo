@@ -3838,11 +3838,208 @@ fn a_query_without_matches_says_so() {
     found(&mut a, "nothingmatches");
     let rows = tasks_rows(&render(&mut a, 140, 20));
     line_with(&rows, "No tasks found");
-    // A `/` filter that hides every result is a filter, as elsewhere.
-    found(&mut a, "pay");
-    a.search = Some("zzz".into());
+    // A `/` filter over no results hides nothing.
+    slash(&mut a, "zzz");
     let rows = tasks_rows(&render(&mut a, 140, 20));
-    assert!(rows.iter().any(|r| r == "No tasks"), "{rows:#?}");
+    line_with(&rows, "No tasks found");
+    assert!(!rows.iter().any(|r| r.contains("hidden")), "{rows:#?}");
+    // One that hides every result is a filter, as elsewhere.
+    found(&mut a, "pay");
+    slash(&mut a, "zzz");
+    let rows = tasks_rows(&render(&mut a, 140, 20));
+    line_with(&rows, "No matches for \"zzz\"");
+    line_with(&rows, "3 tasks hidden · Esc show all");
+}
+
+/// `/`, then `text` typed and kept with `Enter`.
+fn slash(a: &mut App, text: &str) {
+    hit(a, KeyCode::Char('/'));
+    for c in text.chars() {
+        hit(a, KeyCode::Char(c));
+    }
+    hit(a, KeyCode::Enter);
+}
+
+/// The top border of the Tasks pane, with its title.
+fn tasks_title(buf: &Buffer) -> String {
+    let top = line(buf, 0);
+    top.split('╭').nth(2).unwrap().to_string()
+}
+
+#[test]
+fn a_kept_filter_stays_in_the_title_until_it_is_cleared() {
+    let mut a = app();
+    hit(&mut a, KeyCode::Char('l'));
+    let before = a.visible_rows().len();
+    slash(&mut a, "water");
+    let shown = a.visible_rows().len();
+    assert!(shown > 0 && shown < before, "{shown} of {before}");
+    let buf = render(&mut a, 80, 24);
+    assert!(
+        tasks_title(&buf).starts_with(" Today · /water · Esc clear "),
+        "{}",
+        tasks_title(&buf)
+    );
+    find_in_tasks(&buf, "Water plants");
+    assert!(!text(&buf).contains("hidden"), "{}", text(&buf));
+
+    // A message takes the status line, not the title.
+    a.message = Some("a long message about something that went wrong just now".into());
+    let title = tasks_title(&render(&mut a, 80, 24));
+    assert!(title.contains("/water · Esc clear"), "{title}");
+
+    hit(&mut a, KeyCode::Esc);
+    let title = tasks_title(&render(&mut a, 80, 24));
+    assert!(title.starts_with(" Today · Wednesday 4 Nov "), "{title}");
+    assert_eq!(a.visible_rows().len(), before);
+}
+
+#[test]
+fn completing_the_last_match_says_what_the_filter_hides() {
+    let mut a = app();
+    hit(&mut a, KeyCode::Char('l'));
+    slash(&mut a, "water plants");
+    let done = a.selected().unwrap();
+    a.snapshot.tasks[done].status = Status::Completed;
+    let hidden = a
+        .view_result()
+        .groups
+        .iter()
+        .map(|g| g.1.len())
+        .sum::<usize>();
+    assert!(hidden > 1);
+    let rows = tasks_rows(&render(&mut a, 80, 24));
+    assert_eq!(rows[0], "No matches for \"water plants\"");
+    assert_eq!(rows[1], format!("{hidden} tasks hidden · Esc show all"));
+
+    hit(&mut a, KeyCode::Esc);
+    let buf = render(&mut a, 80, 24);
+    find_in_tasks(&buf, "OVERDUE");
+    assert!(!text(&buf).contains("No matches"), "{}", text(&buf));
+}
+
+#[test]
+fn a_single_hidden_task_is_counted_as_one() {
+    let mut a = app();
+    found(&mut a, "rent");
+    slash(&mut a, "zzz");
+    let rows = tasks_rows(&render(&mut a, 80, 24));
+    line_with(&rows, "1 task hidden · Esc show all");
+}
+
+#[test]
+fn a_filter_over_an_empty_view_hides_nothing() {
+    let mut a = app();
+    hit(&mut a, KeyCode::Char('l'));
+    for t in &mut a.snapshot.tasks {
+        t.status = Status::Completed;
+    }
+    for filter in [None, Some("water")] {
+        if let Some(f) = filter {
+            slash(&mut a, f);
+        }
+        let buf = render(&mut a, 80, 24);
+        let rows = tasks_rows(&buf);
+        assert_eq!(rows[0], "No tasks", "{filter:?}");
+        assert!(rows[1..].iter().all(String::is_empty), "{rows:#?}");
+        assert_eq!(tasks_title(&buf).contains("/water"), filter.is_some());
+    }
+}
+
+#[test]
+fn an_erased_filter_leaves_the_title_alone() {
+    let mut a = app();
+    hit(&mut a, KeyCode::Char('l'));
+    hit(&mut a, KeyCode::Char('/'));
+    hit(&mut a, KeyCode::Char('w'));
+    hit(&mut a, KeyCode::Backspace);
+    hit(&mut a, KeyCode::Enter);
+    let title = tasks_title(&render(&mut a, 80, 24));
+    assert!(title.starts_with(" Today · Wednesday 4 Nov "), "{title}");
+}
+
+#[test]
+fn a_long_filter_or_view_name_leaves_the_clear_key_in_the_title() {
+    let long = "a rather long name that no narrow pane has the room to show whole";
+    let mut a = app();
+    hit(&mut a, KeyCode::Char('l'));
+    slash(&mut a, long);
+    let title = tasks_title(&render(&mut a, 80, 24));
+    assert!(title.contains("Today · /a rather long"), "{title}");
+    assert!(title.contains("… · Esc clear "), "{title}");
+    let rows = tasks_rows(&render(&mut a, 80, 24));
+    assert!(rows[0].ends_with("…\""), "{rows:#?}");
+
+    let mut a = app();
+    a.view = View::Filter(long.into());
+    a.focus = Pane::Tasks;
+    a.search = Some("water".into());
+    let title = tasks_title(&render(&mut a, 80, 24));
+    assert!(title.contains("… · /water · Esc clear "), "{title}");
+}
+
+#[test]
+fn the_clear_key_is_named_only_where_esc_clears_the_filter() {
+    let mut a = app();
+    hit(&mut a, KeyCode::Char('l'));
+    slash(&mut a, "water");
+    // Esc closes the new row and leaves the filter.
+    hit(&mut a, KeyCode::Char('o'));
+    assert_eq!(a.mode, Mode::Insert);
+    let title = tasks_title(&render(&mut a, 80, 24));
+    assert!(title.contains("Today · /water "), "{title}");
+    assert!(!title.contains("Esc"), "{title}");
+}
+
+#[test]
+fn a_panel_that_takes_esc_hides_the_clear_key_until_it_is_closed() {
+    for (filter, open) in [
+        ("zzz", ":lists"),
+        ("zzz", ":conflicts"),
+        ("zzz", ":backups"),
+        ("water plants", "m"),
+    ] {
+        let mut a = app();
+        hit(&mut a, KeyCode::Char('l'));
+        slash(&mut a, filter);
+        for c in open.chars() {
+            hit(&mut a, KeyCode::Char(c));
+        }
+        if open.starts_with(':') {
+            hit(&mut a, KeyCode::Enter);
+        }
+        let buf = render(&mut a, 80, 24);
+        let title = tasks_title(&buf);
+        assert!(title.contains(&format!("/{filter} ")), "{open}: {title}");
+        let t = text(&buf);
+        for key in ["Esc clear", "Esc show all"] {
+            assert!(!t.contains(key), "{open}: {t}");
+        }
+
+        hit(&mut a, KeyCode::Esc);
+        assert_eq!(a.search.as_deref(), Some(filter), "{open}");
+        let title = tasks_title(&render(&mut a, 80, 24));
+        assert!(title.contains("Esc clear"), "{open}: {title}");
+        hit(&mut a, KeyCode::Esc);
+        assert_eq!(a.search, None, "{open}");
+    }
+}
+
+#[test]
+fn clearing_a_filter_in_search_keeps_the_query() {
+    let mut a = app();
+    found(&mut a, "pay");
+    slash(&mut a, "zzz");
+    let buf = render(&mut a, 80, 24);
+    assert!(
+        tasks_title(&buf).starts_with(" Search · /zzz · Esc clear "),
+        "{}",
+        tasks_title(&buf)
+    );
+    hit(&mut a, KeyCode::Esc);
+    let rows = tasks_rows(&render(&mut a, 80, 24));
+    assert_eq!(rows[0], "› pay");
+    line_with(&rows, "Pay rent");
 }
 
 #[test]

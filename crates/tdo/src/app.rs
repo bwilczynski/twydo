@@ -476,14 +476,13 @@ impl App {
     /// The current view's rows in group order, search filter applied. Headers are not rows.
     pub fn visible_rows(&self) -> Vec<Row> {
         let result = self.view_result();
-        let needle = self.search.as_ref().map(|q| q.to_lowercase());
+        let needle = self.active_filter().map(str::to_lowercase);
         result
             .groups
             .into_iter()
             .flat_map(|(_, rows)| rows)
             .filter(|r| match &needle {
                 None => true,
-                Some(q) if q.is_empty() => true,
                 Some(q) => {
                     let t = &self.snapshot.tasks[r.task];
                     t.summary.to_lowercase().contains(q)
@@ -493,6 +492,11 @@ impl App {
                 }
             })
             .collect()
+    }
+
+    /// The text of the `/` filter over the open view, when it has any.
+    pub fn active_filter(&self) -> Option<&str> {
+        self.search.as_deref().filter(|q| !q.is_empty())
     }
 
     /// The row the cursor is on, drawn or not. The rows of a wrong query have none.

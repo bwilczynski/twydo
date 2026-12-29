@@ -210,6 +210,27 @@ fn a_filter_taken_from_the_config_gives_way_to_today() {
 }
 
 #[test]
+fn esc_clears_a_slash_filter_over_a_saved_one_and_keeps_its_query() {
+    let mut a = app(&[f("Open", "is:open")]);
+    select(&mut a, "Open");
+    press(&mut a, "l");
+    let all = titles(&a);
+    press(&mut a, "/zzz");
+    a.handle_key(code(KeyCode::Enter));
+    line_with(&mut a, " Open · /zzz · Esc clear ");
+    line_with(&mut a, "No matches for \"zzz\"");
+    line_with(
+        &mut a,
+        &format!("{} tasks hidden · Esc show all", all.len()),
+    );
+
+    a.handle_key(code(KeyCode::Esc));
+    assert_eq!(a.view, view("Open"));
+    assert_eq!(titles(&a), all);
+    line_with(&mut a, "  is:open");
+}
+
+#[test]
 fn a_task_that_stops_matching_leaves_and_a_new_one_goes_to_the_default_list() {
     let filters = [f("F", "list:bills is:open")];
     let mut a = app(&filters);
