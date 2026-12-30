@@ -867,6 +867,56 @@ fn a_refused_clone_leaves_a_user_who_went_on_where_they_are() {
     assert_eq!(app.view, View::List("inbox".into()));
 }
 
+/// The way back from a refused clone also brings back the filter over a saved filter and the
+/// families that were open there.
+#[test]
+fn a_refused_clone_takes_back_the_open_families_of_a_saved_filter() {
+    use twydo_core::views::View;
+    use twydo_daemon::server::lane::LongKind;
+    let env = TestEnv::new("[[filters]]\nname = \"Closed\"\nquery = \"is:done\"\n");
+    let under = |uid: &str, title: &str, parent: &str, rest: &str| {
+        task_with(uid, title, &format!("RELATED-TO:{parent}\r\n{rest}"))
+    };
+    let done = "STATUS:COMPLETED\r\nCOMPLETED:20300101T080000Z\r\n";
+    for (name, text) in [
+        ("a", done_at("uid-a", "Trip", 2)),
+        ("b", under("uid-b", "Socks", "uid-a", "")),
+        ("c", task_with("uid-c", "Errands", "")),
+        ("d", under("uid-d", "Passport", "uid-c", done)),
+    ] {
+        fs::write(env.vdir().join(format!("inbox/{name}.ics")), text).unwrap();
+    }
+    let daemon = env.in_process_daemon(None);
+    let (mut app, mut session) = open(&env);
+    let closed = View::Filter("Closed".into());
+    app.view = closed.clone();
+    app.cursor = titles(&app).iter().position(|t| t == "Trip").unwrap();
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let rows = titles(&app);
+    assert!(rows.contains(&"Socks".to_string()), "{rows:?}");
+    for c in "/passport".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let shared = app.expansion.clone();
+
+    let sync = daemon.hold_long(LongKind::Test);
+    step(&mut app, &mut session, Some(key('c')), now());
+    pump(&mut app, &mut session, "the pending clone", |a| {
+        a.view == View::List("inbox".into())
+    });
+    let text = under("uid-d", "Passport", "uid-c", done);
+    let text = text.replace("END:VTODO", "LOCATION:Here\r\nEND:VTODO");
+    fs::write(env.vdir().join("inbox/d.ics"), text).unwrap();
+    pump(&mut app, &mut session, "the way back", |a| a.view == closed);
+    assert_eq!(app.search.as_deref(), Some("passport"));
+    assert_eq!(selected_title(&app).as_deref(), Some("Passport"));
+    assert_eq!(app.expansion, shared);
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(titles(&app), rows);
+    drop(sync);
+}
+
 /// Queues a clone of "Trip" that `app` waits for: its link has the row, `app` has not seen it.
 fn clone_unseen(env: &TestEnv, app: &mut App, session: &Session) {
     let (mut other, mut second) = open(env);

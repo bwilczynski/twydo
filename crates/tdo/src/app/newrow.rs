@@ -5,7 +5,7 @@
 use chrono_tz::Tz;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use twydo_core::edit::Placement;
-use twydo_core::views::{View, default_list};
+use twydo_core::views::{Expansion, View, default_list};
 
 use super::{App, Mode, Outcome};
 use crate::form::{EditForm, NewTarget, one_line};
@@ -45,6 +45,8 @@ pub(super) struct CloneOrigin {
     view: View,
     search: Option<String>,
     uid: Option<String>,
+    /// The open families of the shared views, of Search and of the saved filter.
+    open: [Expansion; 3],
 }
 
 impl App {
@@ -274,6 +276,7 @@ impl App {
             None => {
                 self.open(from.view);
                 self.search = from.search;
+                [self.expansion, self.query.expansion, self.filters.expansion] = from.open;
                 self.leave_lost_filter();
                 self.restore(from.uid);
             }
@@ -293,6 +296,11 @@ impl App {
                 view: self.view.clone(),
                 search: self.search.clone(),
                 uid: self.selected_uid(),
+                open: [
+                    self.expansion.clone(),
+                    self.query.expansion.clone(),
+                    self.filters.expansion.clone(),
+                ],
             });
         }
         if let Some(p) = self.snapshot.parent(i) {
