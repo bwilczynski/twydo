@@ -151,6 +151,7 @@ fn queue_edit(fx: &Fixture, td: &TestDaemon, uid: &str, text: &str) -> VdirLock 
 
 fn entry(stage: Stage) -> Entry {
     Entry {
+        cut: false,
         notices: Vec::new(),
         format: 1,
         id: "20261101T090000Z-0000beef".into(),

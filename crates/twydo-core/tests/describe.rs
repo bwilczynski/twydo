@@ -46,6 +46,7 @@ fn task(uid: &str, summary: &str) -> Task {
 /// The entry of a write whose message does not depend on what was written.
 fn nothing_written() -> Entry {
     Entry {
+        cut: false,
         format: 1,
         id: "synthetic".into(),
         created: chrono::Utc::now(),

@@ -368,6 +368,7 @@ mod tests {
 
     fn entry(id: &str, writes: &[(&str, Option<&str>)]) -> Entry {
         Entry {
+            cut: false,
             notices: Vec::new(),
             format: 1,
             id: id.into(),

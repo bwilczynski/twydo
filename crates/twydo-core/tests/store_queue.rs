@@ -319,6 +319,7 @@ fn make_stuck(env: &Env) {
     let journal = Journal::open(&env.state).unwrap();
     journal
         .prepare(&Entry {
+            cut: false,
             notices: Vec::new(),
             format: FORMAT,
             id: "20261104T145900Z-stuck".to_string(),
@@ -943,6 +944,7 @@ fn view_is_unchanged_by_the_split() {
     // An entry that names a queued item, even an unfinished one, keeps the view from it.
     let (items, _) = layers(&env);
     let named = Entry {
+        cut: false,
         notices: Vec::new(),
         format: FORMAT,
         id: "20261104T150000Z-0000beef".into(),

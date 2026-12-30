@@ -973,6 +973,7 @@ fn entry_mid_commit_is_pending_not_stuck() {
             Journal::open(&bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap()).unwrap();
         journal
             .prepare(&Entry {
+                cut: false,
                 notices: Vec::new(),
                 format: 1,
                 id: "20261101T120000Z-0000000a".into(),
@@ -1016,6 +1017,7 @@ fn replay_lookup_does_not_scan_the_journal() {
     for n in 0..2_000 {
         journal
             .prepare(&Entry {
+                cut: false,
                 notices: Vec::new(),
                 format: 1,
                 id: format!("20261101T120000Z-{n:08x}"),
@@ -1124,6 +1126,7 @@ fn a_resend_of_an_entry_mid_commit_is_unavailable_and_pending() {
     Journal::open(&bind_vdir_state(&cfg.state_dir(), &cfg.vdir).unwrap())
         .unwrap()
         .prepare(&Entry {
+            cut: false,
             notices: Vec::new(),
             format: 1,
             id: "20261101T120000Z-0000000a".into(),

@@ -40,6 +40,7 @@ pub(super) fn plan_in(
     // The originals of a clone are checked at the commit only: undo and redo check what the
     // entry holds, and must not depend on them.
     let entry = Entry {
+        cut: false,
         format: FORMAT,
         id: new_op_id(now),
         created: now,

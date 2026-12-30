@@ -485,6 +485,7 @@ fn stuck_journal_entry_becomes_conflict() {
     let journal = Journal::open(&state).unwrap();
     journal
         .prepare(&Entry {
+            cut: false,
             notices: Vec::new(),
             format: 1,
             id: "20261101T090000Z-0000abcd".into(),
@@ -560,6 +561,7 @@ fn writers_wait_for_sync() {
 /// An Applied journal entry with `writes` as (path, before, after).
 fn applied(id: &str, writes: &[(&str, Option<&str>, Option<&str>)]) -> Entry {
     Entry {
+        cut: false,
         notices: Vec::new(),
         format: 1,
         id: id.into(),
@@ -1062,6 +1064,7 @@ fn stuck_entry_records_its_unapplied_writes_too() {
     let journal = Journal::open(&state).unwrap();
     journal
         .prepare(&Entry {
+            cut: false,
             notices: Vec::new(),
             format: 1,
             id: "20261101T090000Z-0000abcd".into(),
@@ -1808,6 +1811,7 @@ fn changed_journal_read_dependency_never_becomes_parent_write_conflict() {
     let journal = Journal::open(&fx.state()).unwrap();
     journal
         .prepare(&Entry {
+            cut: false,
             notices: Vec::new(),
             format: 1,
             id: "20261101T090000Z-0000abce".into(),
@@ -3005,6 +3009,7 @@ fn a_held_run_waiting_for_the_run_lock_writes_nothing() {
     fs::write(&file, &third).unwrap();
     let state = fx.state();
     let entry = Entry {
+        cut: false,
         notices: Vec::new(),
         format: 1,
         id: "20261101T090000Z-0000beef".into(),
@@ -3081,6 +3086,7 @@ fn a_held_run_waiting_for_the_vdir_lock_in_recovery_writes_nothing() {
     fs::write(&file, &third).unwrap();
     let state = fx.state();
     let entry = Entry {
+        cut: false,
         notices: Vec::new(),
         format: 1,
         id: "20261101T090000Z-0000beef".into(),

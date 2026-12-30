@@ -12,6 +12,7 @@ use twydo_core::store::{
 
 fn entry(id: &str, writes: Vec<Write>) -> Entry {
     Entry {
+        cut: false,
         notices: Vec::new(),
         format: 1,
         id: id.to_string(),

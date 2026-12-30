@@ -270,6 +270,7 @@ fn stuck_journal_blocks_writes() {
     let env = Env::new();
     let journal = Journal::open(&env.state).unwrap();
     let stuck = Entry {
+        cut: false,
         notices: Vec::new(),
         format: 1,
         id: "20261101T120000Z-deadbeef".into(),
@@ -323,6 +324,7 @@ fn abandon_twice_is_not_an_error() {
     let env = Env::new();
     let journal = Journal::open(&env.state).unwrap();
     let stuck = Entry {
+        cut: false,
         notices: Vec::new(),
         format: 1,
         id: "20261101T120000Z-deadbeef".into(),

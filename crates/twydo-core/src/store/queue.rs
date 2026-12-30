@@ -292,6 +292,7 @@ fn drain_takes(
         Kind::Revert { .. } => reverted.is_none_or(|e| {
             e.storage == report.format
                 && e.stage == Stage::Applied
+                && !e.cut
                 && e.holds.iter().all(|(rel, bytes)| {
                     report.sources.get(&vdir.join(rel)).map(Vec::as_slice) == Some(bytes.as_bytes())
                 })
