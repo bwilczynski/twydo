@@ -82,7 +82,8 @@ const DETAILS: &[Entry] = &[
 ];
 
 const ANYWHERE: &[Entry] = &[
-    ("h/l  Tab", "focus pane"),
+    ("h/l  Tab  Shift-Tab", "focus pane; Shift-Tab goes back"),
+    ("↑ ↓ ← →", "as k j h l in the panes"),
     // Filled in from the table of the number keys.
     (NUMBERS, ""),
     ("f", "search all tasks; on a filter, with its query"),
@@ -91,7 +92,7 @@ const ANYWHERE: &[Entry] = &[
     (":", "type a command"),
     ("?", "this help"),
     ("Esc", "close a panel, else clear filter and message"),
-    ("Ctrl-c", "quit"),
+    ("q  Ctrl-c", "quit"),
 ];
 const NUMBERS: &str = "0-9";
 

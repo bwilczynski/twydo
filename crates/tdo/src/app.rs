@@ -986,6 +986,7 @@ impl App {
         let seen = asking && crate::ui::question_visible(self);
         // `Esc` then drops the first `d` and leaves the message and the filter as they are.
         let delete_waited = self.delete_waiting().is_some();
+        let k = Self::arrow_as_letter(k);
         let pending = self.pending.take().filter(|p| seen || !asks(*p));
         if asking && !pending.is_some_and(|p| answers(p, k.code)) {
             self.message = None;
@@ -1009,6 +1010,9 @@ impl App {
                 self.save_search();
             }
             (_, true) => {}
+            // The first `q` after a question or a waiting `d` only drops that.
+            (KeyCode::Char('q'), _) if asking || delete_waited => {}
+            (KeyCode::Char('q'), _) => return Outcome::Quit,
             (KeyCode::Esc, _) if delete_waited => {}
             (KeyCode::Esc, _) => {
                 self.message = None;
@@ -1020,6 +1024,14 @@ impl App {
                     Pane::Tasks if self.details_visible => Pane::Details,
                     Pane::Tasks => Pane::Sidebar,
                     Pane::Details => Pane::Sidebar,
+                }
+            }
+            (KeyCode::BackTab, _) => {
+                self.focus = match self.focus {
+                    Pane::Sidebar if self.details_visible => Pane::Details,
+                    Pane::Sidebar => Pane::Tasks,
+                    Pane::Tasks => Pane::Sidebar,
+                    Pane::Details => Pane::Tasks,
                 }
             }
             (KeyCode::Enter, _) => match self.focus {

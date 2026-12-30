@@ -29,6 +29,22 @@ impl App {
         }
     }
 
+    /// The `h` `j` `k` `l` an arrow stands for in the main view's panes. With any modifier it
+    /// stays an arrow, which is bound to nothing there.
+    pub(super) fn arrow_as_letter(k: KeyEvent) -> KeyEvent {
+        let c = match k.code {
+            KeyCode::Left => 'h',
+            KeyCode::Down => 'j',
+            KeyCode::Up => 'k',
+            KeyCode::Right => 'l',
+            _ => return k,
+        };
+        if !k.modifiers.is_empty() {
+            return k;
+        }
+        KeyEvent::new_with_kind(KeyCode::Char(c), k.modifiers, k.kind)
+    }
+
     /// Whether the keys go to a text field, a card or the list picker.
     fn typing(&self) -> bool {
         self.confirmation.is_none()
