@@ -1142,6 +1142,9 @@ impl App {
             'J' | 'K' => return self.reorder_item(c == 'J'),
             'r' => self.open_form(Field::Repeat),
             'A' => self.open_form(Field::Alert),
+            'D' => self.open_form(Field::Due),
+            'S' => self.open_form(Field::Start),
+            'e' => return self.edit_notes(),
             'F' => {
                 self.open_form(Field::Title);
                 if let Some(form) = self.form.as_mut() {
@@ -1344,6 +1347,22 @@ impl App {
         self.form = Some(form);
         self.hold_form_base();
         self.mode = Mode::Insert;
+    }
+
+    /// Open the card on Notes and the editor over it: the text comes back to the card, to be
+    /// saved there. On a read-only task the card only says why, so nothing is typed in vain.
+    fn edit_notes(&mut self) -> Outcome {
+        self.open_form(Field::Notes);
+        let Some(form) = self.form.as_ref() else {
+            return Outcome::Continue;
+        };
+        let read_only = self
+            .selected()
+            .is_some_and(|i| self.snapshot.tasks[i].blocked.is_some());
+        if read_only {
+            return Outcome::Continue;
+        }
+        Outcome::EditNotes(form.notes.clone())
     }
 
     /// Remember the current snapshot (and its revision) as the one the open card is built on.
