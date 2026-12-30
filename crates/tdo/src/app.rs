@@ -7,6 +7,7 @@ mod draft;
 mod drawn;
 mod filters;
 mod find;
+mod follow;
 mod help;
 mod hint;
 mod list_move;
@@ -27,9 +28,10 @@ pub use backups::{
 pub(crate) use command::command_help;
 pub use draft::{Draft, Unread};
 pub use drawn::{Drawn, WriteTarget};
+pub(crate) use follow::FOLLOW;
+pub use follow::{Follow, Written};
 pub(crate) use hint::Offer;
 pub use lookup::{DaemonLookup, FileLookup, Lookup};
-pub use newrow::AddedTask;
 pub use recovery::{Confirmation, RecoveryPanel};
 pub use sync_activity::SyncActivity;
 pub use sync_state::ClientSync;
@@ -305,8 +307,18 @@ pub struct App {
     pub snapshot_based_on: BasedOn,
     /// The new row (`o`, `O`, `a`); open while `mode` is Insert.
     pub new_row: Option<NewRow>,
-    /// A create sent to the store, to follow the new task after the reload.
-    adding: Option<newrow::Adding>,
+    /// The write a key asked for, until its answer.
+    sent: Option<follow::Sent>,
+    /// The write whose row has not shown it yet.
+    awaited: Option<follow::Awaited>,
+    /// What the message says of a task that a write took out of the view.
+    pub follow: Option<Follow>,
+    /// What a waiting `g` was pressed on.
+    g_target: follow::Target,
+    /// The message at that moment.
+    g_said: Option<String>,
+    /// Where `gf` was pressed, the last one at the end.
+    places: Vec<follow::Place>,
     /// The UID of a clone whose row has not arrived yet: the cursor goes there with it.
     cloning: Option<String>,
     /// Where the cursor was before it went to a clone that is still queued.
@@ -317,8 +329,6 @@ pub struct App {
     pending: Option<char>,
     /// The last question asked in `message`: a pending `x`, `X` or `D` counts only while it is there.
     question: Option<String>,
-    /// The last added task the view did not show, as the message says it.
-    pub added: Option<AddedTask>,
     /// The message text that reports a failed reload (alone or after a write's result); a
     /// successful reload clears the message while it still shows this.
     reload_error: Option<String>,
@@ -456,14 +466,18 @@ impl App {
             form_based_on: no_snapshot(),
             snapshot_based_on: no_snapshot(),
             new_row: None,
-            adding: None,
+            sent: None,
+            awaited: None,
+            follow: None,
+            g_target: follow::Target::None,
+            g_said: None,
+            places: Vec::new(),
             cloning: None,
             clone_origin: None,
             now,
             page: 10,
             pending: None,
             question: None,
-            added: None,
             reload_error: None,
             details_visible: true,
             size: (u16::MAX, u16::MAX),
@@ -613,6 +627,7 @@ impl App {
     /// Clear a success message [`MESSAGE_SECS`] seconds after the loop first saw it. Other
     /// messages (errors, blocked reasons) stay until Esc or the next message.
     pub fn expire_message(&mut self, now: DateTime<Tz>) {
+        self.time_follow(now);
         // A first `d` covers the message: its time starts once it can be read.
         let covered = self.delete_waiting().is_some();
         let Some((text, seen)) = &mut self.transient else {
@@ -626,6 +641,7 @@ impl App {
             _ if covered => *seen = None,
             None => *seen = Some(now),
             Some(t) if (now - *t).num_seconds() >= MESSAGE_SECS => {
+                self.said_long_enough();
                 self.message = None;
                 self.transient = None;
             }
@@ -645,7 +661,7 @@ impl App {
         }
         self.restore_file(file.clone());
         if self.selected_file() != file {
-            self.drop_pending();
+            self.drop_pending_on_row();
         }
     }
 
@@ -668,6 +684,14 @@ impl App {
             self.message = None;
         }
         self.pending = None;
+    }
+
+    /// [`App::drop_pending`] after the row under it changed. A first `g` stays: it is no key on
+    /// a task, and `gf` checks what it was pressed on.
+    fn drop_pending_on_row(&mut self) {
+        if self.pending != Some('g') {
+            self.drop_pending();
+        }
     }
 
     /// Swap in a freshly loaded snapshot, keeping the cursor on the same UID if it survives.
@@ -702,7 +726,7 @@ impl App {
         self.follow_queued();
         self.backups_follow();
         // The row under a pending `d`, `g` or `x` may have changed: the second key starts afresh.
-        self.drop_pending();
+        self.drop_pending_on_row();
         if self
             .reload_error
             .take()
@@ -761,6 +785,8 @@ impl App {
         if let Some(uid) = self.cloning.take() {
             self.follow_clone(uid);
         }
+        self.settle_awaited();
+        self.recheck_follow();
     }
 
     /// Show `text` as a note that clears itself like a success message.
@@ -915,6 +941,9 @@ impl App {
         let from = self.focus;
         let out = self.dispatch_key(k);
         self.line_on_arrival(from);
+        if let Outcome::Write(req) = &out {
+            self.note_sent(req);
+        }
         if self.selected_uid() != before {
             self.details_scroll = 0;
             self.details_uid = None;
@@ -924,6 +953,9 @@ impl App {
 
     fn dispatch_key(&mut self, k: KeyEvent) -> Outcome {
         self.stop_following();
+        if self.key_on_follow(k) {
+            return Outcome::Continue;
+        }
         if self.confirmation.is_some() {
             return self.confirmation_key(k);
         }
@@ -1006,6 +1038,7 @@ impl App {
             (KeyCode::Char('r'), true) => {
                 return Outcome::Write(Request::Redo);
             }
+            (KeyCode::Char('o'), true) => self.go_back(),
             (KeyCode::Char('s'), true) if self.view == View::Search => {
                 self.save_search();
             }
@@ -1073,6 +1106,10 @@ impl App {
             _ => &mut self.expansion,
         };
         expansion.toggle(&self.snapshot, &self.view, i);
+        if !matches!(self.view, View::Search | View::Filter(_)) {
+            let uid = self.snapshot.tasks[i].uid.clone();
+            self.keep_toggled(&uid);
+        }
     }
 
     fn normal_char(&mut self, c: char, pending: Option<char>) -> Outcome {
@@ -1571,27 +1608,28 @@ impl App {
                 op
             }
         };
-        self.note_create(&op);
         Outcome::Write(Request::Apply(op))
+    }
+
+    /// What `note` says, if there is anything to say.
+    fn once_text(&self, note: OnceNote) -> Option<String> {
+        match note {
+            OnceNote::SeriesCannot(why) => {
+                Some(format!("only this one; the series can't move: {why}"))
+            }
+            OnceNote::Stays(uid) => {
+                let i = self.snapshot.find(&uid)?;
+                let series = series_text(&self.snapshot.tasks[i], self.snapshot.tz())?;
+                Some(format!("only this one; series stays on {series}"))
+            }
+        }
     }
 
     /// `message` of a successful write with `note` said in place of the plain `saved`; what
     /// else the daemon said stays on the line.
     fn with_once_note(&self, note: OnceNote, message: String) -> String {
-        let note = match note {
-            OnceNote::SeriesCannot(why) => {
-                format!("only this one; the series can't move: {why}")
-            }
-            OnceNote::Stays(uid) => {
-                let series = self
-                    .snapshot
-                    .find(&uid)
-                    .and_then(|i| series_text(&self.snapshot.tasks[i], self.snapshot.tz()));
-                let Some(series) = series else {
-                    return message;
-                };
-                format!("only this one; series stays on {series}")
-            }
+        let Some(note) = self.once_text(note) else {
+            return message;
         };
         match message.strip_prefix("saved") {
             Some(rest) if rest.is_empty() || rest.starts_with(" · ") => format!("{note}{rest}"),
@@ -1831,9 +1869,15 @@ impl App {
     }
 
     /// A write requested by [`Outcome::Write`] ended: show its result.
+    /// The answer names no task: see [`App::write_answered`].
     pub fn write_finished(&mut self, result: Result<String, String>) {
+        self.write_answered(result, Written::default());
+    }
+
+    /// [`App::write_finished`] with what else the answer said.
+    pub fn write_answered(&mut self, result: Result<String, String>, written: Written) {
         self.picker = None;
-        let adding = self.adding.take();
+        let sent = self.sent.take();
         let once = self.once_note.take();
         // A refused edit keeps the form and its typing (over the saved version if the task
         // changed meanwhile), with the reason in it; a refused row keeps its text too.
@@ -1870,7 +1914,7 @@ impl App {
             .filter(|e| self.message.as_ref() == Some(e));
         let clears = result.is_ok() && reload_error.is_none() && not_saved.is_none();
         let mut text = match result {
-            Ok(m) => match once {
+            Ok(m) => match once.clone() {
                 Some(note) => self.with_once_note(note, m),
                 None => m,
             },
@@ -1885,8 +1929,8 @@ impl App {
         }
         self.transient = clears.then(|| (text.clone(), None));
         self.message = Some(text);
-        if ok && let Some(added) = adding {
-            self.follow_created(added);
+        if ok && let Some(sent) = sent {
+            self.await_row(sent, written, once, clears);
         }
     }
 

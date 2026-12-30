@@ -70,6 +70,10 @@ const TASKS: &[Entry] = &[
     ("J  K", "reorder subtasks down/up"),
     (">>  <<", "indent / outdent, in a list"),
     ("/", "filter this view (Enter keeps it, Esc clears it)"),
+    (
+        "gf",
+        "go to the task's list; if the line offers a task, to that",
+    ),
 ];
 
 const DETAILS: &[Entry] = &[
@@ -86,6 +90,7 @@ const ANYWHERE: &[Entry] = &[
     // Filled in from the table of the number keys.
     (NUMBERS, ""),
     ("f", "search all tasks; on a filter, with its query"),
+    ("Ctrl-o", "back to where gf was pressed"),
     ("Ctrl-s in Search", "save the search as a filter"),
     ("u  Ctrl-r", "undo / redo"),
     (":", "type a command"),

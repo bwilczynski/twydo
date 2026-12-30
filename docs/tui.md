@@ -102,8 +102,31 @@ gets no answer within 8 seconds, it says
 | `m` in the sidebar | move the selected list or [filter](#saved-filters) within its heading ([Reordering lists](#reordering-lists)) |
 | `Enter` on a parent | expand or collapse its items, in every view |
 | `f` | [search](#search) across all lists, from any pane; on a saved filter, with its query |
+| `gf` | with Tasks or Details focused, [go to the task in its own list](#following-a-task-to-its-list) |
+| `Ctrl-o` | back to where `gf` was pressed |
 | `/` | with Tasks or Details focused, filter the current view by title and notes; `Enter` keeps the filter, `Esc` clears it. `Esc` while typing, or `Enter` or `Backspace` leaving no text, returns to the task selected before; clearing an applied filter keeps the selected match. With no match selected the task from before the prompt is selected again, or if it is gone the task on its row. The pane's title shows it while it is on (`Today · /water · Esc clear`); when it hides every task, the pane says how many. The filter is edited like any [text field](#editing-text) |
 | `?` | help: the keys by where they work, the focused pane first, then the commands. `j` / `k`, the arrows, `Ctrl-d` / `Ctrl-u` and `gg` / `G` scroll it; `Esc` or `?` closes it and changes nothing else. Every other key but `Ctrl-c` does nothing while it is open |
+
+### Following a task to its list
+
+A task you postpone in Today leaves it, and the cursor is then on another one. The status line offers the way:
+
+```
+Renew library books · Due tomorrow · gf follow · u undo
+```
+
+`gf` opens that task's list with the cursor on it, and `Ctrl-o` comes back to the view, its query, `/` filter and place.
+
+- **The offer** comes after a new task, a move, a changed due date, `x` on a closed task or any other edit whose
+  task the open view does not show. It lasts until the next key, not a set time; `Esc` only dismisses it. While a sync is
+  running the line ends in `queued` in place of `u undo`.
+- **Without an offer** `gf` goes to the selected task, from any view. In the sidebar it does nothing.
+- If the offered task was deleted, or a write that waited for a sync was not saved as it was, the line says so and
+  `gf` goes nowhere until another key. A later change from another device does not end the offer.
+- A list shows tasks closed in the last 30 days, so `gf` on an older one says that and stays.
+- When a sync or a message changes what `gf` is about between its two keys, it goes nowhere and says so.
+- **`Ctrl-o`** goes back one jump at a time, up to 20, also after edits and other views. The places are forgotten
+  when the TUI closes. The key hints show `^o back` in the list a jump opened.
 
 ### Finding a sidebar entry
 
@@ -519,9 +542,9 @@ determines where a standalone task appears.
 On the row:
 
 - `Enter` saves. The cursor goes to the new task; when the view does not show it (a task
-  without dates added in a date-filtered view, say), the status line says `Added "…" to Inbox` and the
-  cursor stays. A long title is shortened, not the list's name. During a sync the line ends in `queued (a sync is
-  running)`. `Enter` on an empty row closes it.
+  without dates added in a date-filtered view, say), the status line says `… · Added to Inbox · gf follow · u undo` and the
+  cursor stays; `gf` [goes to it](#following-a-task-to-its-list). A long title is shortened before the list's name. During a
+  sync the line ends in `queued (a sync is running)`. `Enter` on an empty row closes it.
 - When adding subtasks, each saved row is its own write and undo step.
 - `Tab` opens the [edit card](#the-edit-card) for the new task, keeping the title.
 - `Esc` closes the row and writes nothing. Items already saved by `Enter` stay.

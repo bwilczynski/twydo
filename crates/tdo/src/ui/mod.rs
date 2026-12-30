@@ -142,6 +142,12 @@ pub(crate) fn message_visible(app: &App) -> bool {
     overlays(app).iter().all(free) && status::shows_message(app)
 }
 
+/// Whether the status line shows `follow` with the key that follows it.
+pub(crate) fn offer_visible(app: &App, follow: &crate::app::Follow) -> bool {
+    let free = |o: &Overlay| matches!(o, Overlay::Backups(_)) && backups::leaves_status(app.size.1);
+    overlays(app).iter().all(free) && status::shows_offer(app, follow)
+}
+
 /// Whether the line has room for what a question says to press: the warnings give way to it.
 pub(crate) fn question_visible(app: &App) -> bool {
     status::shows_question(app)

@@ -2,13 +2,10 @@
 //! [`Op::Create`]; inside a project or checklist the next item's row opens after the save
 //! (the `Enter` chain). `Tab` turns the row into the card, `Esc` drops it unwritten.
 
-use std::collections::HashSet;
-
 use chrono_tz::Tz;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use twydo_core::edit::{NewTask, Op, Placement};
+use twydo_core::edit::Placement;
 use twydo_core::views::{View, default_list};
-use twydo_daemon::server::sessions::QUEUED;
 
 use super::{App, Mode, Outcome};
 use crate::form::{EditForm, NewTarget, one_line};
@@ -32,23 +29,6 @@ pub struct NewRow {
     pub error: Option<String>,
 }
 
-/// A task saved where the open view does not show it.
-pub struct AddedTask {
-    pub title: String,
-    /// The name of the list it went to.
-    pub list: String,
-    /// The write is queued behind a sync.
-    pub waits: bool,
-}
-
-impl AddedTask {
-    /// The message about it.
-    pub fn text(&self) -> String {
-        let queued = if self.waits { QUEUED } else { "" };
-        format!("Added \"{}\" to {}{queued}", self.title, self.list)
-    }
-}
-
 impl NewRow {
     /// The card that saves what the row says.
     pub(super) fn to_form(&self, tz: Tz) -> EditForm {
@@ -56,14 +36,6 @@ impl NewRow {
         form.insertion = self.insertion.clone();
         form
     }
-}
-
-/// A create on its way to the store, to find the new task in the reload that follows.
-#[derive(Debug, Clone)]
-pub(super) struct Adding {
-    task: NewTask,
-    /// UIDs loaded before the write.
-    before: HashSet<String>,
 }
 
 /// The view and task a queued clone was followed from.
@@ -240,7 +212,6 @@ impl App {
         match saved {
             Ok(op) => {
                 row.error = None;
-                self.note_create(&op);
                 Outcome::Write(Request::Apply(op))
             }
             Err(e) => {
@@ -262,16 +233,6 @@ impl App {
         self.form = Some(form);
         self.hold_form_base();
         self.mode = Mode::Insert;
-    }
-
-    /// Remember a create, so [`App::follow_created`] can find the task it wrote.
-    pub(super) fn note_create(&mut self, op: &Op) {
-        if let Op::Create(task) | Op::CreateAt { task, .. } = op {
-            self.adding = Some(Adding {
-                task: task.clone(),
-                before: self.snapshot.tasks.iter().map(|t| t.uid.clone()).collect(),
-            });
-        }
     }
 
     /// A row save was refused with `e`: keep the row and its text with the reason. Returns
@@ -298,6 +259,7 @@ impl App {
     pub fn stop_following(&mut self) {
         self.cloning = None;
         self.clone_origin = None;
+        self.awaited = None;
     }
 
     /// After a reload: when the queued clone the cursor went to is gone, it was refused, and the
@@ -346,51 +308,15 @@ impl App {
         self.restore(Some(uid));
     }
 
-    /// After a successful create (the snapshot is already reloaded): put the cursor on the
-    /// new task, or say where it went when the view does not show it. An open row (the
-    /// `Enter` chain) moves to the end of its parent's visible items.
-    pub(super) fn follow_created(&mut self, added: Adding) {
-        let t = &added.task;
-        let uid = self
-            .snapshot
-            .tasks
-            .iter()
-            .find(|n| {
-                !added.before.contains(&n.uid)
-                    && n.summary == t.summary
-                    && n.collection == t.collection
-                    && n.parent == t.parent
-            })
-            .map(|n| n.uid.clone());
-        let Some(uid) = uid else { return };
-        let shown = self
-            .visible_rows()
-            .iter()
-            .any(|r| self.snapshot.tasks[r.task].uid == uid);
-        if shown {
-            self.restore(Some(uid.clone()));
-        } else {
-            let list = crate::ui::list_name(&self.snapshot, &t.collection);
-            // Its row can come before the answer that says the write is queued, which this replaces.
-            let waits = self
-                .snapshot
-                .find(&uid)
-                .is_some_and(|i| self.snapshot.is_pending(i));
-            let added = AddedTask {
-                title: t.summary.clone(),
-                list,
-                waits,
-            };
-            self.notice(added.text());
-            self.added = Some(added);
-        }
+    /// After the create of `uid`: an open row (the `Enter` chain) moves to the end of its
+    /// parent's visible items.
+    pub(super) fn move_chain(&mut self, uid: &str) {
         let anchor = self
             .new_row
             .as_ref()
             .and_then(|row| row.target.parent.as_deref())
             .and_then(|parent| self.snapshot.find(parent))
-            .map(|p| self.last_item_anchor(p))
-            .unwrap_or(uid);
+            .map_or_else(|| uid.to_string(), |p| self.last_item_anchor(p));
         if let Some(row) = self.new_row.as_mut() {
             row.insertion = None;
             row.anchor = Some(anchor);

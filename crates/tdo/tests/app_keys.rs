@@ -1924,7 +1924,7 @@ fn o_in_list_targets_that_list() {
         "bills",
         None,
     )));
-    a.write_finished(Ok("added".into()));
+    common::answer_added(&mut a, "added", "new-1");
     assert!(a.new_row.is_none());
     assert_eq!(a.mode, Mode::Normal);
     assert_eq!(selected_uid(&a), "new-1");
@@ -2024,7 +2024,7 @@ fn enter_in_parent_chains_next_item() {
         "personal",
         Some(PACKING),
     )));
-    a.write_finished(Ok("added".into()));
+    common::answer_added(&mut a, "added", "new-1");
     let parent = a.snapshot.find(PACKING).unwrap();
     let last = a
         .visible_rows()
@@ -2065,7 +2065,7 @@ fn chain_row_follows_items_that_arrive_after_the_answer() {
     a.handle_key(key('a'));
     type_str(&mut a, "Socks");
     create_op(a.handle_key(code(KeyCode::Enter)));
-    a.write_finished(Ok("added".into()));
+    common::answer_added(&mut a, "added", "new-1");
     let mut r = with_task(report(), "new-1", "Socks", "personal", Some(PACKING));
     let socks = r.tasks.iter_mut().find(|t| t.uid == "new-1").unwrap();
     socks.order = Some(99);
@@ -2108,7 +2108,7 @@ fn esc_discards_row_keeps_saved_items() {
         "personal",
         Some(PACKING),
     )));
-    a.write_finished(Ok("added".into()));
+    common::answer_added(&mut a, "added", "new-1");
     type_str(&mut a, "Hat");
     assert_eq!(a.handle_key(code(KeyCode::Esc)), Outcome::Continue);
     assert!(a.new_row.is_none() && a.form.is_none());
@@ -2191,7 +2191,7 @@ fn tab_moves_row_into_card_with_title() {
         "bills",
         None,
     )));
-    a.write_finished(Ok("added".into()));
+    common::answer_added(&mut a, "added", "new-1");
     assert!(a.form.is_none());
     assert_eq!(selected_uid(&a), "new-1", "the cursor follows the new task");
 
@@ -2244,7 +2244,7 @@ fn chain_after_parent_deleted_closes_row() {
         "personal",
         Some(PACKING),
     )));
-    a.write_finished(Ok("added".into()));
+    common::answer_added(&mut a, "added", "new-1");
     type_str(&mut a, "Hat");
     let mut gone = with_task(report(), "new-1", "Socks", "personal", Some(PACKING));
     gone.tasks.retain(|t| t.uid != PACKING);
@@ -3091,7 +3091,7 @@ fn chain_row_starts_at_end() {
         "personal",
         Some(PACKING),
     )));
-    a.write_finished(Ok("added".into()));
+    common::answer_added(&mut a, "added", "new-1");
     assert_eq!(a.new_row.as_ref().unwrap().caret, tdo::lineedit::Caret::End);
     type_str(&mut a, "xy");
     assert_eq!(a.new_row.as_ref().unwrap().title, "xy");
