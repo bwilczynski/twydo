@@ -13,6 +13,7 @@ mod hint;
 mod list_move;
 mod lists;
 mod lookup;
+mod marks;
 mod modifiers;
 mod newrow;
 mod panels;
@@ -156,10 +157,18 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ListPickerAction {
     Move(String),
+    /// The marked tasks, in the order they take under a parent.
+    MoveMarked(Vec<String>),
     SetList,
     Recover(String),
     Forget,
     Manage,
+}
+
+impl ListPickerAction {
+    fn moves(&self) -> bool {
+        matches!(self, Self::Move(_) | Self::MoveMarked(_))
+    }
 }
 
 /// A destination always carries its collection separately from its parent UID.
@@ -215,6 +224,8 @@ pub struct ListPicker {
     /// The cursor in `query`.
     pub query_caret: Caret,
     pub filtering: bool,
+    /// Said above the targets: why no parents are among them.
+    pub note: Option<String>,
 }
 impl ListPicker {
     pub fn visible_targets<'a>(&'a self, snap: &Snapshot) -> Vec<&'a PickerTarget> {
@@ -236,6 +247,9 @@ pub struct App {
     /// The `:backups` panel.
     pub backups: Option<BackupPanel>,
     asks: backups::Asks,
+    marks: marks::Marks,
+    /// The Tags card of the marked tasks; open while `mode` is Insert.
+    pub tag_card: Option<crate::tagcard::TagCard>,
     /// The restore, or undo of one, that has not ended; it outlives the panel.
     restoring: Option<RestoreCall>,
     /// When the backup it restores from was made.
@@ -409,7 +423,7 @@ fn asks(c: char) -> bool {
 /// Whether `k` answers the question the pending key `asked` stands for.
 fn answers(asked: char, k: KeyCode) -> bool {
     match asked {
-        'x' => matches!(k, KeyCode::Char('x' | ' ' | 'X')),
+        'x' => matches!(k, KeyCode::Char('x' | 'X')),
         'X' => k == KeyCode::Char('X'),
         'D' => k == KeyCode::Char('d'),
         _ => false,
@@ -425,6 +439,8 @@ impl App {
             deleted_lists: None,
             backups: None,
             asks: Default::default(),
+            marks: Default::default(),
+            tag_card: None,
             restoring: None,
             restored_from: None,
             list_move: None,
@@ -744,6 +760,7 @@ impl App {
             && (newly_archived || !self.snapshot.collections.iter().any(|c| &c.id == id))
         {
             self.view = View::Today;
+            self.marks.clear();
         }
         self.leave_lost_filter();
         self.recheck_filter_card();
@@ -776,6 +793,7 @@ impl App {
             }
         }
         self.restore_file(file);
+        self.follow_lost(uid);
         // At the end of unfinished work, prefer the previous open row to entering Done.
         if completing.is_some()
             && self
@@ -802,11 +820,7 @@ impl App {
     /// longer tells whether its rows still mean what they meant. Close it; then announce.
     pub fn daemon_restarted(&mut self) {
         self.own_queued.clear();
-        if self
-            .picker
-            .as_ref()
-            .is_some_and(|p| matches!(p.action, ListPickerAction::Move(_)))
-        {
+        if self.picker.as_ref().is_some_and(|p| p.action.moves()) {
             self.picker = None;
             self.notice("daemon restarted; press m again");
         } else {
@@ -892,6 +906,7 @@ impl App {
             self.view = view;
             self.cursor = 0;
             self.search = None;
+            self.marks.clear();
             self.filters.expansion = Expansion::default();
         }
     }
@@ -955,6 +970,8 @@ impl App {
         if self.selected_uid() != before {
             self.details_scroll = 0;
             self.details_uid = None;
+            // The user chose another task than the one that went.
+            self.marks.lost.clear();
         }
         out
     }
@@ -978,6 +995,9 @@ impl App {
         }
         if self.form.is_some() {
             return self.form_key(k);
+        }
+        if self.tag_card.is_some() {
+            return self.tag_card_key(k);
         }
         if self.new_row.is_some() {
             return self.row_key(k);
@@ -1047,6 +1067,7 @@ impl App {
                 return Outcome::Write(Request::Redo);
             }
             (KeyCode::Char('o'), true) => self.go_back(),
+            (KeyCode::Char('a'), true) if self.focus == Pane::Tasks => self.mark_all(),
             (KeyCode::Char('s'), true) if self.view == View::Search => {
                 self.save_search();
             }
@@ -1057,7 +1078,10 @@ impl App {
             (KeyCode::Esc, _) if delete_waited => {}
             (KeyCode::Esc, _) => {
                 self.message = None;
-                self.clear_filter();
+                // The marks go first, the filter with the next one.
+                if !self.clear_marks() {
+                    self.clear_filter();
+                }
             }
             (KeyCode::Tab, _) => {
                 self.focus = match self.focus {
@@ -1100,7 +1124,10 @@ impl App {
     fn enter_on_task(&mut self) {
         let Some(i) = self.selected() else { return };
         if self.snapshot.children(i).is_empty() {
-            self.open_form(Field::Title);
+            match self.has_marks() {
+                true => self.refuse_for_marked(),
+                false => self.open_form(Field::Title),
+            }
             return;
         }
         if self.nested_count(i) == 0 {
@@ -1134,6 +1161,9 @@ impl App {
         {
             return outcome;
         }
+        if self.refused_for_marked(c) {
+            return Outcome::Continue;
+        }
         // A new row could not be seen, nor the task it would go beside.
         if self.rows_hidden.get() && matches!(c, 'o' | 'O' | 'a') {
             return Outcome::Continue;
@@ -1165,6 +1195,7 @@ impl App {
             }
         }
         match c {
+            ' ' if self.focus == Pane::Tasks => self.toggle_mark(),
             'j' => self.move_cursor(1),
             'k' => self.move_cursor(-1),
             'g' if pending == Some('g') => self.move_cursor(isize::MIN),
@@ -1222,6 +1253,7 @@ impl App {
                     form.open_fields();
                 }
             }
+            '#' if self.focus != Pane::Sidebar && self.has_marks() => self.open_tag_card(),
             '#' => {
                 self.open_form(Field::Title);
                 if let Some(form) = self.form.as_mut() {
@@ -1295,7 +1327,7 @@ impl App {
         let task = &self.snapshot.tasks[idx];
         let uid = task.uid.clone();
         // On the new format a read-only row takes no completion: say why, write nothing.
-        if matches!(c, 'x' | ' ' | 'X')
+        if matches!(c, 'x' | 'X')
             && let Some(reason) = &task.blocked
         {
             self.message = Some(format!("\"{}\" is read-only: {reason}", task.summary));
@@ -1324,9 +1356,9 @@ impl App {
                 ));
                 return None;
             }
-            'x' | ' ' | 'X' if task.status != Status::Open => return Some(Op::Reopen { uid }),
+            'x' | 'X' if task.status != Status::Open => return Some(Op::Reopen { uid }),
             'X' if pending == Some('x') => return Some(Op::CompleteCancelRest { uid }),
-            'x' | ' ' | 'X' => {
+            'x' | 'X' => {
                 // The new format counts the subtasks the files name (never the display's);
                 // the legacy format its open items.
                 let (open, word) = match self.snapshot.family(idx) {
@@ -1651,6 +1683,7 @@ impl App {
             || self.confirmation.is_some()
             || self.list_form.is_some()
             || self.filter_form.is_some()
+            || self.tag_card.is_some()
             || self.deleted_lists.is_some()
             || self.backups.is_some()
     }
@@ -1658,6 +1691,9 @@ impl App {
     fn open_picker(&mut self) {
         if self.focus == Pane::Sidebar {
             return;
+        }
+        if self.has_marks() {
+            return self.open_marked_picker();
         }
         let Some(i) = self.selected() else { return };
         let task = &self.snapshot.tasks[i];
@@ -1670,6 +1706,31 @@ impl App {
         self.open_list_picker(Some(uid), &current);
     }
 
+    /// The tasks of `list` that can take subtasks and pass `offered`, by title.
+    fn parent_targets(&self, list: &str, offered: impl Fn(usize) -> bool) -> Vec<PickerTarget> {
+        let mut parents: Vec<_> = self
+            .snapshot
+            .tasks
+            .iter()
+            .enumerate()
+            .filter(|&(j, t)| {
+                t.collection == list && offered(j) && self.eligible_structure_parent(j)
+            })
+            .map(|(_, t)| t)
+            .collect();
+        parents.sort_by(|a, b| {
+            a.summary
+                .to_lowercase()
+                .cmp(&b.summary.to_lowercase())
+                .then_with(|| a.uid.cmp(&b.uid))
+        });
+        let target = |t: &Task| PickerTarget::Parent {
+            collection: list.to_string(),
+            uid: t.uid.clone(),
+        };
+        parents.into_iter().map(target).collect()
+    }
+
     /// The picker over every sidebar list but `current` (`current` too for a subtask, to move
     /// it to the top level). For a task that can become a subtask, the eligible parents in its
     /// own list come first: a subtask always lives in its parent's list.
@@ -1678,29 +1739,7 @@ impl App {
         let selected = uid.as_deref().and_then(|u| self.snapshot.find(u));
         if let Some(i) = selected.filter(|&i| self.can_take_parent(i)) {
             let parent = self.snapshot.parent(i);
-            let mut parents: Vec<_> = self
-                .snapshot
-                .tasks
-                .iter()
-                .enumerate()
-                .filter(|&(j, t)| {
-                    j != i
-                        && Some(j) != parent
-                        && t.collection == current
-                        && self.eligible_structure_parent(j)
-                })
-                .map(|(_, t)| t)
-                .collect();
-            parents.sort_by(|a, b| {
-                a.summary
-                    .to_lowercase()
-                    .cmp(&b.summary.to_lowercase())
-                    .then_with(|| a.uid.cmp(&b.uid))
-            });
-            targets.extend(parents.into_iter().map(|t| PickerTarget::Parent {
-                collection: current.to_string(),
-                uid: t.uid.clone(),
-            }));
+            targets.extend(self.parent_targets(current, |j| j != i && Some(j) != parent));
         }
         for view in self.sidebar_items() {
             let View::List(id) = view else { continue };
@@ -1720,6 +1759,7 @@ impl App {
             query: String::new(),
             query_caret: Default::default(),
             filtering: false,
+            note: None,
         });
     }
 
@@ -1743,9 +1783,7 @@ impl App {
             KeyCode::Enter => {
                 // A reload since the picker opened can complete an offered parent (which the
                 // core accepts) or give the task subtasks, widening the move: choose again.
-                if matches!(p.action, ListPickerAction::Move(_))
-                    && p.based_on != self.snapshot_based_on
-                {
+                if p.action.moves() && p.based_on != self.snapshot_based_on {
                     self.picker = None;
                     self.message = Some("the tasks changed while choosing; press m again".into());
                     return Outcome::Continue;
@@ -1754,7 +1792,7 @@ impl App {
                     return Outcome::Continue;
                 };
                 let action = p.action.clone();
-                if !matches!(action, ListPickerAction::Move(_)) {
+                if !action.moves() {
                     self.picker = None;
                 }
                 match action {
@@ -1775,6 +1813,7 @@ impl App {
                             return Outcome::Write(Request::Apply(Op::Move { uid, to }));
                         }
                     },
+                    ListPickerAction::MoveMarked(uids) => return Self::move_marked(uids, target),
                     ListPickerAction::SetList => {
                         if let Some(form) = self.form.as_mut() {
                             form.set_list(target.collection().into());
@@ -1825,6 +1864,8 @@ impl App {
             form.paste(text);
         } else if let Some(form) = self.form.as_mut() {
             form.paste(text);
+        } else if let Some(card) = self.tag_card.as_mut() {
+            card.paste(text);
         } else if self.new_row.is_some() {
             self.row_paste(text);
         } else if self.mode == Mode::Query {
@@ -1882,6 +1923,7 @@ impl App {
     /// [`App::write_finished`] with what else the answer said.
     pub fn write_answered(&mut self, result: Result<String, String>, written: Written) {
         self.picker = None;
+        self.tasks_moved(&written.moved);
         let sent = self.sent.take();
         let once = self.once_note.take();
         // A refused edit keeps the form and its typing (over the saved version if the task
@@ -1894,6 +1936,13 @@ impl App {
             if self.row_refused(e) {
                 return;
             }
+            if self.tag_card.is_some() {
+                self.tag_card_says(e.clone());
+                return;
+            }
+        }
+        if self.tag_card.is_some() {
+            self.close_tag_card();
         }
         // What the card could not save is said again, before the result.
         let not_saved = self.form.as_ref().map(|f| f.not_saved.join("; "));

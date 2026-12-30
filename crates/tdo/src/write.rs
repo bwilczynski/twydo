@@ -102,6 +102,8 @@ pub fn recover_outcome(state: JobState) -> Result<String, String> {
     }
 }
 
+const RELOAD: &str = "reload and try again";
+
 /// The message for a refusal of the daemon. A stale file is named by its task's title (found
 /// by `title_of`, from the client's snapshot): the path means nothing in the TUI.
 pub fn refusal_text(e: &RpcError, title_of: impl Fn(&str) -> Option<String>) -> String {
@@ -109,9 +111,25 @@ pub fn refusal_text(e: &RpcError, title_of: impl Fn(&str) -> Option<String>) -> 
         && d.kind == ErrorKind::Stale
         && let Some(title) = d.uid.as_deref().and_then(title_of)
     {
-        return format!("\"{title}\" changed on disk; reload and try again");
+        return format!("\"{title}\" changed on disk; {RELOAD}");
     }
     e.message.clone()
+}
+
+/// [`refusal_text`] of `req`. A step of several tasks is refused whole when one of them has
+/// changed, so it says what did not happen instead of what to do.
+pub fn refused(req: &Request, e: &RpcError, title_of: impl Fn(&str) -> Option<String>) -> String {
+    let text = refusal_text(e, title_of);
+    let nothing = match req {
+        Request::Undo => "undone",
+        Request::Redo => "redone",
+        Request::Apply(Op::Bulk { .. }) => "changed",
+        _ => return text,
+    };
+    match text.strip_suffix(RELOAD) {
+        Some(what) => format!("{what}nothing was {nothing}"),
+        None => text,
+    }
 }
 
 /// [`refusal_text`] with the titles of `snap`.

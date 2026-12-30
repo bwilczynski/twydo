@@ -845,6 +845,9 @@ impl Thread {
                         notices: r.notices,
                         queued: (r.outcome == WriteOutcome::Queued).then_some(r.op_id),
                         no_undo,
+                        moved: r.bulk.map_or_else(Vec::new, |b| {
+                            b.moved.into_iter().map(|m| (m.from, m.uid)).collect()
+                        }),
                     },
                     cloned: r.created.filter(|_| cloned).map(|c| c.uid),
                 });
@@ -873,7 +876,9 @@ impl Thread {
             ClientError::Rpc(e) => {
                 self.send(Update::Written {
                     seq: i.seq,
-                    result: Err(write::refusal_text(&e, |uid| held.titles.get(uid).cloned())),
+                    result: Err(write::refused(&i.write.request, &e, |uid| {
+                        held.titles.get(uid).cloned()
+                    })),
                     written: Written::default(),
                     cloned: None,
                 });

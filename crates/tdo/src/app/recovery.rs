@@ -89,6 +89,7 @@ impl App {
                 query: String::new(),
                 query_caret: Default::default(),
                 filtering: false,
+                note: None,
                 cursor: 0,
             });
             return;

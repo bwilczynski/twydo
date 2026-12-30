@@ -500,6 +500,8 @@ fn apply(app: &mut App, session: &mut Session, update: Update) {
         } => {
             if session.awaiting == Some(seq) {
                 session.answer = Some((result, written, cloned));
+            } else {
+                app.tasks_moved(&written.moved);
             }
         }
         // A sync that went well says nothing; the status line shows the new state.
@@ -846,6 +848,7 @@ mod tests {
             query: String::new(),
             query_caret: Default::default(),
             filtering: false,
+            note: None,
         });
         handle(
             &mut app,

@@ -174,6 +174,14 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
             "INSERT",
             Some(super::filtercard::question(form).unwrap_or_else(|| PLAIN_HINTS.into())),
         ),
+        Mode::Insert if let Some(card) = &app.tag_card => {
+            let hint = match app.offer.borrow().is_some() {
+                _ if card.discarding => super::tagcard::DISCARD,
+                true => COMPLETE_HINTS,
+                false => "Tab other row  Enter save  Esc cancel",
+            };
+            ("INSERT", Some(hint.to_string()))
+        }
         // The same precedence as the card's footer: the questions, then the help.
         Mode::Insert if app.form.as_ref().is_some_and(|f| f.due_question.is_some()) => (
             "INSERT",

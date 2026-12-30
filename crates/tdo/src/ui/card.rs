@@ -268,7 +268,12 @@ fn tags_row(e: &EditForm, focused: bool, column: usize, w: usize) -> Line<'stati
 /// The line under the focused Tags row or "+ field", where a name is a `what`, and whether
 /// `Tab` completes the first name on it.
 /// The names are separated as in the row: a name here may hold any other mark.
-fn hint_line(hint: &NameHint, what: &str, w: usize, completes: bool) -> (Line<'static>, bool) {
+pub(super) fn name_hint(
+    hint: &NameHint,
+    what: &str,
+    w: usize,
+    completes: bool,
+) -> (Line<'static>, bool) {
     let say = |text: &str| (Line::styled(truncate(text, w), dim()), false);
     match hint {
         NameHint::Existing(names) => hint::line(names, ", ", w, false),
@@ -496,7 +501,7 @@ fn body_with(
         let Some((hint, offered)) = hint else {
             return;
         };
-        let (line, completes) = hint_line(hint, what, vw, offered.is_some());
+        let (line, completes) = name_hint(hint, what, vw, offered.is_some());
         let mut spans = vec![Span::raw(" ".repeat(column))];
         spans.extend(line.spans);
         offer = offered.clone().filter(|_| completes).map(|o| (row + 1, o));

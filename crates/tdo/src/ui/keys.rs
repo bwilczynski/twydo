@@ -6,7 +6,7 @@ use twydo_core::own::skips;
 use twydo_core::views::View;
 
 use super::status::cells;
-use crate::app::App;
+use crate::app::{App, Pane};
 
 const GAP: &str = "  ";
 
@@ -18,6 +18,10 @@ struct Hint {
 
 /// The hints in `room` cells, in the order they read.
 pub(super) fn task_hints(app: &App, room: usize) -> String {
+    let marked = app.marked().len();
+    if marked > 0 {
+        return marked_hints(app, marked, room);
+    }
     let mut hints = Vec::new();
     let mut add = |text, rank| hints.push(Hint { text, rank });
     add("j/k move", 1);
@@ -81,6 +85,33 @@ pub(super) fn task_hints(app: &App, room: usize) -> String {
     add(": cmd", 3);
     add("? help", 11);
     fit(hints, room)
+}
+
+/// The keys that work on the `marked` tasks.
+fn marked_hints(app: &App, marked: usize, room: usize) -> String {
+    let start = format!("{marked} marked   ");
+    let mut hints = vec![
+        Hint {
+            text: "m move",
+            rank: 2,
+        },
+        Hint {
+            text: "# tags",
+            rank: 1,
+        },
+    ];
+    if app.focus == Pane::Tasks {
+        hints.push(Hint {
+            text: "^a all",
+            rank: 0,
+        });
+    }
+    hints.push(Hint {
+        text: "Esc clear",
+        rank: 3,
+    });
+    let keys = fit(hints, room.saturating_sub(cells(&start)));
+    format!("{start}{keys}")
 }
 
 fn fit(mut hints: Vec<Hint>, room: usize) -> String {

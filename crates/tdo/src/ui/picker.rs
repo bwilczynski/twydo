@@ -13,7 +13,10 @@ use crate::app::{App, ListPicker, ListPickerAction, PickerTarget};
 use crate::lineedit;
 
 pub fn render(f: &mut Frame, area: Rect, app: &App, p: &ListPicker) {
+    let marked = matches!(p.action, ListPickerAction::MoveMarked(_));
+    let title_of_marked = app.marked_title("Move ", usize::from(area.width).saturating_sub(4));
     let (title, enter) = match p.action {
+        ListPickerAction::MoveMarked(_) => (title_of_marked.as_str(), "Enter move here"),
         ListPickerAction::Move(_) => (" Move to ", "Enter move here"),
         ListPickerAction::SetList => (" Choose list ", "Enter select"),
         ListPickerAction::Recover(_) => (" Recover into ", "Enter select"),
@@ -73,11 +76,15 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, p: &ListPicker) {
         .unwrap_or(40)
         // Room for the longest hint, so that typing a filter does not narrow the picker.
         .max(cells(&hints(enter, false, false, "")[0]) + 2)
+        .max(p.note.as_deref().map_or(0, |n| cells(n) + 2))
+        .max(if marked { cells(title) + 2 } else { 0 })
         .clamp(40, 110) as u16;
     let rect = overlay_rect(
         area,
         width,
-        targets.len().saturating_add(4).min(u16::MAX as usize) as u16,
+        (targets.len() + usize::from(p.note.is_some()))
+            .saturating_add(4)
+            .min(u16::MAX as usize) as u16,
     );
     let w = rect.width.saturating_sub(4) as usize;
     // Rows left for lists after the borders, the filter and the hint; scroll so the cursor is
@@ -91,6 +98,9 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, p: &ListPicker) {
     if !show_filter {
         rows = 1;
     }
+    // Why there are no parents, while a list still has a row.
+    let note = p.note.as_deref().filter(|_| rows > 1);
+    rows -= usize::from(note.is_some());
     let skip = (p.cursor + 1).saturating_sub(rows);
     let mut lines: Vec<Line> = targets
         .iter()
@@ -115,6 +125,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, p: &ListPicker) {
             }
         })
         .collect();
+    if let Some(note) = note {
+        let room = usize::from(rect.width.saturating_sub(2));
+        lines.insert(0, Line::styled(truncate(note, room), dim()));
+    }
     // While typing a filter it shows its cursor, in the width left after the label.
     if show_filter {
         let mut filter = vec![Span::raw("Filter: ")];

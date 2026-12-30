@@ -296,7 +296,6 @@ fn a_parent_asks_what_to_do_with_its_open_subtasks() {
             first,
             Some(Op::CompleteCancelRest { uid: uid() }),
         ),
-        (["x", " "], first, Some(Op::Complete { uid: uid() })),
         (["X", "X"], second, Some(Op::Cancel { uid: uid() })),
         // Another key in between answers no.
         (["x", "g"], first, None),
@@ -381,7 +380,7 @@ fn asked_with(keys: &str) -> (tempfile::TempDir, App) {
 }
 
 /// The keys that ask about a parent, and each key that answers.
-const QUESTIONS: [(&str, char); 5] = [("dd", 'd'), ("x", 'x'), ("x", ' '), ("x", 'X'), ("X", 'X')];
+const QUESTIONS: [(&str, char); 4] = [("dd", 'd'), ("x", 'x'), ("x", 'X'), ("X", 'X')];
 
 #[test]
 fn a_message_in_place_of_a_question_takes_its_answer_away() {
@@ -766,7 +765,7 @@ fn capital_x_cancels_reopens_and_leaves_done_tasks_alone() {
         Some(twydo_core::ical::value::IcalDateTime::Utc(a.now.to_utc()));
     press(&mut a, "3");
     select(&mut a, "solo");
-    for k in ["X", "x", " "] {
+    for k in ["X", "x"] {
         assert_eq!(
             write_op(press(&mut a, k)),
             Op::Reopen { uid: solo() },
@@ -921,7 +920,7 @@ fn completion_keys_on_a_blocked_row_write_nothing() {
     let mut a = app_on("orphan");
     press(&mut a, "3");
     select(&mut a, "orphan");
-    for k in ["x", " "] {
+    for k in ["x", "X"] {
         a.message = None;
         assert_eq!(press(&mut a, k), Outcome::Continue);
         assert_eq!(

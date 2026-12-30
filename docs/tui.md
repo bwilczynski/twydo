@@ -149,7 +149,8 @@ These act when the Tasks or Details pane has focus.
 
 | Key | What it does |
 |---|---|
-| `x` / `Space` | complete the selected task; on a completed or cancelled task, reopen it. On a parent with open subtasks it asks first: `x` or `Space` completes them too, `X` [cancels](#cancelling-a-task) them, any other key means no |
+| `Space`, `Ctrl-a` | [mark](#marking-several-tasks) the selected task and move down; mark all open tasks in the view (Tasks pane only) |
+| `x` | complete the selected task; on a completed or cancelled task, reopen it. On a parent with open subtasks it asks first: `x` completes them too, `X` [cancels](#cancelling-a-task) them, any other key means no |
 | `X` | [cancel](#cancelling-a-task) the task: it is not needed. On a repeating task, skip this occurrence; on a cancelled task, reopen it |
 | `t` / `T` | due today / tomorrow (a timed due keeps its time; on a repeating task, [only this occurrence](#due-keys-on-a-repeating-task)) |
 | `]` / `[` | due one day later / earlier (no due date: counts from today) |
@@ -157,7 +158,7 @@ These act when the Tasks or Details pane has focus.
 | `c` | [clone](#cloning-a-task) the task with its subtasks |
 | `dd` | delete |
 | `u` / `Ctrl-r` | undo / redo the last write of this session |
-| `m` | choose a destination: another list, or (`↳`) an eligible parent in the same list (an open, writable top-level task, not the current parent). Parents are offered only to an open, writable task without subtasks; to put a task under a parent in another list, move it there first. On a subtask, its own list moves it back to the top level and another list moves it there alone. A read-only task opens no picker. `j`/`k` or arrows navigate, typing filters (the filter is a [text field](#editing-text)), `Enter` chooses, `Esc` cancels. While a filter is being typed `j` and `k` are letters, so only the arrows move; `/` starts a filter that begins with one of them. The picker's last line names the keys that work at the moment, and says `no match` when the filter leaves no destination. Moving a parent moves its subtasks with it |
+| `m` | with tasks marked, [move them all](#marking-several-tasks); else choose a destination: another list, or (`↳`) an eligible parent in the same list (an open, writable top-level task, not the current parent). Parents are offered only to an open, writable task without subtasks; to put a task under a parent in another list, move it there first. On a subtask, its own list moves it back to the top level and another list moves it there alone. A read-only task opens no picker. `j`/`k` or arrows navigate, typing filters (the filter is a [text field](#editing-text)), `Enter` chooses, `Esc` cancels. While a filter is being typed `j` and `k` are letters, so only the arrows move; `/` starts a filter that begins with one of them. The picker's last line names the keys that work at the moment, and says `no match` when the filter leaves no destination. Moving a parent moves its subtasks with it |
 | `>>` / `<<` | indent the selected task under the preceding eligible task / outdent it, subject to the one-level nesting rule |
 | `o` / `O` | new task below / above the selected one ([Adding tasks](#adding-tasks)) |
 | `J` / `K` | move a subtask after/before its next/previous visible sibling in the Tasks pane |
@@ -169,7 +170,7 @@ These act when the Tasks or Details pane has focus.
 | `D` / `S` | edit card, on the Due / Start field |
 | `e` | [notes](#edit-card) straight in your editor, then back on the edit card, on Notes, to review and save |
 | `F` | edit card, on the first "this time" [custom field](#custom-fields), else on `+ field` |
-| `#` | edit card, on the [Tags](#tags) row |
+| `#` | edit card, on the [Tags](#tags) row; with tasks marked, [add and remove tags](#marking-several-tasks) on them all |
 
 On a parent, family operations act on its subtasks; see
 [tasks.md](tasks.md#completing-reopening-moving-deleting).
@@ -192,6 +193,55 @@ is gone.
 
 A question on the status line (`dd`, `x` or `X` on a parent with open subtasks) can be answered only while it
 is there. When another message takes its place, press the key again to be asked again.
+
+### Marking several tasks
+
+```
+╭ Personal · 3 marked ──────────────────────╮
+│  ▌● ○ Renew passport                      │
+│ ›▌  ○ Call the plumber                    │
+│  ▌● ○ Watch a film                        │
+│  ▌● ○ Read a book                         │
+╰───────────────────────────────────────────╯
+ NORMAL  3 marked   m move  # tags  ^a all  Esc clear
+```
+
+`Space` in the Tasks pane marks or unmarks the selected task and moves down; `Ctrl-a` marks every open task that has a
+row, so under a [`/` filter](#filtering-subtasks) exactly the matches. Then `m` moves and `#` tags all marked tasks in
+one step, which one `u` takes back. `Space` completes nothing: that is `x`.
+
+- **How long marks last.** Until `Esc`, or until you open another view, also by moving in the sidebar. They stay over an action,
+  a sync, and a changed `/` filter or query, so the tasks you have just tagged can be moved next. `Esc` clears
+  the marks first and the `/` filter with the next press.
+- **Hidden marks count.** The title says how many have no row now: `Personal · /film · 5 marked · 2 hidden`. They are
+  acted on too, and the picker and the card say the same numbers.
+- **Other keys that change or open a task** are refused while tasks are marked: `not for marked tasks · Esc clear`. Moving
+  around, `Enter` on a parent, `/`, `f`, `gf`, `:`, `u` and `Ctrl-r` work as always.
+- A task without a UID, or with one that another file has too, cannot be marked.
+
+**`m`** opens the picker for all of them. To a list, a parent takes its subtasks along, a marked subtask whose parent is not
+marked becomes a top-level task, and what is there already stays. Parents (`↳`) are offered when every marked task can become
+a subtask and all are in one list; otherwise the picker says why not, as in `no parents: "Trip to Oslo" has subtasks`. The
+tasks go after the subtasks the parent has, in the order the view shows them.
+
+**`#`** opens a card with two rows of names, separated by commas:
+
+```
+╭ Tags · 5 tasks ───────────────────╮
+│› Add     movie                    │
+│  Remove  film                     │
+│                                   │
+│  now: #film 5 · #weekend 2        │
+╰───────────────── Enter save · Esc ╯
+```
+
+Every other tag stays, and subtasks that are not marked get none. Filling in both rows renames a tag on these tasks. `Tab`
+completes a name, or else goes to the other row; Remove offers the tags the marked tasks have. A name in Remove that
+none of them has keeps the card open.
+
+The status line counts the marked tasks: `skipped 1 (read-only), moved 11 to Someday, 2 already there · u undo`. A
+task is skipped when it or one of its subtasks is read-only, or when a new tag would be one too many. If a sync changes
+one of the tasks before a waiting edit is saved, or before `u`, nothing of the step is done and the line says so.
 
 ### Cancelling a task
 
@@ -733,7 +783,8 @@ leaves the form open with the typed values.
 ## Tags
 
 The card has a **Tags** row for the task's [tags](tasks.md#tags), between Alert and the custom
-fields. `#` in the Tasks or Details pane opens the card on it.
+fields. `#` in the Tasks or Details pane opens the card on it, or a
+[card of its own](#marking-several-tasks) while tasks are marked.
 
 ```
 │ │ Alert     none                                │ │

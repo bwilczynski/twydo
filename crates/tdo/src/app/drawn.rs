@@ -5,7 +5,7 @@ use chrono::DateTime;
 use chrono_tz::Tz;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use twydo_core::edit::{Change, Op};
+use twydo_core::edit::{BulkChange, Change, Op};
 use twydo_core::filters::Filter;
 use twydo_core::ical::value::IcalDateTime;
 use twydo_core::model::{Status, Task};
@@ -14,12 +14,13 @@ use twydo_core::views::{Row, Snapshot, View};
 use super::backups::PanelSeen;
 use super::find::Seen;
 use super::follow::Target;
+use super::marks::MarkSeen;
 use super::{App, Mode, Outcome, Pane, answers};
 use crate::write::Request;
 
 pub(super) const VIEW_CHANGED: &str = "the view changed; check the selection and try again";
 /// The keys that write, edit or open the selected task, besides Enter.
-const ROW_KEYS: &str = "xXc tT[]{}dm><airADSeFoOJK#";
+const ROW_KEYS: &str = "xXctT[]{}dm><airADSeFoOJK#";
 /// The keys whose effect also depends on the rows next to the selected one.
 const NEIGHBOUR_KEYS: &str = "JK><";
 /// The conflicts panel's choices for the conflict under its cursor.
@@ -34,6 +35,7 @@ enum Owner {
     ListForm,
     FilterForm,
     Form,
+    TagCard,
     NewRow,
     /// The recovery, deleted lists or backups panel.
     Panel,
@@ -121,6 +123,7 @@ pub struct Drawn {
     found: Option<Seen>,
     /// What `gf` would follow.
     target: Target,
+    marks: Vec<MarkSeen>,
 }
 
 /// What a queued write is expected to change on its task's row.
@@ -169,11 +172,13 @@ impl OwnWrite {
             Op::Reparent { .. } => (t.parent, t.order) = (None, None),
             // A moved task gets a new UID, and a deleted one goes: neither row is compared.
             Op::Move { .. } | Op::Delete { .. } => {}
-            Op::Save { .. }
-            | Op::Create(_)
-            | Op::CreateAt { .. }
-            | Op::Clone { .. }
-            | Op::Bulk { .. } => {
+            Op::Bulk { change, .. } => match change {
+                BulkChange::MoveTo(_) | BulkChange::Under(_) => {
+                    (t.parent, t.order) = (None, None);
+                }
+                BulkChange::Tags { .. } => t.tags.clear(),
+            },
+            Op::Save { .. } | Op::Create(_) | Op::CreateAt { .. } | Op::Clone { .. } => {
                 return None;
             }
         }
@@ -204,11 +209,10 @@ fn same_form(a: &IcalDateTime, b: &IcalDateTime) -> bool {
     }
 }
 
-/// The task a write is about to change, as the app held it then.
+/// The tasks a write is about to change, as the app held them then.
 #[derive(Debug)]
 pub struct WriteTarget {
-    uid: String,
-    row: RowState,
+    rows: Vec<(String, RowState)>,
     write: OwnWrite,
 }
 
@@ -233,10 +237,12 @@ impl App {
                 Some(_) => Owner::Question,
                 None => Owner::FilterForm,
             }
-        } else if due_question {
+        } else if due_question || self.tag_card.as_ref().is_some_and(|c| c.discarding) {
             Owner::Question
         } else if self.form.is_some() {
             Owner::Form
+        } else if self.tag_card.is_some() {
+            Owner::TagCard
         } else if self.new_row.is_some() {
             Owner::NewRow
         } else if self.mode == Mode::Query {
@@ -288,7 +294,9 @@ impl App {
         match self.key_owner() {
             // The first `Esc` only takes an offer off the line.
             Owner::Sidebar | Owner::Rows => {
-                self.delete_waiting().is_none() && !(self.offers_follow() && self.follow_visible())
+                self.delete_waiting().is_none()
+                    && !self.has_marks()
+                    && !(self.offers_follow() && self.follow_visible())
             }
             Owner::Prompt => self.mode == Mode::Search,
             _ => false,
@@ -338,6 +346,7 @@ impl App {
             backups: self.panel_seen(),
             found: self.found_seen(),
             target: self.follow_target(),
+            marks: self.marks_seen(),
         }
     }
 
@@ -404,6 +413,14 @@ impl App {
         }
         // It opens no search, and checks by itself what it follows.
         let follows = code == KeyCode::Char('f') && self.pending == Some('g');
+        let any_marks = !drawn.marks.is_empty() || !current.marks.is_empty();
+        let marks_changed = !self.marks.same(&drawn.marks, &current.marks);
+        // The card has the new number in its title, and its text is still there.
+        let saves = code == KeyCode::Enter || (ctrl && code == KeyCode::Char('s'));
+        if drawn.owner == Owner::TagCard && saves && marks_changed {
+            self.tag_card_says("the marked tasks changed; check and save again".into());
+            return Outcome::Continue;
+        }
         let unseen = !ctrl
             && !follows
             && match (drawn.owner, code) {
@@ -421,6 +438,15 @@ impl App {
                 (Owner::Rows | Owner::Errors | Owner::Conflicts, KeyCode::Char('f')) => {
                     filter_changed
                 }
+                (Owner::Rows, KeyCode::Char('m' | '#')) if any_marks => marks_changed,
+                // It writes nothing, so only which task it marks matters.
+                (Owner::Rows, KeyCode::Char(' ')) => match (&drawn.row, &current.row) {
+                    (Some(a), Some(b)) => {
+                        !(a.uid == b.uid && a.task.path == b.task.path
+                            || a.uid != b.uid && self.same_task(&a.uid, &b.uid))
+                    }
+                    (a, b) => a.is_some() != b.is_some(),
+                },
                 (Owner::Rows, KeyCode::Enter) => row_changed(drawn, &current, None),
                 (Owner::Rows, KeyCode::Char(c)) if ROW_KEYS.contains(c) => {
                     row_changed(drawn, &current, Some(c))
@@ -461,14 +487,13 @@ impl App {
         self.paste(text)
     }
 
-    /// The task `req` changes, to tell [`App::write_queued`] about once the write is queued.
+    /// The tasks `req` changes, to tell [`App::write_queued`] about once the write is queued.
     pub fn write_target(&self, req: &Request) -> Option<WriteTarget> {
         let Request::Apply(op) = req else { return None };
-        let uid = match op {
+        let uids = match op {
             // A clone leaves its original's row as it is.
-            Op::Create(_) | Op::CreateAt { .. } | Op::Clone { .. } | Op::Bulk { .. } => {
-                return None;
-            }
+            Op::Create(_) | Op::CreateAt { .. } | Op::Clone { .. } => return None,
+            Op::Bulk { uids, .. } => uids.as_slice(),
             Op::Reorder { uid, .. }
             | Op::Edit { uid, .. }
             | Op::Complete { uid }
@@ -478,12 +503,17 @@ impl App {
             | Op::Move { uid, .. }
             | Op::Delete { uid }
             | Op::Reparent { uid, .. }
-            | Op::Save { uid, .. } => uid,
+            | Op::Save { uid, .. } => std::slice::from_ref(uid),
         };
-        let i = self.snapshot.find(uid)?;
-        Some(WriteTarget {
-            uid: uid.clone(),
-            row: RowState::of(&self.snapshot, i),
+        let rows: Vec<_> = uids
+            .iter()
+            .filter_map(|uid| {
+                let i = self.snapshot.find(uid)?;
+                Some((uid.clone(), RowState::of(&self.snapshot, i)))
+            })
+            .collect();
+        (!rows.is_empty()).then(|| WriteTarget {
+            rows,
             write: match self.form {
                 Some(_) => OwnWrite::Card,
                 None => OwnWrite::Op(Box::new(op.clone())),
@@ -494,18 +524,28 @@ impl App {
     /// The write of `target` was queued behind a sync: the pending row that shows it arrives
     /// later (unless it already has), and what it changes must not drop the next key.
     pub fn write_queued(&mut self, target: WriteTarget) {
-        let Some(i) = self.snapshot.find(&target.uid) else {
-            return;
-        };
-        let now = RowState::of(&self.snapshot, i);
-        if now.pending && now != target.row {
-            return;
+        for (uid, row) in target.rows {
+            let Some(i) = self.snapshot.find(&uid) else {
+                continue;
+            };
+            let now = RowState::of(&self.snapshot, i);
+            if now.pending && now != row {
+                continue;
+            }
+            let write = target.write.clone();
+            self.own_queued.insert(uid, Queued { row, write });
         }
-        let queued = Queued {
-            row: target.row,
-            write: target.write,
+    }
+
+    /// The queued bulk move of this session that the task `uid` does not show yet.
+    pub(super) fn awaits_own_move(&self, uid: &str) -> Option<BulkChange> {
+        let OwnWrite::Op(op) = &self.own_queued.get(uid)?.write else {
+            return None;
         };
-        self.own_queued.insert(target.uid, queued);
+        match op.as_ref() {
+            Op::Bulk { change, .. } => Some(change.clone()),
+            _ => None,
+        }
     }
 
     /// Ends the exemption of each queued write a new snapshot answers: with its pending row,

@@ -57,8 +57,10 @@ const TASKS: &[Entry] = &[
     ("D  S", "card on the Due / Start field"),
     ("e", "edit notes in $EDITOR, then save on the card"),
     ("F", "card on the first this-time field"),
-    ("#", "card on the Tags row"),
-    ("x  Space", "toggle done"),
+    ("#", "card on the Tags row; marked: add and remove tags"),
+    ("Space", "mark or unmark for m and #, and move down"),
+    ("Ctrl-a", "mark all open tasks in the view; Esc clears"),
+    ("x", "toggle done"),
     ("X", "cancel: not needed; a repeating task skips this one"),
     ("o  O", "new task below / above (Enter save, Tab card)"),
     ("a", "add a subtask"),
@@ -68,7 +70,7 @@ const TASKS: &[Entry] = &[
     ("]  [  }  {", "due +1/-1 day, +1/-1 week, this one only"),
     (
         "m",
-        "choose a list or parent (type to filter, / first for j k)",
+        "move it, or the marked ones, to a list or parent (type to filter, / first for j k)",
     ),
     ("J  K", "reorder subtasks down/up"),
     (">>  <<", "indent / outdent, in a list"),
@@ -101,7 +103,10 @@ const ANYWHERE: &[Entry] = &[
     ("u  Ctrl-r", "undo / redo"),
     (":", "type a command"),
     ("?", "this help"),
-    ("Esc", "close a panel, else clear filter and message"),
+    (
+        "Esc",
+        "close a panel, else clear message, marks, then filter",
+    ),
     ("q  Ctrl-c", "quit"),
 ];
 const NUMBERS: &str = "0-9";
