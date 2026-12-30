@@ -4751,7 +4751,7 @@ fn search_rows_drop_tags_before_the_list() {
         .tasks
         .iter_mut()
         .find(|t| t.summary == "Pay rent");
-    rent.unwrap().tags = vec!["household-expenses".into()];
+    rent.unwrap().tags = vec!["household-expenses-and-bills".into()];
     let mut seen = BTreeSet::new();
     for w in 60..=108 {
         // `added_tags` checks that the list's cells are the same with and without tags.
@@ -4761,7 +4761,7 @@ fn search_rows_drop_tags_before_the_list() {
     }
     assert!(seen.contains(&(true, String::new())), "{seen:?}");
     assert!(
-        seen.contains(&(true, "#household-expenses".into())),
+        seen.contains(&(true, "#household-expenses-and-bills".into())),
         "{seen:?}"
     );
 }
