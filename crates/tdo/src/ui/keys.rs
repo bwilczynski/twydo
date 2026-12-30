@@ -24,8 +24,7 @@ pub(super) fn task_hints(app: &App, room: usize) -> String {
     let selected = app.selected();
     if let Some(i) = selected.filter(|&i| !app.snapshot.children(i).is_empty()) {
         // A parent whose subtasks are rows of their own does not open.
-        if app.nested_count(i) > 0 {
-            let open = app.expansion().is_open(&app.snapshot, &app.view, i);
+        if let Some(open) = app.family_open(i) {
             add(
                 if open {
                     "Enter collapse"

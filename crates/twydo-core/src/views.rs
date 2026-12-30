@@ -1011,6 +1011,14 @@ impl FromIterator<String> for Expansion {
 }
 
 impl Expansion {
+    /// Every parent of `s` open, in every view.
+    pub fn all(s: &Snapshot) -> Self {
+        (0..s.tasks.len())
+            .filter(|&i| !s.children(i).is_empty())
+            .map(|i| s.tasks[i].uid.clone())
+            .collect()
+    }
+
     fn opens_by_default(s: &Snapshot, v: &View, idx: usize) -> bool {
         plan(s, v).items
             && s.children(idx).iter().any(|&k| {

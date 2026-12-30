@@ -61,7 +61,7 @@ use twydo_core::form::Form;
 use twydo_core::model::{Status, Task};
 use twydo_core::own::{DueSave, due_save, movable_rule};
 use twydo_core::sync::resolve::Keep;
-use twydo_core::views::{Expansion, NEXT_7_DAYS, Row, Snapshot, View};
+use twydo_core::views::{DateGroup, Expansion, NEXT_7_DAYS, Row, Snapshot, View};
 use twydo_daemon::protocol::admin::ConflictView;
 use twydo_daemon::protocol::methods::BasedOn;
 
@@ -540,17 +540,23 @@ impl App {
 
     /// The current view's rows in group order, search filter applied. Headers are not rows.
     pub fn visible_rows(&self) -> Vec<Row> {
-        let result = self.view_result();
-        let needle = self.active_filter().map(str::to_lowercase);
-        result
-            .groups
-            .into_iter()
-            .flat_map(|(_, rows)| rows)
-            .filter(|r| match &needle {
-                None => true,
-                Some(q) => holds(&self.snapshot.tasks[r.task], q),
-            })
-            .collect()
+        let groups = self.visible_groups().into_iter();
+        groups.flat_map(|(_, rows)| rows).collect()
+    }
+
+    /// The current view's groups with the rows the `/` filter keeps. The filter looks beneath
+    /// every parent, open or not; a kept row's depth is still the one the view gives it.
+    pub fn visible_groups(&self) -> Vec<(DateGroup, Vec<Row>)> {
+        let Some(filter) = self.active_filter() else {
+            return self.view_result().groups;
+        };
+        let needle = filter.to_lowercase();
+        let mut groups = self.view_with(&Expansion::all(&self.snapshot)).groups;
+        for (_, rows) in &mut groups {
+            rows.retain(|r| holds(&self.snapshot.tasks[r.task], &needle));
+        }
+        groups.retain(|(_, rows)| !rows.is_empty());
+        groups
     }
 
     /// The text of the `/` filter over the open view, when it has any.
@@ -755,8 +761,10 @@ impl App {
         self.follow_moved_list();
         self.recheck_found();
         // Reopening a detached Done child can nest it beneath a collapsed parent.
-        // Reveal its ancestors before restoring the cursor to the reopened task.
+        // Reveal its ancestors before restoring the cursor to the reopened task. A `/` filter
+        // shows it without that.
         if was_closed
+            && self.active_filter().is_none()
             && matches!(self.view, View::All | View::List(_))
             && let Some(i) = uid.as_deref().and_then(|u| self.snapshot.find(u))
             && self.snapshot.tasks[i].status == Status::Open
@@ -1099,6 +1107,10 @@ impl App {
             self.message = Some("its tasks are shown on their own rows in this view".into());
             return;
         }
+        if self.active_filter().is_some() {
+            self.message = Some("the / filter shows matching subtasks; Esc clears it".into());
+            return;
+        }
         // Borrowed beside the snapshot, so not through `expansion_mut`.
         let expansion = match self.view {
             View::Search => &mut self.query.expansion,
@@ -1222,43 +1234,36 @@ impl App {
         Outcome::Continue
     }
 
+    /// The task that `J` (`down`) or `K` moves the nested `row` past: its next visible sibling
+    /// in the same section of `groups`, the visible ones.
+    fn move_past(&self, groups: &[(DateGroup, Vec<Row>)], row: Row, down: bool) -> Option<usize> {
+        let parent = self.snapshot.parent(row.task).filter(|_| row.depth > 0)?;
+        let holds_row = |rows: &[Row]| rows.iter().any(|r| r.task == row.task);
+        let (_, rows) = groups.iter().find(|(_, rows)| holds_row(rows))?;
+        let siblings: Vec<usize> = rows
+            .iter()
+            .filter(|r| r.depth > 0 && self.snapshot.parent(r.task) == Some(parent))
+            .map(|r| r.task)
+            .collect();
+        let at = siblings.iter().position(|&t| t == row.task)?;
+        let next = if down { at + 1 } else { at.checked_sub(1)? };
+        siblings.get(next).copied()
+    }
+
     fn reorder_item(&mut self, down: bool) -> Outcome {
         let context = "J/K reorder nested items in the Tasks pane";
         if self.focus != Pane::Tasks {
             self.message = Some(context.into());
             return Outcome::Continue;
         }
-        let visible = self.visible_rows();
         let Some(row) = self.selected_row() else {
             return Outcome::Continue;
         };
-        let Some(parent) = self.snapshot.parent(row.task).filter(|_| row.depth > 0) else {
+        if row.depth == 0 || self.snapshot.parent(row.task).is_none() {
             self.message = Some(context.into());
             return Outcome::Continue;
-        };
-        // Use the original groups so a move never crosses a displayed section.
-        let result = self.view_result();
-        let siblings: Vec<_> = result
-            .groups
-            .iter()
-            .find(|(_, rows)| rows.iter().any(|r| r.task == row.task))
-            .into_iter()
-            .flat_map(|(_, rows)| rows)
-            .filter(|r| {
-                r.depth > 0
-                    && self.snapshot.parent(r.task) == Some(parent)
-                    && visible.iter().any(|v| v.task == r.task)
-            })
-            .collect();
-        let Some(at) = siblings.iter().position(|r| r.task == row.task) else {
-            return Outcome::Continue;
-        };
-        let next = if down {
-            at.checked_add(1)
-        } else {
-            at.checked_sub(1)
-        };
-        let Some(neighbor) = next.and_then(|n| siblings.get(n)) else {
+        }
+        let Some(neighbor) = self.move_past(&self.visible_groups(), row, down) else {
             self.message = Some(
                 if down {
                     "already the last visible item"
@@ -1271,7 +1276,7 @@ impl App {
         };
         Outcome::Write(Request::Apply(Op::Reorder {
             uid: self.snapshot.tasks[row.task].uid.clone(),
-            anchor: self.snapshot.tasks[neighbor.task].uid.clone(),
+            anchor: self.snapshot.tasks[neighbor].uid.clone(),
             placement: if down {
                 twydo_core::edit::Placement::After
             } else {
@@ -1941,9 +1946,10 @@ impl App {
         self.open_prompt(Mode::Search);
     }
 
-    /// Drop the filter and keep the selected match; without one, go back to where the prompt
-    /// was opened.
+    /// Drop the filter and keep the selected match, or select its parent when that hides it
+    /// again; without a match, go back to where the prompt was opened.
     fn clear_filter(&mut self) {
+        let task = self.cursor_row().map(|r| r.task);
         let file = self.selected_file();
         let filtered = self.active_filter().is_some();
         self.search = None;
@@ -1951,6 +1957,15 @@ impl App {
             self.restore_filter_origin();
         } else {
             self.restore_file(file);
+        }
+        if let Some(task) = task.filter(|_| filtered) {
+            let rows = self.visible_rows();
+            let row_of = |t: usize| rows.iter().position(|r| r.task == t);
+            if row_of(task).is_none()
+                && let Some(at) = self.snapshot.parent(task).and_then(row_of)
+            {
+                self.cursor = at;
+            }
         }
     }
 

@@ -5,7 +5,7 @@
 use chrono_tz::Tz;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use twydo_core::edit::Placement;
-use twydo_core::views::{Expansion, View, default_list};
+use twydo_core::views::{Expansion, Row, View, default_list};
 
 use super::{App, Mode, Outcome};
 use crate::form::{EditForm, NewTarget, one_line};
@@ -121,20 +121,35 @@ impl App {
     /// The item row at the end of parent `p`'s items, expanding it.
     fn open_item_row(&mut self, p: usize) {
         let uid = self.snapshot.tasks[p].uid.clone();
-        self.expansion_mut().open(&uid);
-        let anchor = self.last_item_anchor(p);
+        // A `/` filter shows the row without that, and leaves the families as they are.
+        if self.active_filter().is_none() {
+            self.expansion_mut().open(&uid);
+        }
+        let selected = self.selected_uid();
+        let anchor = self.last_item_anchor(p, selected.as_deref());
         let target = self.item_target(p);
         self.show_row(target, Some(anchor), true);
     }
 
-    fn last_item_anchor(&self, p: usize) -> String {
-        self.visible_rows()
+    /// The row an item at the end of parent `p` is drawn below: the last item, else the parent,
+    /// else, when neither is shown, the parent's subtask `beside` on a row of its own.
+    fn last_item_anchor(&self, p: usize, beside: Option<&str>) -> String {
+        let rows = self.visible_rows();
+        // Children shown on their own rows (detached sections, other date groups) are not
+        // anchors for this parent's item row; only those nested beneath it are.
+        let last = rows
             .iter()
-            // Children shown on their own rows (detached sections, other date groups) are not
-            // anchors for this parent's item row; only those nested beneath it are.
-            .rfind(|r| self.snapshot.parent(r.task) == Some(p) && r.depth > 0)
-            .map(|r| self.snapshot.tasks[r.task].uid.clone())
-            .unwrap_or_else(|| self.snapshot.tasks[p].uid.clone())
+            .rfind(|r| self.snapshot.parent(r.task) == Some(p) && r.depth > 0);
+        let parent = || rows.iter().find(|r| r.task == p);
+        let lone = || {
+            rows.iter().find(|r| {
+                self.snapshot.parent(r.task) == Some(p)
+                    && Some(self.snapshot.tasks[r.task].uid.as_str()) == beside
+            })
+        };
+        let anchor = last.or_else(parent).or_else(lone);
+        let task = anchor.map_or(p, |r| r.task);
+        self.snapshot.tasks[task].uid.clone()
     }
 
     /// The task the open row is drawn next to. A row that appends to a parent (`a`, the
@@ -143,13 +158,11 @@ impl App {
     pub fn new_row_anchor(&self) -> Option<String> {
         let row = self.new_row.as_ref()?;
         let appending = row.insertion.is_none() && row.below;
-        match row
-            .target
-            .parent
-            .as_deref()
-            .and_then(|p| self.snapshot.find(p))
-        {
-            Some(p) if appending => Some(self.last_item_anchor(p)),
+        match &row.target.parent {
+            Some(parent) if appending => {
+                let p = self.snapshot.find(parent)?;
+                Some(self.last_item_anchor(p, row.anchor.as_deref()))
+            }
             _ => row.anchor.clone(),
         }
     }
@@ -303,13 +316,18 @@ impl App {
                 ],
             });
         }
-        if let Some(p) = self.snapshot.parent(i) {
-            let parent = self.snapshot.tasks[p].uid.clone();
-            self.expansion_mut().open(&parent);
-            self.expansion.open(&parent);
+        let parent = self.snapshot.parent(i);
+        let parent = parent.map(|p| self.snapshot.tasks[p].uid.clone());
+        // A `/` filter shows the clone without that, or its list opens.
+        if let Some(parent) = parent.as_ref().filter(|_| self.active_filter().is_none()) {
+            self.expansion_mut().open(parent);
+            self.expansion.open(parent);
         }
         let shown = |app: &App| app.visible_rows().iter().any(|r| r.task == i);
         if !shown(self) {
+            if let Some(parent) = &parent {
+                self.expansion.open(parent);
+            }
             self.open(View::List(self.snapshot.tasks[i].collection.clone()));
             self.search = None;
         }
@@ -324,7 +342,19 @@ impl App {
             .as_ref()
             .and_then(|row| row.target.parent.as_deref())
             .and_then(|parent| self.snapshot.find(parent))
-            .map_or_else(|| uid.to_string(), |p| self.last_item_anchor(p));
+            .map(|p| {
+                // A hidden task leaves the row where it is.
+                let rows = self.visible_rows();
+                let shown = |r: &Row| self.snapshot.tasks[r.task].uid == uid;
+                let before = self.new_row.as_ref().and_then(|row| row.anchor.as_deref());
+                let beside = if rows.iter().any(shown) {
+                    Some(uid)
+                } else {
+                    before
+                };
+                self.last_item_anchor(p, beside)
+            })
+            .unwrap_or_else(|| uid.to_string());
         if let Some(row) = self.new_row.as_mut() {
             row.insertion = None;
             row.anchor = Some(anchor);

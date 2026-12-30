@@ -265,12 +265,8 @@ fn children(app: &App, idx: usize) -> Vec<Line<'static>> {
         lines.push(Line::styled(format!("+ {}", closed.join(", ")), dim()));
     }
     // Nothing to expand when every task is a row of its own here (or none belongs here).
-    if app.nested_count(idx) > 0 {
-        let verb = if app.expansion().is_open(snap, &app.view, idx) {
-            "collapse"
-        } else {
-            "expand"
-        };
+    if let Some(open) = app.family_open(idx) {
+        let verb = if open { "collapse" } else { "expand" };
         lines.push(Line::styled(format!("Enter: {verb}"), dim()));
     }
     lines

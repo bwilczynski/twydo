@@ -297,32 +297,26 @@ fn tag_text(tags: &[String], room: usize) -> String {
     out
 }
 
-/// Group headers and rows in display order, restricted to the rows `App::visible_rows` keeps.
+/// Group headers and rows in display order: those of `App::visible_groups`.
 fn items(app: &App) -> Vec<Item> {
-    let visible = app.visible_rows();
-    let result = app.view_result();
     let today = app.now.date_naive();
-    let mut next = 0;
     let mut out = Vec::new();
-    for (g, rows) in result.groups {
-        let kept: Vec<Row> = rows
-            .into_iter()
-            .filter(|r| {
-                let hit = visible.get(next) == Some(r);
-                next += usize::from(hit);
-                hit
-            })
-            .collect();
-        if kept.is_empty() {
-            continue;
-        }
+    for (g, rows) in app.visible_groups() {
         if let Some(title) = group_label(g, today) {
             if !out.is_empty() {
                 out.push(Item::Blank);
             }
-            out.push(Item::Header(title, g == DateGroup::Overdue, kept.len()));
+            out.push(Item::Header(title, g == DateGroup::Overdue, rows.len()));
         }
-        out.extend(kept.into_iter().map(Item::Row));
+        // A match whose parent the `/` filter hides stands alone, and so names its parent.
+        let alone = |r: &Row| match app.snapshot.parent(r.task) {
+            Some(p) => !rows.iter().any(|above| above.task == p),
+            None => false,
+        };
+        out.extend(rows.iter().map(|r| {
+            let depth = if alone(r) { 0 } else { r.depth };
+            Item::Row(Row { depth, ..*r })
+        }));
     }
     out
 }

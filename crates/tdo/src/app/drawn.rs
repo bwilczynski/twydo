@@ -61,13 +61,32 @@ struct DrawnRow {
     task: Task,
     before: Option<String>,
     after: Option<String>,
+    /// The parent `>>` would take, which can change further up than the rows beside this one.
+    indents_to: Option<String>,
+    /// The siblings `J` and `K` would move past.
+    moves_past: [Option<String>; 2],
     pending: bool,
     /// A queued write of this session is not yet shown on the row.
     awaiting_own: Option<OwnWrite>,
 }
 
 impl DrawnRow {
-    fn changed(&self, now: &DrawnRow, neighbours: bool) -> bool {
+    /// Whether where `key` moves the task has changed; never for keys that do not move it.
+    fn moved_target(&self, now: &DrawnRow, key: Option<char>) -> bool {
+        let Some(key) = key.filter(|k| NEIGHBOUR_KEYS.contains(*k)) else {
+            return false;
+        };
+        self.before != now.before
+            || self.after != now.after
+            || match key {
+                '>' => self.indents_to != now.indents_to,
+                'J' => self.moves_past[0] != now.moves_past[0],
+                'K' => self.moves_past[1] != now.moves_past[1],
+                _ => false,
+            }
+    }
+
+    fn changed(&self, now: &DrawnRow, key: Option<char>) -> bool {
         // What our own queued write changes on its row is no news to the user.
         let content = match &self.awaiting_own {
             Some(own) if now.pending => {
@@ -79,7 +98,7 @@ impl DrawnRow {
             || self.status != now.status
             || self.occurrence != now.occurrence
             || content
-            || (neighbours && (self.before != now.before || self.after != now.after))
+            || self.moved_target(now, key)
     }
 }
 
@@ -274,8 +293,10 @@ impl App {
 
     /// What the screen shows now; see [`App::key_drawn`].
     pub fn drawn(&self) -> Drawn {
-        let rows = self.visible_rows();
-        let uid_at = |r: &Row| self.snapshot.tasks[r.task].uid.clone();
+        let groups = self.visible_groups();
+        let rows: Vec<Row> = groups.iter().flat_map(|(_, rows)| rows).copied().collect();
+        let uid_of = |t: usize| self.snapshot.tasks[t].uid.clone();
+        let uid_at = |r: &Row| uid_of(r.task);
         let row = self.selected_row().map(|r| {
             let task = &self.snapshot.tasks[r.task];
             DrawnRow {
@@ -290,6 +311,8 @@ impl App {
                     .and_then(|i| rows.get(i))
                     .map(uid_at),
                 after: rows.get(self.cursor + 1).map(uid_at),
+                indents_to: self.indent_parent(&rows).map(uid_of),
+                moves_past: [true, false].map(|down| self.move_past(&groups, r, down).map(uid_of)),
                 pending: self.snapshot.is_pending(r.task),
                 awaiting_own: self.own_queued.get(&task.uid).map(|q| q.write.clone()),
             }
@@ -394,9 +417,9 @@ impl App {
                 (Owner::Rows | Owner::Errors | Owner::Conflicts, KeyCode::Char('f')) => {
                     filter_changed
                 }
-                (Owner::Rows, KeyCode::Enter) => row_changed(drawn, &current, false),
+                (Owner::Rows, KeyCode::Enter) => row_changed(drawn, &current, None),
                 (Owner::Rows, KeyCode::Char(c)) if ROW_KEYS.contains(c) => {
-                    row_changed(drawn, &current, NEIGHBOUR_KEYS.contains(c))
+                    row_changed(drawn, &current, Some(c))
                 }
                 (Owner::Conflicts, KeyCode::Char(c)) if CHOICE_KEYS.contains(c) => {
                     drawn.conflict != current.conflict
@@ -493,9 +516,9 @@ impl App {
     }
 }
 
-fn row_changed(drawn: &Drawn, now: &Drawn, neighbours: bool) -> bool {
+fn row_changed(drawn: &Drawn, now: &Drawn, key: Option<char>) -> bool {
     match (&drawn.row, &now.row) {
-        (Some(a), Some(b)) => a.changed(b, neighbours),
+        (Some(a), Some(b)) => a.changed(b, key),
         (a, b) => a.is_some() != b.is_some(),
     }
 }
