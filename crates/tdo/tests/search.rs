@@ -442,10 +442,10 @@ fn slash_filters_results_as_plain_text() {
     type_str(&mut a, "bill");
     enter(&mut a);
     assert_eq!(titles(&a), &PAY[..2]);
-    a.handle_key(key('n'));
+    a.handle_key(key('j'));
     assert_eq!(a.cursor, 1);
-    a.handle_key(key('n'));
-    assert_eq!(a.cursor, 0, "n goes round the filtered rows");
+    a.handle_key(key('j'));
+    assert_eq!(a.cursor, 1, "j stops at the last filtered row");
     a.handle_key(key('/'));
     type_str(&mut a, "is:open");
     assert!(a.visible_rows().is_empty());

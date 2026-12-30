@@ -149,6 +149,18 @@ fn another_key_takes_the_first_d_and_its_line() {
 }
 
 #[test]
+fn an_unassigned_key_takes_the_first_d_by_itself() {
+    for c in ['n', 'N'] {
+        let (_dir, mut app) = app();
+        key(&mut app, 'd');
+        key(&mut app, c);
+        assert!(!status(&mut app, 100).contains("delete"), "{c}");
+        assert!(deletes(&key(&mut app, 'd')).is_none(), "{c}");
+        assert!(status(&mut app, 100).contains(HINT), "{c}");
+    }
+}
+
+#[test]
 fn the_line_names_a_list_or_a_saved_filter_in_the_sidebar() {
     let (_dir, mut app) = app();
     sidebar_on(&mut app, &View::List("alpha".into()));

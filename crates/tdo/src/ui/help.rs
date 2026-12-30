@@ -70,7 +70,6 @@ const TASKS: &[Entry] = &[
     ("J  K", "reorder subtasks down/up"),
     (">>  <<", "indent / outdent, in a list"),
     ("/", "filter this view (Enter keeps it, Esc clears it)"),
-    ("n  N", "next / previous task, round the ends"),
 ];
 
 const DETAILS: &[Entry] = &[

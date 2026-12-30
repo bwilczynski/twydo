@@ -4,9 +4,12 @@ use std::path::PathBuf;
 
 use chrono::{DateTime, TimeZone};
 use chrono_tz::Tz;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tdo::app::{App, Mode, Outcome, Pane, SidebarEntry, default_list, inbox_list};
 use tdo::form::{Field, NewTarget, Spot};
+use tdo::ui::draw;
 use tdo::write::Request;
 use twydo_core::config::{Config, StorageFormat};
 use twydo_core::dateinput::{DueShift, shift_due};
@@ -473,7 +476,7 @@ fn esc_closes_conflicts() {
 }
 
 #[test]
-fn search_filters_and_n_cycles() {
+fn a_filter_keeps_j_and_k_between_its_ends() {
     let mut a = app();
     a.handle_key(key('3'));
     let all = a.visible_rows().len();
@@ -488,18 +491,71 @@ fn search_filters_and_n_cycles() {
     assert_eq!(a.search.as_deref(), Some("PAY"));
     let n = a.visible_rows().len();
     assert!(n >= 3 && n < all);
-    a.cursor = 0;
-    a.handle_key(key('n'));
-    assert_eq!(a.cursor, 1);
-    for _ in 0..n - 1 {
-        a.handle_key(key('n'));
+    for (down, up) in [
+        (key('j'), key('k')),
+        (code(KeyCode::Down), code(KeyCode::Up)),
+    ] {
+        a.cursor = 0;
+        a.handle_key(up);
+        assert_eq!(a.cursor, 0, "stops at the first row");
+        for _ in 0..n {
+            a.handle_key(down);
+        }
+        assert_eq!(a.cursor, n - 1, "stops at the last row");
+        a.handle_key(up);
+        assert_eq!(a.cursor, n - 2, "goes up one row");
     }
-    assert_eq!(a.cursor, 0, "n wraps");
-    a.handle_key(key('N'));
-    assert_eq!(a.cursor, n - 1, "N wraps backwards");
+    a.handle_key(key('g'));
+    a.handle_key(key('g'));
+    assert_eq!(a.cursor, 0);
+    a.handle_key(key('G'));
+    assert_eq!(a.cursor, n - 1);
     a.handle_key(code(KeyCode::Esc));
     assert!(a.search.is_none());
     assert_eq!(a.visible_rows().len(), all);
+}
+
+/// What a key that does nothing has to leave as it was.
+fn place(a: &App) -> (Pane, usize, usize, u16, View, Option<String>) {
+    (
+        a.focus,
+        a.cursor,
+        a.sidebar_cursor,
+        a.details_offset(),
+        a.view.clone(),
+        a.search.clone(),
+    )
+}
+
+#[test]
+fn n_and_shift_n_move_nothing_in_any_pane() {
+    for filter in [None, Some("pay")] {
+        for pane in [Pane::Sidebar, Pane::Tasks, Pane::Details] {
+            let mut a = app();
+            a.handle_key(key('3'));
+            if let Some(text) = filter {
+                a.handle_key(key('/'));
+                type_str(&mut a, text);
+                a.handle_key(code(KeyCode::Enter));
+            }
+            a.handle_key(key('j'));
+            // Short enough for Details to scroll.
+            let mut term = Terminal::new(TestBackend::new(120, 6)).unwrap();
+            a.resize(120, 6);
+            term.draw(|f| draw(f, &a)).unwrap();
+            a.focus = Pane::Details;
+            a.handle_key(key('j'));
+            term.draw(|f| draw(f, &a)).unwrap();
+            a.focus = pane;
+            let before = place(&a);
+            assert_eq!((before.1, before.3), (1, 1), "{pane:?} {filter:?}");
+            for c in ['n', 'N'] {
+                assert_eq!(a.handle_key(key(c)), Outcome::Continue);
+                term.draw(|f| draw(f, &a)).unwrap();
+                assert_eq!(place(&a), before, "{c} in {pane:?} {filter:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -1581,6 +1637,21 @@ fn x_on_parent_with_open_items_needs_second_x() {
     // Space confirms too.
     a.handle_key(key('x'));
     assert_eq!(write_op(a.handle_key(key(' '))), Op::Complete { uid });
+}
+
+#[test]
+fn n_means_no_to_a_question_and_keeps_the_task_selected() {
+    for c in ['n', 'N'] {
+        let mut a = app();
+        select_tax_return(&mut a);
+        let uid = selected_uid(&a);
+        a.handle_key(key('x'));
+        assert_eq!(a.handle_key(key(c)), Outcome::Continue);
+        assert!(a.message.is_none(), "{c}");
+        assert_eq!(selected_uid(&a), uid, "{c}");
+        assert!(matches!(a.handle_key(key('x')), Outcome::Continue));
+        assert!(a.message.is_some(), "{c}: asks again");
+    }
 }
 
 #[test]
