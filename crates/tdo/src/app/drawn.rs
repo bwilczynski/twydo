@@ -9,7 +9,7 @@ use twydo_core::edit::{Change, Op};
 use twydo_core::filters::Filter;
 use twydo_core::ical::value::IcalDateTime;
 use twydo_core::model::{Status, Task};
-use twydo_core::views::{Row, Snapshot};
+use twydo_core::views::{Row, Snapshot, View};
 
 use super::backups::PanelSeen;
 use super::find::Seen;
@@ -233,10 +233,27 @@ impl App {
         }
     }
 
+    /// What a second `d` would delete while a first one waits for it. Drawn from the pending
+    /// key, not kept as a message, so it lasts exactly as long as the key does.
+    pub(crate) fn delete_waiting(&self) -> Option<&'static str> {
+        if self.pending != Some('d') {
+            return None;
+        }
+        match self.key_owner() {
+            Owner::Sidebar if self.filter_at_hand().is_some() => Some("filter"),
+            Owner::Sidebar => {
+                let entry = self.sidebar_items().get(self.sidebar_cursor).cloned();
+                matches!(entry, Some(View::List(_))).then_some("list")
+            }
+            Owner::Rows => self.selected().map(|_| "task"),
+            _ => None,
+        }
+    }
+
     /// Whether `Esc` would clear the `/` filter now, rather than leave what else has the keys.
     pub(crate) fn esc_clears_filter(&self) -> bool {
         match self.key_owner() {
-            Owner::Sidebar | Owner::Rows => true,
+            Owner::Sidebar | Owner::Rows => self.delete_waiting().is_none(),
             Owner::Prompt => self.mode == Mode::Search,
             _ => false,
         }

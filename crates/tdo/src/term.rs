@@ -576,6 +576,7 @@ fn restore_terminal() {
 mod tests {
     use super::*;
     use crate::client::ConnectError;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use twydo_core::views::View;
     use twydo_daemon::protocol::events::Cause;
     use twydo_daemon::protocol::methods::{BasedOn, RefusalView, SyncState, SyncView};
@@ -852,6 +853,28 @@ mod tests {
         assert_eq!(app.message, None);
         app.resize(80, 24);
         handle(&mut app, &mut session, Update::Status(status()));
+        assert_eq!(app.message.as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn a_refusal_waits_while_a_first_d_covers_the_line() {
+        let (mut app, mut session) = inbox();
+        app.resize(80, 24);
+        app.view = View::All;
+        let press = |app: &mut App, code| {
+            app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        };
+        press(&mut app, KeyCode::Char('d'));
+        handle(
+            &mut app,
+            &mut session,
+            Update::Status(refusal("op-1", "first")),
+        );
+        assert_eq!(app.message, None);
+        assert_eq!(session.unshown.len(), 1, "not acknowledged");
+
+        press(&mut app, KeyCode::Esc);
+        show_refusals(&mut app, &mut session);
         assert_eq!(app.message.as_deref(), Some("first"));
     }
 
