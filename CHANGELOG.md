@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.2](https://github.com/bwilczynski/twydo/compare/v0.11.1...v0.11.2) (2026-12-30)
+
+
+### Added
+
+* show when a relative alert fires beside the Alert field ([ebc6a40](https://github.com/bwilczynski/twydo/commit/ebc6a40f277c2e5e46d334b50c78b146679fc0b5))
+* **tui:** add arrow keys, Shift-Tab and q to the main view ([af3c0cd](https://github.com/bwilczynski/twydo/commit/af3c0cd559126785f07694265aa8451f79a23c31))
+* **tui:** give titles the space a row's own dates leave free ([d56f258](https://github.com/bwilczynski/twydo/commit/d56f25829c7a2d518432747d909416bbce97ab6d)), refs [#278](https://github.com/bwilczynski/twydo/issues/278)
+* **tui:** open Due, Start and Notes with D, S and e ([8bd457f](https://github.com/bwilczynski/twydo/commit/8bd457f69e29390bf0738727d934ad55518a0103)), refs [#295](https://github.com/bwilczynski/twydo/issues/295)
+* **tui:** retire the n and N task navigation shortcuts ([4618cdd](https://github.com/bwilczynski/twydo/commit/4618cdda7ec7fc6f57554be23da771199ad5b985))
+
+
+### Fixed
+
+* **tui:** answer a question only while it is on the screen ([0336cde](https://github.com/bwilczynski/twydo/commit/0336cdeb3a35d46b877cde645a13d8dcd0f97c67)), refs [#284](https://github.com/bwilczynski/twydo/issues/284)
+* **tui:** clear the connecting message when the first snapshot comes late ([a737184](https://github.com/bwilczynski/twydo/commit/a737184b7d6ec5ec3842f78c33ca4e9415a216dd)), refs [#286](https://github.com/bwilczynski/twydo/issues/286)
+* **tui:** ignore unbound modifiers on task commands and confirmations ([3f960f5](https://github.com/bwilczynski/twydo/commit/3f960f5c6e9ac45c8662eb2c220ef48ffb0c4a16))
+* **tui:** keep a refused save apart from the message about a lost connection ([148495f](https://github.com/bwilczynski/twydo/commit/148495f961ac3851004378ddb5f1120dd301ad9a))
+* **tui:** keep task commands out of the errors and conflicts panels ([f3de598](https://github.com/bwilczynski/twydo/commit/f3de598aedfffc127986a837cc080e0292d82f1b))
+* **tui:** keep the list in sight after adding a task with a long title ([95d8f01](https://github.com/bwilczynski/twydo/commit/95d8f015a82418dc20ac2ba2905b9d2c2fba91a2)), refs [#285](https://github.com/bwilczynski/twydo/issues/285)
+* **tui:** keep the selected task when a filter is cancelled or cleared ([2effcf6](https://github.com/bwilczynski/twydo/commit/2effcf6ee1d84d7dc44a0e8ee42f911ceeba9f22))
+* **tui:** name the keys that work in the picker and on the selected task ([ebe7c29](https://github.com/bwilczynski/twydo/commit/ebe7c294717962767d79eb5dc580d393503657e0))
+* **tui:** show that the first d waits for a second one ([b1b3e67](https://github.com/bwilczynski/twydo/commit/b1b3e67ebb1cffca48dc420b11578b4692763671))
+
 ## [0.11.1](https://github.com/bwilczynski/twydo/compare/v0.11.0...v0.11.1) (2026-12-29)
 
 
