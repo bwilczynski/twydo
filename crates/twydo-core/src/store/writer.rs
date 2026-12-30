@@ -320,6 +320,12 @@ pub(super) fn covers(snap: &Snapshot, op: &Op, prepared: &Prepared) -> Result<()
     Ok(())
 }
 
+/// Whether the files of `snap` still allow `op` as `prepared` has it.
+fn still_allowed(snap: &Snapshot, op: &Op, prepared: &Prepared) -> Result<(), WriteError> {
+    admission::check(snap, op, prepared.entry.created).map_err(WriteError::Blocked)?;
+    covers(snap, op, prepared)
+}
+
 impl Locked<'_> {
     /// The writer this lock belongs to.
     pub fn writer(&self) -> &Writer {
@@ -346,6 +352,14 @@ impl Locked<'_> {
         crate::lists::operation::ensure_idle(&self.writer.state)?;
         p.entry.request = ctx.request.clone();
         self.commit_inner(p, None, ctx.now)
+    }
+
+    /// Whether the files as they are now still allow `op`, as the drain asks of a queued edit: a
+    /// task may have become read-only through a file the edit does not touch.
+    pub fn check_now(&self, op: &Op, p: &Prepared, ctx: &Ctx<'_>) -> Result<(), WriteError> {
+        let w = self.writer;
+        let report = crate::vdir::load_as(&w.vdir, w.format, w.tz)?;
+        still_allowed(&Snapshot::new(report, ctx.config.clone()), op, p)
     }
 
     /// [`Locked::commit`] without the fence check; names the queued item it carries out.
@@ -421,6 +435,7 @@ impl Locked<'_> {
             })
             .collect();
         self.run(Entry {
+            bulk: None,
             cut: false,
             notices: Vec::new(),
             format: FORMAT,
@@ -455,6 +470,7 @@ impl Locked<'_> {
     ) -> Result<String, WriteError> {
         check_plain_path(path)?;
         let entry = Entry {
+            bulk: None,
             cut: false,
             notices: Vec::new(),
             format: FORMAT,
@@ -563,9 +579,7 @@ impl Locked<'_> {
                     let mut prepared = prepared.clone();
                     prepared.entry.request = item.request.clone();
                     let snap = Snapshot::new(report.clone(), ctx.config.clone());
-                    admission::check(&snap, op, prepared.entry.created)
-                        .map_err(WriteError::Blocked)
-                        .and_then(|()| covers(&snap, op, &prepared))
+                    still_allowed(&snap, op, &prepared)
                         .and_then(|()| self.commit_inner(prepared, Some(from_queue), now))
                 }
                 Kind::Revert { entry, .. } => {

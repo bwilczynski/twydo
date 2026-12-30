@@ -67,6 +67,12 @@ impl TagDraft {
         }
     }
 
+    /// The names in the text, each tag once, not checked.
+    pub fn names(&self) -> Vec<String> {
+        let names = names(&self.text).into_iter();
+        names.map(|n| n.name.into_owned()).collect()
+    }
+
     /// Stored tags the text does not hold; only the CLI can remove them.
     pub fn kept(&self) -> &[String] {
         &self.kept

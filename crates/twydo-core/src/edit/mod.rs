@@ -192,6 +192,30 @@ pub enum Op {
         changes: Vec<Change>,
         to: Option<String>,
     },
+    /// The same change to several tasks, as one journal entry and one undo step. The order of
+    /// `uids` is the one the tasks take under a parent.
+    Bulk {
+        uids: Vec<String>,
+        change: BulkChange,
+    },
+}
+
+/// What [`Op::Bulk`] does to each of its tasks.
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub enum BulkChange {
+    /// Move to this list, to the top level there.
+    MoveTo(String),
+    /// Put under this parent, which is in the list of all the tasks.
+    Under(String),
+    /// Take the tags `remove` off, then put `add` on.
+    Tags {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        add: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        remove: Vec<String>,
+    },
 }
 
 #[derive(Error, Debug)]

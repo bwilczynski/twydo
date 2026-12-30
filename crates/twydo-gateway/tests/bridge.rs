@@ -267,6 +267,7 @@ fn phone_refused_edit_move_create_at_reorder_reparent_clone_cancel() {
         json!({"Reorder": {"uid": "u", "anchor": "a", "placement": "Before"}}),
         json!({"Move": {"uid": "u", "to": "c"}}),
         json!({"Reparent": {"uid": "u", "collection": "c", "parent": null}}),
+        json!({"Bulk": {"uids": ["u"], "change": {"MoveTo": "home"}}}),
         json!({"Clone": {"uid": "u"}}),
         json!({"Cancel": {"uid": "u"}}),
         json!({"CompleteCancelRest": {"uid": "u"}}),

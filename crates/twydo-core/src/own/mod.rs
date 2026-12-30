@@ -1,7 +1,8 @@
 //! Operations on Twydo's own storage format (design sections 5 and 10).
 
+pub mod bulk;
 mod due_save;
-mod effects;
+pub(crate) mod effects;
 pub mod standing;
 
 pub use due_save::{DueSave, due_save, movable_rule};

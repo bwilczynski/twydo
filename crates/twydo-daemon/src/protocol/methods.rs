@@ -129,6 +129,33 @@ pub struct WriteResult {
     /// when there is nothing to say).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notices: Vec<String>,
+    /// What became of the tasks of a `Bulk` operation; absent in every other answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bulk: Option<BulkResult>,
+}
+
+/// What `op.submit` did to the tasks of a `Bulk` operation. The numbers count the tasks named.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BulkResult {
+    /// Every task that got a new UID, subtasks that went along included.
+    pub moved: Vec<MovedTask>,
+    pub changed: usize,
+    /// Tasks that already were as asked.
+    pub unchanged: usize,
+    pub skipped: Vec<SkippedTask>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MovedTask {
+    pub from: String,
+    pub uid: String,
+}
+
+/// A task that could not be changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SkippedTask {
+    pub uid: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -17,7 +17,7 @@ use super::journal::{Entry, FamilyGuard, Journal, RequestRef, Stage, Write, newl
 use super::writer::revert_guards;
 use crate::admission;
 use crate::config::Config;
-use crate::edit::{Change, Op};
+use crate::edit::{BulkChange, Change, Op};
 use crate::ical::{self, Calendar};
 use crate::model::tags::shown;
 use crate::own::standing::{self, Planned};
@@ -168,6 +168,24 @@ pub struct Cancellation {
 /// it held come first: their card has closed, and the end of a status line can be cut off.
 pub fn refusal_message(r: &Refusal) -> String {
     let mut typed = typed_values(&r.item).join(", ");
+    if let Kind::Op {
+        op: Op::Bulk { .. },
+        ..
+    } = &r.item.kind
+    {
+        // The tasks are still marked, so what was typed is easy to give again: it goes last.
+        let why = match r.stale {
+            true => "one changed on another device",
+            false => &r.reason,
+        };
+        if !typed.is_empty() {
+            typed.insert_str(0, "; ");
+        }
+        return format!(
+            "Not saved: {}, nothing was changed: {why}{typed}",
+            r.item.label
+        );
+    }
     if !typed.is_empty() {
         typed.push_str("; ");
     }
@@ -219,6 +237,14 @@ fn typed_values(item: &Item) -> Vec<String> {
                 })
                 .collect(),
         ),
+        Op::Bulk {
+            change: BulkChange::Tags { add, remove },
+            ..
+        } => {
+            let removed = |t: &String| format!("\u{2212}{}", shown(t.trim()));
+            let tags = add.iter().map(|t| added(t));
+            (Vec::new(), tags.chain(remove.iter().map(removed)).collect())
+        }
         _ => return Vec::new(),
     };
     if !tags.is_empty() {

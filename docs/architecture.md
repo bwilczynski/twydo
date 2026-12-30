@@ -371,7 +371,7 @@ target, and the directory is fsynced. Removals unlink and then fsync the directo
 }
 ```
 
-- `kind`: `create`, `edit`, `complete`, `cancel`, `reopen`, `clone`, `move`, `delete`, `undo` or `redo`.
+- `kind`: `create`, `edit`, `complete`, `cancel`, `reopen`, `clone`, `move`, `reparent`, `delete`, `undo` or `redo`.
 - `uids`: the task UIDs the operation targets (for a family operation: the parent, then every
   UID it created or touched).
 - `stage`: `prepared`, `applied` or `abandoned`.
@@ -380,6 +380,9 @@ target, and the directory is fsynced. Removals unlink and then fsync the directo
   absolute paths and `..` are rejected. `before` and `after` are the **full file contents**;
   `null` means the file is absent, so `before: null` creates a file and `after: null` deletes
   one.
+- `bulk` (optional): on a change to several tasks, what became of them: `moved` (old and new UID), the counts
+  `changed` and `unchanged`, and `skipped`. The `kind` is then `edit`, `move` or `reparent`, and in a `move` the `uids`
+  are old/new pairs, the same UID twice for a subtask taken out within its list. Its inverse has no `bulk`.
 - `synced` (optional): when a sync confirmed that the server holds the result.
 - `holds` (optional): read dependencies as `[relative path, full contents]` pairs.
   Subtask deletion retains parent and sibling bytes. Ordering and subtask creation also

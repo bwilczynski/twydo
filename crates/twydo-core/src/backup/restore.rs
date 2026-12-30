@@ -306,6 +306,7 @@ impl Plan {
     /// The journal entry that carries it out.
     pub fn entry(&self, id: String, now: DateTime<Utc>) -> Entry {
         Entry {
+            bulk: None,
             cut: false,
             notices: Vec::new(),
             format: FORMAT,

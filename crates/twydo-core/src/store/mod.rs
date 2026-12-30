@@ -6,6 +6,7 @@
 //! the bytes the caller loaded. It is recorded in the journal before the vdir is touched,
 //! so a crash leaves it to be rolled forward by recovery, never half applied.
 
+mod bulk_plan;
 pub mod fsio;
 pub mod history;
 pub mod journal;

@@ -26,9 +26,9 @@ const SIBLINGS_ONLY: &str = "can only reorder among siblings";
 const TOP_LEVEL_ALREADY: &str = "a top-level task cannot be outdented";
 const OUTDENT_STAYS: &str = "outdenting keeps a task in its list; move it to change lists";
 const COPY_TAKES_NONE: &str = "a completed copy takes no subtasks";
-const UNCLEAR_FAMILY: &str =
+pub(super) const UNCLEAR_FAMILY: &str =
     "the subtasks shown here do not match the task files (a third level, or an unclear parent)";
-const RANK_OVERFLOW: &str = "no room to number another subtask";
+pub(super) const RANK_OVERFLOW: &str = "no room to number another subtask";
 
 /// What an operation acts on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,6 +226,7 @@ fn plan_effects(cx: &Cx<'_>, op: &Op) -> Result<Effects, Blocked> {
             collection,
             parent,
         } => cx.reparent(uid, collection, parent.as_deref()),
+        Op::Bulk { uids, change } => super::bulk::effects(cx, uids, change),
         Op::Save { uid, changes, to } => {
             let i = cx.ready(uid)?;
             cx.dry_edit(i, changes)?;
@@ -237,14 +238,14 @@ fn plan_effects(cx: &Cx<'_>, op: &Op) -> Result<Effects, Blocked> {
     }
 }
 
-struct Cx<'a> {
-    snap: &'a Snapshot,
+pub(crate) struct Cx<'a> {
+    pub(super) snap: &'a Snapshot,
     now: DateTime<Utc>,
     /// What the editor's dry runs would write differently from what was asked.
     notes: std::cell::RefCell<Vec<String>>,
 }
 
-fn refuse<T>(why: impl Into<String>) -> Result<T, Blocked> {
+pub(super) fn refuse<T>(why: impl Into<String>) -> Result<T, Blocked> {
     Err(Blocked(why.into()))
 }
 
@@ -286,8 +287,16 @@ fn mentions(bytes: &[u8], needle: &str) -> bool {
     contains(&flat, n)
 }
 
-impl Cx<'_> {
-    fn task(&self, i: usize) -> &crate::model::Task {
+impl<'a> Cx<'a> {
+    pub(crate) fn new(snap: &'a Snapshot, now: DateTime<Utc>) -> Cx<'a> {
+        Cx {
+            snap,
+            now,
+            notes: Default::default(),
+        }
+    }
+
+    pub(super) fn task(&self, i: usize) -> &crate::model::Task {
         &self.snap.tasks[i]
     }
 
@@ -308,7 +317,7 @@ impl Cx<'_> {
     }
 
     /// The parent links of task `i` as its file says.
-    fn links(&self, i: usize) -> Result<Vec<String>, Blocked> {
+    pub(super) fn links(&self, i: usize) -> Result<Vec<String>, Blocked> {
         match &self.snap.links().sources[i] {
             Source::Links(l) => Ok(l.clone()),
             Source::Absent | Source::Unparseable => refuse("unreadable"),
@@ -325,7 +334,7 @@ impl Cx<'_> {
     /// Candidates are the tasks the index lists under this UID plus the ones it cannot vouch
     /// for (`unsure`), taken in task order. Only an unsure task's bytes are searched for the
     /// UID; every other task names it exactly when its parsed links do.
-    fn members(&self, i: usize) -> Result<Vec<usize>, Blocked> {
+    pub(super) fn members(&self, i: usize) -> Result<Vec<usize>, Blocked> {
         let uid = &self.task(i).uid;
         let list = &self.task(i).collection;
         let index = self.snap.links();
@@ -400,7 +409,7 @@ impl Cx<'_> {
     }
 
     /// The members that take part in ranking: all but copies.
-    fn live(&self, members: &[usize]) -> Vec<usize> {
+    pub(super) fn live(&self, members: &[usize]) -> Vec<usize> {
         members
             .iter()
             .copied()
@@ -425,7 +434,7 @@ impl Cx<'_> {
         Ok(self.links(i)?.first().and_then(|p| self.snap.find(p)))
     }
 
-    fn only(&self, i: usize) -> Effects {
+    pub(super) fn only(&self, i: usize) -> Effects {
         Effects {
             target: Subject::Existing(i),
             changed: vec![Member {
@@ -444,7 +453,7 @@ impl Cx<'_> {
         }
     }
 
-    fn dry_edit(&self, i: usize, changes: &[Change]) -> Result<(), Blocked> {
+    pub(super) fn dry_edit(&self, i: usize, changes: &[Change]) -> Result<(), Blocked> {
         if changes.is_empty() {
             return Ok(());
         }
@@ -461,7 +470,7 @@ impl Cx<'_> {
     }
 
     /// The rank a new subtask of `members`' parent takes, and the sibling that sets it.
-    fn next_rank(&self, members: &[usize]) -> Result<(i64, Option<usize>), Blocked> {
+    pub(super) fn next_rank(&self, members: &[usize]) -> Result<(i64, Option<usize>), Blocked> {
         // A subtask without a number is shown as if it had 0.
         let top = self
             .live(members)
@@ -478,7 +487,7 @@ impl Cx<'_> {
     }
 
     /// The parent of a new or indented task, checked: it must be a top-level task of `list`.
-    fn open_parent(&self, uid: &str, list: &str) -> Result<usize, Blocked> {
+    pub(super) fn open_parent(&self, uid: &str, list: &str) -> Result<usize, Blocked> {
         let p = match self.snap.find(uid) {
             Some(p) => p,
             None => return refuse("parent not found"),
@@ -877,7 +886,7 @@ impl Cx<'_> {
     }
 
     /// A move of task `i` to list `to`; its members go with it.
-    fn relocate(&self, i: usize, to: &str) -> Result<Effects, Blocked> {
+    pub(super) fn relocate(&self, i: usize, to: &str) -> Result<Effects, Blocked> {
         if !self.snap.collections.iter().any(|c| c.id == to) {
             return refuse("no such list");
         }
@@ -907,7 +916,7 @@ impl Cx<'_> {
     }
 
     /// Indent (`parent` set) or outdent: the link is rewritten in place, the UID is kept.
-    fn reparent(
+    pub(super) fn reparent(
         &self,
         uid: &str,
         collection: &str,

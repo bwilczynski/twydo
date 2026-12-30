@@ -836,6 +836,7 @@ fn result(message: &str, notices: &[&str]) -> WriteResult {
         undid: None,
         task: None,
         notices: notices.iter().map(|s| s.to_string()).collect(),
+        bulk: None,
     }
 }
 

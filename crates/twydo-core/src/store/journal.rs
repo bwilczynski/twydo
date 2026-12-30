@@ -73,14 +73,67 @@ pub struct Entry {
     /// is left can no longer be reverted: undoing half a move would lose the task.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
+    /// Set on an edit of several tasks, never on its inverse: what became of them, so that a
+    /// retried request gets the same answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bulk: Option<BulkDone>,
+}
+
+/// What an edit of several tasks did. The numbers count the tasks it was asked for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkDone {
+    /// The old and the new UID of every task that changed lists, subtasks included.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved: Vec<(String, String)>,
+    pub changed: usize,
+    pub unchanged: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<BulkSkip>,
+}
+
+/// A task that an edit of several left out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkSkip {
+    pub uid: String,
+    pub kind: SkipKind,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipKind {
+    ReadOnly,
+    TooManyTags,
+}
+
+impl BulkDone {
+    /// `skipped 3 (2 read-only, 1 with too many tags)`; `None` when nothing was.
+    pub fn skipped_text(&self) -> Option<String> {
+        let of = |kind| self.skipped.iter().filter(|s| s.kind == kind).count();
+        let kinds = [
+            (of(SkipKind::ReadOnly), "read-only"),
+            (of(SkipKind::TooManyTags), "with too many tags"),
+        ];
+        let kinds: Vec<_> = kinds.into_iter().filter(|(n, _)| *n > 0).collect();
+        let why = match kinds.as_slice() {
+            [] => return None,
+            [(_, word)] => word.to_string(),
+            all => {
+                let each: Vec<String> = all.iter().map(|(n, w)| format!("{n} {w}")).collect();
+                each.join(", ")
+            }
+        };
+        Some(format!("skipped {} ({why})", self.skipped.len()))
+    }
 }
 
 impl Entry {
     /// The task that an operation planned as this entry leaves: its UID after the write and the
     /// revision of its file. A move, and a save that changed the list, give it a new UID. `None`
-    /// for a delete, an inverse, and an operation that does not write the task itself.
+    /// for a delete, an inverse, an edit of several tasks, and an operation that does not write
+    /// the task itself.
     pub fn task_after(&self) -> Option<(&str, String)> {
-        if self.inverse_of.is_some() {
+        if self.inverse_of.is_some() || self.bulk.is_some() {
             return None;
         }
         let at = match self.kind.as_str() {

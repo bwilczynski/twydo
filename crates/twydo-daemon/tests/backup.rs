@@ -101,6 +101,7 @@ fn a_new_version_backs_up_before_it_touches_anything() {
         after: Some(after.to_string()),
     };
     let entry = journal::Entry {
+        bulk: None,
         cut: false,
         notices: Vec::new(),
         format: FORMAT,
