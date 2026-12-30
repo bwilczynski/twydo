@@ -664,6 +664,19 @@ Repeat takes a rule, then any modifiers:
 | `at due` | an alert at the due time |
 | a trailing `before` | ignored: `15m before` is `15m` |
 
+Beside the field the card shows when the alert fires, from what Due holds now, in the configured
+[`timezone`](config.md): `→ Mon 28 Dec 23:45`. After it:
+
+| Note | Means |
+|---|---|
+| `past` | that time has gone by; it does not say whether the reminder was sent |
+| `no due time: from 00:00` | the due date has no time, so the alert counts from midnight |
+| `from the start` | the task has no due date; an alert another program stored counts from the start |
+| `start has no time: from 00:00` | the same, from a start date with no time |
+
+While Due cannot be read or saved, the line says why instead. See
+[desktop reminders](tasks.md#desktop-reminders).
+
 The card shows the stored alert in the largest unit that divides it (`24h` reads back as `1d`),
 and saving it unchanged writes nothing. On a task with alerts Twydo can't write back the field is
 read-only ([tasks.md](tasks.md#alerts)).

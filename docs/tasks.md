@@ -480,6 +480,13 @@ undated subtask. Dated subtasks notify on their own. A start date
 in the future does not suppress an alert. A completion or cancellation that is still queued behind a sync
 already stops the task's reminders.
 
+**When an alert fires.** The [edit card](tui.md#the-edit-card) shows it beside Alert, and the
+[phone](gateway.md#editing-on-the-phone) under it, as the local day and time: `15m` on a task due
+Tue 29 Dec with no time is `Mon 28 Dec 23:45`. A day or week typed in Alert is stored as elapsed
+hours (`1d` is 24 hours), so across a daylight-saving change the time of day moves by the change: a
+day before Mon 29 Mar with no time, in `Europe/Warsaw`, is Sat 27 Mar 23:00. A trigger another
+program stored in days (`-P1D`) keeps the time of day.
+
 **Catch-up.** A reminder that fell due while the daemon was not running or the machine slept is
 sent when the daemon next plans, up to `catch_up_hours` (24) after its time. An older one is not
 sent by itself; the task shows as overdue in the next digest. A digest missed in the morning is

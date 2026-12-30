@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use chrono::{NaiveDate, NaiveTime, Weekday};
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc, Weekday};
 use chrono_tz::Tz;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tdo::form::{EditForm, Field, FormAction, NO_CHANGES, NewTarget, Rebased, Spot};
@@ -41,6 +41,12 @@ fn item_of(t: &Task) -> bool {
 fn form(summary: &str) -> EditForm {
     let t = task(summary);
     EditForm::open(&t, item_of(&t), NY)
+}
+
+/// The instant the card's previews are drawn at: [`today`]'s noon in the card's zone.
+fn noon() -> DateTime<Utc> {
+    let noon = today().and_hms_opt(12, 0, 0).unwrap();
+    noon.and_local_timezone(NY).unwrap().to_utc()
 }
 
 fn changes(f: &EditForm) -> Result<Vec<Change>, String> {
@@ -127,7 +133,7 @@ fn timed_start_input() {
         .and_time(NaiveTime::from_hms_opt(10, 0, 0).unwrap());
     assert_eq!(changes(&f), Ok(vec![Change::Start(Some(Due::Time(at)))]));
     assert_eq!(
-        f.preview(Field::Start, today(), &WD).as_deref(),
+        f.preview(Field::Start, noon(), &WD).as_deref(),
         Some("→ Fri 6 Nov 10:00")
     );
 }
@@ -149,7 +155,7 @@ fn unchanged_timed_start_writes_nothing() {
     let f = timed_start_form();
     assert_eq!(changes(&f), Ok(vec![]));
     assert_eq!(
-        f.preview(Field::Start, today(), &WD).as_deref(),
+        f.preview(Field::Start, noon(), &WD).as_deref(),
         Some("→ Fri 6 Nov 10:00")
     );
 }
@@ -232,24 +238,24 @@ fn enter_saves_or_asks_for_editor() {
 fn preview_shows_parsed_or_error() {
     let mut f = form("Buy stamps");
     assert_eq!(
-        f.preview(Field::Due, today(), &WD).as_deref(),
+        f.preview(Field::Due, noon(), &WD).as_deref(),
         Some("→ Mon 2 Nov")
     );
     assert_eq!(
-        f.preview(Field::Start, today(), &WD).as_deref(),
+        f.preview(Field::Start, noon(), &WD).as_deref(),
         Some("→ none")
     );
-    assert_eq!(f.preview(Field::Title, today(), &WD), None);
+    assert_eq!(f.preview(Field::Title, noon(), &WD), None);
     focus(&mut f, Field::Due);
     f.key(ctrl('u'));
     type_str(&mut f, "fri 5pm");
     assert_eq!(
-        f.preview(Field::Due, today(), &WD).as_deref(),
+        f.preview(Field::Due, noon(), &WD).as_deref(),
         Some("→ Fri 6 Nov 17:00")
     );
     type_str(&mut f, "x");
     assert_eq!(
-        f.preview(Field::Due, today(), &WD).as_deref(),
+        f.preview(Field::Due, noon(), &WD).as_deref(),
         Some("can't read date \"fri 5pmx\"")
     );
 }
@@ -353,7 +359,7 @@ fn repeat_field_prefills_rule_text() {
     let mut f = form("Pay rent");
     assert_eq!(f.repeat, "");
     assert_eq!(changes(&f), Ok(vec![]));
-    let p = f.preview(Field::Repeat, today(), &WD).unwrap();
+    let p = f.preview(Field::Repeat, noon(), &WD).unwrap();
     assert!(p.starts_with("→ ") && p.contains("kept"), "{p}");
     // Typing `none` removes it.
     focus(&mut f, Field::Repeat);
@@ -399,31 +405,31 @@ fn repeat_without_due_does_not_invent_one() {
 fn repeat_preview_and_examples() {
     let mut f = form("Buy stamps");
     assert_eq!(
-        f.preview(Field::Repeat, today(), &WD),
+        f.preview(Field::Repeat, noon(), &WD),
         None,
         "unfocused: none"
     );
     focus(&mut f, Field::Repeat);
     assert_eq!(
-        f.preview(Field::Repeat, today(), &WD).as_deref(),
+        f.preview(Field::Repeat, noon(), &WD).as_deref(),
         Some(EXAMPLES)
     );
     type_str(&mut f, "monthly");
     assert_eq!(
-        f.preview(Field::Repeat, today(), &WD).as_deref(),
+        f.preview(Field::Repeat, noon(), &WD).as_deref(),
         Some("→ Monthly on the 2nd · from due date"),
         "anchored on the due date"
     );
     f.key(ctrl('u'));
     type_str(&mut f, "none");
     assert_eq!(
-        f.preview(Field::Repeat, today(), &WD).as_deref(),
+        f.preview(Field::Repeat, noon(), &WD).as_deref(),
         Some("→ none")
     );
     f.key(ctrl('u'));
     type_str(&mut f, "15th");
     assert_eq!(
-        f.preview(Field::Repeat, today(), &WD),
+        f.preview(Field::Repeat, noon(), &WD),
         repeatinput::parse("15th", today(), &WD).err(),
         "the parse error"
     );
@@ -579,16 +585,16 @@ fn emptying_the_repeat_of_a_repeating_task_says_it_removes_it() {
     focus(&mut f, Field::Repeat);
     f.key(ctrl('u'));
     let removes = Some("→ none (removes the repeat)");
-    assert_eq!(f.preview(Field::Repeat, today(), &WD).as_deref(), removes);
+    assert_eq!(f.preview(Field::Repeat, noon(), &WD).as_deref(), removes);
     assert_eq!(changes(&f), Ok(vec![Change::Repeat(None)]));
     type_str(&mut f, "none");
-    assert_eq!(f.preview(Field::Repeat, today(), &WD).as_deref(), removes);
+    assert_eq!(f.preview(Field::Repeat, noon(), &WD).as_deref(), removes);
     // Unfocused, the cue stays.
     let mut g = form("Water plants");
     focus(&mut g, Field::Repeat);
     g.key(ctrl('u'));
     focus(&mut g, Field::Notes);
-    assert_eq!(g.preview(Field::Repeat, today(), &WD).as_deref(), removes);
+    assert_eq!(g.preview(Field::Repeat, noon(), &WD).as_deref(), removes);
 }
 
 fn esc() -> KeyEvent {
@@ -831,7 +837,7 @@ fn unsupported_alert_shows_help_and_stays_read_only() {
         Some("this task has alerts Twydo can't edit")
     );
     assert_eq!(changes(&f), Ok(vec![]));
-    let preview = f.preview(Field::Alert, today(), &WD).unwrap();
+    let preview = f.preview(Field::Alert, noon(), &WD).unwrap();
     assert!(preview.contains("can't edit"), "{preview}");
 }
 
@@ -839,19 +845,19 @@ fn unsupported_alert_shows_help_and_stays_read_only() {
 fn alert_preview() {
     let mut f = EditForm::open(&alert_task("phone-a-batch1", A1), false, NY);
     assert_eq!(
-        f.preview(Field::Alert, today(), &WD).as_deref(),
-        Some("→ 15 min before due")
+        f.preview(Field::Alert, noon(), &WD).as_deref(),
+        Some("→ Sat 21 Nov 08:45")
     );
     f.set_focus(Field::Alert);
     clear(&mut f);
     assert_eq!(
-        f.preview(Field::Alert, today(), &WD).as_deref(),
+        f.preview(Field::Alert, noon(), &WD).as_deref(),
         Some("→ none (removes the alert)")
     );
     let mut f = EditForm::open(&alert_task("phone-a-batch2", A2), false, NY);
     f.set_focus(Field::Alert);
     assert_eq!(
-        f.preview(Field::Alert, today(), &WD).as_deref(),
+        f.preview(Field::Alert, noon(), &WD).as_deref(),
         Some(twydo_core::alertinput::EXAMPLES)
     );
 }
@@ -861,12 +867,16 @@ fn alert_preview() {
 fn automatic_alert_shows_as_at_due_and_can_be_removed() {
     let mut t = alert_task("phone-a-batch1", A1);
     t.custom_alert = twydo_core::model::CustomAlert::AtDue;
+    t.alarms[0].trigger = twydo_core::model::Trigger::Relative {
+        offset: chrono::Duration::zero(),
+        related_end: true,
+    };
     let mut f = EditForm::open(&t, false, NY);
     assert_eq!(f.alert, "at due");
     assert_eq!(changes(&f), Ok(vec![]));
     assert_eq!(
-        f.preview(Field::Alert, today(), &WD).as_deref(),
-        Some("→ at the due time")
+        f.preview(Field::Alert, noon(), &WD).as_deref(),
+        Some("→ Sat 21 Nov 09:00")
     );
     f.set_focus(Field::Alert);
     clear(&mut f);

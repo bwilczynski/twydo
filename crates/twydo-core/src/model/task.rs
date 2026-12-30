@@ -82,7 +82,7 @@ fn nominal_days(text: &str) -> i64 {
     if neg { -days } else { days }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Task {
     pub uid: String,
     pub collection: String,

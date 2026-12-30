@@ -13,14 +13,19 @@ pub use tags::TagDraft;
 
 use crate::alertinput;
 use crate::dateinput::{self, input_text, local_parts};
-use crate::edit::own::{frame_date, to_ical_due};
+use crate::edit::alert::{ALERT_NEEDS_THE_DUE, NEEDS_DUE};
+use crate::edit::own::{
+    DROPS_THE_START_TIME, REMOVE_THE_REPEAT, frame_date, reconcile_start, start_beside, to_ical_due,
+};
 use crate::edit::{Change, Due, NewTask, Op, Placement};
 use crate::ical::value::{IcalDateTime, format_date_time};
 use crate::model::repeat::End;
-use crate::model::{AlertOffset, CustomAlert, Task, repeat};
+use crate::model::{Alarm, AlertOffset, CustomAlert, Task, Trigger, repeat};
+use crate::own::movable_rule;
 use crate::recur::{self, DayEdit, parse_strict};
+use crate::remind::{self, Cause};
 use crate::repeatinput::{self, EXAMPLES, RepeatSpec};
-use chrono::{NaiveDate, Weekday};
+use chrono::{DateTime, Duration, NaiveDate, Utc, Weekday};
 use chrono_tz::Tz;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -172,6 +177,8 @@ pub struct Form {
     /// task): choosing it writes nothing.
     /// The task's alert as stored; `Unsupported` makes the Alert field read-only.
     stored_alert: CustomAlert,
+    /// The task as opened, for the alert's time; none for a new task.
+    stored_task: Option<Box<Task>>,
     initial: FormValues,
 }
 
@@ -213,6 +220,7 @@ impl Form {
             false => r.clone(),
         });
         f.stored_alert = task.custom_alert;
+        f.stored_task = Some(Box::new(task.clone()));
         f.stored_due = task.due.clone();
         f.stored_series_due = task.series_due.clone();
         f.stored_start = task.start.clone();
@@ -271,6 +279,7 @@ impl Form {
             tz,
             kept_rule: false,
             stored_alert: CustomAlert::None,
+            stored_task: None,
             initial: v,
         }
     }
@@ -436,19 +445,21 @@ impl Form {
     }
 
     /// The line beside a field: `→ Fri 6 Nov 09:00` for Due and Start; for Repeat the rule in
-    /// 2Do's words, the examples while the field is empty and `focused`, or the parse error.
+    /// 2Do's words, the examples while the field is empty and `focused`, or the parse error;
+    /// for Alert the local day and time it fires, flagged when `now` is past it.
     pub fn preview(
         &self,
         f: Field,
-        today: NaiveDate,
+        now: DateTime<Utc>,
         work_days: &[Weekday],
         focused: bool,
     ) -> Option<String> {
+        let today = now.with_timezone(&self.tz).date_naive();
         let text = match f {
             Field::Due => &self.due,
             Field::Start => &self.start,
             Field::Repeat => return self.repeat_preview(today, work_days, focused),
-            Field::Alert => return self.alert_preview(focused),
+            Field::Alert => return self.alert_preview(now, work_days, focused),
             _ => return None,
         };
         Some(match dateinput::parse(text, today) {
@@ -553,7 +564,12 @@ impl Form {
         }
     }
 
-    fn alert_preview(&self, focused: bool) -> Option<String> {
+    fn alert_preview(
+        &self,
+        now: DateTime<Utc>,
+        work_days: &[Weekday],
+        focused: bool,
+    ) -> Option<String> {
         if self.stored_alert == CustomAlert::Unsupported {
             return Some(format!("→ {ALERT_READ_ONLY}"));
         }
@@ -561,15 +577,183 @@ impl Form {
         if self.alert.trim().is_empty() && !removes {
             return focused.then(|| alertinput::EXAMPLES.to_string());
         }
-        if alertinput::is_at_due(&self.alert) && self.stored_alert == CustomAlert::AtDue {
-            return Some("→ at the due time".into());
-        }
-        Some(match alertinput::parse(&self.alert) {
-            Ok(None) if removes => "→ none (removes the alert)".into(),
-            Ok(None) => "→ none".into(),
-            Ok(Some(o)) => format!("→ {} before due", describe_offset(o)),
-            Err(e) => e,
+        let changed = match self.alert_change() {
+            Ok(changed) => changed,
+            Err(_) => return alertinput::parse(&self.alert).err(),
+        };
+        let alarm = match changed {
+            Some(None) => return Some("→ none (removes the alert)".into()),
+            Some(Some(o)) => Some(Alarm {
+                trigger: Trigger::Relative {
+                    offset: -Duration::minutes(o.minutes().into()),
+                    related_end: true,
+                },
+                index: 0,
+                days: 0,
+            }),
+            None => self
+                .stored_task
+                .as_ref()
+                .and_then(|t| t.alarms.first().cloned()),
+        };
+        Some(match alarm {
+            None => "→ none".into(),
+            Some(a) => self
+                .alert_time(a, changed.is_some(), now, work_days)
+                .unwrap_or_else(|why| format!("→ {why}")),
         })
+    }
+
+    /// When the scheduler fires `alarm` once the card is saved: the dates as the save writes
+    /// them, resolved by [`remind::timed`]. `Err` says why there is no such time.
+    fn alert_time(
+        &self,
+        alarm: Alarm,
+        changed: bool,
+        now: DateTime<Utc>,
+        work_days: &[Weekday],
+    ) -> Result<String, String> {
+        let task = self.stored_task.as_deref().ok_or(NEEDS_DUE)?;
+        let today = now.with_timezone(&self.tz).date_naive();
+        // A date as the save writes it over `shown`; `form` is the due the rule was written for.
+        let written = |name: &str,
+                       text: &str,
+                       initial: &str,
+                       shown: &Option<IcalDateTime>,
+                       form: Option<&IcalDateTime>| {
+            if text == initial {
+                return Ok(shown.clone());
+            }
+            let typed =
+                dateinput::parse(text, today).map_err(|_| format!("fix {name} to see the time"))?;
+            typed
+                .map(|d| to_ical_due(d.due(), shown.as_ref(), form, self.tz))
+                .transpose()
+                .map_err(|e| e.to_string())
+        };
+        let due = written(
+            "Due",
+            &self.due,
+            &self.initial.due,
+            &self.stored_due,
+            self.stored_series_due.as_ref().or(self.stored_due.as_ref()),
+        )?;
+        // As the save sees it: a rule typed in other words is the one stored.
+        let same_rule = !matches!(self.repeat_change(today, work_days), Ok(Some(_)));
+        let start = match &due {
+            Some(due) => {
+                self.check_start(due, today, same_rule)?;
+                None
+            }
+            None => {
+                // What the save refuses, in the order it applies the changes.
+                let removes_due = self.stored_due.is_some();
+                let repeats = self.stored_rrule.is_some();
+                if removes_due && repeats && same_rule && self.stored_start.is_none() {
+                    return Err(REMOVE_THE_REPEAT.into());
+                }
+                if removes_due && !task.alarms.is_empty() {
+                    return Err(ALERT_NEEDS_THE_DUE.into());
+                }
+                let start = written(
+                    "Start",
+                    &self.start,
+                    &self.initial.start,
+                    &self.stored_start,
+                    self.stored_start.as_ref(),
+                )?;
+                if repeats && self.stored_start.is_some() && start.is_none() {
+                    return Err(REMOVE_THE_REPEAT.into());
+                }
+                if changed {
+                    return Err(NEEDS_DUE.into());
+                }
+                start
+            }
+        };
+        let from_start = due.is_none();
+        let date_only = due
+            .as_ref()
+            .or(start.as_ref())
+            .is_some_and(IcalDateTime::is_date_only);
+        let mut draft = task.clone();
+        (draft.due, draft.start, draft.alarms) = (due, start, vec![alarm]);
+        let at = remind::timed(&draft, self.tz)
+            .into_iter()
+            .find(|t| t.causes.iter().any(|c| matches!(c, Cause::Alert { .. })))
+            .ok_or("needs a due or start date")?
+            .at;
+        let local = at.with_timezone(&self.tz).naive_local();
+        let when = dateinput::DateInput {
+            date: local.date(),
+            time: Some(local.time()),
+        };
+        let mut line = format!("→ {}", dateinput::describe(&when, today));
+        if at <= now {
+            line.push_str(" · past");
+        }
+        line.push_str(match (from_start, date_only) {
+            (false, false) => "",
+            (false, true) => " · no due time: from 00:00",
+            (true, false) => " · from the start",
+            (true, true) => " · start has no time: from 00:00",
+        });
+        Ok(line)
+    }
+
+    /// Why the save would refuse `due` beside the start; an unreadable Start says so itself.
+    fn check_start(
+        &self,
+        due: &IcalDateTime,
+        today: NaiveDate,
+        same_rule: bool,
+    ) -> Result<(), String> {
+        let typed = dateinput::parse(&self.start, today);
+        let mut notes = Vec::new();
+        let rule = same_rule
+            .then_some(self.stored_task.as_deref())
+            .flatten()
+            .and_then(|t| Some((movable_rule(t)?, t.from_completion)));
+        // Off the rule's days only the one-off save is offered, which will not drop the time
+        // of a start on a timed series.
+        let series = self.stored_series_due.as_ref().or(self.stored_due.as_ref());
+        if self.due != self.initial.due
+            && due.is_date_only()
+            && series.is_some_and(|s| !s.is_date_only())
+            && !matches!(typed, Ok(None))
+            && self.stored_start.as_ref().is_some_and(|s| {
+                // An unchanged start the due cannot follow is refused as such first.
+                !s.is_date_only()
+                    && (self.start != self.initial.start
+                        || reconcile_start(s, due, self.tz, &mut Vec::new()).is_ok())
+            })
+            && let Some((rule, after_done)) = &rule
+            && recur::with_day(rule, frame_date(due), *after_done, DayEdit::DueEdited).is_err()
+        {
+            return Err(DROPS_THE_START_TIME.into());
+        }
+        // A due edit is checked against the stored start first. Only the save of a one-off
+        // due lets a cleared start go before it.
+        let cleared = matches!(typed, Ok(None)) && rule.is_some();
+        if self.due != self.initial.due
+            && !cleared
+            && let Some(start) = &self.stored_start
+        {
+            reconcile_start(start, due, self.tz, &mut notes).map_err(|e| e.to_string())?;
+        }
+        if self.start != self.initial.start
+            && let Ok(Some(d)) = typed
+        {
+            start_beside(
+                d.due(),
+                self.stored_start.as_ref(),
+                due,
+                self.tz,
+                &mut notes,
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     /// The alert to write, if the field changed it: `Some(None)` removes it.
@@ -781,7 +965,7 @@ impl Form {
     /// The lines beside the shown fields among Due, Start, Repeat and Alert, as the card draws
     /// them: dates only when their text is non-empty, Repeat and Alert always (their previews
     /// hint), all as if focused.
-    pub fn previews(&self, today: NaiveDate, work_days: &[Weekday]) -> Vec<(Field, String)> {
+    pub fn previews(&self, now: DateTime<Utc>, work_days: &[Weekday]) -> Vec<(Field, String)> {
         let shown = self.fields();
         [Field::Due, Field::Start, Field::Repeat, Field::Alert]
             .into_iter()
@@ -791,7 +975,7 @@ impl Form {
                 Field::Start => !self.start.is_empty(),
                 _ => true,
             })
-            .filter_map(|f| Some((f, self.preview(f, today, work_days, true)?)))
+            .filter_map(|f| Some((f, self.preview(f, now, work_days, true)?)))
             .collect()
     }
 
@@ -885,23 +1069,6 @@ fn raw_date(v: &IcalDateTime) -> String {
     }
 }
 
-/// `15 min`, `1 h 30 min`, `4 h`, `1 d`: the offset as the Details pane words it.
-fn describe_offset(o: AlertOffset) -> String {
-    let m = o.minutes();
-    let (d, h, min) = (m / 1440, m % 1440 / 60, m % 60);
-    let mut parts = Vec::new();
-    if d > 0 {
-        parts.push(format!("{d} d"));
-    }
-    if h > 0 {
-        parts.push(format!("{h} h"));
-    }
-    if min > 0 {
-        parts.push(format!("{min} min"));
-    }
-    parts.join(" ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -909,6 +1076,11 @@ mod tests {
     use std::path::PathBuf;
 
     const NY: Tz = chrono_tz::America::New_York;
+
+    fn noon() -> DateTime<Utc> {
+        let noon = today().and_hms_opt(12, 0, 0).unwrap();
+        noon.and_local_timezone(NY).unwrap().to_utc()
+    }
 
     fn today() -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 11, 4).unwrap()
@@ -1113,14 +1285,14 @@ mod tests {
         let mut t = task("Buy stamps");
         t.due = None;
         let mut f = Form::open(&t, false, NY);
-        let p = f.previews(today(), &[]);
+        let p = f.previews(noon(), &[]);
         assert!(p.iter().all(|(field, _)| *field != Field::Due));
         let repeat = p.iter().find(|(field, _)| *field == Field::Repeat);
         assert_eq!(repeat.map(|(_, s)| s.as_str()), Some(repeatinput::EXAMPLES));
         let mut v = f.values();
         v.due = "tomorrow".into();
         f.set_values(v);
-        let p = f.previews(today(), &[]);
+        let p = f.previews(noon(), &[]);
         let due = p.iter().find(|(field, _)| *field == Field::Due).unwrap();
         assert!(due.1.starts_with("→ "), "{}", due.1);
     }
@@ -1138,9 +1310,9 @@ mod tests {
         let mut t = task("Buy stamps");
         t.due = None;
         let f = Form::open(&t, false, NY);
-        assert_eq!(f.preview(Field::Repeat, today(), &[], false), None);
+        assert_eq!(f.preview(Field::Repeat, noon(), &[], false), None);
         assert_eq!(
-            f.preview(Field::Repeat, today(), &[], true).as_deref(),
+            f.preview(Field::Repeat, noon(), &[], true).as_deref(),
             Some(repeatinput::EXAMPLES)
         );
     }

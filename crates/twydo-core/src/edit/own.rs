@@ -6,7 +6,7 @@ use std::path::Path;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
 use chrono_tz::Tz;
 
-use super::alert::{CANT_EDIT, NEEDS_DUE};
+use super::alert::{ALERT_NEEDS_THE_DUE, CANT_EDIT, NEEDS_DUE};
 pub(crate) use super::complete::rule_text;
 use super::{
     Change, Due, EditError, NewTask, set_date_prop, set_summary, set_text, the_todo, touch,
@@ -71,6 +71,11 @@ impl fmt::Display for Notice {
 const START_DAY: &str = "X-TWYDO-START-DAY";
 const DUE_AFTER: &[&str] = &["DTSTART", "LAST-MODIFIED", "DTSTAMP", "CREATED"];
 const START_AFTER: &[&str] = &["LAST-MODIFIED", "DTSTAMP", "CREATED"];
+
+pub(crate) const REMOVE_THE_REPEAT: &str = "this task repeats: remove the repeat first";
+
+pub(crate) const DROPS_THE_START_TIME: &str =
+    "this would drop the start's time: change the start first";
 
 /// The `PRODID` of every resource Twydo writes.
 pub(crate) const PRODID: &str = concat!("-//Twydo//tdo ", env!("CARGO_PKG_VERSION"), "//EN");
@@ -726,12 +731,10 @@ fn set_due(
             return Ok(());
         }
         if !replaced && todo.prop("RRULE").is_some() && start.is_none() {
-            return Err(unsupported("this task repeats: remove the repeat first"));
+            return Err(unsupported(REMOVE_THE_REPEAT));
         }
         if alarm_triggers(todo).any(is_end_related) {
-            return Err(unsupported(
-                "this task has an alert before the due date: remove the alert first",
-            ));
+            return Err(unsupported(ALERT_NEEDS_THE_DUE));
         }
         todo.remove_props("DUE");
         if let Some(s) = &start
@@ -804,9 +807,7 @@ fn set_due_once(
     // A start timed only for a one-off time on a date-only series goes back to a date.
     let timed_start = start.as_ref().is_some_and(|s| !s.is_date_only());
     if new.is_date_only() && !series.is_date_only() && timed_start {
-        return Err(unsupported(
-            "this would drop the start's time: change the start first",
-        ));
+        return Err(unsupported(DROPS_THE_START_TIME));
     }
     let new_start = start
         .as_ref()
@@ -848,6 +849,22 @@ fn write_series_due(todo: &mut Component, series: &IcalDateTime) {
     }
 }
 
+/// A typed start as it is written beside `due`, or a refusal.
+pub(crate) fn start_beside(
+    s: Due,
+    old_start: Option<&IcalDateTime>,
+    due: &IcalDateTime,
+    tz: Tz,
+    notes: &mut Vec<Notice>,
+) -> Result<IcalDateTime, EditError> {
+    let given = match (s, old_start) {
+        (Due::Time(t), Some(old)) if shows(old, &t, tz) => old.clone(),
+        (Due::Time(t), _) if !wall_exists(&t, tz) => return Err(gap_error(&t)),
+        _ => to_ical(s),
+    };
+    reconcile_start(&given, due, tz, notes)
+}
+
 fn set_start(
     todo: &mut Component,
     start: Option<Due>,
@@ -862,7 +879,7 @@ fn set_start(
             return Ok(());
         }
         if todo.prop("RRULE").is_some() && due.is_none() {
-            return Err(unsupported("this task repeats: remove the repeat first"));
+            return Err(unsupported(REMOVE_THE_REPEAT));
         }
         if alarm_triggers(todo).any(is_start_related) {
             return Err(unsupported(
@@ -874,14 +891,7 @@ fn set_start(
         return Ok(());
     };
     let new = match &due {
-        Some(d) => {
-            let given = match (s, &old_start) {
-                (Due::Time(t), Some(old)) if shows(old, &t, tz) => old.clone(),
-                (Due::Time(t), _) if !wall_exists(&t, tz) => return Err(gap_error(&t)),
-                _ => to_ical(s),
-            };
-            reconcile_start(&given, d, tz, notes)?
-        }
+        Some(d) => start_beside(s, old_start.as_ref(), d, tz, notes)?,
         // A start alone keeps its form, as a due does.
         None => to_ical_due(s, old_start.as_ref(), old_start.as_ref(), tz)?,
     };
