@@ -3,7 +3,8 @@
 
 use std::sync::Arc;
 
-use chrono::{NaiveDate, Weekday};
+use chrono::{DateTime, Weekday};
+use chrono_tz::Tz;
 use serde_json::Value;
 use twydo_core::admission::check_with_notices;
 use twydo_core::details;
@@ -38,12 +39,12 @@ pub(crate) fn open_form(snap: &Snapshot, idx: usize) -> Form {
     Form::open(&snap.tasks[idx], snap.parent(idx).is_some(), snap.tz())
 }
 
-pub(crate) fn form_state(f: &Form, today: NaiveDate, work_days: &[Weekday]) -> FormState {
+pub(crate) fn form_state(f: &Form, now: DateTime<Tz>, work_days: &[Weekday]) -> FormState {
     FormState {
         fields: f.fields(),
         values: f.values(),
         previews: f
-            .previews(today, work_days)
+            .previews(now.to_utc(), work_days)
             .into_iter()
             .map(|(field, text)| FieldPreview { field, text })
             .collect(),
@@ -121,11 +122,7 @@ pub fn get(shared: &Arc<Shared>, p: TasksGetParams) -> Result<Value, RpcError> {
             }
         })
         .collect();
-    let form = form_state(
-        &open_form(snap, idx),
-        now.date_naive(),
-        &snap.config.work_days,
-    );
+    let form = form_state(&open_form(snap, idx), now, &snap.config.work_days);
     serde_json::to_value(TasksGetResult {
         epoch: shared.epoch.clone(),
         revision,
@@ -248,7 +245,7 @@ pub fn form(shared: &Arc<Shared>, p: TasksFormParams) -> Result<Value, RpcError>
     serde_json::to_value(TasksFormResult {
         epoch: shared.epoch.clone(),
         revision,
-        form: form_state(&form, today, &snap.config.work_days),
+        form: form_state(&form, now.with_timezone(&tz), &snap.config.work_days),
         op,
         error,
         changed_since,

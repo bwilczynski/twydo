@@ -412,7 +412,7 @@ fn body_with(
     room: HelpRoom,
     hint: Option<&(NameHint, Option<Offer>)>,
 ) -> Option<Body> {
-    let today = app.now.date_naive();
+    let now = app.now.to_utc();
     let work_days = &app.snapshot.config.work_days;
     let fields = e.fields();
     let on = |f: Field| e.spot() == Spot::Builtin(f);
@@ -462,7 +462,7 @@ fn body_with(
         };
         // An empty date says nothing beside it; Repeat's and Alert's previews also hint.
         let preview = if matches!(f, Field::Repeat | Field::Alert) || !text.is_empty() {
-            e.preview(f, today, work_days)
+            e.preview(f, now, work_days)
         } else {
             None
         };

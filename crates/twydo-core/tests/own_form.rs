@@ -24,6 +24,12 @@ fn today() -> NaiveDate {
     NaiveDate::from_ymd_opt(2027, 1, 15).unwrap()
 }
 
+/// The instant a card's previews are drawn at, on `day`.
+fn noon(day: NaiveDate) -> DateTime<Utc> {
+    let noon = day.and_hms_opt(12, 0, 0).unwrap();
+    noon.and_local_timezone(WARSAW).unwrap().to_utc()
+}
+
 fn snap_of(files: &[(&str, &str)]) -> Snapshot {
     let dir = tempfile::tempdir().unwrap();
     let list = dir.path().join("work");
@@ -102,7 +108,7 @@ fn a_start_only_repeat_create_makes_nothing_due() {
     assert!(t.due.is_none(), "no due is invented: {:?}", t.due);
     assert!(t.start.is_some());
     assert!(t.repeat.is_some());
-    let preview = f.preview(Field::Repeat, today(), &[], true).unwrap();
+    let preview = f.preview(Field::Repeat, noon(today()), &[], true).unwrap();
     assert!(preview.contains("start"), "{preview}");
 }
 
@@ -113,7 +119,7 @@ fn a_repeat_with_a_due_names_the_due_and_with_no_date_says_so() {
     v.repeat = "daily".into();
     f.set_values(v.clone());
     assert!(
-        f.preview(Field::Repeat, today(), &[], true)
+        f.preview(Field::Repeat, noon(today()), &[], true)
             .unwrap()
             .contains("due or start")
     );
@@ -121,7 +127,7 @@ fn a_repeat_with_a_due_names_the_due_and_with_no_date_says_so() {
     assert!(created(&f).due.is_none());
     v.due = "2027-01-20".into();
     f.set_values(v);
-    let preview = f.preview(Field::Repeat, today(), &[], true).unwrap();
+    let preview = f.preview(Field::Repeat, noon(today()), &[], true).unwrap();
     assert!(preview.contains("from due date"), "{preview}");
 }
 
@@ -334,12 +340,12 @@ fn repeat_preview_uses_the_series_date() {
     let mut v = f.values();
     v.repeat = "monthly".into();
     f.set_values(v.clone());
-    let preview = f.preview(Field::Repeat, date(1), &[], true).unwrap();
+    let preview = f.preview(Field::Repeat, noon(date(1)), &[], true).unwrap();
     assert!(preview.contains("on the 31st"), "{preview}");
     // A retyped due is the date the rule is read with.
     v.due = "2026-12-27".into();
     f.set_values(v);
-    let preview = f.preview(Field::Repeat, date(1), &[], true).unwrap();
+    let preview = f.preview(Field::Repeat, noon(date(1)), &[], true).unwrap();
     assert!(preview.contains("on the 27th"), "{preview}");
 }
 
@@ -434,7 +440,7 @@ fn repeat_preview(body: &str, due: &str, start: &str, repeat: &str) -> String {
     }
     v.repeat = repeat.into();
     f.set_values(v);
-    f.preview(Field::Repeat, date(1), &[], true).unwrap()
+    f.preview(Field::Repeat, noon(date(1)), &[], true).unwrap()
 }
 
 #[test]
@@ -507,7 +513,7 @@ fn kept_preview(body: &str, due: Option<&str>, start: Option<&str>) -> String {
     v.due = due.map_or(v.due, str::to_string);
     v.start = start.map_or(v.start, str::to_string);
     f.set_values(v);
-    f.preview(Field::Repeat, date(1), &[], true).unwrap()
+    f.preview(Field::Repeat, noon(date(1)), &[], true).unwrap()
 }
 
 #[test]

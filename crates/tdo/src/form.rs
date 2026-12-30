@@ -8,7 +8,7 @@
 
 use std::ops::{Deref, DerefMut};
 
-use chrono::{NaiveDate, Weekday};
+use chrono::{DateTime, Utc, Weekday};
 use chrono_tz::Tz;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use twydo_core::edit::Op;
@@ -169,9 +169,9 @@ impl EditForm {
 
     /// The line beside a field (see [`Form::preview`]); the examples show on the focused one,
     /// unless its fuller help is shown below it.
-    pub fn preview(&self, f: Field, today: NaiveDate, work_days: &[Weekday]) -> Option<String> {
+    pub fn preview(&self, f: Field, now: DateTime<Utc>, work_days: &[Weekday]) -> Option<String> {
         let examples = self.spot() == Spot::Builtin(f) && self.shown_help().is_none();
-        self.form.preview(f, today, work_days, examples)
+        self.form.preview(f, now, work_days, examples)
     }
 
     /// Whether `Esc` would lose anything (see [`Form::is_dirty`]).
