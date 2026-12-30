@@ -63,7 +63,10 @@ const TASKS: &[Entry] = &[
     ("dd", "delete"),
     ("t  T", "due today / tomorrow, this one only"),
     ("]  [  }  {", "due +1/-1 day, +1/-1 week, this one only"),
-    ("m", "choose a list or parent (type to filter)"),
+    (
+        "m",
+        "choose a list or parent (type to filter, / first for j k)",
+    ),
     ("J  K", "reorder subtasks down/up"),
     (">>  <<", "indent / outdent, in a list"),
     ("/", "filter this view (Enter keeps it, Esc clears it)"),

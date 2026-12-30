@@ -8,6 +8,7 @@ mod details;
 mod filtercard;
 mod help;
 mod hint;
+mod keys;
 mod listcard;
 mod picker;
 mod recovery;

@@ -20,7 +20,7 @@
 │              ││                                      ││                       │
 │              ││                                      ││                       │
 ╰──────────────╯╰──────────────────────────────────────╯╰───────────────────────╯
- NORMAL Tasks · j/k move  x done  t today  ] +1d  o new  / search  : cmd  ? help   Today·1/2
+ NORMAL  j/k move  x done  t today  o new  / filter  f search all  : cmd  ? help
 ```
 
 - **Views** (left): the focus lists (your Inbox, then Today, Next 7 Days, All and Done),
@@ -44,6 +44,12 @@
   syncs, including runs started outside this TUI. When the run ends, the usual status returns:
   `synced just now`, then `synced 1m ago`, and so on after a successful sync. Errors, conflicts,
   and pending counts remain visible. Editing or entering a command does not clear sync activity.
+- **Key hints**: in the Tasks and Details panes they follow the selected task. A parent adds
+  `Enter expand` or `Enter collapse`, and `a subtask` when it takes one; an open repeating task
+  with another occurrence adds `X skip`. A completed or cancelled task shows `x reopen`; without a
+  selected task, or on a read-only one, the keys that write it are left out. `/ filter` narrows the open view; `f search all` searches
+  [every task](#search). When the line is too short, the more general keys go first, starting with
+  `] +1d` and `j/k move`. Messages, questions and sync warnings are not cut for hints.
 
 The focused pane has a bold blue border; `tdo` starts with the sidebar focused. The sidebar
 takes a fifth of the width (24 to 40 columns), or a third below 60 columns. Details takes two
@@ -121,7 +127,7 @@ These act when the Tasks or Details pane has focus.
 | `c` | [clone](#cloning-a-task) the task with its subtasks |
 | `dd` | delete |
 | `u` / `Ctrl-r` | undo / redo the last write of this session |
-| `m` | choose a destination: another list, or (`↳`) an eligible parent in the same list (an open, writable top-level task, not the current parent). Parents are offered only to an open, writable task without subtasks; to put a task under a parent in another list, move it there first. On a subtask, its own list moves it back to the top level and another list moves it there alone. A read-only task opens no picker. `j`/`k` or arrows navigate, typing filters (`/` starts a filter with j/k; the filter is a [text field](#editing-text)), `Enter` chooses, `Esc` cancels. Moving a parent moves its subtasks with it |
+| `m` | choose a destination: another list, or (`↳`) an eligible parent in the same list (an open, writable top-level task, not the current parent). Parents are offered only to an open, writable task without subtasks; to put a task under a parent in another list, move it there first. On a subtask, its own list moves it back to the top level and another list moves it there alone. A read-only task opens no picker. `j`/`k` or arrows navigate, typing filters (the filter is a [text field](#editing-text)), `Enter` chooses, `Esc` cancels. While a filter is being typed `j` and `k` are letters, so only the arrows move; `/` starts a filter that begins with one of them. The picker's last line names the keys that work at the moment, and says `no match` when the filter leaves no destination. Moving a parent moves its subtasks with it |
 | `>>` / `<<` | indent the selected task under the preceding eligible task / outdent it, subject to the one-level nesting rule |
 | `o` / `O` | new task below / above the selected one ([Adding tasks](#adding-tasks)) |
 | `J` / `K` | move a subtask after/before its next/previous visible sibling in the Tasks pane |
