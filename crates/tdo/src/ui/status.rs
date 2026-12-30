@@ -70,6 +70,7 @@ pub(super) fn shows_message(app: &App) -> bool {
     }
     app.mode == Mode::Normal
         && moving(app).is_none()
+        && app.delete_waiting().is_none()
         && app.size.1 > 0
         && message_room(app) >= LEAST_MESSAGE
 }
@@ -189,10 +190,15 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
             ("INSERT", Some(hint.to_string()))
         }
     };
-    let badge = vec![
+    let mut badge = vec![
         Span::styled(format!(" {label} "), theme::badge()),
         Span::raw(" "),
     ];
+    // That the next `d` deletes matters more than the mode, where only one of them fits.
+    let beside = usize::from(area.width).saturating_sub(" NORMAL  ".len());
+    if app.delete_waiting().is_some() && beside < cells("d … delete") {
+        badge.clear();
+    }
     let badge_w: usize = badge.iter().map(|s| s.content.width()).sum();
     let avail = usize::from(area.width).saturating_sub(badge_w);
     // Where a new task goes, or why the view will not show it: kept whole before the warnings.
@@ -219,12 +225,15 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
         _ => None,
     };
     let mut input: Option<Vec<Span<'static>>> = None;
+    // A first `d` comes before any message: the next one deletes.
+    let waiting = app.delete_waiting();
     // Warnings give way to the prompt, or to a short pane's query error, when both do not fit:
     // that keeps what it needs, up to half the line after the badge (at least 12 cells on a
     // narrow one), and the warnings are cut to what remains.
     let error_first = app.mode == Mode::Query || error_first(app, task_rows);
-    let under_shown =
-        error_first || (app.mode == Mode::Normal && moving(app).is_none() && app.message.is_none());
+    let under_shown = waiting.is_none()
+        && (error_first
+            || (app.mode == Mode::Normal && moving(app).is_none() && app.message.is_none()));
     // Why the sidebar's prompt opened nothing: behind the text, or it would go unseen.
     let changed = app
         .find_warning()
@@ -249,6 +258,8 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
                 .or_else(|| Added::of(app, m).map(|a| a.kept())),
         })
         .or(draft_kept);
+    // The hint is kept whole in the message's place.
+    let kept = waiting.map_or(kept, |what| Some(cells(&delete_hint(what, avail))));
     if let Some(needs) = needs.or(kept) {
         let least = kept.unwrap_or(0).max(avail / 2).max(avail.min(12));
         let reserve = needs.min(least).min(avail);
@@ -281,6 +292,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
         }
     } else {
         rest.push(match (prompt, &app.message) {
+            _ if let Some(what) = waiting => {
+                let room = avail.saturating_sub(width(&rest));
+                Span::styled(delete_hint(what, room), theme::warning())
+            }
             _ if error_first && let Some((text, style)) = under.clone() => {
                 Span::styled(text, style)
             }
@@ -326,6 +341,19 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
         let r = Rect::new(area.x + area.width - w, area.y, w, area.height.min(1));
         f.render_widget(Paragraph::new(pos).alignment(Alignment::Right), r);
     }
+}
+
+/// What a first `d` says in at most `room` cells: that it deletes goes last.
+fn delete_hint(what: &str, room: usize) -> String {
+    let whole = format!("d … delete {what}");
+    let line = [
+        format!("{whole} · Esc cancel"),
+        format!("{whole} · Esc"),
+        whole,
+        "d … delete".to_string(),
+    ];
+    let fits = line.into_iter().find(|l| cells(l) <= room);
+    fits.unwrap_or_else(|| cut_text("d … delete", room))
 }
 
 /// What the line says of a task not saved yet, in at most `room` cells, and how many of them the

@@ -38,7 +38,7 @@ const SIDEBAR: &[Entry] = &[
     ("/", "find an entry (Enter opens, Esc back)"),
     ("o", "new list"),
     ("i", "edit the list or filter"),
-    ("dd", "delete the list or filter"),
+    ("dd", "delete the list or filter; Esc drops one d"),
     ("m", "move the list or filter within its heading"),
 ];
 
@@ -60,7 +60,7 @@ const TASKS: &[Entry] = &[
     ("o  O", "new task below / above (Enter save, Tab card)"),
     ("a", "add a subtask"),
     ("c", "clone: a new open task with its subtasks"),
-    ("dd", "delete"),
+    ("dd", "delete; Esc drops one d"),
     ("t  T", "due today / tomorrow, this one only"),
     ("]  [  }  {", "due +1/-1 day, +1/-1 week, this one only"),
     (

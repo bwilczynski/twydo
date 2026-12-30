@@ -613,6 +613,8 @@ impl App {
     /// Clear a success message [`MESSAGE_SECS`] seconds after the loop first saw it. Other
     /// messages (errors, blocked reasons) stay until Esc or the next message.
     pub fn expire_message(&mut self, now: DateTime<Tz>) {
+        // A first `d` covers the message: its time starts once it can be read.
+        let covered = self.delete_waiting().is_some();
         let Some((text, seen)) = &mut self.transient else {
             return;
         };
@@ -621,6 +623,7 @@ impl App {
             return;
         }
         match seen {
+            _ if covered => *seen = None,
             None => *seen = Some(now),
             Some(t) if (now - *t).num_seconds() >= MESSAGE_SECS => {
                 self.message = None;
@@ -981,6 +984,8 @@ impl App {
         // A question that another message replaced, or that has no room, cannot be answered.
         let asking = self.asking();
         let seen = asking && crate::ui::question_visible(self);
+        // `Esc` then drops the first `d` and leaves the message and the filter as they are.
+        let delete_waited = self.delete_waiting().is_some();
         let pending = self.pending.take().filter(|p| seen || !asks(*p));
         if asking && !pending.is_some_and(|p| answers(p, k.code)) {
             self.message = None;
@@ -1004,6 +1009,7 @@ impl App {
                 self.save_search();
             }
             (_, true) => {}
+            (KeyCode::Esc, _) if delete_waited => {}
             (KeyCode::Esc, _) => {
                 self.message = None;
                 self.clear_filter();
@@ -1132,7 +1138,13 @@ impl App {
             'N' => self.step_match(-1),
             ':' => self.open_prompt(Mode::Command),
             '?' => self.open_help(),
-            'd' if pending != Some('d') => self.pending = Some('d'),
+            'd' if pending != Some('d') => {
+                self.pending = Some('d');
+                // With nothing to delete there is nothing to wait for, and no line says so.
+                if self.delete_waiting().is_none() {
+                    self.pending = None;
+                }
+            }
             'u' => return Outcome::Write(Request::Undo),
             'o' | 'O' if self.focus != Pane::Sidebar && !self.query_wrong() => {
                 self.open_new_row(c == 'o')
