@@ -10,6 +10,7 @@ pub mod form;
 pub mod lineedit;
 pub mod listform;
 pub mod service;
+pub mod tagcard;
 pub mod term;
 pub mod ui;
 pub mod write;

@@ -54,7 +54,8 @@ and in the next live occurrence completed and cancelled subtasks are open again.
 repeat of its own that has ended stays closed. Reopening a completed occurrence reopens it without advancing the series.
 
 Moving a task to another list gives it a new UID and updates family links. Moving a parent moves
-its subtasks. Deleting a parent deletes its family after confirmation when open subtasks exist.
+its subtasks. In the TUI [several tasks](tui.md#marking-several-tasks) can be moved, or put under one parent, in one step.
+Deleting a parent deletes its family after confirmation when open subtasks exist.
 
 Undo and recovery preserve exact file bytes for changes outside the operation and guard against
 stale family membership.
@@ -250,7 +251,8 @@ unknown.
 
 A task may have tags, such as `#invoice`, to find tasks that belong together across lists. They are
 edited on the [edit card](tui.md#tags), where `#` goes straight to them, shown in the task list and
-Details, and [searched](#search) with `#invoice`. The phone shows them and cannot change them.
+Details, and [searched](#search) with `#invoice`. The TUI can also add and remove tags on
+[several tasks](tui.md#marking-several-tasks) at once. The phone shows them and cannot change them.
 
 - Case and surrounding space do not make two tags: `Invoice` and `invoice` are one, shown as first
   spelled. Accents count. To respell a tag, remove it and save, then add it.

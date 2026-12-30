@@ -117,7 +117,7 @@ fn a_modified_d_is_neither_half_of_dd() {
 #[test]
 fn a_modified_character_answers_no_parent_prompt() {
     for (ask, answers) in [
-        (vec!['x'], vec!['x', ' ', 'X']),
+        (vec!['x'], vec!['x', 'X']),
         (vec!['X'], vec!['X']),
         (vec!['d', 'd'], vec!['d']),
     ] {

@@ -34,6 +34,8 @@ pub struct Written {
     pub queued: Option<String>,
     /// Another daemon than the one that did the write answered, so it cannot undo it.
     pub no_undo: bool,
+    /// The old and the new UID of each task that a bulk edit moved.
+    pub moved: Vec<(String, String)>,
 }
 
 /// The write on its way to the daemon.

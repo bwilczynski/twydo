@@ -14,6 +14,7 @@ mod picker;
 mod recovery;
 mod sidebar;
 mod status;
+mod tagcard;
 mod tasks;
 mod theme;
 
@@ -77,6 +78,10 @@ pub fn draw(f: &mut Frame, app: &App) {
     // Before the status line, which says what `Tab` does on it.
     let card = app.form.as_ref().filter(|_| !card_in_place);
     let card = card.map(|e| card::overlay(area, app, e));
+    let tag_card = app
+        .tag_card
+        .as_ref()
+        .map(|c| tagcard::overlay(area, app, c));
     status::render(f, bottom, app, tasks::rows_inside(mid));
     for overlay in overlays(app) {
         match overlay {
@@ -91,6 +96,11 @@ pub fn draw(f: &mut Frame, app: &App) {
             Overlay::Picker(p) => picker::render(f, area, app, p),
             Overlay::ListForm(form) => listcard::render(f, area, form),
             Overlay::FilterForm(form) => filtercard::render(f, area, app, form),
+            Overlay::TagCard => {
+                if let Some(card) = &tag_card {
+                    card.render(f);
+                }
+            }
             Overlay::DeletedLists(panel) => listcard::deleted_lists(f, area, panel),
             Overlay::Backups(panel) => backups::render(f, area, app, panel),
             Overlay::Recovery => recovery::render(f, area, app),
@@ -107,6 +117,7 @@ enum Overlay<'a> {
     Picker(&'a ListPicker),
     ListForm(&'a ListForm),
     FilterForm(&'a FilterForm),
+    TagCard,
     DeletedLists(&'a DeletedLists),
     Backups(&'a BackupPanel),
     Recovery,
@@ -125,6 +136,7 @@ fn overlays(app: &App) -> Vec<Overlay<'_>> {
         app.picker.as_ref().map(Overlay::Picker),
         app.list_form.as_ref().map(Overlay::ListForm),
         app.filter_form.as_ref().map(Overlay::FilterForm),
+        app.tag_card.is_some().then_some(Overlay::TagCard),
         app.deleted_lists.as_ref().map(Overlay::DeletedLists),
         app.backups.as_ref().map(Overlay::Backups),
         (recovery && app.picker.is_none()).then_some(Overlay::Recovery),
@@ -297,6 +309,12 @@ pub(crate) fn cells(s: &str) -> usize {
         .styled_graphemes(Style::new())
         .map(|g| usize::from(g.symbol.cell_width()))
         .sum()
+}
+
+/// `line` behind `by` blank cells.
+fn indented(mut line: Line<'static>, by: usize) -> Line<'static> {
+    line.spans.insert(0, Span::raw(" ".repeat(by)));
+    line
 }
 
 /// Truncate to at most `width` display cells, ending in `…` when cut.

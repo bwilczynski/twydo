@@ -230,7 +230,7 @@ fn x_requests_complete_or_reopen() {
         a.snapshot.tasks[a.selected().unwrap()].status,
         twydo_core::model::Status::Completed
     );
-    assert_eq!(write_op(a.handle_key(key(' '))), Op::Reopen { uid });
+    assert_eq!(write_op(a.handle_key(key('x'))), Op::Reopen { uid });
 }
 
 #[test]
@@ -1630,13 +1630,7 @@ fn x_on_parent_with_open_items_needs_second_x() {
         a.message.as_deref(),
         Some("complete \"Prepare tax return\"? 2 open subtasks: x complete them · X cancel them")
     );
-    assert_eq!(
-        write_op(a.handle_key(key('x'))),
-        Op::Complete { uid: uid.clone() }
-    );
-    // Space confirms too.
-    a.handle_key(key('x'));
-    assert_eq!(write_op(a.handle_key(key(' '))), Op::Complete { uid });
+    assert_eq!(write_op(a.handle_key(key('x'))), Op::Complete { uid });
 }
 
 #[test]
@@ -2489,7 +2483,7 @@ fn completing_an_item_selects_the_next_item_instead_of_done() {
     for view in [View::All, View::List("bills".into())] {
         {
             let kind = "task";
-            for c in ['x', ' '] {
+            for c in ['x'] {
                 let mut r = report();
 
                 for child in r
@@ -3652,7 +3646,7 @@ fn a_key_moves_one_occurrence_of_a_due_in_another_zone() {
         assert_eq!(t.due, evening(2027, 1, d));
         assert_eq!(t.series_due, evening(2026, 12, 31));
     }
-    press_and_write(&mut a, &w, ' ');
+    press_and_write(&mut a, &w, 'x');
     let t = &a.snapshot.tasks[a.snapshot.find("t").unwrap()];
     assert_eq!(t.due, evening(2027, 1, 31));
     assert_eq!(t.series_due, None);

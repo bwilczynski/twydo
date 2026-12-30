@@ -52,6 +52,7 @@ impl App {
                 || self.list_form.is_some()
                 || self.filter_form.is_some()
                 || self.form.is_some()
+                || self.tag_card.is_some()
                 || self.new_row.is_some()
                 || self.mode != Mode::Normal)
     }

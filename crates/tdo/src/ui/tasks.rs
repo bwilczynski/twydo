@@ -1,5 +1,7 @@
 //! Middle pane: the current view's tasks under date-group headers.
 
+use std::collections::HashSet;
+
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -14,7 +16,8 @@ use twydo_core::views::{DateGroup, Row, View, date_group, group_label};
 use unicode_width::UnicodeWidthStr;
 
 use super::{
-    bar_color, card, cells, dim, hint, list_name, pad, pane_block, theme, truncate, view_name,
+    bar_color, card, cells, dim, hint, indented, list_name, pad, pane_block, theme, truncate,
+    view_name,
 };
 use crate::app::{App, Mode, NewRow, Pane};
 use crate::backups::count as count_of;
@@ -38,8 +41,20 @@ const EXAMPLES: [&str; 3] = [
     "is:open due:<7d",
 ];
 
-/// The view's name, and the `/` filter over it with the key that clears it, in `room` cells.
+/// The view's title in `room` cells, and behind it how many tasks are marked: that stays whole.
 fn pane_title(app: &App, room: usize) -> String {
+    let Some(marked) = app.marked_text(room) else {
+        return view_title(app, room);
+    };
+    let left = room.saturating_sub(marked.width() + " · ".width());
+    match truncate(&view_title(app, left), left) {
+        title if title.is_empty() => marked,
+        title => format!("{title} · {marked}"),
+    }
+}
+
+/// The view's name, and the `/` filter over it with the key that clears it, in `room` cells.
+fn view_title(app: &App, room: usize) -> String {
     if let Some(filter) = app.active_filter() {
         let name = match &app.view {
             View::Today => "Today".to_string(),
@@ -159,11 +174,6 @@ pub(super) fn under_query(app: &App) -> Option<(String, Style)> {
         Some(e) => Some((e.clone(), theme::warning())),
         None => (!app.query.notices.is_empty()).then(|| (app.query.notices.join("; "), dim())),
     }
-}
-
-fn indented(mut line: Line<'static>, by: usize) -> Line<'static> {
-    line.spans.insert(0, Span::raw(" ".repeat(by)));
-    line
 }
 
 /// Draw the query line, and what goes under it, on top of `area`; return the rows left.
@@ -433,7 +443,9 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
     } else {
         0
     };
-    let left_fixed = 2 + max_depth + glyph_w + 1 + type_w + mark_w;
+    let marked: HashSet<usize> = app.marked().into_iter().collect();
+    let dot_w = if marked.is_empty() { 0 } else { 2 };
+    let left_fixed = 2 + dot_w + max_depth + glyph_w + 1 + type_w + mark_w;
     let gap = |w: usize| if w > 0 { w + 1 } else { 0 };
     // Only Search and filters name each row's list; the column is the first to go.
     let mut list_w = if has_query(app) {
@@ -463,6 +475,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
         date_w = date_cap(false);
     }
     let cols = Cols {
+        dot: dot_w,
         glyph: glyph_w,
         kind: type_w,
         mark: mark_w,
@@ -528,7 +541,14 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
                 // The card takes its task's row; a new task's card opens below the cursor.
                 let card_here = card.filter(|(e, _)| e.uid.as_ref() == Some(uid));
                 if card_here.is_none() {
-                    lines.push(row_line(app, r, selected, width, &cols));
+                    lines.push(row_line(
+                        app,
+                        r,
+                        selected,
+                        marked.contains(&r.task),
+                        width,
+                        &cols,
+                    ));
                 }
                 let new_here = card.filter(|(e, _)| e.uid.is_none() && at_cursor);
                 if let Some((_, h)) = card_here.or(new_here) {
@@ -600,7 +620,7 @@ fn new_row_line(app: &App, row: &NewRow, depth: usize, width: usize, cols: &Cols
     } else {
         0
     };
-    let room = width.saturating_sub(2 + indent + glyph_w + 1 + cols.kind + cols.mark);
+    let room = width.saturating_sub(2 + cols.dot + indent + glyph_w + 1 + cols.kind + cols.mark);
     let title_w = room.saturating_sub(list + due);
     let title = crate::lineedit::window(&row.title, row.caret, title_w);
     let filler = room.saturating_sub(title.width());
@@ -610,7 +630,7 @@ fn new_row_line(app: &App, row: &NewRow, depth: usize, width: usize, cols: &Cols
             "▌",
             Style::new().fg(bar_color(&app.snapshot, &row.target.collection)),
         ),
-        Span::raw(" ".repeat(indent)),
+        Span::raw(" ".repeat(cols.dot + indent)),
         Span::raw(pad("○", glyph_w)),
         Span::raw(" ".repeat(1 + cols.kind + cols.mark)),
     ];
@@ -622,6 +642,8 @@ fn new_row_line(app: &App, row: &NewRow, depth: usize, width: usize, cols: &Cols
 /// The columns every row may have, and the widest each may be. 0 leaves one out of every row.
 #[derive(Clone, Copy, Default)]
 struct Cols {
+    /// The dot of the marked tasks and its space; 0 while none is marked.
+    dot: usize,
     glyph: usize,
     /// The type mark and its space; 0 when no row is a project or checklist.
     kind: usize,
@@ -639,8 +661,16 @@ struct Cols {
 /// Follows the title of a task whose edit waits in the write queue.
 const QUEUED_MARKER: &str = " (queued)";
 
-fn row_line(app: &App, r: &Row, selected: bool, width: usize, cols: &Cols) -> Line<'static> {
+fn row_line(
+    app: &App,
+    r: &Row,
+    selected: bool,
+    marked: bool,
+    width: usize,
+    cols: &Cols,
+) -> Line<'static> {
     let Cols {
+        dot: dot_w,
         glyph: glyph_w,
         kind: type_w,
         mark: mark_w,
@@ -653,7 +683,7 @@ fn row_line(app: &App, r: &Row, selected: bool, width: usize, cols: &Cols) -> Li
     let t = &app.snapshot.tasks[r.task];
     let overdue = is_overdue(app, r.task);
     let indent = r.depth as usize * 2;
-    let left = 2 + indent + glyph_w + 1 + type_w + mark_w;
+    let left = 2 + dot_w + indent + glyph_w + 1 + type_w + mark_w;
     // A column left out costs nothing: its text is not even looked up.
     let cell = |w: usize, text: &dyn Fn() -> String| {
         (w > 0)
@@ -706,6 +736,7 @@ fn row_line(app: &App, r: &Row, selected: bool, width: usize, cols: &Cols) -> Li
             "▌",
             Style::new().fg(bar_color(&app.snapshot, &t.collection)),
         ),
+        Span::styled(pad(if marked { "●" } else { "" }, dot_w), theme::accent()),
         Span::raw(" ".repeat(indent)),
         Span::styled(pad(glyph(app, r.task), glyph_w), text),
         Span::raw(" "),

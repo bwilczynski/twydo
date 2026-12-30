@@ -190,6 +190,7 @@ impl App {
             query: String::new(),
             query_caret: Default::default(),
             filtering: false,
+            note: None,
         });
     }
 
