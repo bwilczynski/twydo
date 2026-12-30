@@ -1146,8 +1146,6 @@ impl App {
             '/' if self.focus == Pane::Sidebar => self.open_find(),
             '/' => self.open_filter_prompt(),
             'f' => self.open_search(),
-            'n' => self.step_match(1),
-            'N' => self.step_match(-1),
             ':' => self.open_prompt(Mode::Command),
             '?' => self.open_help(),
             'd' if pending != Some('d') => {
@@ -1890,15 +1888,6 @@ impl App {
         if ok && let Some(added) = adding {
             self.follow_created(added);
         }
-    }
-
-    /// With the filter applied every visible row is a match, so n/N cycle through the rows.
-    fn step_match(&mut self, dir: isize) {
-        let len = self.visible_rows().len() as isize;
-        if len == 0 {
-            return;
-        }
-        self.cursor = (self.cursor as isize + dir).rem_euclid(len) as usize;
     }
 
     /// `/` on the tasks: a new filter in place of the applied one.
