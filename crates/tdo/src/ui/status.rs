@@ -11,19 +11,16 @@ use unicode_width::UnicodeWidthStr;
 
 use twydo_core::format::relative_date;
 use twydo_core::sync::report::force_name;
-use twydo_core::views::View;
 use twydo_daemon::protocol::methods::WireCollState;
 use twydo_daemon::server::sessions::QUEUED;
 
-use super::{NO_DUE, dim, flatten, hint, list_name, tasks, theme, truncate, view_name};
+use super::{NO_DUE, dim, flatten, hint, keys, list_name, tasks, theme, truncate, view_name};
 use crate::app::{App, Draft, Mode, Pane};
 use crate::form::{EditForm, Field, Spot};
 use crate::lineedit;
 
-const HINTS: &str = "j/k move  x done  t today  ] +1d  o new  / search  : cmd  ? help";
 /// The sidebar's keys: task keys do nothing there, and `o` makes a list.
 const SIDEBAR_HINTS: &str = "j/k move  l tasks  / find  o new list  i edit  m move  : cmd  ? help";
-const SEARCH_HINTS: &str = "j/k move  x done  o new  f query  ^s save  / filter  : cmd  ? help";
 
 const PLAIN_HINTS: &str = "Tab next field  Enter save  Esc cancel";
 const COMPLETE_HINTS: &str = "Tab complete  Enter save  Esc cancel";
@@ -305,8 +302,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
             }
             (None, None) if let Some((text, style)) = under => Span::styled(text, style),
             (None, None) if app.focus == Pane::Sidebar => Span::styled(SIDEBAR_HINTS, dim()),
-            (None, None) if app.view == View::Search => Span::styled(SEARCH_HINTS, dim()),
-            (None, None) => Span::styled(HINTS, dim()),
+            (None, None) => {
+                let room = avail.saturating_sub(width(&rest));
+                Span::styled(keys::task_hints(app, room), dim())
+            }
         });
     }
     // The focus label is optional: it only goes in when everything else still fits. Beside a

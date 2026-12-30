@@ -2995,7 +2995,7 @@ fn a_task_without_fields_looks_as_before() {
         "│                      ││                                                        ││                                    │",
         "│                      ││                                                        ││                                    │",
         "╰──────────────────────╯╰────────────────────────────────────────────────────────╯╰────────────────────────────────────╯",
-        " NORMAL  Tasks · j/k move  x done  t today  ] +1d  o new  / search  : cmd  ? help                                All·1/1",
+        " NORMAL  Tasks · j/k move  X skip  x done  t today  ] +1d  o new  / filter  f search all  : cmd  ? help          All·1/1",
     ]
     .join("\n");
     assert_eq!(before, pane, "{before}");
