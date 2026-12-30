@@ -7708,6 +7708,17 @@
             "minimum": 0,
             "type": "integer"
           },
+          "task": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Created"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task `op.submit` wrote, as its file is after the write, queued or not: a moved task\nhas a new UID. Absent for a delete and in every other answer."
+          },
           "undid": {
             "anyOf": [
               {
