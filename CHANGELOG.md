@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.3](https://github.com/bwilczynski/twydo/compare/v0.11.2...v0.11.3) (2026-12-30)
+
+
+### Added
+
+* **daemon:** name the task a write leaves in its answer ([d903d8e](https://github.com/bwilczynski/twydo/commit/d903d8e808d55fa68e99e0234751408504f44f84))
+* **tui:** find subtasks of collapsed parents with the / filter ([ef2bc08](https://github.com/bwilczynski/twydo/commit/ef2bc08598fa44a025c906e61ccbbd62fc2ee294))
+* **tui:** follow a task to its list with gf and return with Ctrl-o ([6b1662f](https://github.com/bwilczynski/twydo/commit/6b1662f6e68e64242423ea9eb0ab8f1a996d4406)), refs [#313](https://github.com/bwilczynski/twydo/issues/313)
+
+
+### Fixed
+
+* **tui:** bring back the open families after a refused clone ([abe7a43](https://github.com/bwilczynski/twydo/commit/abe7a433b681db36deab428c4ae649a1f8a27072))
+
 ## [0.11.2](https://github.com/bwilczynski/twydo/compare/v0.11.1...v0.11.2) (2026-12-30)
 
 
