@@ -43,17 +43,22 @@ pub(super) fn with_search_entry(mut entries: Vec<SidebarEntry>) -> Vec<SidebarEn
 }
 
 impl App {
-    /// The open view's rows and counts. Every caller of the open view goes through here.
+    /// The open view's rows and counts, without the `/` filter. Every caller of the open view goes through here.
     pub fn view_result(&self) -> ViewResult {
+        self.view_with(self.expansion())
+    }
+
+    /// The open view with the parents open that `expansion` says.
+    pub(super) fn view_with(&self, expansion: &Expansion) -> ViewResult {
         let (snap, now) = (&self.snapshot, self.now);
         match self.view {
-            View::Search => build_search(snap, &self.query.hits, now, self.expansion()),
+            View::Search => build_search(snap, &self.query.hits, now, expansion),
             View::Filter(_) => {
                 let none = Hits::default();
                 let hits = self.open_found().map_or(&none, |f| &f.hits);
-                build_search(snap, hits, now, self.expansion())
+                build_search(snap, hits, now, expansion)
             }
-            _ => build_view(snap, &self.view, now, self.expansion()),
+            _ => build_view(snap, &self.view, now, expansion),
         }
     }
 
@@ -67,6 +72,13 @@ impl App {
                 .map_or(0, |f| search_nested_count(snap, &f.hits, now, idx)),
             _ => nested_count(snap, &self.view, now, idx),
         }
+    }
+
+    /// Whether parent `idx` is open, when `Enter` can change that: not when it has nothing to
+    /// show beneath it, nor under the `/` filter, which shows every match.
+    pub fn family_open(&self, idx: usize) -> Option<bool> {
+        (self.active_filter().is_none() && self.nested_count(idx) > 0)
+            .then(|| self.expansion().is_open(&self.snapshot, &self.view, idx))
     }
 
     /// Which parents are open in the open view.

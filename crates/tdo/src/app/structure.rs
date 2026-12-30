@@ -18,6 +18,15 @@ impl App {
             && t.copy_of.is_none()
             && self.snapshot.children(i).is_empty()
     }
+    /// The parent `>>` puts the selected one of `rows`, the visible ones, under: the nearest
+    /// eligible one above it.
+    pub(super) fn indent_parent(&self, rows: &[Row]) -> Option<usize> {
+        let list = &self.snapshot.tasks[rows.get(self.cursor)?.task].collection;
+        let above = rows[..self.cursor].iter().rev().map(|r| r.task);
+        above
+            .filter(|&t| self.snapshot.tasks[t].collection == *list)
+            .find(|&t| self.eligible_structure_parent(t))
+    }
     pub(super) fn structure_key(&mut self, indent: bool) -> Outcome {
         if self.focus != Pane::Tasks || !matches!(self.view, View::List(_)) {
             self.message = Some(">>/<< require the Tasks pane in a list view".into());
@@ -33,15 +42,11 @@ impl App {
         }
         let (uid, collection) = (t.uid.clone(), t.collection.clone());
         let parent = if indent {
-            let rows = self.visible_rows();
-            let Some(p) = rows[..self.cursor].iter().rev().find(|r| {
-                self.snapshot.tasks[r.task].collection == collection
-                    && self.eligible_structure_parent(r.task)
-            }) else {
+            let Some(p) = self.indent_parent(&self.visible_rows()) else {
                 self.message = Some("no eligible parent above this task in this list view".into());
                 return Outcome::Continue;
             };
-            Some(self.snapshot.tasks[p.task].uid.clone())
+            Some(self.snapshot.tasks[p].uid.clone())
         } else {
             if self.snapshot.parent(i).is_none() {
                 self.message = Some("this task has no parent to outdent from".into());

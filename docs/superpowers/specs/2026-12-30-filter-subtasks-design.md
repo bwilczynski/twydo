@@ -134,15 +134,15 @@ and the siblings `J` and `K` would move past, found by the same rules as the mov
 - `App::view_result` keeps the saved expansion and stays the unfiltered view.
 - The new-task preview asks with the same expansion as the rows, so it agrees with the reload after the save.
 
-[#313](https://github.com/bwilczynski/twydo/issues/313) (`gf` and `Ctrl-o`) comes first and asks `App::visible_rows` what is
-in sight. With this change a match under a collapsed parent is in sight for its offers. `gf` on such a match opens the
-parent in the saved expansion, and `Ctrl-o` closes it again and restores the filter. The expansion and the filter
-text stay independent: neither is derived from the other.
+[#313](https://github.com/bwilczynski/twydo/issues/313) (`gf` and `Ctrl-o`, merged first) asks
+`App::visible_rows` what is in sight, so a match under a collapsed parent now is, and a write that leaves it there makes no offer.
+`gf` on such a match opens its list without the filter and the parent in the saved expansion. `Ctrl-o` closes the parent
+and restores the filter. The expansion and the filter text stay independent: neither is derived from the other.
 
 ## 8. Tests
 
-Through the key handler and the renderer, with synthetic names, in `filter_subtasks.rs`, and
-the refused clone in `tui.rs`:
+Through the key handler and the renderer, with synthetic names, in `filter_subtasks.rs`,
+the refused clone in `tui.rs`, and `gf` and `Ctrl-o` from a match in `follow.rs`:
 
 - a match under a collapsed and under an expanded parent: the same rows, while typing and after `Enter`; siblings hidden;
 - a match in the notes only; a parent and a subtask that both match, and a parent that matches alone;

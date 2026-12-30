@@ -100,11 +100,11 @@ gets no answer within 8 seconds, it says
 | `dd` in the sidebar | delete the list or filter, after a question |
 | `Ctrl-s` in Search | save the search as a [filter](#saved-filters) |
 | `m` in the sidebar | move the selected list or [filter](#saved-filters) within its heading ([Reordering lists](#reordering-lists)) |
-| `Enter` on a parent | expand or collapse its items, in every view |
+| `Enter` on a parent | expand or collapse its items, in every view; not while a `/` filter is on, which shows the matching ones anyway |
 | `f` | [search](#search) across all lists, from any pane; on a saved filter, with its query |
 | `gf` | with Tasks or Details focused, [go to the task in its own list](#following-a-task-to-its-list) |
 | `Ctrl-o` | back to where `gf` was pressed |
-| `/` | with Tasks or Details focused, filter the current view by title and notes; `Enter` keeps the filter, `Esc` clears it. `Esc` while typing, or `Enter` or `Backspace` leaving no text, returns to the task selected before; clearing an applied filter keeps the selected match. With no match selected the task from before the prompt is selected again, or if it is gone the task on its row. The pane's title shows it while it is on (`Today · /water · Esc clear`); when it hides every task, the pane says how many. The filter is edited like any [text field](#editing-text) |
+| `/` | with Tasks or Details focused, filter the current view by title and notes, [subtasks of collapsed parents](#filtering-subtasks) included; `Enter` keeps the filter, `Esc` clears it. `Esc` while typing, or `Enter` or `Backspace` leaving no text, returns to the task selected before; clearing an applied filter keeps the selected match, or selects its parent when that is collapsed. With no match selected the task from before the prompt is selected again, or if it is gone the task on its row. The pane's title shows it while it is on (`Today · /water · Esc clear`); when it hides every task, the pane says how many. The filter is edited like any [text field](#editing-text) |
 | `?` | help: the keys by where they work, the focused pane first, then the commands. `j` / `k`, the arrows, `Ctrl-d` / `Ctrl-u` and `gg` / `G` scroll it; `Esc` or `?` closes it and changes nothing else. Every other key but `Ctrl-c` does nothing while it is open |
 
 ### Following a task to its list
@@ -120,7 +120,8 @@ Renew library books · Due tomorrow · gf follow · u undo
 - **The offer** comes after a new task, a move, a changed due date, `x` on a closed task or any other edit whose
   task the open view does not show. It lasts until the next key, not a set time; `Esc` only dismisses it. While a sync is
   running the line ends in `queued` in place of `u undo`.
-- **Without an offer** `gf` goes to the selected task, from any view. In the sidebar it does nothing.
+- **Without an offer** `gf` goes to the selected task, from any view. A collapsed parent is expanded for it, and `Ctrl-o`
+  collapses it again. A subtask that the [`/` filter](#filtering-subtasks) shows under a collapsed parent counts as shown. In the sidebar it does nothing.
 - If the offered task was deleted, or a write that waited for a sync was not saved as it was, the line says so and
   `gf` goes nowhere until another key. A later change from another device does not end the offer.
 - A list shows tasks closed in the last 30 days, so `gf` on an older one says that and stays.
@@ -176,7 +177,7 @@ On a parent, family operations act on its subtasks; see
 A key acts only on a task you have seen selected. If a sync removes or changes the selected task just
 before a key arrives, a key that changes or opens a task does nothing, and the status line says
 `the view changed; check the selection and try again`. For `J`, `K`, `>>` and `<<` a change of the
-neighbouring rows counts too. The conflicts panel does the same for its selected conflict, and a key
+neighbouring rows counts too, and so does one of the parent or sibling the move aims at. The conflicts panel does the same for its selected conflict, and a key
 meant for a card, picker or question that has just closed does nothing. Your own change that waits
 for a sync does not count when it appears, so `]]]` keeps working; anything else that changed with it
 does. On a terminal too short to show the selected conflict or preserved list, the keys that choose it
@@ -432,7 +433,27 @@ Otherwise `Enter` expands or collapses the family's items as before.
 Completing or cancelling a task or item keeps the cursor on the same row, selecting the next task or
 item when one follows, rather than following the completed task into Done. At the end of open
 work, it selects the previous open row if one remains; otherwise it clamps to the remaining
-rows. Reopening a completed child expands its ancestors so the reopened task stays selected.
+rows. Reopening a completed child expands its ancestors so the reopened task stays selected. While a
+[`/` filter](#filtering-subtasks) is on they stay as they are: in All and lists it shows the task anyway.
+
+### Filtering subtasks
+
+The `/` filter finds the subtasks that expanding their parent would show in the open view, whether the parent is
+expanded or not. A match whose parent the filter hides names it:
+
+```
+ Personal · /passport · Esc clear
+ NO DUE DATE                          1
+›▌○ Passport  ↳ Packing list
+```
+
+Siblings that do not match stay hidden. Subtasks that have rows of their own anyway look as they do without the
+filter; in Done they name no parent. In [Search](#search) and saved filters the filter also finds the other
+subtasks of a parent among the results, which need not match the query.
+
+The filter leaves every family expanded or collapsed as it was, and so do the keys pressed under it: `a` adds a
+subtask without expanding its parent. Only a clone that the filtered view does not show opens its list with its
+parent expanded. When nothing matches, the number of hidden tasks is that of the rows `Esc` brings back.
 
 ## Search
 

@@ -1144,3 +1144,166 @@ fn a_message_that_came_and_went_ends_the_wait_for_the_row() {
         assert_eq!(t.app.offers_follow(), !replaced);
     }
 }
+
+/// Two families in Inbox, the first due today, with a subtask of one title in each.
+fn families() -> Tui {
+    Tui::new(&[
+        ("inbox", "trip", "Plan trip", due(0)),
+        ("inbox", "pass", "Passport", under("trip")),
+        ("inbox", "socks", "Socks", under("trip")),
+        ("inbox", "work", "Work trip", String::new()),
+        ("inbox", "work-pass", "Passport", under("work")),
+    ])
+}
+
+/// `/text` and `Enter`.
+fn filter(t: &mut Tui, text: &str) {
+    t.keys("/");
+    t.keys(text);
+    t.code(KeyCode::Enter);
+}
+
+fn selected_uid(t: &Tui) -> &str {
+    &t.app.snapshot.tasks[t.app.selected().unwrap()].uid
+}
+
+#[test]
+fn gf_on_a_match_opens_its_parent_and_ctrl_o_closes_it_under_the_filter() {
+    // From the task's own list and from All, by the second of two equal titles.
+    for view in [":list inbox", "3"] {
+        let mut t = families();
+        t.keys(view);
+        if view.starts_with(':') {
+            t.code(KeyCode::Enter);
+        }
+        t.app.focus = Pane::Tasks;
+        let (from, before) = (t.app.view.clone(), t.app.expansion.clone());
+        let rows = t.titles();
+        filter(&mut t, "passport");
+        assert_eq!(t.titles(), ["Passport", "Passport"]);
+        t.app.cursor = 1;
+        assert_eq!(selected_uid(&t), "work-pass");
+        t.keys("gf");
+        assert_eq!((t.list(), selected_uid(&t)), ("inbox", "work-pass"));
+        assert_eq!(t.app.search, None);
+        assert!(t.app.expansion.expanded.contains("work"));
+        assert!(t.titles().contains(&"Work trip".to_string()));
+        t.back();
+        assert_eq!((&t.app.view, &t.app.expansion), (&from, &before));
+        assert_eq!(t.app.search.as_deref(), Some("passport"));
+        assert_eq!(t.titles(), ["Passport", "Passport"]);
+        assert_eq!(selected_uid(&t), "work-pass");
+        // The way back did not touch what clearing the filter returns to.
+        t.code(KeyCode::Esc);
+        assert_eq!((selected_uid(&t), t.titles()), ("work", rows));
+    }
+}
+
+#[test]
+fn gf_on_a_match_comes_back_to_the_closed_family_of_a_search() {
+    let mut t = families();
+    t.keys("fwork");
+    t.code(KeyCode::Enter);
+    assert_eq!(t.titles(), ["Work trip"]);
+    filter(&mut t, "passport");
+    assert_eq!(selected_uid(&t), "work-pass");
+    t.keys("gf");
+    assert_eq!((t.list(), selected_uid(&t)), ("inbox", "work-pass"));
+    t.back();
+    assert_eq!(
+        (&t.app.view, selected_uid(&t)),
+        (&View::Search, "work-pass")
+    );
+    assert_eq!(t.app.query.text, "work");
+    assert!(t.app.query.expansion.expanded.is_empty());
+    assert!(t.app.expansion.expanded.is_empty());
+    t.code(KeyCode::Esc);
+    assert_eq!(t.titles(), ["Work trip"]);
+}
+
+#[test]
+fn a_match_under_a_closed_parent_is_in_sight_and_gets_no_offer() {
+    for filtered in [true, false] {
+        let mut t = Tui::new(&[
+            ("inbox", "trip", "Plan trip", due(0)),
+            (
+                "inbox",
+                "pass",
+                "Passport",
+                format!("{}{}", under("trip"), due(0)),
+            ),
+        ]);
+        if filtered {
+            filter(&mut t, "passport");
+        }
+        t.select("Passport");
+        // Due tomorrow, it is no row of its own in Today, but one of its closed parent's.
+        t.keys("T");
+        if filtered {
+            assert!(!t.app.offers_follow(), "{}", t.said());
+            assert_eq!(selected_uid(&t), "pass");
+            t.keys("gf");
+            assert_eq!((t.list(), selected_uid(&t)), ("inbox", "pass"));
+            t.back();
+            assert_eq!(selected_uid(&t), "pass");
+        } else {
+            assert!(t.app.offers_follow(), "{}", t.said());
+        }
+        assert!(t.app.expansion.expanded.is_empty());
+    }
+}
+
+#[test]
+fn a_new_subtask_that_the_filter_hides_is_offered_once_no_row_is_open() {
+    let mut t = families();
+    t.keys("3");
+    filter(&mut t, "socks");
+    t.keys("oShoes");
+    t.code(KeyCode::Enter);
+    // The next row is open and takes the keys.
+    assert_eq!(t.said(), "Shoes · Added to Inbox · u undo");
+    assert!(!t.app.offers_follow());
+    t.code(KeyCode::Esc);
+    assert_eq!(
+        (t.titles(), selected_uid(&t)),
+        (vec!["Socks".into()], "socks")
+    );
+    // From the card there is no next row.
+    t.keys("oBoots");
+    t.code(KeyCode::Tab);
+    t.code(KeyCode::Enter);
+    assert!(t.app.form.is_none(), "{:?}", t.app.form);
+    assert_eq!(t.said(), "Boots · Added to Inbox · gf follow · u undo");
+    assert!(t.app.offers_follow());
+    assert_eq!(
+        (t.titles(), selected_uid(&t)),
+        (vec!["Socks".into()], "socks")
+    );
+    assert!(t.app.expansion.expanded.is_empty());
+    t.keys("gf");
+    assert_eq!((t.list(), t.selected()), ("inbox", "Boots"));
+    assert!(t.titles().contains(&"Shoes".into()));
+    t.back();
+    assert_eq!(
+        (t.titles(), selected_uid(&t)),
+        (vec!["Socks".into()], "socks")
+    );
+    assert!(t.app.expansion.expanded.is_empty());
+}
+
+#[test]
+fn a_matching_subtask_added_during_a_sync_gets_the_cursor_with_its_row() {
+    let mut t = families();
+    t.keys("3");
+    filter(&mut t, "socks");
+    let held = t.daemon.clone();
+    let sync = held.hold_long(LongKind::Test);
+    t.keys("aWarm socks");
+    t.code(KeyCode::Enter);
+    t.until("the pending row", |a| a.visible_rows().len() == 2);
+    assert_eq!(t.selected(), "Warm socks");
+    assert!(t.app.expansion.expanded.is_empty());
+    t.code(KeyCode::Esc);
+    assert_eq!(t.selected(), "Warm socks");
+    drop(sync);
+}

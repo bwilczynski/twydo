@@ -44,7 +44,10 @@ const SIDEBAR: &[Entry] = &[
 
 const TASKS: &[Entry] = &[
     ("j/k  gg/G  Ctrl-d/u", "move"),
-    ("Enter", "expand/collapse a parent; edit any other task"),
+    (
+        "Enter",
+        "expand/collapse a parent (not under /); edit others",
+    ),
     (
         "i",
         "edit card (Tab fields, Enter save; ? formats of dates, repeat and alert)",
@@ -69,7 +72,10 @@ const TASKS: &[Entry] = &[
     ),
     ("J  K", "reorder subtasks down/up"),
     (">>  <<", "indent / outdent, in a list"),
-    ("/", "filter this view (Enter keeps it, Esc clears it)"),
+    (
+        "/",
+        "filter this view, subtasks too (Enter keep, Esc clear)",
+    ),
     (
         "gf",
         "go to the task's list; if the line offers a task, to that",
