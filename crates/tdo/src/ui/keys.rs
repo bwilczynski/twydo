@@ -76,6 +76,9 @@ pub(super) fn task_hints(app: &App, room: usize) -> String {
         View::Filter(_) => add("f query", 5),
         _ => add("f search all", 5),
     }
+    if app.can_go_back() {
+        add("^o back", 8);
+    }
     add(": cmd", 3);
     add("? help", 11);
     fit(hints, room)

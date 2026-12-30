@@ -104,8 +104,7 @@ fn apply(_env: &Env, a: &mut App, w: &WriteDaemon, out: Outcome) {
         panic!("expected write: {out:?}")
     };
     let result = w.run(&req);
-    a.reload(w.snapshot());
-    a.write_finished(result);
+    common::answer_with(a, w.snapshot(), result);
 }
 
 #[test]

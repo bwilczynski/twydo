@@ -13,6 +13,7 @@ use twydo_core::views::{Row, Snapshot, View};
 
 use super::backups::PanelSeen;
 use super::find::Seen;
+use super::follow::Target;
 use super::{App, Mode, Outcome, Pane, answers};
 use crate::write::Request;
 
@@ -99,6 +100,8 @@ pub struct Drawn {
     backups: Option<PanelSeen>,
     /// The entry the sidebar's `/` prompt would open.
     found: Option<Seen>,
+    /// What `gf` would follow.
+    target: Target,
 }
 
 /// What a queued write is expected to change on its task's row.
@@ -235,6 +238,11 @@ impl App {
         }
     }
 
+    /// Whether a key goes to the panes, not to something over them or a prompt.
+    pub(super) fn panes_have_keys(&self) -> bool {
+        matches!(self.key_owner(), Owner::Sidebar | Owner::Rows)
+    }
+
     /// What a second `d` would delete while a first one waits for it. Drawn from the pending
     /// key, not kept as a message, so it lasts exactly as long as the key does.
     pub(crate) fn delete_waiting(&self) -> Option<&'static str> {
@@ -255,7 +263,10 @@ impl App {
     /// Whether `Esc` would clear the `/` filter now, rather than leave what else has the keys.
     pub(crate) fn esc_clears_filter(&self) -> bool {
         match self.key_owner() {
-            Owner::Sidebar | Owner::Rows => self.delete_waiting().is_none(),
+            // The first `Esc` only takes an offer off the line.
+            Owner::Sidebar | Owner::Rows => {
+                self.delete_waiting().is_none() && !(self.offers_follow() && self.follow_visible())
+            }
             Owner::Prompt => self.mode == Mode::Search,
             _ => false,
         }
@@ -299,6 +310,7 @@ impl App {
             },
             backups: self.panel_seen(),
             found: self.found_seen(),
+            target: self.follow_target(),
         }
     }
 
@@ -325,6 +337,17 @@ impl App {
             if self.message.is_none() || self.message == drawn.message {
                 self.message = Some(VIEW_CHANGED.into());
             }
+            // The key was the second one, wherever it went.
+            if self.pending == Some('g') {
+                self.pending = None;
+            }
+            return Outcome::Continue;
+        }
+        // Meant for the offer, which something else has replaced: not for a `/` filter, and what
+        // replaced it, also that the task is gone, has not been seen.
+        let offered = matches!(drawn.target, Target::Offered(_));
+        if code == KeyCode::Esc && offered && self.message != drawn.message {
+            self.drop_pending();
             return Outcome::Continue;
         }
         // Meant to drop a question or a waiting `d` that has gone since the frame: not to quit.
@@ -352,7 +375,10 @@ impl App {
         if drawn.owner == Owner::FilterForm && filter_changed {
             return Outcome::Continue;
         }
+        // It opens no search, and checks by itself what it follows.
+        let follows = code == KeyCode::Char('f') && self.pending == Some('g');
         let unseen = !ctrl
+            && !follows
             && match (drawn.owner, code) {
                 // It answers what to do with the open subtasks; alone it would cancel the parent.
                 (Owner::Rows, KeyCode::Char('X'))
@@ -389,7 +415,12 @@ impl App {
             }
             return Outcome::Continue;
         }
-        self.handle_key(k)
+        let first_g = code == KeyCode::Char('g') && self.pending != Some('g');
+        let out = self.handle_key(k);
+        if first_g {
+            self.bind_g(drawn.target.clone(), drawn.message.clone());
+        }
+        out
     }
 
     /// [`App::paste`] of text pasted while `drawn` was on screen: not into a filter's card that

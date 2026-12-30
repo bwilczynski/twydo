@@ -273,8 +273,7 @@ fn enter_chain_writes_items_until_the_parent_is_gone() {
         if result.is_err() {
             app.write_refused();
         }
-        app.reload(w.snapshot());
-        app.write_finished(result);
+        common::answer_with(app, w.snapshot(), result);
     };
     save(&mut app, "Socks");
     let socks = app

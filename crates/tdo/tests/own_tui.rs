@@ -14,7 +14,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use tdo::app::{AddedTask, App, Mode, Outcome};
+use tdo::app::{App, Follow, Mode, Outcome};
 use tdo::ui::draw;
 use tdo::write::{Request, result_text};
 use twydo_core::config::{Config, StorageFormat};
@@ -483,16 +483,21 @@ fn another_key_does_not_clear_the_message_that_replaced_a_question() {
     assert_eq!(a.message.as_deref(), Some("Configuration changed"));
 }
 
-/// The status line after adding `title` to `list`, with or without a failed sync before it.
+/// The status line after `title` left the view for `list`, with or without a failed sync.
+#[allow(clippy::field_reassign_with_default)]
 fn added_on(width: u16, title: &str, list: &str, waits: bool, failed: bool) -> String {
+    let mut follow = Follow::default();
+    follow.title = title.into();
+    follow.what = format!("Added to {list}");
+    follow.follows = true;
+    follow.waits = waits;
+    follow_on(width, follow, failed)
+}
+
+fn follow_on(width: u16, follow: Follow, failed: bool) -> String {
     let mut a = app_on("views");
-    let added = AddedTask {
-        title: title.into(),
-        list: list.into(),
-        waits,
-    };
-    a.message = Some(added.text());
-    a.added = Some(added);
+    a.message = Some(follow.text());
+    a.follow = Some(follow);
     if failed {
         a.set_sync(Some(common::client_sync(&twydo_core::sync::SyncSummary {
             status: twydo_core::sync::status::SyncStatus {
@@ -510,50 +515,66 @@ fn added_on(width: u16, title: &str, list: &str, waits: bool, failed: bool) -> S
 }
 
 #[test]
-fn a_long_title_gives_way_to_the_list_a_task_was_added_to() {
-    let long = "Compare \"the\" prices to of garden furniture for the terrace and the balcony before spring";
-    let line = added_on(80, long, "Inbox", false, false);
-    assert!(line.contains("Added \"Compare"), "{line}");
-    assert!(line.contains("…\" to Inbox"), "{line}");
-    let line = added_on(80, long, "Inbox", false, true);
-    assert!(
-        line.contains("Added \"") && line.contains("…\" to Inbox"),
-        "{line}"
-    );
-    let line = added_on(80, long, "Inbox", true, false);
-    assert!(
-        line.contains("…\" to Inbox · queued (a sync is running)"),
-        "{line}"
-    );
-    // With less room, why it waits goes before the list.
-    let line = added_on(40, long, "Inbox", true, true);
-    assert!(line.contains("\" to Inbox · queued"), "{line}");
-    // Wide characters and a long list name are measured as drawn.
-    let line = added_on(80, &"買い物👩‍👩‍👧".repeat(12), "Inbox", false, false);
-    assert!(line.contains("…\" to Inbox"), "{line}");
-    let line = added_on(80, "Rake", &"Garden ".repeat(20), true, false);
-    assert!(line.contains("… · queued"), "{line}");
-    // Just enough room to say that it waits.
-    let line = added_on(18, long, "Inbox", true, false);
-    assert!(line.ends_with(" · queued"), "{line}");
+#[allow(clippy::field_reassign_with_default)]
+fn the_line_about_a_task_that_left_keeps_its_start_and_the_key() {
+    let long = "Compare \"the\" prices · of garden furniture for the terrace and the balcony before spring";
     // One that fits is left alone.
     let line = added_on(80, "Rake", "Inbox", false, false);
-    assert!(line.contains("Added \"Rake\" to Inbox"), "{line}");
-    // A list may be named like any part of the message; every width is drawn.
-    for list in [
-        "A\" to B",
-        "Inbox · queued (a sync is running)",
-        "\" to ",
-        "",
-    ] {
-        for waits in [false, true] {
-            let line = added_on(80, "Rake", list, waits, false);
-            assert!(
-                line.contains(format!("Added \"Rake\" to {list}").trim_end()),
-                "{line}"
-            );
-            for width in 1..80 {
-                added_on(width, long, list, waits, true);
+    assert!(
+        line.contains(" Rake · Added to Inbox · gf follow · u undo"),
+        "{line}"
+    );
+    for failed in [false, true] {
+        let line = added_on(80, long, "Inbox", false, failed);
+        assert!(line.contains("Compare \"th"), "{line}");
+        assert!(
+            line.contains("… · Added to Inbox · gf follow · u undo"),
+            "{line}"
+        );
+    }
+    let line = added_on(80, long, "Inbox", true, true);
+    assert!(
+        line.contains("… · Added to Inbox · gf follow · queued"),
+        "{line}"
+    );
+    // Wide characters and a long list name are measured as drawn.
+    let line = added_on(80, &"買い物👩‍👩‍👧".repeat(12), "Inbox", false, false);
+    assert!(
+        line.contains("… · Added to Inbox · gf follow · u undo"),
+        "{line}"
+    );
+    let line = added_on(80, "Rake", &"Garden ".repeat(20), true, false);
+    assert!(line.contains(" Rake · Added to Garden"), "{line}");
+    assert!(line.contains("… · gf follow · queued"), "{line}");
+    let line = added_on(40, long, "Inbox", false, true);
+    assert!(line.contains("Compare \"th… "), "{line}");
+    assert!(line.contains(" · gf follow"), "{line}");
+    // What the daemon adds stays while the title can give way, and the subtasks go before both.
+    let noted = |width, notes: &str| {
+        let mut follow = Follow::default();
+        follow.title = long.into();
+        follow.what = "Moved to Travel".into();
+        follow.family = " with 3 subtasks".into();
+        follow.notes = notes.into();
+        follow.follows = true;
+        follow_on(width, follow, false)
+    };
+    let line = noted(90, "start dropped");
+    assert!(
+        line.contains("… · Moved to Travel · start dropped · gf follow · u undo"),
+        "{line}"
+    );
+    let line = noted(80, &"start dropped ".repeat(9));
+    assert!(line.contains("· start dropped"), "{line}");
+    assert!(line.contains("… · gf follow"), "{line}");
+    for list in ["A\" · gf follow", "", "Inbox · queued (a sync is running)"] {
+        for width in 1..100 {
+            for waits in [false, true] {
+                let line = added_on(width, long, list, waits, width % 2 == 0);
+                // Whole, or `gf` does not take it (see `follow.rs`).
+                assert_eq!(line.contains(" · gf follow"), width >= 33, "{line}");
+                let queued = waits && width >= 42;
+                assert_eq!(line.contains("gf follow · queued"), queued, "{line}");
             }
         }
     }

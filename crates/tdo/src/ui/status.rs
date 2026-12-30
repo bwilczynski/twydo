@@ -15,7 +15,7 @@ use twydo_daemon::protocol::methods::WireCollState;
 use twydo_daemon::server::sessions::QUEUED;
 
 use super::{NO_DUE, dim, flatten, hint, keys, list_name, tasks, theme, truncate, view_name};
-use crate::app::{App, Draft, Mode, Pane};
+use crate::app::{App, Draft, FOLLOW, Follow, Mode, Pane};
 use crate::form::{EditForm, Field, Spot};
 use crate::lineedit;
 
@@ -64,15 +64,24 @@ fn moving(app: &App) -> Option<(&'static str, bool)> {
 /// Whether the line, on the terminal as last sized, shows `app.message` rather than a prompt
 /// and has room for it beside the warnings.
 pub(super) fn shows_message(app: &App) -> bool {
+    has_line(app) && message_room(app) >= LEAST_MESSAGE
+}
+
+/// Whether the line is there and `app.message` has it.
+fn has_line(app: &App) -> bool {
     // The pane is as tall as the screen but for this line and its two borders.
-    if error_first(app, app.size.1.saturating_sub(3)) {
-        return false;
-    }
-    app.mode == Mode::Normal
+    !error_first(app, app.size.1.saturating_sub(3))
+        && app.mode == Mode::Normal
         && moving(app).is_none()
         && app.delete_waiting().is_none()
         && app.size.1 > 0
-        && message_room(app) >= LEAST_MESSAGE
+}
+
+/// Whether the line, on the terminal as last sized, shows which task `gf` follows. The warnings
+/// give way to that.
+pub(super) fn shows_offer(app: &App, follow: &Follow) -> bool {
+    let room = usize::from(app.size.0).saturating_sub(" NORMAL  ".len());
+    has_line(app) && room >= least_offer(follow)
 }
 
 /// Whether the line, on the terminal as last sized, has room for all that a question says to
@@ -245,17 +254,18 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
             .filter(|_| under_shown)
             .map(|(text, _)| text.width()),
     };
-    // A question keeps its answers, a closed repeating task its next date and an added task its
-    // list, whatever that leaves of the warnings.
+    // A question keeps its answers, a closed repeating task its next date and a task that left the
+    // view what `gf` follows, whatever that leaves of the warnings.
     let kept = app
         .message
         .as_deref()
         .filter(|_| app.mode == Mode::Normal && moving(app).is_none() && !error_first)
         .and_then(|m| match app.asking() {
             true => Some(answers(m).width()),
-            false => Outcome::of(m)
-                .map(|o| o.kept(avail))
-                .or_else(|| Added::of(app, m).map(|a| a.kept())),
+            false => app
+                .follow_line()
+                .map(kept_follow)
+                .or_else(|| Outcome::of(m).map(|o| o.kept(avail))),
         })
         .or(draft_kept);
     // The hint is kept whole in the message's place.
@@ -308,10 +318,12 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
                 let room = avail.saturating_sub(width(&rest));
                 let text = if app.asking() {
                     fit_question(m, room)
+                } else if let Some(follow) = app.follow_line() {
+                    fit_follow(follow, room)
                 } else if let Some(o) = Outcome::of(m) {
                     o.fit(room)
                 } else {
-                    Added::of(app, m).map_or_else(|| m.clone(), |a| a.fit(room))
+                    m.clone()
                 };
                 Span::styled(text, theme::warning())
             }
@@ -463,8 +475,6 @@ struct Outcome<'a> {
     rest: &'a str,
 }
 
-const UNDO: &str = " · u undo";
-
 impl<'a> Outcome<'a> {
     /// `None` for any other message.
     fn of(m: &'a str) -> Option<Self> {
@@ -520,63 +530,83 @@ impl<'a> Outcome<'a> {
     }
 }
 
-/// What a new task the view does not show says (see `App::follow_created`), in parts.
-struct Added {
-    title: String,
-    /// From the closing quote to the end of the list's name.
-    to: String,
-    /// Why the write waits, if it does.
-    queued: &'static str,
+/// The cells of a title that stay when a line about following it is cut.
+const LEAST_TITLE: usize = 12;
+
+/// The cells that say which task `gf` follows.
+fn least_offer(f: &Follow) -> usize {
+    if f.is_lost() {
+        return cells(&flatten(&f.text())).min(LEAST_TITLE);
+    }
+    cells(&flatten(&f.title)).min(LEAST_TITLE) + if f.follows { cells(FOLLOW) } else { 0 }
 }
 
-impl Added {
-    const HOW: &'static str = "Added \"";
-
-    /// `None` for any other message.
-    fn of(app: &App, m: &str) -> Option<Self> {
-        let added = app.added.as_ref().filter(|a| a.text() == m)?;
-        Some(Added {
-            title: flatten(&added.title),
-            to: flatten(&format!("\" to {}", added.list)),
-            queued: if added.waits { QUEUED } else { "" },
-        })
+/// The cells to keep for `f` beside the warnings: without why its write waits and what moved with
+/// it, and with a short title.
+fn kept_follow(f: &Follow) -> usize {
+    if f.is_lost() {
+        return cells(&flatten(&f.text()));
     }
+    let notes = if f.notes.is_empty() {
+        0
+    } else {
+        cells(&f.notes) + 3
+    };
+    let end = if f.waits { WAITS } else { f.undo() };
+    least_offer(f) + cells(" · ") + cells(&flatten(&f.what)) + notes + cells(end)
+}
 
-    /// The cells it takes with its title cut to `…` and `queued` at the end.
-    fn least(&self, queued: &str) -> usize {
-        cells(Self::HOW) + cells(&self.title).min(1) + cells(&self.to) + cells(queued)
+/// `f` in at most `room` cells. First why its write waits goes, then what moved with it, the title
+/// down to its start, the undo hint, the notes and the end of a name. `gf follow` stays.
+fn fit_follow(f: &Follow, room: usize) -> String {
+    let text = flatten(&f.text());
+    if f.is_lost() || cells(&text) <= room {
+        return cut_text(&text, room);
     }
-
-    /// That the write waits, in short.
-    fn waits(&self) -> &'static str {
-        if self.queued.is_empty() { "" } else { WAITS }
+    let title = flatten(&f.title);
+    let what = format!(" · {}", flatten(&f.what));
+    let notes = match f.notes.as_str() {
+        "" => String::new(),
+        notes => format!(" · {}", flatten(notes)),
+    };
+    let follow = if f.follows { FOLLOW } else { "" };
+    let whole = |family: &str, end: &str| format!("{title}{what}{family}{notes}{follow}{end}");
+    let end = if f.waits { WAITS } else { f.undo() };
+    if f.waits && cells(&whole(&f.family, end)) <= room {
+        return whole(&f.family, end);
     }
-
-    /// The cells to keep for it on the line: without why a write waits.
-    fn kept(&self) -> usize {
-        self.least(self.waits())
+    let least = cells(&title).min(LEAST_TITLE);
+    let ends = if f.waits { [end, end] } else { [end, ""] };
+    for end in ends {
+        let others = cells(&what) + cells(&notes) + cells(follow) + cells(end);
+        if least + others <= room {
+            return format!(
+                "{}{what}{notes}{follow}{end}",
+                cut_text(&title, room - others)
+            );
+        }
     }
-
-    /// In `room` cells: the title gives way first, then why the write waits, then the list.
-    fn fit(&self, room: usize) -> String {
-        let queued = if self.least(self.queued) <= room {
-            self.queued
-        } else {
-            self.waits()
-        };
-        let others = cells(Self::HOW) + cells(&self.to) + cells(queued);
-        let title = cut_text(&self.title, room.saturating_sub(others).max(1));
-        let line = format!("{}{title}{}", Self::HOW, self.to);
-        let line = match room.saturating_sub(cells(queued)) {
-            0 => String::new(),
-            left => cut_text(&line, left),
-        };
-        cut_text(&format!("{line}{queued}"), room)
-    }
+    // That it waits goes only where nothing else is left to cut.
+    let short = cut_text(&title, least.min(room));
+    let mut left = room.saturating_sub(cells(&short) + cells(follow));
+    let end = if f.waits && left >= cells(WAITS) {
+        WAITS
+    } else {
+        ""
+    };
+    left -= cells(end);
+    // Without a cell for it there is no `…` either.
+    let middle = match left {
+        0 => String::new(),
+        _ => cut_text(&format!("{what}{notes}"), left),
+    };
+    let line = format!("{short}{middle}{follow}{end}");
+    cut_text(&line, room)
 }
 
 /// How the line says that a write waits when there is no room for why.
 const WAITS: &str = " · queued";
+const UNDO: &str = " · u undo";
 
 /// `text` in at most `room` cells as drawn, ending in `…` when cut.
 pub(crate) fn cut_text(text: &str, room: usize) -> String {

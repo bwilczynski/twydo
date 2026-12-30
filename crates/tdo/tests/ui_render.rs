@@ -1844,7 +1844,7 @@ fn chain_row_is_drawn_after_an_item_that_arrives_after_the_answer() {
         a.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }
     a.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    a.write_finished(Ok("added".into()));
+    common::answer_added(&mut a, "added", "i3");
     let three = item("i3", "Item three", 3);
     let after = vdir_with(&[
         ("cl.ics", &checklist),

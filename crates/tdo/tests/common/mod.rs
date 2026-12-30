@@ -835,3 +835,43 @@ pub fn fake_service_manager(dir: &Path) -> (PathBuf, PathBuf) {
 pub fn tdo_exe() -> &'static str {
     env!("CARGO_BIN_EXE_tdo")
 }
+
+/// The daemon's answer to a create, naming the task `uid` of the snapshot `app` has by now.
+pub fn answer_added(app: &mut tdo::app::App, said: &str, uid: &str) {
+    let rev = |uid: &str| format!("rev-{uid}");
+    let revs = app
+        .snapshot
+        .tasks
+        .iter()
+        .map(|t| (t.uid.clone(), rev(&t.uid)));
+    app.snapshot = app.snapshot.clone().with_revs(revs.collect());
+    let written = tdo::app::Written {
+        task: Some(twydo_daemon::protocol::methods::Created {
+            uid: uid.into(),
+            rev: rev(uid),
+        }),
+        queued: said.contains("queued").then(|| "item-1".into()),
+        ..Default::default()
+    };
+    app.write_answered(Ok(said.into()), written);
+}
+
+/// The answer `result` after the app took `snapshot`, naming the task that is new there.
+pub fn answer_with(
+    app: &mut tdo::app::App,
+    snapshot: twydo_core::views::Snapshot,
+    result: Result<String, String>,
+) {
+    let added = |i: &usize| app.snapshot.find(&snapshot.tasks[*i].uid).is_none();
+    let new = (0..snapshot.tasks.len()).find(added);
+    let task = new.map(|i| twydo_daemon::protocol::methods::Created {
+        uid: snapshot.tasks[i].uid.clone(),
+        rev: snapshot.rev(i).unwrap().into(),
+    });
+    app.reload(snapshot);
+    let written = tdo::app::Written {
+        task,
+        ..Default::default()
+    };
+    app.write_answered(result, written);
+}

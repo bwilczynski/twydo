@@ -1,5 +1,7 @@
 //! The Search view: the query line, its results and the keys that act on them.
 
+mod common;
+
 use std::path::PathBuf;
 
 use chrono::{DateTime, TimeZone};
@@ -481,10 +483,10 @@ fn a_queued_task_out_of_view_says_that_it_waits() {
     r.tasks.push(new);
     // The row arrives before the answer.
     a.reload(snapshot_of(r).with_pending(["new".to_string()].into()));
-    a.write_finished(Ok("added · queued (a sync is running)".into()));
+    common::answer_added(&mut a, "added · queued (a sync is running)", "new");
     assert_eq!(
         a.message.as_deref(),
-        Some("Added \"Buy envelopes\" to Inbox · queued (a sync is running)")
+        Some("Buy envelopes · Added to Inbox · gf follow · queued (a sync is running)")
     );
 }
 
@@ -520,14 +522,17 @@ fn the_list_of_an_added_task_stays_whole_whatever_the_names_hold() {
         new.summary = task.summary.clone();
         r.tasks.push(new);
         a.reload(snapshot_of(r));
-        a.write_finished(Ok("added".into()));
+        common::answer_added(&mut a, "added", "new");
         a.resize(80, 20);
         let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
         term.draw(|f| tdo::ui::draw(f, &a)).unwrap();
         let buf = term.backend().buffer();
         let line: String = (0..80).map(|x| buf[(x, 19)].symbol()).collect();
-        assert!(line.contains("Added \"Rake"), "{line}");
-        assert!(line.contains(&format!("…\" to {own}")), "{line}");
+        assert!(line.contains(" Rake "), "{line}");
+        assert!(
+            line.contains(&format!("… · Added to {own} · gf follow · u undo")),
+            "{line}"
+        );
     }
 }
 
@@ -553,10 +558,10 @@ fn new_task_follows_the_rules_of_today() {
     new.summary = task.summary.clone();
     r.tasks.push(new);
     a.reload(snapshot_of(r));
-    a.write_finished(Ok("saved".into()));
+    common::answer_added(&mut a, "saved", "new");
     assert_eq!(
         a.message.as_deref(),
-        Some("Added \"Buy envelopes\" to Inbox")
+        Some("Buy envelopes · Added to Inbox · gf follow · u undo")
     );
 
     // Beside a subtask it is a sibling.

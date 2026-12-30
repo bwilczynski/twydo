@@ -26,7 +26,7 @@ use twydo_core::views::Snapshot;
 use twydo_daemon::protocol::admin::WireKeep;
 use twydo_daemon::protocol::methods::ConfigStatus;
 
-use crate::app::{App, ClientSync, Mode, Outcome, Pane, SYNC_DONE};
+use crate::app::{App, ClientSync, Mode, Outcome, Pane, SYNC_DONE, WriteTarget, Written};
 use crate::ui;
 use crate::write::Request;
 use link::{Command, Link, NO_ANSWER, Update, WriteRequest};
@@ -53,9 +53,8 @@ pub enum Flow {
 /// What stands between two messages on the status line.
 const SEPARATOR: &str = " \u{b7} ";
 
-/// The answer to a write: the result, the id of the queued item if it waits, and the clone it
-/// makes.
-type Answer = (Result<String, String>, Option<String>, Option<String>);
+/// The answer to a write: the result, what else it says, and the clone it makes.
+type Answer = (Result<String, String>, Written, Option<String>);
 
 /// The loop's side of the link: the link itself and what the loop remembers between steps.
 pub struct Session {
@@ -120,6 +119,14 @@ impl Session {
     fn refuses(&self, message: &str) -> bool {
         let id = self.waits.as_ref().map(|(id, _)| id);
         self.waits_for(message) && self.unshown.iter().any(|(refused, _)| Some(refused) == id)
+    }
+
+    /// Whether the line says that the connection is lost, also when a key added something to it.
+    fn says_down(&self, app: &App) -> bool {
+        let said = app.message.as_deref();
+        let down = self.down.as_deref();
+        said.zip(down)
+            .is_some_and(|(said, down)| said.starts_with(down))
     }
 
     /// Whether `message` can stay beside a refusal or a note.
@@ -342,7 +349,7 @@ fn write(app: &mut App, session: &mut Session, request: Request) {
         write: WriteRequest { request, based_on },
     });
     let end = Instant::now() + WRITE_WAIT;
-    let (result, queued, cloned) = loop {
+    let answer = loop {
         if let Some(r) = session.answer.take() {
             break r;
         }
@@ -350,22 +357,31 @@ fn write(app: &mut App, session: &mut Session, request: Request) {
         if left.is_zero() {
             // The link still holds the write and sends it again after it reconnects; a late
             // answer is ignored, and the data arrives as a snapshot.
-            break (Err(NO_ANSWER.to_string()), None, None);
+            break (Err(NO_ANSWER.to_string()), Written::default(), None);
         }
         if let Some(update) = session.link.next_update(left) {
             apply(app, session, update);
         }
     };
     session.awaiting = None;
+    answered(app, session, target, answer);
+}
+
+/// Takes the answer to a write into the app. `target` is the task a queued one is about.
+fn answered(app: &mut App, session: &mut Session, target: Option<WriteTarget>, answer: Answer) {
+    let (result, written, cloned) = answer;
     if result.is_err() {
         app.write_refused();
     }
+    let queued = written.queued.clone();
     if queued.is_some()
         && let Some(target) = target
     {
         app.write_queued(target);
     }
-    app.write_finished(result);
+    app.write_answered(result, written);
+    // The refusal can come before the answer.
+    tell_refused(app, session);
     // Any other write may leave what was said of the queued one on the line.
     if queued.is_some() {
         session.waits = queued.zip(app.message.clone());
@@ -373,6 +389,12 @@ fn write(app: &mut App, session: &mut Session, request: Request) {
     if let Some(uid) = cloned {
         app.follow_clone(uid);
     }
+}
+
+/// Tells the app which queued writes were refused, so that it offers nothing of them.
+fn tell_refused(app: &mut App, session: &Session) {
+    let ids: Vec<&str> = session.unshown.iter().map(|(id, _)| id.as_str()).collect();
+    app.writes_refused(&ids);
 }
 
 /// Applies one update from the link to the app, as a turn of its own.
@@ -393,7 +415,10 @@ fn show_refusals(app: &mut App, session: &mut Session) {
     if session.unshown.is_empty() || app.asking() {
         return;
     }
-    if session.down.is_some() && app.message == session.down {
+    if session.says_down(app) {
+        return;
+    }
+    if app.holds_refusals() {
         return;
     }
     let visible = ui::message_visible(app);
@@ -434,11 +459,10 @@ fn show_refusals(app: &mut App, session: &mut Session) {
 
 /// The link is connected: takes what was said about the connection off the status line.
 fn clear_down(app: &mut App, session: &mut Session) {
-    if let Some(down) = session.down.take()
-        && app.message.as_deref() == Some(down.as_str())
-    {
+    if session.says_down(app) {
         app.message = None;
     }
+    session.down = None;
 }
 
 fn apply(app: &mut App, session: &mut Session, update: Update) {
@@ -458,6 +482,7 @@ fn apply(app: &mut App, session: &mut Session, update: Update) {
         }
         Update::Status(status) => status_update(app, session, status),
         Update::Down(message) => {
+            app.stop_awaiting();
             session.down = Some(message.clone());
             app.message = Some(message);
         }
@@ -470,11 +495,11 @@ fn apply(app: &mut App, session: &mut Session, update: Update) {
         Update::Written {
             seq,
             result,
-            queued,
+            written,
             cloned,
         } => {
             if session.awaiting == Some(seq) {
-                session.answer = Some((result, queued, cloned));
+                session.answer = Some((result, written, cloned));
             }
         }
         // A sync that went well says nothing; the status line shows the new state.
@@ -501,6 +526,7 @@ fn status_update(app: &mut App, session: &mut Session, status: ClientSync) {
     session
         .unshown
         .extend(fresh.map(|r| (r.id.clone(), r.message.clone())));
+    tell_refused(app, session);
     let notes = notes_of(&status);
     if notes != session.notes {
         if !notes.is_empty() {
@@ -508,7 +534,9 @@ fn status_update(app: &mut App, session: &mut Session, status: ClientSync) {
             // Refusals about to be shown keep what the line said, but for a question: beside a note
             // it can no longer be answered.
             if session.unshown.len() > before && !app.asking() {
-                shown.extend(app.message.take().filter(|m| session.stays(m)));
+                let offers = app.offers_follow();
+                let said = app.message.take();
+                shown.extend(said.filter(|m| !offers && session.stays(m)));
             }
             app.message = Some(shown.join(" \u{b7} "));
         }
@@ -671,6 +699,51 @@ mod tests {
                 "cannot deliver reminders: no bus"
             ]
         );
+    }
+
+    /// The daemon can refuse a queued write before the answer to it is handled.
+    #[test]
+    fn a_refusal_before_the_answer_leaves_no_offer() {
+        let (mut app, mut session) = inbox();
+        let uid = app.snapshot.tasks[0].uid.clone();
+        let revs = [(uid.clone(), "written".to_string())].into();
+        app.snapshot = app.snapshot.clone().with_revs(revs);
+        app.view = View::List("inbox".into());
+        app.focus = Pane::Tasks;
+        let postpone = KeyEvent::new(KeyCode::Char('T'), KeyModifiers::NONE);
+        for refused in [false, true] {
+            assert!(matches!(app.handle_key(postpone), Outcome::Write(_)));
+            if refused {
+                apply(
+                    &mut app,
+                    &mut session,
+                    Update::Status(refusal("item-1", "Not saved: it")),
+                );
+            }
+            app.view = View::Done;
+            let written = Written {
+                task: Some(twydo_daemon::protocol::methods::Created {
+                    uid: uid.clone(),
+                    rev: "written".into(),
+                }),
+                queued: Some("item-1".into()),
+                ..Written::default()
+            };
+            answered(
+                &mut app,
+                &mut session,
+                None,
+                (Ok("saved".into()), written, None),
+            );
+            assert_eq!(app.offers_follow(), !refused, "{:?}", app.message);
+            app.view = View::List("inbox".into());
+        }
+        app.view = View::Done;
+        app.resize(80, 24);
+        session.waits = None;
+        app.message = None;
+        show_refusals(&mut app, &mut session);
+        assert_eq!(app.message.as_deref(), Some("Not saved: it"));
     }
 
     #[test]
@@ -1045,7 +1118,7 @@ mod tests {
             Update::Written {
                 seq: 9,
                 result: Ok("late".into()),
-                queued: None,
+                written: Written::default(),
                 cloned: None,
             },
         );

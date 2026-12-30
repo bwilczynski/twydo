@@ -47,7 +47,7 @@ use twydo_daemon::protocol::wire::{WireSnapshot, from_wire};
 
 use crate::app::{
     BackupAnswer, BackupAsk, ClientSync, ListAction, ListCompletion, NotSaved, RestoreCall,
-    RestoreEnd, SYNC_DONE,
+    RestoreEnd, SYNC_DONE, Written,
 };
 use crate::client::{self, ConnectError, Target};
 use crate::write;
@@ -138,9 +138,9 @@ pub enum Update {
     Written {
         seq: u64,
         result: Result<String, String>,
-        /// The queued item's id when the write waits behind a running sync; its pending row
-        /// comes later, and a refusal names the id.
-        queued: Option<String>,
+        /// The task it leaves, and the queued item's id when it waits behind a running sync:
+        /// its pending row comes later, and a refusal names the id.
+        written: Written,
         /// The UID of the clone the write makes, queued or not.
         cloned: Option<String>,
     },
@@ -285,6 +285,8 @@ struct Inflight {
     seq: u64,
     request_id: String,
     write: WriteRequest,
+    /// The epoch of the daemon it was first sent to: only that one can undo it.
+    epoch: Option<String>,
     /// How many times the daemon answered `unavailable` to this write.
     busy: u32,
 }
@@ -421,7 +423,7 @@ impl Thread {
                 } else {
                     why
                 }),
-                queued: None,
+                written: Written::default(),
                 cloned: None,
             }),
             Command::Sync { .. } | Command::SetAuto(_) | Command::Resolve { .. } => {
@@ -622,6 +624,7 @@ impl Thread {
                         seq,
                         request_id,
                         write,
+                        epoch: None,
                         busy: 0,
                     },
                 )
@@ -790,7 +793,7 @@ impl Thread {
     /// arrived (the connection dropped, or the call timed out and the link reconnects) the
     /// write stays in flight and is sent again, with the same request id, after the next
     /// connect.
-    fn write(&mut self, client: &Client, held: &mut Held, i: Inflight) -> Result<(), Lost> {
+    fn write(&mut self, client: &Client, held: &mut Held, mut i: Inflight) -> Result<(), Lost> {
         let caller = &client.caller();
         let seq = i.seq;
         let session = caller.session().unwrap_or_default();
@@ -805,6 +808,8 @@ impl Thread {
                 Err(e) => self.write_failed(i, e, held),
             };
         }
+        let first = i.epoch.get_or_insert_with(|| held.epoch.clone());
+        let no_undo = *first != held.epoch;
         let sent = write::submit(
             caller,
             &session,
@@ -834,7 +839,13 @@ impl Thread {
                 self.send(Update::Written {
                     seq,
                     result: Ok(crate::write::result_text(&r)),
-                    queued: (r.outcome == WriteOutcome::Queued).then(|| r.op_id.clone()),
+                    written: Written {
+                        // A daemon that names no task still names what it created.
+                        task: r.task.or_else(|| r.created.clone()),
+                        notices: r.notices,
+                        queued: (r.outcome == WriteOutcome::Queued).then_some(r.op_id),
+                        no_undo,
+                    },
                     cloned: r.created.filter(|_| cloned).map(|c| c.uid),
                 });
                 fetched.map_err(Lost::Failed)
@@ -863,7 +874,7 @@ impl Thread {
                 self.send(Update::Written {
                     seq: i.seq,
                     result: Err(write::refusal_text(&e, |uid| held.titles.get(uid).cloned())),
-                    queued: None,
+                    written: Written::default(),
                     cloned: None,
                 });
                 Ok(())
@@ -872,7 +883,7 @@ impl Thread {
                 self.send(Update::Written {
                     seq: i.seq,
                     result: Err(m),
-                    queued: None,
+                    written: Written::default(),
                     cloned: None,
                 });
                 Ok(())
@@ -887,7 +898,7 @@ impl Thread {
                         self.send(Update::Written {
                             seq,
                             result: Err(NO_ANSWER.to_string()),
-                            queued: None,
+                            written: Written::default(),
                             cloned: None,
                         });
                         NO_ANSWER.to_string()
@@ -1014,7 +1025,7 @@ impl Thread {
             Job::Recover(seq) => self.send(Update::Written {
                 seq,
                 result: write::recover_outcome(state),
-                queued: None,
+                written: Written::default(),
                 cloned: None,
             }),
             Job::Restore => self.send(Update::Restore(restore::ended(state))),
