@@ -8,6 +8,7 @@ use std::fs;
 use chrono::{DateTime, TimeZone, Utc};
 use common::own::OwnEnv;
 use twydo_core::config::StorageFormat;
+use twydo_core::edit::Op;
 use twydo_core::retired;
 use twydo_core::store::journal::{Journal, Stage};
 
@@ -401,4 +402,38 @@ fn retire_refused_with_a_resource_that_has_no_task() {
         .to_string();
     assert!(err.contains("event.ics"), "{err}");
     assert_eq!(env.files(), before);
+}
+
+/// Undoing what is left of a move would take the task away without bringing it back.
+#[test]
+fn a_move_out_of_a_deleted_list_is_not_undone() {
+    let env = env();
+    let mut store = env.store();
+    let op = Op::Move {
+        uid: "a".into(),
+        to: "work".into(),
+    };
+    store.apply(&env.snap(), &op, now()).unwrap();
+    retire(&env);
+    let files = env.files();
+    let err = store.undo_last(now()).unwrap_err().to_string();
+    assert!(err.contains("list") && err.contains("deleted"), "{err}");
+    assert_eq!(env.files(), files, "nothing was removed");
+}
+
+#[test]
+fn an_undone_move_into_a_deleted_list_is_not_redone() {
+    let env = env();
+    let mut store = env.store();
+    let op = Op::Move {
+        uid: "w".into(),
+        to: "old".into(),
+    };
+    store.apply(&env.snap(), &op, now()).unwrap();
+    store.undo_last(now()).unwrap();
+    retire(&env);
+    let files = env.files();
+    let err = store.redo_last(now()).unwrap_err().to_string();
+    assert!(err.contains("list") && err.contains("deleted"), "{err}");
+    assert_eq!(env.files(), files, "nothing was removed");
 }

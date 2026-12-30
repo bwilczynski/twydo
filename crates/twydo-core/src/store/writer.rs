@@ -236,6 +236,7 @@ impl Writer {
     pub fn revert_item(&self, entry: &str) -> Result<Kind, WriteError> {
         let e = self.journal.get(entry)?.ok_or_else(|| no_entry(entry))?;
         self.check_tag(e.storage, &format!("operation {entry}"), "undo")?;
+        check_whole(&e)?;
         let writes = e
             .writes
             .iter()
@@ -275,6 +276,16 @@ impl Writer {
             Err(e) => Err(e),
         }
     }
+}
+
+/// Refuses to revert an entry that a deleted list took writes from.
+fn check_whole(e: &Entry) -> Result<(), WriteError> {
+    if e.cut {
+        return Err(WriteError::Blocked(Blocked(
+            "a list this changed was deleted; it cannot be undone or redone".into(),
+        )));
+    }
+    Ok(())
 }
 
 /// `path` must be a plain `<collection>/<file>` vdir-relative path.
@@ -384,6 +395,7 @@ impl Locked<'_> {
         self.check_not_stuck()?;
         let e = w.journal.get(id)?.ok_or_else(|| no_entry(id))?;
         w.check_tag(e.storage, &format!("operation {id}"), "undo")?;
+        check_whole(&e)?;
         if e.stage != Stage::Applied {
             return Err(io_error(
                 io::ErrorKind::InvalidInput,
@@ -409,6 +421,7 @@ impl Locked<'_> {
             })
             .collect();
         self.run(Entry {
+            cut: false,
             notices: Vec::new(),
             format: FORMAT,
             id: new_op_id(now),
@@ -442,6 +455,7 @@ impl Locked<'_> {
     ) -> Result<String, WriteError> {
         check_plain_path(path)?;
         let entry = Entry {
+            cut: false,
             notices: Vec::new(),
             format: FORMAT,
             id: new_op_id(ctx.now),

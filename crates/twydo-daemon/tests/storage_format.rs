@@ -311,6 +311,7 @@ fn a_queued_write_keeps_its_notices_until_it_drains_and_after() {
 
 fn entry(id: &str, stage: Stage, rel: &str, before: Option<&str>, after: &str) -> Entry {
     Entry {
+        cut: false,
         notices: Vec::new(),
         format: 1,
         id: id.into(),

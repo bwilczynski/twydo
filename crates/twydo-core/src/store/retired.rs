@@ -134,6 +134,7 @@ pub fn recover_list(
         writer.check_holds(&w.path, None)?;
     }
     let entry = Entry {
+        cut: false,
         notices: Vec::new(),
         format: FORMAT,
         id: new_op_id(now),

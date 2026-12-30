@@ -420,6 +420,7 @@ mod sync {
     fn freeze_check_exits_one_and_names_the_pending_edit() {
         let (fx, state) = stopped_source();
         let entry = twydo_core::store::journal::Entry {
+            cut: false,
             notices: Vec::new(),
             format: 1,
             id: "20991231T000000Z-0000ffff".to_string(),
@@ -647,6 +648,7 @@ mod sync {
                 prepared: Prepared {
                     notices: Vec::new(),
                     entry: Entry {
+                        cut: false,
                         notices: Vec::new(),
                         format: 1,
                         id: "x".into(),

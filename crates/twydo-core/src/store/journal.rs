@@ -69,6 +69,10 @@ pub struct Entry {
     /// a retried request gets them back. Empty on the legacy format.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notices: Vec<String>,
+    /// Deleting a list took some of its writes away (see [`Journal::retire_collection`]). What
+    /// is left can no longer be reverted: undoing half a move would lose the task.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 impl Entry {
@@ -281,6 +285,7 @@ impl Journal {
                 .filter(|w| !crate::retired::in_collection(&w.path, collection))
                 .cloned()
                 .collect();
+            e.cut |= remaining.len() < e.writes.len();
             if remaining.is_empty() && !e.writes.is_empty() {
                 e.stage = Stage::Abandoned;
             } else {

@@ -463,6 +463,10 @@ after `retention_days`. Undo skips it and undoes the step before it, as it does 
 step; in the last case the step's write stays. (An applied step whose entry was pruned is not
 skipped: its undo is refused.)
 
+Deleting a list takes its writes out of the entries that have them, and such an entry is marked
+`cut`. Neither it nor its inverse can be undone or redone, because half of a move undone would lose
+the task.
+
 An entry stays pending until a sync confirms the server holds its result; the sync runner then
 sets `synced`. A synced entry is pruned `retention_days` (default 30) after confirmation, and
 undo keeps working until then. `prepared` and `abandoned` entries are never pruned.
