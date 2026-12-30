@@ -801,6 +801,100 @@
         ],
         "type": "object"
       },
+      "BulkChange": {
+        "description": "What [`Op::Bulk`] does to each of its tasks.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Move to this list, to the top level there.",
+            "properties": {
+              "MoveTo": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "MoveTo"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Put under this parent, which is in the list of all the tasks.",
+            "properties": {
+              "Under": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "Under"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Take the tags `remove` off, then put `add` on.",
+            "properties": {
+              "Tags": {
+                "properties": {
+                  "add": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "remove": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "Tags"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "BulkResult": {
+        "description": "What `op.submit` did to the tasks of a `Bulk` operation. The numbers count the tasks named.",
+        "properties": {
+          "changed": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "moved": {
+            "description": "Every task that got a new UID, subtasks that went along included.",
+            "items": {
+              "$ref": "#/components/schemas/MovedTask"
+            },
+            "type": "array"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/SkippedTask"
+            },
+            "type": "array"
+          },
+          "unchanged": {
+            "description": "Tasks that already were as asked.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "moved",
+          "changed",
+          "unchanged",
+          "skipped"
+        ],
+        "type": "object"
+      },
       "CaptureTarget": {
         "properties": {
           "collection": {
@@ -1424,6 +1518,34 @@
                 },
                 "required": [
                   "Save"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The same change to several tasks, as one journal entry and one undo step. The order of\n`uids` is the one the tasks take under a parent.",
+                "properties": {
+                  "Bulk": {
+                    "properties": {
+                      "change": {
+                        "$ref": "#/components/schemas/BulkChange"
+                      },
+                      "uids": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "uids",
+                      "change"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Bulk"
                 ],
                 "type": "object"
               }
@@ -3718,6 +3840,21 @@
         ],
         "type": "object"
       },
+      "MovedTask": {
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "uid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "uid"
+        ],
+        "type": "object"
+      },
       "NewField": {
         "description": "A custom field of a new task.",
         "properties": {
@@ -5273,6 +5410,22 @@
         ],
         "type": "object"
       },
+      "SkippedTask": {
+        "description": "A task that could not be changed.",
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "uid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "uid",
+          "reason"
+        ],
+        "type": "object"
+      },
       "Sort": {
         "additionalProperties": false,
         "properties": {
@@ -5745,6 +5898,34 @@
                 },
                 "required": [
                   "Save"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "The same change to several tasks, as one journal entry and one undo step. The order of\n`uids` is the one the tasks take under a parent.",
+                "properties": {
+                  "Bulk": {
+                    "properties": {
+                      "change": {
+                        "$ref": "#/components/schemas/BulkChange"
+                      },
+                      "uids": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "uids",
+                      "change"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "Bulk"
                 ],
                 "type": "object"
               }
@@ -7677,6 +7858,17 @@
       },
       "WriteResult": {
         "properties": {
+          "bulk": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BulkResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What became of the tasks of a `Bulk` operation; absent in every other answer."
+          },
           "created": {
             "anyOf": [
               {
