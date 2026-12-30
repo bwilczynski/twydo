@@ -40,6 +40,7 @@ pub(super) fn plan_in(
     // The originals of a clone are checked at the commit only: undo and redo check what the
     // entry holds, and must not depend on them.
     let entry = Entry {
+        bulk: planned.bulk,
         cut: false,
         format: FORMAT,
         id: new_op_id(now),
@@ -166,6 +167,11 @@ impl Planner<'_> {
         let i = snap
             .find(uid)
             .ok_or_else(|| WriteError::Blocked(Blocked(format!("no task with UID {uid}"))))?;
+        self.target_at(snap, i)
+    }
+
+    /// Task `i` itself, whichever other file has its UID.
+    pub(super) fn target_at(&self, snap: &Snapshot, i: usize) -> Result<Target, WriteError> {
         let t = &snap.tasks[i];
         let bytes = snap
             .source(&t.path)

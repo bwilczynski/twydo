@@ -11,6 +11,7 @@ fn t0() -> DateTime<Utc> {
 
 fn entry(id: &str) -> Entry {
     Entry {
+        bulk: None,
         cut: false,
         notices: Vec::new(),
         format: 1,

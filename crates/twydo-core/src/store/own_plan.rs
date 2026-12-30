@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 
 use super::WriteError;
-use super::journal::{FamilyGuard, Write};
+use super::journal::{BulkDone, FamilyGuard, Write};
 use super::plan::{Plan, Planner, create};
 use crate::admission::Blocked;
 use crate::edit::own::{self as edit, Closing};
@@ -33,6 +33,8 @@ pub(super) struct OwnPlan {
     pub(super) plan: Plan,
     /// What was written differently from what was asked, as display text.
     pub(super) notices: Vec<String>,
+    /// Set for a change to several tasks.
+    pub(super) bulk: Option<BulkDone>,
 }
 
 /// An internal invariant failed; the checked effects promised what the plan did not find.
@@ -47,6 +49,9 @@ pub(super) fn plan(
     op: &Op,
     now: DateTime<Utc>,
 ) -> Result<OwnPlan, WriteError> {
+    if let Op::Bulk { uids, change } = op {
+        return super::bulk_plan::plan(planner, snap, uids, change, now);
+    }
     let fx = effects(snap, op, now).map_err(WriteError::Blocked)?;
     let mut w = Work {
         planner,
@@ -125,6 +130,7 @@ pub(super) fn plan(
         Op::Cancel { uid } => w.close(uid, Closing::Cancelled, Closing::Cancelled)?,
         Op::Reopen { uid } => w.reopen(uid)?,
         Op::Clone { .. } => w.clone_family()?,
+        Op::Bulk { .. } => return Err(invariant()),
     }
     w.renumber()?;
     w.finish()
@@ -460,6 +466,7 @@ impl Work<'_> {
                 holds,
             },
             notices: self.notices,
+            bulk: None,
         })
     }
 
@@ -547,6 +554,6 @@ impl Work<'_> {
 }
 
 /// The parent links of the resource's task.
-fn own_parent_links(cal: &crate::ical::Calendar) -> Vec<String> {
+pub(super) fn own_parent_links(cal: &crate::ical::Calendar) -> Vec<String> {
     crate::model::own::master_todo(cal).map_or_else(Vec::new, crate::model::own::parent_links)
 }

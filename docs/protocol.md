@@ -211,10 +211,17 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   `{"Clone": {"uid": "trip"}}` is an addition to generation 8: its answer names the new task in `created`, also
   when it is `queued`. `{"Cancel": {"uid": "trip"}}` [cancels](tasks.md#cancelling) a task with its open
   subtasks, and `{"CompleteCancelRest": {"uid": "trip"}}` completes a parent and cancels them; they are
-  additions too. In the schema only the calls list the three, as no answer carries them.
+  additions too. In the schema only the calls list these and `Bulk`, as no answer carries them.
+  `{"Bulk": {"uids": ["a", "b"], "change": …}}`, one more addition, makes one change to several tasks as one write and one
+  undo step. `change` is `{"MoveTo": "someday"}`, `{"Under": "trip"}` (in the order of `uids`, after the subtasks there) or
+  `{"Tags": {"add": ["movie"], "remove": ["film"]}}`. Tasks that already are as asked, and those a move to a list or a tag
+  change cannot write, are left out when the operation is submitted; if none is left it is refused, and later the write
+  goes through whole or not at all. The answer's `bulk` has `moved` (`from` and `uid` of each task with a new UID, subtasks
+  that went along included), the counts `changed` and `unchanged` of the named tasks, and `skipped` (`uid` and `reason`).
+  A resent request gets the same `bulk`; the answers of `op.undo` and `op.redo` have none. A paired phone may not send it.
   The answer to `op.submit` also carries `task` (`uid` and `rev`), an addition to generation 8: the task as its file is
   after the write, `queued` or not. A move, and a save that changes the list, give it a new UID. It is absent for a
-  delete, and in the answers of `op.undo` and `op.redo`. The row that shows the write has that UID and that `rev`.
+  delete and a `Bulk`, and in the answers of `op.undo` and `op.redo`. The row that shows the write has that UID and that `rev`.
 - Read-only reports: `op.check` checks a proposed operation against a snapshot. It takes `based_on` and `op`, and
   returns `{allowed, reason?}`; it does not write.
   `export` returns `{skipped, document}`, the schema 2 document of `tdo export-json`.

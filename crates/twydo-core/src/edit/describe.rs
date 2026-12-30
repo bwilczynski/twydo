@@ -3,20 +3,21 @@
 
 use chrono::{DateTime, Utc};
 
-use crate::edit::Op;
+use crate::edit::{BulkChange, Op};
 use crate::format::next_date;
 use crate::ical;
 use crate::ical::value::IcalDateTime;
 use crate::model::Status;
 use crate::model::own::tasks_from_calendar;
 use crate::own::{cloned_subtasks, skips};
-use crate::store::journal::Entry;
+use crate::store::journal::{BulkDone, Entry};
 use crate::views::Snapshot;
 
 /// The title of the task an operation writes, as it is before the write.
 pub fn op_title(snap: &Snapshot, op: &Op) -> String {
     let uid = match op {
         Op::Create(t) | Op::CreateAt { task: t, .. } => return t.summary.trim().to_string(),
+        Op::Bulk { uids, .. } => return tasks_title(uids.len()),
         Op::Edit { uid, .. }
         | Op::Save { uid, .. }
         | Op::Complete { uid }
@@ -31,6 +32,43 @@ pub fn op_title(snap: &Snapshot, op: &Op) -> String {
     };
     snap.find(uid)
         .map_or_else(|| uid.clone(), |i| snap.tasks[i].summary.clone())
+}
+
+/// What stands for the title of `n` tasks changed together.
+pub fn tasks_title(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "task" } else { "tasks" })
+}
+
+/// What a change to several tasks says: first what it left out, as the end can be cut off.
+fn bulk_message(snap: &Snapshot, change: &BulkChange, done: &BulkDone) -> String {
+    let n = done.changed;
+    let did = match change {
+        BulkChange::MoveTo(to) => format!("moved {n} to {}", list_title(snap, to)),
+        BulkChange::Under(p) => {
+            let title = snap.find(p).map_or(p, |i| &snap.tasks[i].summary);
+            format!("moved {n} under \"{title}\"")
+        }
+        BulkChange::Tags { .. } => format!("changed tags on {}", tasks_title(n)),
+    };
+    let same = (done.unchanged > 0).then(|| match change {
+        BulkChange::Tags { .. } => format!("{} unchanged", done.unchanged),
+        _ => format!("{} already there", done.unchanged),
+    });
+    let parts: Vec<String> = done
+        .skipped_text()
+        .into_iter()
+        .chain([did])
+        .chain(same)
+        .collect();
+    format!("{} · u undo", parts.join(", "))
+}
+
+fn list_title(snap: &Snapshot, id: &str) -> String {
+    snap.collections
+        .iter()
+        .find(|c| c.id == id)
+        .and_then(|c| c.display_name.clone())
+        .unwrap_or_else(|| id.to_string())
 }
 
 /// How many children an operation writes with the task, from the snapshot before the write.
@@ -115,6 +153,9 @@ pub fn success_message(snap: &Snapshot, op: &Op, written: &Entry, now: DateTime<
     if let Some(said) = repeat_message(snap, op, written, now) {
         return said;
     }
+    if let (Op::Bulk { change, .. }, Some(done)) = (op, &written.bulk) {
+        return bulk_message(snap, change, done);
+    }
     let n = family_size(snap, op, now);
     let title = op_title(snap, op);
     let items = if n == 1 { "item" } else { "items" };
@@ -136,17 +177,12 @@ pub fn success_message(snap: &Snapshot, op: &Op, written: &Entry, now: DateTime<
         Op::Clone { .. } => format!("{} · u to undo", with("cloned")),
         Op::Delete { .. } if n > 0 => format!("deleted \"{title}\" and {n} {items} · u to undo"),
         Op::Delete { .. } => "deleted · u to undo".into(),
-        Op::Edit { .. } | Op::Save { .. } => "saved".into(),
+        Op::Edit { .. } | Op::Save { .. } | Op::Bulk { .. } => "saved".into(),
         Op::Create(_) | Op::CreateAt { .. } => "added".into(),
         Op::Reorder { .. } => "reordered · u to undo".into(),
         Op::Reparent { .. } => "relocated · u to undo".into(),
         Op::Move { to, .. } => {
-            let name = snap
-                .collections
-                .iter()
-                .find(|c| &c.id == to)
-                .and_then(|c| c.display_name.clone())
-                .unwrap_or_else(|| to.clone());
+            let name = list_title(snap, to);
             if n > 0 {
                 format!("moved \"{title}\" and {n} {items} to {name}")
             } else {

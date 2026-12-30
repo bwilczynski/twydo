@@ -40,6 +40,7 @@ fn retitle(env: &OwnEnv) -> Entry {
         after: Some(ics(uid, "Changed")),
     };
     Entry {
+        bulk: None,
         cut: false,
         notices: Vec::new(),
         format: FORMAT,

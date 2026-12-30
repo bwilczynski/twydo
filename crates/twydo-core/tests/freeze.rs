@@ -50,6 +50,7 @@ fn env() -> Env {
 
 fn journal(e: &Env, id: &str, stage: Stage, synced: Option<DateTime<Utc>>, hour: u32) {
     let entry = Entry {
+        bulk: None,
         cut: false,
         notices: Vec::new(),
         format: 1,

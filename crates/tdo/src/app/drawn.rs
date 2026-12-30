@@ -169,7 +169,11 @@ impl OwnWrite {
             Op::Reparent { .. } => (t.parent, t.order) = (None, None),
             // A moved task gets a new UID, and a deleted one goes: neither row is compared.
             Op::Move { .. } | Op::Delete { .. } => {}
-            Op::Save { .. } | Op::Create(_) | Op::CreateAt { .. } | Op::Clone { .. } => {
+            Op::Save { .. }
+            | Op::Create(_)
+            | Op::CreateAt { .. }
+            | Op::Clone { .. }
+            | Op::Bulk { .. } => {
                 return None;
             }
         }
@@ -462,7 +466,9 @@ impl App {
         let Request::Apply(op) = req else { return None };
         let uid = match op {
             // A clone leaves its original's row as it is.
-            Op::Create(_) | Op::CreateAt { .. } | Op::Clone { .. } => return None,
+            Op::Create(_) | Op::CreateAt { .. } | Op::Clone { .. } | Op::Bulk { .. } => {
+                return None;
+            }
             Op::Reorder { uid, .. }
             | Op::Edit { uid, .. }
             | Op::Complete { uid }

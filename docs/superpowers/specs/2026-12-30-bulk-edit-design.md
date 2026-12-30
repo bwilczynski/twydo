@@ -97,6 +97,7 @@ a move, its undo and redo, and a queued move that is refused later, in whichever
   marks are dropped when the user clears the marks or opens another view, and when they start again with none in sight.
 - The cursor uses the same table: when the task under it moved with its parent and is still in the view under its new UID,
   the cursor goes there, unless the user has moved it meanwhile.
+- When a late answer changes which tasks are marked, an open move picker closes and asks for `m` again.
 
 ## 4. Moving: `m`
 
@@ -163,7 +164,8 @@ Every task in an action ends as one of three:
 - **Changed.** It is written, or goes along with its marked parent.
 - **Unchanged.** It already is where, or as, it should be. Nothing is written for it. *(from the issue)*
 - **Skipped.** It cannot be changed. *(from the issue)* This happens in two actions only:
-  - *to a list*: the task or one of its subtasks is read-only. The whole family is skipped, marked subtasks included.
+  - *to a list*: the task or one of its subtasks is read-only, or the subtasks shown are not those the files
+    name (a third level). The whole family is skipped, marked subtasks included.
   - *tags*: the task is read-only, or an added tag would take it over 20. Taking tags off a task with
     more than 20 works, as today.
 
@@ -201,7 +203,8 @@ and no tags at all.
 
 **Decided once.** At `op.submit` the daemon sorts the tasks into the three groups of section 6, against the snapshot the
 client named. It then plans, queues and stores the operation **reduced to the changed tasks**. The drain checks that
-stored operation strictly: a task that has become read-only since refuses it all, and nothing is decided again.
+stored operation strictly: a task that has become read-only since refuses it all, and nothing is decided again. An edit
+that is written at once gets the same check of the files, under the lock.
 
 **The answer** gets an optional `bulk`:
 
@@ -210,8 +213,8 @@ stored operation strictly: a task that has become read-only since refuses it all
 - `skipped`: for each task `uid` and `reason`.
 
 `task` is absent. The entry stores the same facts, so a resent request gets the same answer, applied or queued, also after
-a daemon restart, for as long as the entry is kept. Answers to undo and redo carry no `bulk`, nor does that to a request
-whose queued edit has been withdrawn: the table of section 3 works in both directions. `op.check` allows a bulk operation when at least one task would change.
+a daemon restart, for as long as the entry is kept. Answers to undo and redo carry no `bulk`, nor, after a restart, does that
+to a request whose queued edit has been withdrawn: the table of section 3 works in both directions. `op.check` allows a bulk operation when at least one task would change.
 
 **Protocol.** Both are additions to generation 8: `Bulk` joins `LATER` in `protocol/op.rs`, and the schema is regenerated.
 Paired devices may not send it: `phone_may_submit` stays a list of what is allowed.
@@ -230,8 +233,8 @@ All file changes go into one entry, so recovery, undo and redo need nothing new.
 - **Family guards.** Each moved head has its own guard with its own members. Guards are joined only when they are for the same parent. Guards of different parents stay apart: merging them
   would let a task that another device just put under a marked parent pass as already known.
 - **Order under the parent.** Ranks count up from the highest one among the subtasks already there, and refuse the whole
-  move when they would overflow. The parent and all its subtasks that take part in the order are held, as for a new
-  subtask, so a sync that reorders them cannot leave two with one number.
+  move when they would overflow. The parent and all its subtasks are held, completed copies included, so a
+  sync that reorders them or reopens a copy cannot leave two with one number.
 - **Write order.** All creations go before all removals, over the whole set, so a crash never leaves a task without a file.
 - **A deleted list.** Deleting a list cuts its writes out of journal entries (`retire_collection`). Undoing what is left of
   a move would remove the moved tasks without bringing them back. Single moves have this fault today, so it gets a
@@ -241,7 +244,7 @@ All file changes go into one entry, so recovery, undo and redo need nothing new.
 **All or nothing** is an accepted cost *(agreed)*. If a sync changes one of the tasks while the edit is queued, or before
 `u`, the whole step is refused and says so:
 
-- `Not saved: 5 tasks, none was changed: one changed on another device; +movie −film`. The typed tags come last,
+- `Not saved: 5 tasks, nothing was changed: one changed on another device; +#movie, −#film`. The typed tags come last,
   unlike for a single task: the marks are still there, so the card can be filled in again.
 - `"Read a book" changed on disk; nothing was undone`.
 
@@ -269,7 +272,8 @@ subtasks.
 - `Space` is dropped only when another task has come under the cursor. `Ctrl-a` is not checked: it writes nothing, and
   its result is shown before `m` or `#` can be pressed.
 - A queued bulk edit changes the rows of all its tasks. The exemption for the session's own queued writes
-  (`write_target`, `own_queued`) covers each of them, so the next `m` or `#` is not dropped because of it.
+  (`write_target`, `own_queued`) covers each of them, so the next `m` or `#` is not dropped because of it. It covers only the list or parent that edit
+  asked for, with the same subtasks.
 
 ## 10. Structure and tests
 

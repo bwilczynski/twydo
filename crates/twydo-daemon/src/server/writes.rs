@@ -168,8 +168,9 @@ use chrono::Utc;
 use serde_json::Value;
 use twydo_core::admission;
 use twydo_core::edit::Op;
-use twydo_core::edit::describe::{op_title, success_message};
-use twydo_core::store::journal::{Entry, Journal, RequestRef, Stage};
+use twydo_core::edit::describe::{op_title, success_message, tasks_title};
+use twydo_core::own::bulk::reduce;
+use twydo_core::store::journal::{BulkDone, Entry, Journal, RequestRef, Stage};
 use twydo_core::store::queue::{Item, Kind, Queue, Queued, refusal_message};
 use twydo_core::store::{
     Access, Ctx, DrainOutcome, Drained, Fence, Step, StepState, Submitted, WriteError, Writer,
@@ -184,8 +185,8 @@ use super::sessions::{QUEUED, Session, queued_note};
 use crate::protocol::admin::JournalRevertParams;
 use crate::protocol::events::{Cause, Event};
 use crate::protocol::methods::{
-    AckParams, AckResult, BasedOn, CheckParams, CheckResult, Created, OpGetParams, OpState,
-    SubmitParams, Undid, UndoParams, WriteOutcome, WriteResult,
+    AckParams, AckResult, BasedOn, BulkResult, CheckParams, CheckResult, Created, MovedTask,
+    OpGetParams, OpState, SkippedTask, SubmitParams, Undid, UndoParams, WriteOutcome, WriteResult,
 };
 use crate::protocol::rpc::{ErrorData, ErrorKind, REFUSED, RpcError};
 
@@ -317,9 +318,11 @@ fn durable(
         match q.by_request(request_id) {
             Ok(Some(Queued::Pending(i) | Queued::Claimed(i))) => {
                 let created = queued_clone(&i);
-                let task = match &i.kind {
-                    Kind::Op { prepared, .. } if submits => task_of(&prepared.entry),
-                    _ => None,
+                let (task, bulk) = match &i.kind {
+                    Kind::Op { prepared, .. } if submits => {
+                        (task_of(&prepared.entry), bulk_of(&prepared.entry))
+                    }
+                    _ => (None, None),
                 };
                 return Some(Ok(WriteResult {
                     outcome: WriteOutcome::Queued,
@@ -330,6 +333,7 @@ fn durable(
                     created,
                     undid: None,
                     task,
+                    bulk,
                 }));
             }
             Ok(Some(Queued::Refused(r))) => {
@@ -350,6 +354,7 @@ fn durable(
                     created: None,
                     undid: None,
                     task: None,
+                    bulk: None,
                 }));
             }
             Ok(None) => {}
@@ -370,6 +375,7 @@ fn durable(
                 notices: e.notices.clone(),
                 created: replayed_created(shared, &e),
                 task: submits.then(|| task_of(&e)).flatten(),
+                bulk: submits.then(|| bulk_of(&e)).flatten(),
                 op_id: e.id,
                 revision,
                 message: "already applied".into(),
@@ -397,6 +403,25 @@ fn task_of(e: &Entry) -> Option<Created> {
     Some(Created {
         uid: uid.to_string(),
         rev,
+    })
+}
+
+/// What became of the tasks of a bulk edit, as the submitted write of `e` planned it.
+fn bulk_of(e: &Entry) -> Option<BulkResult> {
+    let done = e.bulk.as_ref()?;
+    let moved = done.moved.iter().map(|(from, uid)| MovedTask {
+        from: from.clone(),
+        uid: uid.clone(),
+    });
+    let skipped = done.skipped.iter().map(|s| SkippedTask {
+        uid: s.uid.clone(),
+        reason: s.reason.clone(),
+    });
+    Some(BulkResult {
+        moved: moved.collect(),
+        changed: done.changed,
+        unchanged: done.unchanged,
+        skipped: skipped.collect(),
     })
 }
 
@@ -438,6 +463,7 @@ fn withdrawn(
             created: None,
             undid: None,
             task: None,
+            bulk: None,
             notices: Vec::new(),
         }),
         _ => Err(RpcError::refused(ErrorKind::Blocked, UNDO_CUT_SHORT)),
@@ -659,10 +685,21 @@ pub fn submit(shared: &Arc<Shared>, p: SubmitParams) -> Result<Value, RpcError> 
 fn run_submit(
     shared: &Arc<Shared>,
     session: Arc<Mutex<Session>>,
-    p: SubmitParams,
+    mut p: SubmitParams,
 ) -> Result<WriteResult, RpcError> {
     let view = planning_view(shared, &p.based_on)?;
-    let label = op_title(&view.snap, &p.op);
+    let mut label = op_title(&view.snap, &p.op);
+    let now = Utc::now();
+    // Which tasks a bulk edit changes is decided here, once: what is planned, queued and
+    // checked again by the drain names only those.
+    let mut done = None;
+    if matches!(p.op, Op::Bulk { .. }) {
+        let (op, facts) = reduce(&view.snap, &p.op, now)
+            .map_err(|e| RpcError::refused(ErrorKind::Blocked, e.to_string()))?;
+        p.op = op;
+        label = tasks_title(facts.changed);
+        done = Some(facts);
+    }
     // Cloned out before the lane is taken: the live configuration is a leaf, never held.
     let cfg = shared.publisher.config();
     let mut s = super::sessions::lock(&session);
@@ -676,6 +713,7 @@ fn run_submit(
     let mut notices = Vec::new();
     let mut said = String::new();
     let mut task = None;
+    let mut bulk = None;
     let outcome = with_lane(shared, &lane, |writer, long| {
         if let Some(hook) = &shared.in_commit {
             hook();
@@ -684,7 +722,12 @@ fn run_submit(
         // is reported before the plan's refusal. Under a list job it waits for the drain.
         writer.check_fence(fence_for(long))?;
         // A long job holds the vdir: plan and queue at once, without trying the lock.
-        let prepared = writer.plan(&view.snap, &p.op, ctx.now)?;
+        let mut prepared = writer.plan(&view.snap, &p.op, ctx.now)?;
+        if let (Some(facts), Some(planned)) = (done.take(), &mut prepared.entry.bulk) {
+            let moved = std::mem::take(&mut planned.moved);
+            *planned = BulkDone { moved, ..facts };
+        }
+        bulk = bulk_of(&prepared.entry);
         notices.clone_from(&prepared.notices);
         task = task_of(&prepared.entry);
         said = success_message(&view.snap, &p.op, &prepared.entry, ctx.now);
@@ -692,6 +735,10 @@ fn run_submit(
             && let Some(locked) = writer.lock(TRY_LOCK)?
         {
             drained.extend(locked.drain(&ctx)?);
+            // One task that cannot be written any more stops the whole step.
+            if matches!(p.op, Op::Bulk { .. }) {
+                locked.check_now(&p.op, &prepared, &ctx)?;
+            }
             return Ok(Submitted::Applied(locked.commit(prepared, &ctx)?));
         }
         let kind = Kind::Op {
@@ -731,10 +778,12 @@ fn run_submit(
                 undid: None,
                 task,
                 notices,
+                bulk,
             }
         }
         Submitted::Queued(item) => WriteResult {
             task,
+            bulk,
             ..queued(shared, item, message, None, notices)
         },
         Submitted::Cancelled => unreachable!("a submit never cancels"),
@@ -793,6 +842,7 @@ fn queued(
         created: queued_clone(item),
         undid,
         task: None,
+        bulk: None,
         notices,
     }
 }
@@ -870,6 +920,7 @@ fn run_undo(
                 created: None,
                 undid,
                 task: None,
+                bulk: None,
                 notices: Vec::new(),
             }
         }
@@ -886,6 +937,7 @@ fn run_undo(
                 created: None,
                 undid,
                 task: None,
+                bulk: None,
                 notices: Vec::new(),
             }
         }
@@ -978,6 +1030,7 @@ fn run_revert(shared: &Arc<Shared>, p: &JournalRevertParams) -> Result<WriteResu
                 created: None,
                 undid: None,
                 task: None,
+                bulk: None,
                 notices: Vec::new(),
             }
         }
@@ -992,6 +1045,9 @@ fn run_revert(shared: &Arc<Shared>, p: &JournalRevertParams) -> Result<WriteResu
 /// The title of the task `entry` is about, as the entry's write for it held before the edit
 /// (or, for a create, after it).
 fn entry_title(entry: &Entry) -> Option<String> {
+    if let Some(done) = &entry.bulk {
+        return Some(tasks_title(done.changed));
+    }
     let uid = entry.uids.first()?;
     entry.writes.iter().find_map(|w| {
         let text = w.before.as_ref().or(w.after.as_ref())?;
@@ -1144,7 +1200,12 @@ pub fn get(shared: &Arc<Shared>, p: OpGetParams) -> Result<Value, RpcError> {
 /// The gate's verdict on `op` against the snapshot `based_on` names; never writes.
 pub fn check(shared: &Arc<Shared>, p: CheckParams) -> Result<Value, RpcError> {
     let view = planning_view(shared, &p.based_on)?;
-    let verdict = admission::check(&view.snap, &p.op, Utc::now());
+    let now = Utc::now();
+    let verdict = match &p.op {
+        // The tasks it would leave out do not refuse it.
+        Op::Bulk { .. } => reduce(&view.snap, &p.op, now).map(|_| ()),
+        op => admission::check(&view.snap, op, now),
+    };
     let r = CheckResult {
         allowed: verdict.is_ok(),
         reason: verdict.err().map(|b| b.to_string()),

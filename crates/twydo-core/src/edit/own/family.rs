@@ -241,6 +241,26 @@ pub fn moved_alone(
     Ok(work)
 }
 
+/// [`moved`] for a task of a bulk edit that leaves its parent behind: also without its parent
+/// link and rank. One that stays in its list keeps its UID when `map` does not have it.
+pub fn moved_out(
+    cal: &Calendar,
+    map: &BTreeMap<String, String>,
+    now: DateTime<Utc>,
+) -> Result<Calendar, EditError> {
+    let mut work = cal.clone();
+    let todo = the_todo(&mut work)?;
+    detach(todo);
+    if let Some(p) = todo.prop_mut("UID")
+        && let Some(new) = map.get(p.value.trim())
+    {
+        p.set_value(new);
+    }
+    remap_references(todo, map);
+    touch(todo, now);
+    Ok(work)
+}
+
 /// Remove the parent link and the rank.
 fn detach(todo: &mut Component) {
     todo.remove_props_where(|p| {

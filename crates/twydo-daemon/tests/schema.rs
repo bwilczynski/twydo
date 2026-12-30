@@ -79,7 +79,7 @@ fn a_later_operation_is_sent_but_never_received() {
     let received = names(&schemas["Op"]);
     for params in ["SubmitParams", "CheckParams"] {
         let mut sent = names(&schemas[params]["properties"]["op"]);
-        for later in ["Clone", "Cancel", "CompleteCancelRest"] {
+        for later in ["Clone", "Cancel", "CompleteCancelRest", "Bulk"] {
             assert!(sent.contains(&later.to_string()), "{params}: {later}");
             sent.retain(|op| op != later);
         }
