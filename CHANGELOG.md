@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.4](https://github.com/bwilczynski/twydo/compare/v0.11.3...v0.11.4) (2026-12-30)
+
+
+### Added
+
+* **daemon:** move and tag several tasks in one step ([1245f5e](https://github.com/bwilczynski/twydo/commit/1245f5ea3a2b0b6910eca9ff7051286b3c9f7c63))
+* **tui:** mark several tasks to move or tag them ([738b8d5](https://github.com/bwilczynski/twydo/commit/738b8d5cfba611f3e4fb18668bb3db2004ddb5fe))
+
+
+### Fixed
+
+* **core:** keep a moved task when its old list was deleted before undo ([bb82df1](https://github.com/bwilczynski/twydo/commit/bb82df187462d243cdd5a24efe3d694d31d2bfc6))
+
 ## [0.11.3](https://github.com/bwilczynski/twydo/compare/v0.11.2...v0.11.3) (2026-12-30)
 
 
