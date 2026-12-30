@@ -83,8 +83,10 @@ gets no answer within 8 seconds, it says
 
 | Key | What it does |
 |---|---|
-| `j` / `k`, `gg` / `G`, `Ctrl-d` / `Ctrl-u` | move down / up, to the top / bottom, half a page. With Details focused they scroll it instead |
-| `h` / `l`, `Tab` | focus the previous / next pane |
+| `j` / `k` or `↓` / `↑`, `gg` / `G`, `Ctrl-d` / `Ctrl-u` | move down / up, to the top / bottom, half a page. With Details focused they scroll it instead |
+| `h` / `l` or `←` / `→` | focus the previous / next pane |
+| `Tab` / `Shift-Tab` | cycle forward / backward through the panes on the screen, round the ends; Details is one of them from 110 columns |
+| `q`, `Ctrl-c` | quit. `q` quits from the panes, and from `:backups` and `:deleted-lists`; other panels, questions, prompts, cards and pickers keep their own keys. After a question about a task or a first `d`, the first `q` only drops it |
 | `0` | the Inbox, even when it is hidden or archived (like `:list`) |
 | `1`–`4` | Today, Next 7 Days, All, Done |
 | moving in the sidebar | opens the view or list under the cursor; focus stays in the sidebar |

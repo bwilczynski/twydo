@@ -91,6 +91,8 @@ pub struct Drawn {
     message: Option<String>,
     /// The key whose question about the selected task is on the status line.
     asked: Option<char>,
+    /// Whether the status line said that a first `d` waits.
+    delete_waiting: bool,
     /// The saved filter that keys would act on; under its card, the one a save replaces.
     filter: Option<Filter>,
     /// What of the backups panel keys would act on.
@@ -290,6 +292,7 @@ impl App {
                 .map(|c| c.id.clone()),
             message: self.message.clone(),
             asked: self.pending.filter(|_| self.asking()),
+            delete_waiting: self.delete_waiting().is_some(),
             filter: match &self.filter_form {
                 Some(form) => form.original.clone(),
                 None => self.filter_at_hand().cloned(),
@@ -322,6 +325,12 @@ impl App {
             if self.message.is_none() || self.message == drawn.message {
                 self.message = Some(VIEW_CHANGED.into());
             }
+            return Outcome::Continue;
+        }
+        // Meant to drop a question or a waiting `d` that has gone since the frame: not to quit.
+        let held = |d: &Drawn| d.asked.is_some() || d.delete_waiting;
+        if !ctrl && code == KeyCode::Char('q') && held(drawn) && !held(&current) {
+            self.drop_pending();
             return Outcome::Continue;
         }
         // It answers or dismisses a question that a message has replaced since the frame: the
