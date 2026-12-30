@@ -212,6 +212,9 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   when it is `queued`. `{"Cancel": {"uid": "trip"}}` [cancels](tasks.md#cancelling) a task with its open
   subtasks, and `{"CompleteCancelRest": {"uid": "trip"}}` completes a parent and cancels them; they are
   additions too. In the schema only the calls list the three, as no answer carries them.
+  The answer to `op.submit` also carries `task` (`uid` and `rev`), an addition to generation 8: the task as its file is
+  after the write, `queued` or not. A move, and a save that changes the list, give it a new UID. It is absent for a
+  delete, and in the answers of `op.undo` and `op.redo`. The row that shows the write has that UID and that `rev`.
 - Read-only reports: `op.check` checks a proposed operation against a snapshot. It takes `based_on` and `op`, and
   returns `{allowed, reason?}`; it does not write.
   `export` returns `{skipped, document}`, the schema 2 document of `tdo export-json`.

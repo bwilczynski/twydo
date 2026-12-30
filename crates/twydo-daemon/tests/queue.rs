@@ -464,6 +464,170 @@ fn every_answer_about_a_clone_names_it() {
     assert_eq!(again.created, Some(mine), "asked again after a restart");
 }
 
+/// Every write that leaves a task says which, by the UID and revision its file then has:
+/// applied, queued, asked again, and asked again after a restart.
+#[test]
+fn an_answer_names_the_task_as_the_write_leaves_it() {
+    use twydo_core::edit::{NewTask, Placement};
+    let fx = Fixture::new(&[
+        ("inbox", "u1", "One", None),
+        ("inbox", "s1", "Step", Some("u1")),
+        ("inbox", "s2", "Second", Some("u1")),
+        ("inbox", "u2", "Two", None),
+        ("inbox", "u3", "Three", None),
+        ("inbox", "u4", "Four", None),
+        ("inbox", "u5", "Five", None),
+        ("work", "w1", "Work", None),
+    ]);
+    let title = |t: &str| vec![Change::Summary(t.into())];
+    let uid = |u: &str| u.to_string();
+    // The operation, the title of the task it leaves, and whether that has a new UID.
+    let ops = |n: &str| -> Vec<(Op, String, bool)> {
+        vec![
+            (
+                common::create(&format!("New {n}")),
+                format!("New {n}"),
+                true,
+            ),
+            (
+                Op::CreateAt {
+                    task: NewTask {
+                        parent: Some(uid("u1")),
+                        ..NewTask::plain("inbox", &format!("Item {n}"))
+                    },
+                    anchor: uid("s1"),
+                    placement: Placement::After,
+                },
+                format!("Item {n}"),
+                true,
+            ),
+            (Op::Clone { uid: uid("u4") }, uid("Four"), true),
+            (
+                edit_title("u2", &format!("Two {n}")),
+                format!("Two {n}"),
+                false,
+            ),
+            (
+                Op::Save {
+                    uid: uid("u5"),
+                    changes: title(&format!("Five {n}")),
+                    to: None,
+                },
+                format!("Five {n}"),
+                false,
+            ),
+        ]
+    };
+    let moves = [
+        (
+            Op::Move {
+                uid: uid("u1"),
+                to: uid("work"),
+            },
+            "One",
+            true,
+        ),
+        (
+            Op::Save {
+                uid: uid("u3"),
+                changes: title("Three moved"),
+                to: Some(uid("work")),
+            },
+            "Three moved",
+            true,
+        ),
+        (
+            Op::Reparent {
+                uid: uid("u4"),
+                collection: uid("inbox"),
+                parent: Some(uid("u2")),
+            },
+            "Four",
+            false,
+        ),
+    ];
+    let mut td = TestDaemon::start(&fx);
+    let mut seen = Vec::new();
+    for hold in [false, true] {
+        let c = td.client();
+        let job = hold.then(|| td.handle().hold_long(LongKind::Test));
+        let mut all = ops(if hold { "b" } else { "a" });
+        if hold {
+            all.extend(moves.iter().map(|(o, t, n)| (o.clone(), t.to_string(), *n)));
+        }
+        for (op, title, new) in all {
+            let rid = c.next_request_id();
+            let r = common::submit_at(&c, common::based(&c), &rid, op.clone()).unwrap();
+            let state = if hold {
+                WriteOutcome::Queued
+            } else {
+                WriteOutcome::Applied
+            };
+            assert_eq!(r.outcome, state, "{op:?}");
+            let left = r.task.unwrap_or_else(|| panic!("{op:?}"));
+            assert_eq!(left.uid.len() > 2, new, "{op:?}");
+            let again = common::submit_at(&c, common::based(&c), &rid, op.clone()).unwrap();
+            assert_eq!(again.task.as_ref(), Some(&left), "asked again: {op:?}");
+            let snap = snapshot_until(&c, "the row", |s| {
+                s.tasks
+                    .iter()
+                    .any(|t| t.task.uid == left.uid && t.rev == left.rev)
+            });
+            assert_eq!(task(&snap, &left.uid).task.summary, title);
+            seen.push((rid, op, left));
+        }
+        drop(job);
+        snapshot_until(&c, "the drain", |s| s.tasks.iter().all(|t| !t.pending));
+    }
+    drop(td);
+    td = TestDaemon::start(&fx);
+    let c = td.client();
+    for (rid, op, left) in seen {
+        let again = common::submit_at(&c, common::based(&c), &rid, op.clone()).unwrap();
+        assert_eq!(again.message, "already applied");
+        assert_eq!(again.task, Some(left), "after a restart: {op:?}");
+    }
+}
+
+#[test]
+fn a_delete_an_undo_and_a_redo_name_no_task() {
+    let fx = fx();
+    let td = TestDaemon::start(&fx);
+    let c = td.client();
+    assert_eq!(
+        submit(&c, Op::Delete { uid: "u2".into() }).unwrap().task,
+        None
+    );
+    assert_eq!(undo(&c).unwrap().task, None);
+    let job = td.handle().hold_long(LongKind::Test);
+    let rid = c.next_request_id();
+    let create = || common::create("Withdrawn");
+    let made = common::submit_at(&c, common::based(&c), &rid, create()).unwrap();
+    assert!(made.task.is_some());
+    assert_eq!(undo(&c).unwrap().task, None);
+    // The queued redo has the entry of a first create.
+    let redo_id = c.next_request_id();
+    let redo = |c: &Client| -> twydo_daemon::protocol::methods::WriteResult {
+        let params = twydo_daemon::protocol::methods::UndoParams {
+            session: c.session().unwrap(),
+            request_id: redo_id.clone(),
+        };
+        c.call("op.redo", params).unwrap()
+    };
+    let queued = redo(&c);
+    assert_eq!((queued.outcome, queued.task), (WriteOutcome::Queued, None));
+    drop(job);
+    drop(td);
+    let td = TestDaemon::start(&fx);
+    let c = td.client();
+    let again = redo(&c);
+    assert_eq!(again.message, "already applied");
+    assert_eq!(again.task, None);
+    let withdrawn = common::submit_at(&c, common::based(&c), &rid, create()).unwrap();
+    assert_eq!(withdrawn.message, "already queued; since undone");
+    assert_eq!(withdrawn.task, None);
+}
+
 #[test]
 fn an_outside_lock_at_drain_leaves_items_for_the_next_drain() {
     let fx = fx();

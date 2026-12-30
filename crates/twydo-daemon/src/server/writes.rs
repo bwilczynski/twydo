@@ -269,7 +269,8 @@ pub(super) fn require_request_id(id: &str) -> Result<(), RpcError> {
 }
 
 /// Runs a changing request at most once per `request_id`: the in-memory log first (waiting
-/// for an in-flight duplicate), then the durable records, and only then `run`.
+/// for an in-flight duplicate), then the durable records, and only then `run`. `submits` tells
+/// `op.submit` from the other writes.
 ///
 /// The session check comes after the replay and its refusal is never recorded: after a
 /// restart a client resends under its old session (refused), says hello again and resends
@@ -278,6 +279,7 @@ fn replayed(
     shared: &Shared,
     request_id: &str,
     session_id: &str,
+    submits: bool,
     run: impl FnOnce(Arc<Mutex<Session>>) -> Result<WriteResult, RpcError>,
 ) -> Result<Value, RpcError> {
     require_request_id(request_id)?;
@@ -285,7 +287,7 @@ fn replayed(
         Begin::Done(r) => return r,
         Begin::New(t) => t,
     };
-    if let Some(found) = durable(shared, request_id) {
+    if let Some(found) = durable(shared, request_id, submits) {
         return ticket.finish(found.and_then(to_value));
     }
     let Some(session) = shared.sessions.get(session_id) else {
@@ -305,12 +307,20 @@ fn refused_kind(stale: bool) -> ErrorKind {
 /// What the journal and the queue recorded for `request_id` (a request from before a restart
 /// or from earlier in this epoch). The queue is read first: an item leaves it only after the
 /// entry naming it (or its refusal) is written, so nothing is missed in between.
-fn durable(shared: &Shared, request_id: &str) -> Option<Result<WriteResult, RpcError>> {
+fn durable(
+    shared: &Shared,
+    request_id: &str,
+    submits: bool,
+) -> Option<Result<WriteResult, RpcError>> {
     let revision = shared.publisher.current().0;
     if let Some(q) = Queue::existing(&shared.state_dir) {
         match q.by_request(request_id) {
             Ok(Some(Queued::Pending(i) | Queued::Claimed(i))) => {
                 let created = queued_clone(&i);
+                let task = match &i.kind {
+                    Kind::Op { prepared, .. } if submits => task_of(&prepared.entry),
+                    _ => None,
+                };
                 return Some(Ok(WriteResult {
                     outcome: WriteOutcome::Queued,
                     notices: item_notices(&i),
@@ -319,6 +329,7 @@ fn durable(shared: &Shared, request_id: &str) -> Option<Result<WriteResult, RpcE
                     message: format!("already queued{QUEUED}"),
                     created,
                     undid: None,
+                    task,
                 }));
             }
             Ok(Some(Queued::Refused(r))) => {
@@ -338,6 +349,7 @@ fn durable(shared: &Shared, request_id: &str) -> Option<Result<WriteResult, RpcE
                     message: "already queued; since undone".into(),
                     created: None,
                     undid: None,
+                    task: None,
                 }));
             }
             Ok(None) => {}
@@ -357,6 +369,7 @@ fn durable(shared: &Shared, request_id: &str) -> Option<Result<WriteResult, RpcE
                 outcome: WriteOutcome::Applied,
                 notices: e.notices.clone(),
                 created: replayed_created(shared, &e),
+                task: submits.then(|| task_of(&e)).flatten(),
                 op_id: e.id,
                 revision,
                 message: "already applied".into(),
@@ -375,6 +388,16 @@ fn durable(shared: &Shared, request_id: &str) -> Option<Result<WriteResult, RpcE
         Ok(None) => None,
         Err(e) => Some(Err(RpcError::refused(ErrorKind::Internal, e.to_string()))),
     }
+}
+
+/// The task that the submitted write of `e` leaves. Only `op.submit` may ask: the redo of a
+/// withdrawn item has an entry like that of a first submission.
+fn task_of(e: &Entry) -> Option<Created> {
+    let (uid, rev) = e.task_after()?;
+    Some(Created {
+        uid: uid.to_string(),
+        rev,
+    })
 }
 
 /// The task a replayed create made: the uid the journal entry names and the file's current
@@ -414,6 +437,7 @@ fn withdrawn(
             message: "already undone".into(),
             created: None,
             undid: None,
+            task: None,
             notices: Vec::new(),
         }),
         _ => Err(RpcError::refused(ErrorKind::Blocked, UNDO_CUT_SHORT)),
@@ -627,7 +651,9 @@ fn step_op_id(step: &Step) -> String {
 
 pub fn submit(shared: &Arc<Shared>, p: SubmitParams) -> Result<Value, RpcError> {
     let (rid, sid) = (p.request_id.clone(), p.session.clone());
-    replayed(shared, &rid, &sid, |session| run_submit(shared, session, p))
+    replayed(shared, &rid, &sid, true, |session| {
+        run_submit(shared, session, p)
+    })
 }
 
 fn run_submit(
@@ -649,6 +675,7 @@ fn run_submit(
     let mut drained = Vec::new();
     let mut notices = Vec::new();
     let mut said = String::new();
+    let mut task = None;
     let outcome = with_lane(shared, &lane, |writer, long| {
         if let Some(hook) = &shared.in_commit {
             hook();
@@ -659,6 +686,7 @@ fn run_submit(
         // A long job holds the vdir: plan and queue at once, without trying the lock.
         let prepared = writer.plan(&view.snap, &p.op, ctx.now)?;
         notices.clone_from(&prepared.notices);
+        task = task_of(&prepared.entry);
         said = success_message(&view.snap, &p.op, &prepared.entry, ctx.now);
         if long.is_none()
             && let Some(locked) = writer.lock(TRY_LOCK)?
@@ -701,10 +729,14 @@ fn run_submit(
                 message,
                 created,
                 undid: None,
+                task,
                 notices,
             }
         }
-        Submitted::Queued(item) => queued(shared, item, message, None, notices),
+        Submitted::Queued(item) => WriteResult {
+            task,
+            ..queued(shared, item, message, None, notices)
+        },
         Submitted::Cancelled => unreachable!("a submit never cancels"),
     };
     drop(lane);
@@ -760,6 +792,7 @@ fn queued(
         message,
         created: queued_clone(item),
         undid,
+        task: None,
         notices,
     }
 }
@@ -767,7 +800,7 @@ fn queued(
 /// `op.undo` (`redo` false) and `op.redo`.
 pub fn undo(shared: &Arc<Shared>, p: UndoParams, redo: bool) -> Result<Value, RpcError> {
     let (rid, sid) = (p.request_id.clone(), p.session.clone());
-    replayed(shared, &rid, &sid, |session| {
+    replayed(shared, &rid, &sid, false, |session| {
         run_undo(shared, session, p, redo)
     })
 }
@@ -836,6 +869,7 @@ fn run_undo(
                 message,
                 created: None,
                 undid,
+                task: None,
                 notices: Vec::new(),
             }
         }
@@ -851,6 +885,7 @@ fn run_undo(
                 message,
                 created: None,
                 undid,
+                task: None,
                 notices: Vec::new(),
             }
         }
@@ -866,7 +901,7 @@ fn run_undo(
 /// request log, then the journal and the queue, like `op.submit`; during a long job it queues.
 pub fn journal_revert(shared: &Arc<Shared>, p: JournalRevertParams) -> Result<Value, RpcError> {
     let (rid, sid) = (p.request_id.clone(), p.session.clone());
-    replayed(shared, &rid, &sid, |session| {
+    replayed(shared, &rid, &sid, false, |session| {
         let done = run_revert(shared, &p)?;
         let mut s = super::sessions::lock(&session);
         match done.outcome {
@@ -942,6 +977,7 @@ fn run_revert(shared: &Arc<Shared>, p: &JournalRevertParams) -> Result<WriteResu
                 message,
                 created: None,
                 undid: None,
+                task: None,
                 notices: Vec::new(),
             }
         }
@@ -1072,7 +1108,7 @@ pub fn get(shared: &Arc<Shared>, p: OpGetParams) -> Result<Value, RpcError> {
                         }),
                 ),
                 Some(Some(Err(e))) => Some(Err(e)),
-                None => durable(shared, &rid).map(|r| r.map(Some)),
+                None => durable(shared, &rid, false).map(|r| r.map(Some)),
             };
             match recorded {
                 // Still running.
