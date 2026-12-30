@@ -51,6 +51,8 @@ const TASKS: &[Entry] = &[
     ),
     ("r", "card on the Repeat field"),
     ("A", "card on the Alert field"),
+    ("D  S", "card on the Due / Start field"),
+    ("e", "edit notes in $EDITOR, then save on the card"),
     ("F", "card on the first this-time field"),
     ("#", "card on the Tags row"),
     ("x  Space", "toggle done"),

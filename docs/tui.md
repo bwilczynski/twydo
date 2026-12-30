@@ -130,6 +130,8 @@ These act when the Tasks or Details pane has focus.
 | `i`, or `Enter` on a task without subtasks | edit card |
 | `r` | edit card, on the Repeat field |
 | `A` | edit card, on the Alert field |
+| `D` / `S` | edit card, on the Due / Start field |
+| `e` | [notes](#edit-card) straight in your editor, then back on the edit card, on Notes, to review and save |
 | `F` | edit card, on the first "this time" [custom field](#custom-fields), else on `+ field` |
 | `#` | edit card, on the [Tags](#tags) row |
 
@@ -545,7 +547,7 @@ Fields, in `Tab` order:
 | Repeat | a typed rule (below); `none` when the task does not repeat |
 | Alert | how long before the due date or time to remind (below); `none` for no alert. Not shown on the blank new-task card |
 | Tags | names separated by commas ([Tags](#tags)) |
-| Notes | `Enter` opens `$VISUAL` or `$EDITOR` (else `vi`); save and quit to bring the text back |
+| Notes | `Enter` opens `$VISUAL` or `$EDITOR` (else `vi`); save and quit to bring the text back. `e` on a task does both steps. Nothing is written until you save the card; on a read-only task `e` shows the card and its reason without starting the editor |
 
 A task's [custom fields](#custom-fields) are rows before Notes, after Tags.
 
