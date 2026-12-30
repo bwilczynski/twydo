@@ -20,6 +20,7 @@ mod theme;
 use theme::muted as dim;
 
 use ratatui::Frame;
+use ratatui::buffer::CellWidth;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -283,10 +284,19 @@ pub(crate) fn flatten(s: &str) -> String {
         .collect()
 }
 
+/// The cells `s` takes as drawn. The string's own width can be less: a lam and an alef are two
+/// graphemes, and a halfwidth voicing mark is drawn in a cell of its own.
+pub(crate) fn cells(s: &str) -> usize {
+    Span::raw(s)
+        .styled_graphemes(Style::new())
+        .map(|g| usize::from(g.symbol.cell_width()))
+        .sum()
+}
+
 /// Truncate to at most `width` display cells, ending in `…` when cut.
 pub(crate) fn truncate(s: &str, width: usize) -> String {
     let s = flatten(s);
-    if s.width() <= width {
+    if cells(&s) <= width {
         return s;
     }
     if width == 0 {
@@ -305,7 +315,7 @@ pub(crate) fn truncate(s: &str, width: usize) -> String {
     out.push('…');
     // A sequence such as an emoji with a variation selector draws wider than its chars add up
     // to: cut further until the result fits as drawn.
-    while out.width() > width && out.chars().count() > 1 {
+    while cells(&out) > width && out.chars().count() > 1 {
         let keep = out.chars().count() - 2;
         out = out.chars().take(keep).chain(['…']).collect();
     }
@@ -314,7 +324,7 @@ pub(crate) fn truncate(s: &str, width: usize) -> String {
 
 /// Pad with spaces to exactly `width` display cells (never shortens).
 pub(crate) fn pad(s: &str, width: usize) -> String {
-    let w = s.width();
+    let w = cells(s);
     format!("{s}{}", " ".repeat(width.saturating_sub(w)))
 }
 

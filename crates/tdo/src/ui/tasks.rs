@@ -13,7 +13,9 @@ use twydo_core::recur::parse_strict;
 use twydo_core::views::{DateGroup, Row, View, date_group, group_label};
 use unicode_width::UnicodeWidthStr;
 
-use super::{bar_color, card, dim, hint, list_name, pad, pane_block, theme, truncate, view_name};
+use super::{
+    bar_color, card, cells, dim, hint, list_name, pad, pane_block, theme, truncate, view_name,
+};
 use crate::app::{App, Mode, NewRow, Pane};
 use crate::backups::count as count_of;
 use crate::lineedit;
@@ -269,7 +271,7 @@ fn parent_hint(app: &App, r: &Row) -> Option<String> {
 
 /// The cells the parent hint takes from a title column of `title_w` cells.
 fn hint_budget(hint: Option<&str>, title_w: usize) -> usize {
-    hint.map_or(0, |s| truncate(s, title_w / 3).width())
+    hint.map_or(0, |s| cells(&truncate(s, title_w / 3)))
 }
 
 fn marker(app: &App, idx: usize) -> &'static str {
@@ -287,7 +289,7 @@ fn tag_text(tags: &[String], room: usize) -> String {
     for tag in tags {
         let gap = if out.is_empty() { "  " } else { " " };
         let next = format!("{out}{gap}{}", shown(tag));
-        if next.width() > room {
+        if cells(&next) > room {
             break;
         }
         out = next;
@@ -360,14 +362,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
     let items = items(app);
     let new_row = app.new_row.as_ref();
     let new_anchor = app.new_row_anchor();
-    if items.is_empty()
-        && let Some(row) = new_row
-    {
-        let line = new_row_line(app, row, 0, width, &Cols::default());
-        f.render_widget(Paragraph::new(line), inner);
-        return false;
-    }
-    if items.is_empty() {
+    if items.is_empty() && new_row.is_none() {
         // A new task's card in an empty view sits at the top.
         if let Some((e, h)) = card.filter(|(e, _)| e.uid.is_none()) {
             card::render(
@@ -385,7 +380,8 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
         return false;
     }
 
-    // Column widths are shared by every row so dates line up.
+    // Which columns the pane has room for, and how wide each may be, is decided over every
+    // row; a row then takes only the cells of its own.
     let task_rows: Vec<&Row> = items
         .iter()
         .filter_map(|i| if let Item::Row(r) = i { Some(r) } else { None })
@@ -393,7 +389,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
     let col = |f: &dyn Fn(&Row) -> String, cap: usize| {
         task_rows
             .iter()
-            .map(|r| f(r).width())
+            .map(|r| cells(&f(r)))
             .max()
             .unwrap_or(0)
             .min(cap)
@@ -408,6 +404,13 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
     // column below instead of cutting the numbers.
     let mut count_w = col(&|r| count(app, r.task), usize::MAX);
     let mut hint_w = col(&|r| hint(&app.snapshot.tasks[r.task]), MAX_HINT);
+    // A new row counts as the row it will be saved as.
+    let new_due = new_row
+        .filter(|n| n.target.due_today)
+        .map_or(0, |_| "Today".len());
+    let new_list = new_row.map_or(0, |n| {
+        cells(&list_name(&app.snapshot, &n.target.collection))
+    });
     let date_cap = |starts: bool| {
         let width = |r: &Row| {
             let (d, h) = date_column(app, &app.snapshot.tasks[r.task], starts);
@@ -418,6 +421,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
             .map(|r| width(r))
             .max()
             .unwrap_or(0)
+            .max(new_due)
             .min(if starts { MAX_DATE_STARTS } else { MAX_DATE })
     };
     let mut starts = true;
@@ -443,6 +447,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
             &|r| list_name(&app.snapshot, &app.snapshot.tasks[r.task].collection),
             MAX_LIST,
         )
+        .max(new_list.min(MAX_LIST))
     } else {
         0
     };
@@ -473,6 +478,13 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
         date: date_w,
         starts,
     };
+    if items.is_empty()
+        && let Some(row) = new_row
+    {
+        let line = new_row_line(app, row, 0, width, &cols);
+        f.render_widget(Paragraph::new(line), inner);
+        return false;
+    }
 
     let mut lines: Vec<Line> = Vec::new();
     let mut card_at: Option<usize> = None;
@@ -578,13 +590,26 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) -> bool {
 }
 
 /// The new row: the target list's bar, an open glyph, and the typed title with the cursor,
-/// lined up with the rows' titles. Highlighted as the selection.
+/// lined up with the rows' titles. The cells its saved row will need stay blank, so the title
+/// does not move on save. Highlighted as the selection.
 fn new_row_line(app: &App, row: &NewRow, depth: usize, width: usize, cols: &Cols) -> Line<'static> {
     let indent = depth * 2;
     let glyph_w = cols.glyph.max(1);
-    let title_w = width.saturating_sub(2 + indent + glyph_w + 1 + cols.kind + cols.mark);
+    let list = if cols.list > 0 {
+        let name = list_name(&app.snapshot, &row.target.collection);
+        cells(&truncate(&name, cols.list)) + 1
+    } else {
+        0
+    };
+    let due = if row.target.due_today {
+        " Today".len()
+    } else {
+        0
+    };
+    let room = width.saturating_sub(2 + indent + glyph_w + 1 + cols.kind + cols.mark);
+    let title_w = room.saturating_sub(list + due);
     let title = crate::lineedit::window(&row.title, row.caret, title_w);
-    let filler = title_w.saturating_sub(title.width());
+    let filler = room.saturating_sub(title.width());
     let mut spans = vec![
         Span::styled("›", theme::accent()),
         Span::styled(
@@ -600,7 +625,7 @@ fn new_row_line(app: &App, row: &NewRow, depth: usize, width: usize, cols: &Cols
     Line::from(spans).style(theme::selection())
 }
 
-/// Column widths shared by every row, so titles, counts and dates line up.
+/// The columns every row may have, and the widest each may be. 0 leaves one out of every row.
 #[derive(Clone, Copy, Default)]
 struct Cols {
     glyph: usize,
@@ -635,23 +660,39 @@ fn row_line(app: &App, r: &Row, selected: bool, width: usize, cols: &Cols) -> Li
     let overdue = is_overdue(app, r.task);
     let indent = r.depth as usize * 2;
     let left = 2 + indent + glyph_w + 1 + type_w + mark_w;
-    let gap = |w: usize| if w > 0 { w + 1 } else { 0 };
-    let right = gap(list_w) + gap(count_w) + gap(hint_w) + gap(date_w);
+    // A column left out costs nothing: its text is not even looked up.
+    let cell = |w: usize, text: &dyn Fn() -> String| {
+        (w > 0)
+            .then(text)
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate(&s, w))
+    };
+    let list = cell(list_w, &|| list_name(&app.snapshot, &t.collection));
+    let count = cell(count_w, &|| count(app, r.task));
+    let repeat = cell(hint_w, &|| hint(t));
+    let (date, starts) = date_column(app, t, starts);
+    let due = cell(date_w, &|| format!("{date}{starts}"));
+    // The row's own cells, packed against the right edge: what it lacks, its title can use.
+    let right: usize = [&list, &count, &repeat, &due]
+        .into_iter()
+        .flatten()
+        .map(|s| cells(s) + 1)
+        .sum();
     let title_w = width.saturating_sub(left + right);
 
     let parent_hint = parent_hint(app, r);
     let budget = hint_budget(parent_hint.as_deref(), title_w);
     let marker = marker(app, r.task);
-    let marker_w = marker.width();
+    let marker_w = cells(marker);
     let title = truncate(&t.summary, title_w.saturating_sub(budget + marker_w));
-    let remaining = title_w.saturating_sub(title.width() + marker_w);
+    let remaining = title_w.saturating_sub(cells(&title) + marker_w);
     let suffix = parent_hint
         .map(|s| truncate(&s, remaining))
         .unwrap_or_default();
-    let mut filler = remaining.saturating_sub(suffix.width());
+    let mut filler = remaining.saturating_sub(cells(&suffix));
     // Tags get only cells that are otherwise blank; one stays free before the columns.
     let tags = tag_text(&t.tags, filler.saturating_sub(usize::from(right > 0)));
-    filler -= tags.width();
+    filler -= cells(&tags);
 
     let text = if overdue {
         theme::overdue()
@@ -699,30 +740,12 @@ fn row_line(app: &App, r: &Row, selected: bool, width: usize, cols: &Cols) -> Li
         Span::styled(tags, dim()),
         Span::raw(" ".repeat(filler)),
     ]);
-    if list_w > 0 {
-        let name = list_name(&app.snapshot, &t.collection);
+    for text in [list, count, repeat].into_iter().flatten() {
         spans.push(Span::raw(" "));
-        spans.push(Span::styled(pad(&truncate(&name, list_w), list_w), dim()));
+        spans.push(Span::styled(text, dim()));
     }
-    if count_w > 0 {
+    if let Some(full) = due {
         spans.push(Span::raw(" "));
-        spans.push(Span::styled(
-            pad(&truncate(&count(app, r.task), count_w), count_w),
-            dim(),
-        ));
-    }
-    if hint_w > 0 {
-        spans.push(Span::raw(" "));
-        spans.push(Span::styled(
-            pad(&truncate(&hint(t), hint_w), hint_w),
-            dim(),
-        ));
-    }
-    if date_w > 0 {
-        let (date, starts) = date_column(app, t, starts);
-        let full = truncate(&format!("{date}{starts}"), date_w);
-        spans.push(Span::raw(" "));
-        spans.push(Span::raw(" ".repeat(date_w - full.width())));
         // The hint is dim; a truncated column keeps the date's style.
         match full.strip_prefix(date.as_str()) {
             Some(rest) if !starts.is_empty() && rest == starts => {
