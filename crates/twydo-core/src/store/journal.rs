@@ -71,6 +71,34 @@ pub struct Entry {
     pub notices: Vec<String>,
 }
 
+impl Entry {
+    /// The task that an operation planned as this entry leaves: its UID after the write and the
+    /// revision of its file. A move, and a save that changed the list, give it a new UID. `None`
+    /// for a delete, an inverse, and an operation that does not write the task itself.
+    pub fn task_after(&self) -> Option<(&str, String)> {
+        if self.inverse_of.is_some() {
+            return None;
+        }
+        let at = match self.kind.as_str() {
+            // The old UID, then the new one; the files are made before the old ones go.
+            "move" => 1,
+            "save" if self.writes.first()?.before.is_none() => 1,
+            "create" | "insert" | "clone" | "edit" | "save" | "reparent" | "reorder"
+            | "complete" | "cancel" | "reopen" => 0,
+            _ => return None,
+        };
+        let uid = self.uids.get(at)?;
+        self.writes.iter().find_map(|w| {
+            let text = w.after.as_ref()?;
+            let cal = crate::ical::parse(text.as_bytes()).ok()?;
+            let mut tasks = cal.root.children_named("VTODO");
+            tasks
+                .any(|t| t.prop("UID").is_some_and(|p| p.value.trim() == uid))
+                .then(|| (uid.as_str(), crate::views::rev_of(text.as_bytes())))
+        })
+    }
+}
+
 /// Names the client request behind an entry or queued item: the session and the request id
 /// it chose, so a retried request finds its earlier result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -121,6 +121,10 @@ pub struct WriteResult {
     pub created: Option<Created>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undid: Option<Undid>,
+    /// The task `op.submit` wrote, as its file is after the write, queued or not: a moved task
+    /// has a new UID. Absent for a delete and in every other answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<Created>,
     /// What the write changed from what was asked, for the user (the new format; absent
     /// when there is nothing to say).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
