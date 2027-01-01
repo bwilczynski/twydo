@@ -412,15 +412,21 @@ fn each_view_gives_its_reason() {
 }
 
 #[test]
-fn an_open_sibling_of_a_done_task_hides_under_a_collapsed_parent() {
+fn a_draft_hides_once_its_collapsed_parent_is_open_again() {
     let env = Env::new();
     let mut a = env.app(View::List("work".into()));
-    let i = a.snapshot.find("Book hotel").unwrap();
-    a.snapshot.tasks[i].status = twydo_core::model::Status::Completed;
-    a.snapshot.tasks[i].completed = a.snapshot.tasks[i].due.clone();
     a.expansion = Default::default();
+    let hotel = a.snapshot.find("Book hotel").unwrap();
+    let parent = a.snapshot.parent(hotel).unwrap();
+    let open = a.snapshot.tasks[parent].clone();
+    // An open subtask of a closed parent has a row of its own, and so has one added there.
+    let due = a.snapshot.tasks[hotel].due.clone();
+    a.snapshot.tasks[parent].status = twydo_core::model::Status::Completed;
+    a.snapshot.tasks[parent].completed = due;
     select(&mut a, "Book hotel");
     press(&mut a, "oBook train");
+    assert_eq!(a.draft().unwrap().hidden, None);
+    a.snapshot.tasks[parent] = open;
     let why = a.draft().unwrap().hidden;
     assert_eq!(why.as_deref(), Some("its parent is collapsed"));
 }

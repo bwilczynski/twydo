@@ -586,15 +586,20 @@ fn a_subtask_with_a_row_of_its_own_keeps_its_group_and_does_not_move() {
         ("trip", "Trip pack", "", ""),
         ("bag", "Pack bag", "trip", ""),
         ("old", "Pack old", "trip", DONE),
+        ("home", "Pack up", "", DONE),
+        ("left", "Pack left", "home", ""),
     ]);
     let mut a = env.app(View::All);
     filter(&mut a, "pack");
-    assert_eq!(uids(&a), ["trip", "bag", "old"]);
-    assert!(!line(&mut a, "Pack bag").0.contains('↳'));
-    let (l, at) = line(&mut a, "Pack old");
-    assert!(l.contains("↳ Trip pack"), "{l}");
-    assert_eq!(at + 2, line(&mut a, "Pack bag").1);
-    select(&mut a, "old");
+    // A closed subtask is beneath its open parent, an open one of a closed parent is not.
+    assert_eq!(uids(&a), ["left", "trip", "bag", "old", "home"]);
+    for nested in ["Pack bag", "Pack old"] {
+        assert!(!line(&mut a, nested).0.contains('↳'));
+    }
+    let (l, at) = line(&mut a, "Pack left");
+    assert!(l.contains("↳ Pack up"), "{l}");
+    assert!(at < line(&mut a, "Pack up").1);
+    select(&mut a, "left");
     assert_eq!(press(&mut a, "K"), Outcome::Continue);
     assert!(a.message.as_deref().unwrap().contains("reorder nested"));
 }
@@ -834,16 +839,18 @@ fn a_move_that_became_possible_unseen_is_dropped() {
     assert_eq!(crossed(&mut a, &drawn, "J"), Outcome::Continue);
     op(a.key_at(key('J'), now()));
 
-    // The next row becomes a sibling when it is reopened.
+    // The next row becomes a sibling when it is completed like its parent.
     let env = Env::new(&[
-        ("trip", "Trip", "", ""),
-        ("one", "Pack one", "trip", ""),
-        ("two", "Pack two", "trip", DONE),
+        ("trip", "Trip", "", DONE),
+        ("one", "Pack one", "trip", DONE),
+        ("two", "Pack two", "trip", ""),
     ]);
     let mut a = env.app(View::All);
     filter(&mut a, "pack");
+    assert_eq!(uids(&a), ["two", "one"]);
+    select(&mut a, "one");
     let drawn = a.drawn();
-    env.write(2, &("two", "Pack two", "trip", ""));
+    env.write(2, &("two", "Pack two", "trip", DONE));
     a.reload(env.snapshot());
     assert_eq!(uids(&a), ["one", "two"]);
     assert_eq!(crossed(&mut a, &drawn, "J"), Outcome::Continue);

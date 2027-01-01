@@ -120,7 +120,7 @@ fn create_top_level() {
 fn create_subtask_appends() {
     let env = OwnEnv::new();
     let mut store = env.store();
-    // sub-1 = 1 and sub-2 = 2 are live; sub-3 = 3 is a copy and is ignored.
+    // sub-1 = 1 and sub-2 = 2 are live; sub-3 = 3 is a copy, shown after them.
     let id = store
         .apply(&env.snap(), &create(Some("parent-1"), "Fourth"), now())
         .unwrap();
@@ -132,7 +132,7 @@ fn create_subtask_appends() {
         .uids[0]
         .clone();
     let made = env.task(&uid);
-    assert_eq!(made.order, Some(3), "highest live sibling + 1");
+    assert_eq!(made.order, Some(4), "highest sibling + 1");
     assert_eq!(made.parent.as_deref(), Some("parent-1"));
     assert!(
         env.file(&format!("work/{uid}.ics"))

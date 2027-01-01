@@ -874,9 +874,9 @@ impl App {
         self.recheck_filter_move();
         self.follow_moved_list();
         self.recheck_found();
-        // Reopening a detached Done child can nest it beneath a collapsed parent.
-        // Reveal its ancestors before restoring the cursor to the reopened task. A `/` filter
-        // shows it without that.
+        // A closed child with a row of its own, whose parent was closed too long ago to show, can
+        // be beneath that parent once the family is reopened. Reveal its ancestors before
+        // restoring the cursor to it. A `/` filter shows it without that.
         if was_closed
             && self.active_filter().is_none()
             && matches!(self.view, View::All | View::List(_))
@@ -1385,7 +1385,8 @@ impl App {
     }
 
     /// The task that `J` (`down`) or `K` moves the nested `row` past: its next visible sibling
-    /// in the same section of `groups`, the visible ones.
+    /// in the same section of `groups`, the visible ones. The closed copies of a repeating
+    /// sibling have no place in the order.
     fn move_past(&self, groups: &[(DateGroup, Vec<Row>)], row: Row, down: bool) -> Option<usize> {
         let parent = self.snapshot.parent(row.task).filter(|_| row.depth > 0)?;
         let holds_row = |rows: &[Row]| rows.iter().any(|r| r.task == row.task);
@@ -1394,6 +1395,7 @@ impl App {
             .iter()
             .filter(|r| r.depth > 0 && self.snapshot.parent(r.task) == Some(parent))
             .map(|r| r.task)
+            .filter(|&t| t == row.task || self.snapshot.tasks[t].copy_of.is_none())
             .collect();
         let at = siblings.iter().position(|&t| t == row.task)?;
         let next = if down { at + 1 } else { at.checked_sub(1)? };

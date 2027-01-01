@@ -300,20 +300,21 @@ fn enter_chain_writes_items_until_the_parent_is_gone() {
         .collect();
     assert_eq!(
         items.iter().map(|t| t.summary.as_str()).collect::<Vec<_>>(),
-        ["Synthetic one", "Synthetic two", "Socks", "Hat", "Able"]
+        [
+            "Synthetic one",
+            "Synthetic two",
+            "Synthetic three",
+            "Socks",
+            "Hat",
+            "Able"
+        ]
     );
     assert_eq!(
-        items[2..]
+        items[3..]
             .iter()
             .map(|t| t.order.unwrap())
             .collect::<Vec<_>>(),
         [1, 2, 3]
-    );
-    assert!(
-        app.visible_rows()
-            .iter()
-            .any(|r| { r.depth == 0 && app.snapshot.tasks[r.task].uid == "fam-3" }),
-        "the completed item remains visible separately in Done"
     );
     assert_eq!(
         app.new_row.as_ref().unwrap().anchor.as_deref(),

@@ -2480,7 +2480,7 @@ fn completing_the_last_open_row_selects_previous_open_work() {
 }
 
 #[test]
-fn completing_an_item_selects_the_next_item_instead_of_done() {
+fn completing_an_item_selects_the_next_item() {
     for view in [View::All, View::List("bills".into())] {
         {
             let kind = "task";
@@ -2519,7 +2519,8 @@ fn completing_an_item_selects_the_next_item_instead_of_done() {
                 child.completed = Some(twydo_core::ical::value::IcalDateTime::Utc(now().to_utc()));
                 a.reload(snapshot_of(r.clone()));
                 assert_eq!(selected_uid(&a), "sv-bills-6", "{view:?}, {kind:?}, {c}");
-                assert_eq!(a.cursor, row);
+                // The completed one stays where it was.
+                assert_eq!(a.cursor, row + 1);
 
                 // Later watcher/sync reloads follow the newly selected item as usual.
                 r.tasks.retain(|t| t.uid != "sv-bills-1");
@@ -2554,53 +2555,38 @@ fn refused_item_completion_preserves_selection_after_reordering() {
 }
 
 #[test]
-fn reopening_detached_child_keeps_selection_under_a_collapsed_parent() {
+fn reopening_a_closed_child_keeps_it_selected_in_its_place() {
     for view in [View::All, View::List("bills".into())] {
-        {
-            let kind = "task";
-            let mut r = report();
-            let parent = r
-                .tasks
-                .iter_mut()
-                .find(|t| t.summary == "Prepare tax return")
-                .unwrap();
-
-            let parent_uid = parent.uid.clone();
-            let child = r
-                .tasks
-                .iter_mut()
-                .find(|t| t.parent.as_deref() == Some(&parent_uid))
-                .unwrap();
-            let uid = child.uid.clone();
-            child.status = twydo_core::model::Status::Completed;
-            child.completed = Some(twydo_core::ical::value::IcalDateTime::Utc(now().to_utc()));
-            let completed = snapshot_of(r);
-            let mut a = App::new(completed.clone(), now());
-            a.view = view.clone();
-            a.cursor = a
-                .visible_rows()
-                .iter()
+        let mut r = report();
+        let uid_of = |r: &twydo_core::vdir::LoadReport, title: &str| {
+            let t = r.tasks.iter().find(|t| t.summary == title).unwrap();
+            t.uid.clone()
+        };
+        let parent = uid_of(&r, "Prepare tax return");
+        let of_parent = |t: &&mut twydo_core::model::Task| t.parent.as_deref() == Some(&*parent);
+        let child = r.tasks.iter_mut().find(of_parent).unwrap();
+        let uid = child.uid.clone();
+        child.status = twydo_core::model::Status::Completed;
+        child.completed = Some(twydo_core::ical::value::IcalDateTime::Utc(now().to_utc()));
+        let mut a = App::new(snapshot_of(r.clone()), now());
+        a.view = view.clone();
+        let at = |a: &App| {
+            let rows = a.visible_rows();
+            rows.iter()
                 .position(|r| a.snapshot.tasks[r.task].uid == uid)
-                .unwrap();
-
-            // An unchanged reload keeps the child detached and its parent collapsed.
-            a.reload(completed.clone());
-            assert_eq!(selected_uid(&a), uid);
-            assert!(!a.expansion.expanded.contains(&parent_uid));
-            assert_eq!(
-                write_op(a.handle_key(key('x'))),
-                Op::Reopen { uid: uid.clone() }
-            );
-            let mut reopened = completed;
-            let child = reopened.find(&uid).unwrap();
-            reopened.tasks[child].status = twydo_core::model::Status::Open;
-            reopened.tasks[child].completed = None;
-            a.reload(reopened);
-
-            assert_eq!(selected_uid(&a), uid, "{view:?}, {kind:?}");
-            assert_eq!(a.visible_rows()[a.cursor].depth, 1);
-            assert!(a.expansion.expanded.contains(&parent_uid));
-        }
+        };
+        assert_eq!(at(&a), None, "{view:?}: its parent is collapsed");
+        a.expansion.open(&parent);
+        a.cursor = at(&a).unwrap();
+        let row = a.cursor;
+        assert_eq!(a.visible_rows()[row].depth, 1);
+        let reopen = write_op(a.handle_key(key('x')));
+        assert_eq!(reopen, Op::Reopen { uid: uid.clone() });
+        let child = r.tasks.iter_mut().find(|t| t.uid == uid).unwrap();
+        child.status = twydo_core::model::Status::Open;
+        child.completed = None;
+        a.reload(snapshot_of(r));
+        assert_eq!((selected_uid(&a), a.cursor), (uid.clone(), row), "{view:?}");
     }
 }
 

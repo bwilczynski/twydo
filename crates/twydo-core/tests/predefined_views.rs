@@ -452,10 +452,10 @@ fn places_tell_apart_separate_and_left_out_children() {
             (0, 1, 1)
         );
     }
-    // A tree puts a closed child in its Done section and leaves older history out.
+    // A tree nests a recently closed child as well and leaves older history out.
     let recent = child("p", 1, completed(Some(day(0)), task("recent")));
     let family = vec![p(), recent, child("p", 2, old())];
-    assert_eq!(places(family, &View::All), (0, 1, 1));
+    assert_eq!(places(family, &View::All), (1, 0, 1));
 }
 
 // ---------- Today ----------
@@ -570,25 +570,44 @@ fn done_groups_by_day_and_reveals_an_open_child() {
 // ---------- trees ----------
 
 #[test]
-fn a_tree_nests_matching_children_across_date_groups() {
+fn a_tree_nests_open_and_recently_closed_children_across_date_groups() {
     let mut tasks = family();
     tasks.push(child("release", 6, completed(Some(day(-30)), task("old"))));
     let s = snap(tasks);
     for v in [View::All, View::List("inbox".into())] {
         assert_eq!(
             view(&s, &v, &["release"]),
-            [
-                (
-                    DateGroup::Tomorrow,
-                    vec![
-                        ("release", 0),
-                        ("notes", 1),
-                        ("follow-up", 1),
-                        ("publish", 1)
-                    ]
-                ),
-                (DateGroup::Done, vec![("outline", 0), ("room", 0)]),
-            ]
+            [(
+                DateGroup::Tomorrow,
+                vec![
+                    ("release", 0),
+                    ("notes", 1),
+                    ("follow-up", 1),
+                    ("publish", 1),
+                    ("outline", 1),
+                    ("room", 1)
+                ]
+            )]
+        );
+        assert_eq!(
+            view(&s, &v, &[]),
+            [(DateGroup::Tomorrow, vec![("release", 0)])]
         );
     }
+}
+
+#[test]
+fn a_tree_keeps_open_children_of_a_closed_parent_out_of_done() {
+    let s = snap(vec![
+        completed(Some(day(0)), task("parent")),
+        child("parent", 1, task("left")),
+        child("parent", 2, completed(Some(day(0)), task("step"))),
+    ]);
+    assert_eq!(
+        view(&s, &View::All, &["parent"]),
+        [
+            (DateGroup::NoDueDate, vec![("left", 0)]),
+            (DateGroup::Done, vec![("parent", 0), ("step", 1)]),
+        ]
+    );
 }

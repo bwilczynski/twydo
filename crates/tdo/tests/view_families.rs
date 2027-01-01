@@ -15,6 +15,7 @@ use tdo::app::{App, Mode, Outcome, Pane};
 use tdo::ui::draw;
 use tdo::write::Request;
 use twydo_core::config::{Config, StorageFormat};
+use twydo_core::edit::Op;
 use twydo_core::store::queue;
 use twydo_core::views::{NEXT_7_DAYS, Snapshot, View};
 
@@ -129,7 +130,6 @@ fn screen(a: &mut App) -> String {
 fn enter_says_where_the_subtasks_are() {
     let parent = || ("p", "", due(0));
     let dated = || ("dated", "p", due(0));
-    let recent = || ("recent", "p", done(1));
     let old = || ("old", "p", done(60));
     let flat = || [View::Today, NEXT_7_DAYS];
     let tree = || [View::All, View::List("home".into())];
@@ -137,9 +137,7 @@ fn enter_says_where_the_subtasks_are() {
         (flat(), vec![parent(), dated()], OWN_ROWS),
         (flat(), vec![parent(), old()], LEFT_OUT),
         (flat(), vec![parent(), dated(), old()], SOME_OF_BOTH),
-        (tree(), vec![parent(), recent()], OWN_ROWS),
         (tree(), vec![parent(), old()], LEFT_OUT),
-        (tree(), vec![parent(), recent(), old()], SOME_OF_BOTH),
     ] {
         let env = Env::new(&tasks);
         for view in views {
@@ -345,6 +343,88 @@ fn the_copy_of_a_repeating_subtask_does_not_take_the_cursor() {
         assert_eq!(titles(&a), rows, "{keys} {filter:?}");
         assert_eq!(a.visible_rows()[1].depth, 1, "its copy");
         assert_eq!(selected(&a), "c-mail", "{keys} {filter:?}");
+    }
+}
+
+#[test]
+fn a_closed_step_stays_in_its_place_in_every_view() {
+    for view in [NEXT_7_DAYS, View::All, View::List("home".into())] {
+        for (keys, mark) in [("x", '✓'), ("X", '✗')] {
+            let env = steps();
+            let mut a = env.app(view.clone(), &["p"]);
+            let rows = uids(&a);
+            select(&mut a, "one");
+            let write = press(&mut a, keys);
+            save(&env, &mut a, write);
+            assert_eq!(uids(&a), rows, "{view:?} {keys}");
+            assert_eq!(selected(&a), "two", "{view:?} {keys}");
+            assert!(screen(&mut a).contains(&format!("{mark} one")));
+        }
+    }
+}
+
+#[test]
+fn a_reopened_family_opens_for_the_selected_subtask() {
+    for view in [View::All, View::List("home".into())] {
+        let env = Env::new(&[
+            ("p", "", done(31)),
+            ("step", "p", done(1)),
+            ("other", "", due(0)),
+        ]);
+        let mut a = env.app(view, &[]);
+        assert_eq!(uids(&a), ["other", "step"]);
+        select(&mut a, "step");
+        env.write(0, "p", "", "");
+        env.write(1, "step", "p", "");
+        a.reload(env.snapshot());
+        assert_eq!(uids(&a), ["other", "p", "step"]);
+        assert_eq!(selected(&a), "step");
+    }
+}
+
+#[test]
+fn a_new_subtask_is_saved_below_the_copy_of_one_that_left() {
+    for keys in ["o", "O", "a"] {
+        let env = Env::new(&[("p", "", due(0)), ("one", "p", String::new())]);
+        env.write(3, "copy", "p", &(done(0) + "X-TWYDO-COPY-OF:gone\r\n"));
+        let mut a = env.app(View::All, &["p"]);
+        select(&mut a, "copy");
+        press(&mut a, &format!("{keys}New"));
+        let write = code(&mut a, KeyCode::Enter);
+        save(&env, &mut a, write);
+        code(&mut a, KeyCode::Esc);
+        assert_eq!(titles(&a), ["p", "one", "copy", "New"], "{keys}");
+    }
+}
+
+#[test]
+fn moving_and_adding_pass_over_the_copies_of_a_repeating_subtask() {
+    let copy = || done(0) + "X-TWYDO-COPY-OF:b\r\n";
+    for view in [NEXT_7_DAYS, View::All] {
+        let env = Env::new(&[
+            ("p", "", due(0)),
+            ("a", "p", String::new()),
+            ("a-copy", "p", copy()),
+            ("b", "p", String::new()),
+        ]);
+        let mut a = env.app(view, &["p"]);
+        assert_eq!(uids(&a), ["p", "a", "a-copy", "b"]);
+        for (uid, k, anchor) in [("a", "J", "b"), ("b", "K", "a")] {
+            select(&mut a, uid);
+            let outcome = press(&mut a, k);
+            let Request::Apply(Op::Reorder { anchor: to, .. }) = written(&a, outcome) else {
+                panic!("no move")
+            };
+            assert_eq!(to, anchor);
+            a.write_finished(Err("not sent".into()));
+        }
+        // Beside a copy a new subtask goes to the end, as with `a`.
+        select(&mut a, "a-copy");
+        press(&mut a, "oNew");
+        let write = code(&mut a, KeyCode::Enter);
+        save(&env, &mut a, write);
+        code(&mut a, KeyCode::Esc);
+        assert_eq!(titles(&a), ["p", "a", "a-copy", "b", "New"]);
     }
 }
 

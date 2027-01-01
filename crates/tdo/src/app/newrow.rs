@@ -54,6 +54,13 @@ impl App {
     /// task is an item, else a task for the current view (§3.1).
     pub(super) fn open_new_row(&mut self, below: bool) {
         let selected = self.selected();
+        // Nothing can be put beside a copy, which has no place among its siblings.
+        if let Some(i) = selected
+            && self.snapshot.tasks[i].copy_of.is_some()
+            && self.snapshot.parent(i).is_some()
+        {
+            return self.add_subtask(i);
+        }
         let target = match selected.and_then(|i| self.snapshot.parent(i)) {
             Some(p) => self.item_target(p),
             None => NewTarget {

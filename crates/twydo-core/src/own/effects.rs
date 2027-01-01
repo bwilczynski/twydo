@@ -471,12 +471,12 @@ impl<'a> Cx<'a> {
 
     /// The rank a new subtask of `members`' parent takes, and the sibling that sets it.
     pub(super) fn next_rank(&self, members: &[usize]) -> Result<(i64, Option<usize>), Blocked> {
-        // A subtask without a number is shown as if it had 0.
-        let top = self
-            .live(members)
-            .into_iter()
-            .map(|j| (self.task(j).order.unwrap_or(0), j))
-            .max_by_key(|&(o, _)| o);
+        // A subtask without a number is shown as if it had 0. Copies count, since they are shown
+        // at the number they had; a live sibling with the same one goes first.
+        let top = members
+            .iter()
+            .map(|&j| (self.task(j).order.unwrap_or(0), j))
+            .max_by_key(|&(o, j)| (o, self.role(j) != Role::Copy));
         match top {
             None => Ok((1, None)),
             Some((o, j)) => match o.checked_add(1) {
