@@ -35,7 +35,7 @@ pub(crate) use hint::Offer;
 pub use lookup::{DaemonLookup, FileLookup, Lookup};
 pub use recovery::{Confirmation, RecoveryPanel};
 pub use sync_activity::SyncActivity;
-pub use sync_state::ClientSync;
+pub use sync_state::{ClientSync, missing_lists};
 
 pub use filters::{FilterMove, FilterResults, Found, NotSaved};
 pub use list_move::ListMove;

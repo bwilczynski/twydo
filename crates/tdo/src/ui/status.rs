@@ -15,7 +15,7 @@ use twydo_daemon::protocol::methods::WireCollState;
 use twydo_daemon::server::sessions::QUEUED;
 
 use super::{NO_DUE, dim, flatten, hint, keys, list_name, tasks, theme, truncate, view_name};
-use crate::app::{App, Draft, FOLLOW, Follow, Mode, Pane};
+use crate::app::{App, Draft, FOLLOW, Follow, Mode, Pane, missing_lists};
 use crate::form::{EditForm, Field, Spot};
 use crate::lineedit;
 
@@ -714,10 +714,7 @@ fn sync_segment(app: &App) -> Vec<(String, Style)> {
     if let Some(label) = &activity {
         out.push((label.clone(), theme::accent()));
     }
-    let missing = s.collections.iter().find(|(_, state)| {
-        matches!(state,
-        WireCollState::Error { message } if message.trim_end_matches(';').ends_with("Not Found"))
-    });
+    let missing = missing_lists(s).next();
     if activity.is_some() && (missing.is_some() || s.last_error.is_some()) {
         out.push((" · ".into(), Style::new()));
     }

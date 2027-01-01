@@ -131,6 +131,18 @@ pub fn force_name<'a>(
     }
 }
 
+/// The line on a list the server did not find, after the list's name.
+fn missing(coll: &str) -> String {
+    format!(
+        "({coll}): server returned Not Found; if you deleted this list on another device, run :forget-list to choose a list (or :forget-list {coll})"
+    )
+}
+
+/// Whether `problem` is the line of [`Messages::problems`] on the missing list `coll`.
+pub fn is_missing(problem: &str, coll: &str) -> bool {
+    problem.starts_with("list \"") && problem.ends_with(&format!("\" {}", missing(coll)))
+}
+
 /// One line per thing the user should know about after a run.
 fn problems(r: &RunReport, names: &BTreeMap<String, String>) -> Vec<String> {
     let mut out = Vec::new();
@@ -140,10 +152,7 @@ fn problems(r: &RunReport, names: &BTreeMap<String, String>) -> Vec<String> {
             CollState::Error { message }
                 if message.trim_end_matches(';').ends_with("Not Found") =>
             {
-                out.push(format!(
-                    "list {:?} ({coll}): server returned Not Found; if you deleted this list on another device, run :forget-list to choose a list (or :forget-list {coll})",
-                    name_of(names, coll)
-                ));
+                out.push(format!("list {:?} {}", name_of(names, coll), missing(coll)));
             }
             CollState::Error { .. } if r.transient.is_some() => {}
             CollState::EmptiedLocal | CollState::EmptiedRemote => {
@@ -259,6 +268,9 @@ mod tests {
         let names = BTreeMap::from([("c1".into(), "Old Projects".into())]);
         let text = problems(&r, &names).join("\n");
         assert!(text.contains("Old Projects"), "{text}");
+        let lines = problems(&r, &names);
+        assert!(is_missing(&lines[0], "c1") && is_missing(&lines[1], "c2"));
+        assert!(!is_missing(&lines[0], "c2"));
         assert!(text.contains(":forget-list c1"), "{text}");
         assert!(text.contains(":forget-list c2"), "{text}");
         assert!(text.contains(":forget-list to choose a list"), "{text}");
