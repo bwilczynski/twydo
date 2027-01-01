@@ -446,3 +446,167 @@ fn a_record_nobody_may_read_marks_everything_and_stops_no_backup() {
     let d = capture(&writer.lock_waiting().unwrap(), Reason::Auto, now()).unwrap();
     assert!(affected(&d).contains(&"*"));
 }
+
+/// Applies [`retitle`], as an ordinary edit does.
+fn applied(env: &OwnEnv) -> String {
+    let id = env.crash_during(&retitle(env), 2, now());
+    let writer = twydo_core::store::Writer::open(&env.cfg).unwrap();
+    writer.lock_waiting().unwrap().recover().unwrap();
+    assert_eq!(stage(env, &id), Stage::Applied);
+    id
+}
+
+fn stage(env: &OwnEnv, id: &str) -> Stage {
+    let journal = Journal::open(&env.state).unwrap();
+    journal.get(id).unwrap().unwrap().stage
+}
+
+fn delete_list(env: &OwnEnv, list: &str) -> twydo_core::retired::Backup {
+    let p = twydo_core::retired::preview(&env.cfg, list).unwrap();
+    twydo_core::retired::forget(&env.cfg, &p, now()).unwrap()
+}
+
+#[test]
+fn a_synced_edit_is_not_in_doubt_after_its_list_is_deleted() {
+    let env = env();
+    let id = applied(&env);
+    let journal = Journal::open(&env.state).unwrap();
+    journal.mark_synced(&id, now()).unwrap();
+    let b = delete_list(&env, "home");
+    assert_eq!(stage(&env, &id), Stage::Abandoned);
+    // The entry itself says so, also without the copy of the list.
+    fs::remove_dir_all(env.state.join("retired").join(&b.id)).unwrap();
+    assert!(affected(&backup(&env)).is_empty());
+    assert!(unclear(&env.vdir, &env.state).unwrap().is_empty());
+}
+
+#[test]
+fn an_applied_edit_that_never_synced_is_not_in_doubt_after_its_list_is_deleted() {
+    let env = env();
+    let id = applied(&env);
+    let b = delete_list(&env, "home");
+    assert_eq!(stage(&env, &id), Stage::Abandoned);
+    assert!(affected(&backup(&env)).is_empty());
+    // Remembered: the copy of the list is not needed again.
+    fs::remove_dir_all(env.state.join("retired").join(&b.id)).unwrap();
+    assert!(affected(&backup(&env)).is_empty());
+}
+
+#[test]
+fn an_operation_abandoned_halfway_stays_in_doubt_after_its_list_is_deleted() {
+    let env = env();
+    let id = abandoned(&env);
+    delete_list(&env, "home");
+    assert_eq!(affected(&backup(&env)), ["home/a.ics", "home/b.ics"]);
+    settle(&env.vdir, &env.state, &id).unwrap();
+    assert!(affected(&backup(&env)).is_empty());
+}
+
+#[test]
+fn an_operation_unfinished_when_its_list_was_deleted_stays_in_doubt() {
+    // An edit, and a create: without the list, its files look like none was ever written.
+    for create in [false, true] {
+        let env = env();
+        let mut e = retitle(&env);
+        if create {
+            for (w, uid) in e.writes.iter_mut().zip(["x", "y"]) {
+                w.path = format!("home/{uid}.ics");
+                w.before = None;
+            }
+        }
+        let b = delete_list(&env, "home");
+        // As a crash during the removal leaves it, with the operation still open.
+        let record = env.state.join("retired").join(&b.id).join("backup.json");
+        let text = fs::read_to_string(&record).unwrap();
+        let text = text.replace("\"retired\": true", "\"retired\": false");
+        fs::write(&record, text).unwrap();
+        let id = env.crash_during(&e, 0, now());
+        let d = backup(&env);
+        assert_eq!(stage(&env, &id), Stage::Abandoned);
+        let paths: Vec<_> = e.writes.iter().map(|w| w.path.as_str()).collect();
+        assert_eq!(affected(&d), paths, "create: {create}");
+        assert!(d.files.contains_key(&format!("evidence/journal/{id}.json")));
+    }
+}
+
+#[test]
+fn a_move_abandoned_halfway_stays_in_doubt_after_its_old_list_is_deleted() {
+    // Entries written before `cut` existed have only the copy of the list to say so.
+    for marked in [true, false] {
+        let env = env();
+        let text = env.file("home/a.ics");
+        let mut e = retitle(&env);
+        e.kind = "move".into();
+        e.writes = vec![
+            Write {
+                path: "work/x.ics".into(),
+                before: None,
+                after: Some(ics("x", "Synthetic A")),
+            },
+            Write {
+                path: "home/a.ics".into(),
+                before: Some(text),
+                after: None,
+            },
+        ];
+        let id = env.crash_during(&e, 1, now());
+        let writer = twydo_core::store::Writer::open(&env.cfg).unwrap();
+        writer.lock_waiting().unwrap().abandon(&id).unwrap();
+        delete_list(&env, "home");
+        if !marked {
+            let file = env.state.join(format!("journal/{id}.json"));
+            let mut raw: serde_json::Value =
+                serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            assert!(raw.as_object_mut().unwrap().remove("cut").is_some());
+            fs::write(&file, serde_json::to_vec(&raw).unwrap()).unwrap();
+        }
+        // A copy that cannot be read for a while settles nothing for good.
+        let other = env.state.join("retired/unreadable");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("backup.json"), "{").unwrap();
+        let writer = twydo_core::store::Writer::open(&env.cfg).unwrap();
+        let d = capture(&writer.lock_waiting().unwrap(), Reason::Auto, now()).unwrap();
+        assert_eq!(affected(&d), ["*", "work/x.ics"], "marked: {marked}");
+        fs::remove_dir_all(&other).unwrap();
+        assert_eq!(affected(&backup(&env)), ["work/x.ics"], "marked: {marked}");
+    }
+}
+
+#[test]
+fn a_list_removal_resumed_after_a_crash_keeps_what_was_in_doubt_and_only_that() {
+    for finished in [true, false] {
+        let env = env();
+        let id = if finished {
+            applied(&env)
+        } else {
+            abandoned(&env)
+        };
+        let entry = env.state.join(format!("journal/{id}.json"));
+        let entry_then = fs::read(&entry).unwrap();
+        let home = ["a", "b", "c"].map(|u| format!("home/{u}.ics"));
+        let files_then = home.each_ref().map(|f| env.file(f));
+        let b = delete_list(&env, "home");
+        // Back to where the copy was published and nothing removed yet.
+        fs::write(&entry, entry_then).unwrap();
+        fs::create_dir(env.vdir.join("home")).unwrap();
+        for (f, text) in home.iter().zip(files_then) {
+            fs::write(env.vdir.join(f), text).unwrap();
+        }
+        let record = env.state.join("retired").join(&b.id).join("backup.json");
+        let text = fs::read_to_string(&record).unwrap();
+        assert!(text.contains("\"retired\": true"), "{text}");
+        let text = text.replace("\"retired\": true", "\"retired\": false");
+        fs::write(&record, text).unwrap();
+        let d = backup(&env);
+        assert!(!env.vdir.join("home").exists());
+        assert_eq!(stage(&env, &id), Stage::Abandoned);
+        let expected: &[&str] = if finished {
+            &[]
+        } else {
+            &["home/a.ics", "home/b.ics"]
+        };
+        assert_eq!(affected(&d), expected, "finished: {finished}");
+        let evidence = format!("evidence/journal/{id}.json");
+        assert_eq!(d.files.contains_key(&evidence), !finished);
+    }
+}
