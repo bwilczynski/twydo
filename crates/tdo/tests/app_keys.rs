@@ -1766,8 +1766,8 @@ fn write_req(o: Outcome) -> Request {
     }
 }
 
-/// The report after "Pay rent" (repeating) was completed: 2Do's live task keeps its UID and
-/// moves to its next due date.
+/// The report after "Pay rent" (repeating) was completed: the live task keeps its UID and
+/// moves to its next occurrence.
 fn rent_advanced() -> twydo_core::vdir::LoadReport {
     let mut r = report();
     let rent = r
@@ -1775,6 +1775,7 @@ fn rent_advanced() -> twydo_core::vdir::LoadReport {
         .iter_mut()
         .find(|t| t.summary == "Pay rent")
         .unwrap();
+    rent.occurrence = Some("second".into());
     rent.due = Some(twydo_core::ical::value::IcalDateTime::Date(
         chrono::NaiveDate::from_ymd_opt(2026, 12, 7).unwrap(),
     ));

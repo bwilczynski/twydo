@@ -354,6 +354,9 @@ impl App {
 
     /// The queued writes `ids` were refused: nothing said or awaited of them holds.
     pub fn writes_refused(&mut self, ids: &[&str]) {
+        self.closings_refused(
+            |w| matches!(w, super::ClosingWrite::Queued(id) if ids.contains(&id.as_str())),
+        );
         let is = |id: &String| ids.contains(&id.as_str());
         if self
             .awaited

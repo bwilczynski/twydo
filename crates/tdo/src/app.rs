@@ -358,10 +358,11 @@ pub struct App {
     pub(crate) rows_hidden: Cell<bool>,
     /// The last frame had no room for a sidebar row.
     pub(crate) sidebar_hidden: Cell<bool>,
-    /// A task being completed. Keep the cursor's row on the next reload
-    /// instead of following its UID into Done or to the next occurrence's date.
-    /// Cleared by [`App::write_refused`]: after a refused write the task is still open.
-    completing: Option<String>,
+    /// The tasks being completed or cancelled, until a reload shows it: then the cursor goes on
+    /// with the next open task instead of following the UID into Done or to the next occurrence.
+    closing: Vec<Closing>,
+    /// Where the cursor was before it went on, until a key comes.
+    went_on: Option<WentOn>,
     /// Said once the write in flight succeeds.
     once_note: Option<OnceNote>,
     /// By UID, the row as it was when a write of it was queued, until it shows anything else.
@@ -413,6 +414,39 @@ const MESSAGE_SECS: i64 = 5;
 fn holds(t: &Task, needle: &str) -> bool {
     let has = |text: &str| text.to_lowercase().contains(needle);
     has(&t.summary) || t.description.as_deref().is_some_and(has)
+}
+
+/// An occurrence of a task that keys complete or cancel.
+#[derive(Debug)]
+struct Closing {
+    uid: String,
+    /// The stamp of the occurrence; none before the task first advanced.
+    occurrence: Option<String>,
+    /// The writes that close it, without the refused ones.
+    writes: Vec<ClosingWrite>,
+}
+
+#[derive(Debug, PartialEq)]
+enum ClosingWrite {
+    /// Not answered yet; at most one is.
+    Sent,
+    Made,
+    /// Waits as the item with this id, which can still be refused.
+    Queued(String),
+}
+
+impl Closing {
+    /// Whether `t` is the task with this occurrence still open.
+    fn is_open(&self, t: &Task) -> bool {
+        t.uid == self.uid && t.status == Status::Open && t.occurrence == self.occurrence
+    }
+}
+
+/// A closed task that the cursor left for the next one.
+#[derive(Debug)]
+struct WentOn {
+    closing: Closing,
+    from: TaskFile,
 }
 
 /// Whether the pending key `c` stands for a question in the message.
@@ -499,7 +533,8 @@ impl App {
             size: (u16::MAX, u16::MAX),
             details_scroll: 0,
             details_uid: None,
-            completing: None,
+            closing: Vec::new(),
+            went_on: None,
             once_note: None,
             own_queued: HashMap::new(),
             conflict_hidden: Cell::new(false),
@@ -610,6 +645,59 @@ impl App {
             let t = &self.snapshot.tasks[r.task];
             (t.uid.clone(), t.path.clone())
         })
+    }
+
+    /// The open tasks on screen other than `uid`, nearest first: those below the cursor, then
+    /// those above it.
+    fn open_rows_around(&self, uid: &str) -> Vec<TaskFile> {
+        let rows = self.visible_rows();
+        let (above, below) = rows.split_at(self.cursor.min(rows.len()));
+        let around = below.iter().chain(above.iter().rev());
+        around
+            .map(|r| &self.snapshot.tasks[r.task])
+            .filter(|t| t.status == Status::Open && t.uid != uid)
+            .map(|t| (t.uid.clone(), t.path.clone()))
+            .collect()
+    }
+
+    /// Whether `t`, which has the UID of `file`, is its task: in that file, or in another one when
+    /// that is gone.
+    fn is_file(&self, t: &Task, (uid, path): &TaskFile) -> bool {
+        let mut tasks = self.snapshot.tasks.iter();
+        t.path == *path || !tasks.any(|t| t.uid == *uid && t.path == *path)
+    }
+
+    /// Once every write that closed the task the cursor went on from was refused: back to it, as
+    /// soon as its occurrence is open again.
+    fn return_from_refused_closing(&mut self) {
+        let refused = |w: &mut WentOn| {
+            let mut tasks = self.snapshot.tasks.iter();
+            w.closing.writes.is_empty() && tasks.any(|t| w.closing.is_open(t))
+        };
+        let Some(WentOn { closing, from }) = self.went_on.take_if(refused) else {
+            return;
+        };
+        let rows = self.visible_rows();
+        if rows
+            .iter()
+            .any(|r| closing.is_open(&self.snapshot.tasks[r.task]))
+        {
+            self.restore_file(Some(from));
+        }
+    }
+
+    /// The writes that `refused` holds for close nothing.
+    fn closings_refused(&mut self, refused: impl Fn(&ClosingWrite) -> bool) {
+        for c in self.all_closings() {
+            c.writes.retain(|w| !refused(w));
+        }
+        self.closing.retain(|c| !c.writes.is_empty());
+        self.return_from_refused_closing();
+    }
+
+    fn all_closings(&mut self) -> impl Iterator<Item = &mut Closing> {
+        let went_on = self.went_on.as_mut().map(|w| &mut w.closing);
+        self.closing.iter_mut().chain(went_on)
     }
 
     /// Put the cursor back on the task of `file`, or on its UID when the file is gone. A file
@@ -735,10 +823,19 @@ impl App {
         let was_closed = self
             .cursor_row()
             .is_some_and(|r| self.snapshot.tasks[r.task].status != Status::Open);
-        let completing = self.completing.take();
-        let file = self
-            .selected_file()
-            .filter(|(u, _)| completing.as_ref() != Some(u));
+        let file = self.selected_file();
+        let (seen, waiting) = std::mem::take(&mut self.closing)
+            .into_iter()
+            .partition(|c| !s.tasks.iter().any(|t| c.is_open(t)));
+        self.closing = waiting;
+        let seen: Vec<Closing> = seen;
+        let on = |c: &Closing| file.as_ref().is_some_and(|(uid, _)| *uid == c.uid);
+        let closed = seen.into_iter().find(on);
+        let next_open = closed.as_ref().map(|c| self.open_rows_around(&c.uid));
+        if let (Some(closing), Some(from)) = (closed, file.clone()) {
+            self.went_on = Some(WentOn { closing, from });
+        }
+        let file = file.filter(|_| next_open.is_none());
         let uid = file.as_ref().map(|(u, _)| u.clone());
         let side = self.sidebar_items().get(self.sidebar_cursor).cloned();
         self.snapshot = s;
@@ -794,8 +891,22 @@ impl App {
         }
         self.restore_file(file);
         self.follow_lost(uid);
-        // At the end of unfinished work, prefer the previous open row to entering Done.
-        if completing.is_some()
+        // After closing work, go on with the next open task of the order before, else the one
+        // ahead of it.
+        let goes_on = next_open.is_some();
+        let next = next_open.and_then(|files| {
+            let rows = self.visible_rows();
+            let row_of = |file: &TaskFile| {
+                rows.iter().position(|r| {
+                    let t = &self.snapshot.tasks[r.task];
+                    t.status == Status::Open && t.uid == file.0 && self.is_file(t, file)
+                })
+            };
+            files.iter().find_map(row_of)
+        });
+        if let Some(next) = next {
+            self.cursor = next;
+        } else if goes_on
             && self
                 .cursor_row()
                 .is_some_and(|r| self.snapshot.tasks[r.task].status != Status::Open)
@@ -806,6 +917,7 @@ impl App {
         {
             self.cursor = row;
         }
+        self.return_from_refused_closing();
         self.drop_question_from_before_a_restart();
         self.return_from_refused_clone();
         if let Some(uid) = self.cloning.take() {
@@ -1904,20 +2016,45 @@ impl App {
         }
     }
 
-    /// Remember a completed or cancelled task that should leave the cursor in place on reload.
+    /// Remember a task to go on from once it shows as completed or cancelled.
     fn note_completion(&mut self, req: &Request) {
-        self.completing = match req {
+        let uid = match req {
             Request::Apply(
                 Op::Complete { uid } | Op::CompleteCancelRest { uid } | Op::Cancel { uid },
             ) => Some(uid.clone()),
             _ => None,
         };
+        // One write is in flight at a time, so an earlier one is no longer.
+        self.closing_answered(None);
+        let Some(uid) = uid else { return };
+        let Some(i) = self.snapshot.find(&uid) else {
+            return;
+        };
+        let task = &self.snapshot.tasks[i];
+        if let Some(c) = self.closing.iter_mut().find(|c| c.is_open(task)) {
+            c.writes.push(ClosingWrite::Sent);
+        } else {
+            self.closing.push(Closing {
+                uid,
+                occurrence: task.occurrence.clone(),
+                writes: vec![ClosingWrite::Sent],
+            });
+        }
     }
 
     /// The write just made was refused. Call it before the reload that follows, so that
     /// reload keeps the cursor on the selected task, which nothing has changed.
     pub fn write_refused(&mut self) {
-        self.completing = None;
+        self.closings_refused(|w| *w == ClosingWrite::Sent);
+    }
+
+    /// The write in flight was made, or waits as the item `queued`.
+    fn closing_answered(&mut self, queued: Option<&String>) {
+        for w in self.all_closings().flat_map(|c| &mut c.writes) {
+            if *w == ClosingWrite::Sent {
+                *w = queued.map_or(ClosingWrite::Made, |id| ClosingWrite::Queued(id.clone()));
+            }
+        }
     }
 
     /// A write requested by [`Outcome::Write`] ended: show its result.
@@ -1928,6 +2065,7 @@ impl App {
 
     /// [`App::write_finished`] with what else the answer said.
     pub fn write_answered(&mut self, result: Result<String, String>, written: Written) {
+        self.closing_answered(written.queued.as_ref());
         self.picker = None;
         self.tasks_moved(&written.moved);
         let sent = self.sent.take();

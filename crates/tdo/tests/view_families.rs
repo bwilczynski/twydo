@@ -1,14 +1,19 @@
-//! Families in the flat views: what `Enter` says when nothing nests, and the parent a row names.
+//! Families in the flat views: what `Enter` says when nothing nests, the parent a row names, and
+//! where the cursor goes when work is closed. Writes go through a daemon, so dates are real.
+
+mod common;
 
 use std::fs;
 
 use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
+use common::WriteDaemon;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tdo::app::{App, Mode, Outcome, Pane};
 use tdo::ui::draw;
+use tdo::write::Request;
 use twydo_core::config::{Config, StorageFormat};
 use twydo_core::store::queue;
 use twydo_core::views::{NEXT_7_DAYS, Snapshot, View};
@@ -222,4 +227,327 @@ fn a_saved_filter_shows_old_closed_work_only_where_it_matches() {
     // Coming back, the family is collapsed again.
     go(&mut a, &week);
     assert_eq!(uids(&a), ["parent"]);
+}
+
+// ---------- the cursor after closing work ----------
+
+fn written(a: &App, outcome: Outcome) -> Request {
+    match outcome {
+        Outcome::Write(request) => request,
+        o => panic!("nothing written: {o:?} {:?}", a.message),
+    }
+}
+
+/// Write what the key asked for and reload, as the loop does.
+fn save(env: &Env, a: &mut App, outcome: Outcome) {
+    let request = written(a, outcome);
+    let daemon = WriteDaemon::start(env.cfg.clone());
+    let result = daemon.run(&request);
+    assert!(result.is_ok(), "{result:?}");
+    common::answer_with(a, daemon.snapshot(), result);
+}
+
+/// The rows by title, which a copy of a repeating task keeps.
+fn titles(a: &App) -> Vec<String> {
+    let rows = a.visible_rows();
+    let title = |t: usize| a.snapshot.tasks[t].summary.clone();
+    rows.iter().map(|r| title(r.task)).collect()
+}
+
+fn selected(a: &App) -> &str {
+    &a.snapshot.tasks[a.selected().expect("a selected task")].uid
+}
+
+/// A parent due today with open steps, and a task after it.
+fn steps() -> Env {
+    Env::new(&[
+        ("before", "", due(-1)),
+        ("p", "", due(0)),
+        ("one", "p", String::new()),
+        ("two", "p", String::new()),
+        ("zebra", "", due(0)),
+    ])
+}
+
+#[test]
+fn closing_a_step_that_stays_in_sight_goes_on_with_the_next_one() {
+    for (keys, view) in [("x", NEXT_7_DAYS), ("X", NEXT_7_DAYS), ("x", View::Today)] {
+        let env = steps();
+        let mut a = env.app(view, &["p"]);
+        let rows = ["before", "p", "one", "two", "zebra"];
+        assert_eq!(uids(&a), rows);
+        for (step, next) in [("one", "two"), ("two", "zebra")] {
+            select(&mut a, step);
+            let write = press(&mut a, keys);
+            save(&env, &mut a, write);
+            assert_eq!(
+                (uids(&a), selected(&a)),
+                (rows.map(String::from).to_vec(), next)
+            );
+        }
+        // Nothing open below: the nearest one above, past the closed steps.
+        let write = press(&mut a, keys);
+        save(&env, &mut a, write);
+        assert_eq!(selected(&a), "p", "{keys}");
+    }
+}
+
+#[test]
+fn a_closed_subtask_that_moves_up_under_its_parent_keeps_the_next_task_selected() {
+    for (keys, filter) in [("x", ""), ("X", ""), ("x", "a"), ("X", "a")] {
+        let env = Env::new(&[
+            ("a-parent", "", due(0)),
+            ("a-plain", "", due(0)),
+            ("b-bag", "a-parent", due(1)),
+            ("c-mail", "", due(1)),
+            ("d-last", "", due(2)),
+        ]);
+        let mut a = env.app(NEXT_7_DAYS, &["a-parent"]);
+        if !filter.is_empty() {
+            press(&mut a, "/");
+            press(&mut a, filter);
+            code(&mut a, KeyCode::Enter);
+        }
+        let rows = ["a-parent", "a-plain", "b-bag", "c-mail", "d-last"];
+        assert_eq!(uids(&a), rows);
+        select(&mut a, "b-bag");
+        let write = press(&mut a, keys);
+        save(&env, &mut a, write);
+        let rows = ["a-parent", "b-bag", "a-plain", "c-mail", "d-last"];
+        assert_eq!(uids(&a), rows, "{keys} {filter:?}");
+        assert_eq!(selected(&a), "c-mail", "{keys} {filter:?}");
+        select(&mut a, "d-last");
+        let write = press(&mut a, keys);
+        save(&env, &mut a, write);
+        assert_eq!(selected(&a), "c-mail", "{keys} {filter:?}");
+    }
+}
+
+#[test]
+fn the_copy_of_a_repeating_subtask_does_not_take_the_cursor() {
+    for (keys, filter) in [("x", ""), ("X", ""), ("x", "a"), ("X", "a")] {
+        let env = Env::new(&[
+            ("a-parent", "", due(0)),
+            ("b-water", "a-parent", due(1) + "RRULE:FREQ=DAILY\r\n"),
+            ("c-mail", "", due(1)),
+            ("d-last", "", due(6)),
+        ]);
+        let mut a = env.app(NEXT_7_DAYS, &["a-parent"]);
+        if !filter.is_empty() {
+            press(&mut a, "/");
+            press(&mut a, filter);
+            code(&mut a, KeyCode::Enter);
+        }
+        select(&mut a, "b-water");
+        let write = press(&mut a, keys);
+        save(&env, &mut a, write);
+        let rows = ["a-parent", "b-water", "c-mail", "b-water", "d-last"];
+        assert_eq!(titles(&a), rows, "{keys} {filter:?}");
+        assert_eq!(a.visible_rows()[1].depth, 1, "its copy");
+        assert_eq!(selected(&a), "c-mail", "{keys} {filter:?}");
+    }
+}
+
+#[test]
+fn a_snapshot_from_before_the_write_leaves_the_cursor_on_its_task() {
+    let env = steps();
+    let mut a = env.app(NEXT_7_DAYS, &["p"]);
+    select(&mut a, "one");
+    let request = press(&mut a, "x");
+    let request = written(&a, request);
+    // Another change is published first.
+    env.write(9, "early", "", &due(-2));
+    a.reload(env.snapshot());
+    assert_eq!((uids(&a)[0].as_str(), selected(&a)), ("early", "one"));
+    let daemon = WriteDaemon::start(env.cfg.clone());
+    let result = daemon.run(&request);
+    common::answer_with(&mut a, daemon.snapshot(), result);
+    assert_eq!(selected(&a), "two");
+}
+
+/// `x` on `one` of [`steps`], not answered yet.
+fn closing_one(env: &Env) -> (App, Request) {
+    let mut a = env.app(NEXT_7_DAYS, &["p"]);
+    select(&mut a, "one");
+    let outcome = press(&mut a, "x");
+    let request = written(&a, outcome);
+    (a, request)
+}
+
+/// The answer to a write that waits as the item `id`.
+fn waits(a: &mut App, id: &str) {
+    let answer = tdo::app::Written {
+        queued: Some(id.into()),
+        ..Default::default()
+    };
+    a.write_answered(Ok("Done".into()), answer);
+}
+
+#[test]
+fn another_change_of_the_task_does_not_take_the_cursor_from_it() {
+    // The change of another device comes first and the write is refused as out of date.
+    let env = steps();
+    let (mut a, _) = closing_one(&env);
+    env.write(2, "one", "p", "DESCRIPTION:Changed\r\n");
+    a.reload(env.snapshot());
+    assert_eq!(selected(&a), "one");
+    a.write_refused();
+    a.write_finished(Err("changed meanwhile".into()));
+    a.reload(env.snapshot());
+    assert_eq!(selected(&a), "one");
+
+    // An edit of this session that waited until now, on a repeating task.
+    let env = Env::new(&[
+        ("one", "", due(0) + "RRULE:FREQ=DAILY\r\n"),
+        ("two", "", due(0)),
+    ]);
+    let (mut a, request) = {
+        let mut a = env.app(NEXT_7_DAYS, &[]);
+        a.reload(env.snapshot().with_pending(["one".to_string()].into()));
+        select(&mut a, "one");
+        let outcome = press(&mut a, "x");
+        let request = written(&a, outcome);
+        (a, request)
+    };
+    a.reload(env.snapshot());
+    assert_eq!(selected(&a), "one");
+    save(&env, &mut a, Outcome::Write(request));
+    assert_eq!(selected(&a), "two");
+}
+
+#[test]
+fn a_key_before_the_row_shows_closed_leaves_the_cursor_to_go_on() {
+    let env = steps();
+    let (mut a, _) = closing_one(&env);
+    waits(&mut a, "item-1");
+    let outcome = press(&mut a, "]");
+    written(&a, outcome);
+    a.write_refused();
+    a.write_finished(Err("changed meanwhile".into()));
+    env.write(2, "one", "p", &done(0));
+    a.reload(env.snapshot());
+    assert_eq!(selected(&a), "two");
+}
+
+#[test]
+fn a_queued_write_that_is_refused_brings_the_cursor_back() {
+    for (refused_first, key_between, back) in [
+        (true, false, "one"),
+        (false, false, "one"),
+        (true, true, "two"),
+        (false, true, "two"),
+    ] {
+        let env = steps();
+        let (mut a, _) = closing_one(&env);
+        env.write(2, "one", "p", &done(0));
+        a.reload(env.snapshot());
+        waits(&mut a, "item-1");
+        assert_eq!(selected(&a), "two");
+        if key_between {
+            // As the loop does for every key.
+            a.stop_following();
+        }
+        a.writes_refused(&["another"]);
+        if refused_first {
+            a.writes_refused(&["item-1"]);
+            assert_eq!(selected(&a), "two", "still shown as closed");
+        }
+        env.write(2, "one", "p", "DESCRIPTION:Changed\r\n");
+        a.reload(env.snapshot());
+        if !refused_first {
+            a.writes_refused(&["item-1"]);
+        }
+        assert_eq!(selected(&a), back, "{refused_first} {key_between}");
+    }
+}
+
+/// A repeating `water`, in its first occurrence or a later one.
+fn water(days: i64, stamp: &str) -> String {
+    let stamp = match stamp {
+        "" => String::new(),
+        s => format!("X-TWYDO-OCCURRENCE:{s}\r\n"),
+    };
+    due(days) + "RRULE:FREQ=DAILY\r\n" + &stamp
+}
+
+#[test]
+fn a_refused_second_write_leaves_the_cursor_where_the_first_one_put_it() {
+    let env = Env::new(&[("water", "", water(0, "")), ("next", "", due(1))]);
+    let mut a = env.app(NEXT_7_DAYS, &[]);
+    for (keys, id) in [("x", "item-1"), ("X", "item-2")] {
+        let outcome = press(&mut a, keys);
+        written(&a, outcome);
+        waits(&mut a, id);
+    }
+    env.write(0, "water", "", &water(1, "second"));
+    a.reload(env.snapshot());
+    assert_eq!(selected(&a), "next");
+    a.writes_refused(&["item-2"]);
+    assert_eq!(selected(&a), "next", "the first write stands");
+    env.write(0, "water", "", &water(0, ""));
+    a.reload(env.snapshot());
+    a.writes_refused(&["item-1"]);
+    assert_eq!(selected(&a), "water", "neither does");
+}
+
+#[test]
+fn the_copy_of_an_earlier_occurrence_does_not_take_the_cursor() {
+    let env = Env::new(&[("water", "", water(0, "second")), ("next", "", due(1))]);
+    let mut a = env.app(NEXT_7_DAYS, &[]);
+    let outcome = press(&mut a, "x");
+    written(&a, outcome);
+    env.write(1, "copy", "", &(done(1) + "X-TWYDO-COPY-OF:water\r\n"));
+    a.reload(env.snapshot());
+    assert_eq!(selected(&a), "water");
+    env.write(0, "water", "", &water(1, "third"));
+    a.reload(env.snapshot());
+    assert_eq!(selected(&a), "next");
+}
+
+#[test]
+fn a_refused_repeat_that_had_left_the_view_gets_the_cursor_back() {
+    for refused_first in [true, false] {
+        let env = Env::new(&[("b-water", "", water(6, "")), ("c-mail", "", due(6))]);
+        let mut a = env.app(NEXT_7_DAYS, &[]);
+        select(&mut a, "b-water");
+        let outcome = press(&mut a, "x");
+        written(&a, outcome);
+        waits(&mut a, "item-1");
+        env.write(0, "b-water", "", &water(7, "second"));
+        a.reload(env.snapshot());
+        assert_eq!(uids(&a), ["c-mail"]);
+        if refused_first {
+            a.writes_refused(&["item-1"]);
+        }
+        env.write(0, "b-water", "", &water(6, ""));
+        a.reload(env.snapshot());
+        if !refused_first {
+            a.writes_refused(&["item-1"]);
+        }
+        assert_eq!(selected(&a), "b-water", "{refused_first}");
+    }
+}
+
+#[test]
+fn the_next_task_is_found_in_a_renamed_file() {
+    let env = steps();
+    let (mut a, _) = closing_one(&env);
+    env.write(2, "one", "p", &done(0));
+    let home = env.cfg.vdir.join("home");
+    fs::rename(home.join("two.ics"), home.join("renamed.ics")).unwrap();
+    a.reload(env.snapshot());
+    assert_eq!(selected(&a), "two");
+}
+
+#[test]
+fn a_refused_write_keeps_the_selection() {
+    let env = steps();
+    let mut a = env.app(NEXT_7_DAYS, &["p"]);
+    select(&mut a, "one");
+    let request = press(&mut a, "x");
+    written(&a, request);
+    a.write_refused();
+    env.write(9, "early", "", &due(-2));
+    a.reload(env.snapshot());
+    assert_eq!(selected(&a), "one");
 }
