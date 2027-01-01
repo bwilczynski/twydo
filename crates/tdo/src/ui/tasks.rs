@@ -263,20 +263,9 @@ fn empty_lines(app: &App, width: usize) -> Vec<Line<'static>> {
 
 /// The parent a row shown away from it names, to follow its title.
 fn parent_hint(app: &App, r: &Row) -> Option<String> {
-    // Keep parent context for independently displayed Today rows and detached tree roots;
-    // rows nested beneath their parent need none.
-    match (&app.view, r.parent_hint) {
-        (
-            View::Today
-            | View::All
-            | View::NextDays(_)
-            | View::List(_)
-            | View::Search
-            | View::Filter(_),
-            Some(p),
-        ) if r.depth == 0 => Some(format!("  ↳ {}", app.snapshot.tasks[p].summary)),
-        _ => None,
-    }
+    // A row nested beneath its parent needs none.
+    let parent = r.parent_hint.filter(|_| r.depth == 0)?;
+    Some(format!("  ↳ {}", app.snapshot.tasks[parent].summary))
 }
 
 /// The cells the parent hint takes from a title column of `title_w` cells.
