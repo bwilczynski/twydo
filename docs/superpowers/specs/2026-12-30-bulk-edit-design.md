@@ -46,13 +46,13 @@ batch mode, the phone. `tdo op` for several tasks stays out of this version too 
    ○ Call the plumber
  ● ○ Watch a film
  ● ○ Read a book
- 3 marked   m move  # tags  ^a all  Esc clear
+ 3 marked   m move  # tags  ^a all open  Esc clear
 ```
 
 | Key | In the Tasks pane *(agreed)* |
 |---|---|
 | `Space` | mark or unmark the task, then move down |
-| `Ctrl-a` | mark all open tasks in the view |
+| `Ctrl-a` | mark all open tasks in the view; with none left to mark, the closed ones |
 | `Esc` | clear the marks |
 | `v` | nothing; kept free for a range |
 
@@ -65,6 +65,10 @@ batch mode, the phone. `tdo op` for several tasks stays out of this version too 
 - **`Ctrl-a`** takes the open tasks that have a row now: without a filter not the subtasks of a collapsed parent, and
   under a `/` filter exactly the matches, those of collapsed parents included, as they have rows then. It adds to the
   marks and never removes any. *(my call)*
+- **`Ctrl-a` again** adds the completed and cancelled tasks that have a row. What counts is that no open task is left to
+  mark, not how soon the key comes, so one press is enough where all open ones are marked or none is there. After a press
+  that leaves closed ones, the line says `12 open marked · ^a again adds 48 closed`.
+  *(added 2027-01-01, [#326](https://github.com/bwilczynski/twydo/issues/326))*
 - **The mark column** is there only while something is marked, left of the status glyph at every depth. *(my call)*
 - With Details focused, `Space` and `Ctrl-a` do nothing. *(my call)*
 

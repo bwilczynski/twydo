@@ -29,6 +29,8 @@ pub(super) struct Marks {
     /// The tasks the cursor was on when a reload took them away, the first one first, until the
     /// user moves the cursor.
     pub(super) lost: Vec<String>,
+    /// The message that says what the next `Ctrl-a` adds.
+    offer: Option<String>,
 }
 
 impl Marks {
@@ -82,6 +84,26 @@ fn by_uid(snap: &Snapshot) -> ByUid<'_> {
             .or_insert(only);
     }
     out
+}
+
+fn left_out_text(n: usize) -> String {
+    format!("{} left out: UID missing or shared", count(n, "task"))
+}
+
+/// The rows as `Ctrl-a` sees them.
+#[derive(Debug, Default)]
+pub(crate) struct ToMark {
+    pub(crate) open: OfKind,
+    pub(crate) closed: OfKind,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct OfKind {
+    /// Tasks that can be marked and are not yet.
+    pub(crate) new: Vec<usize>,
+    marked: usize,
+    /// Tasks that cannot be told apart.
+    left_out: usize,
 }
 
 /// A marked task as far as `m` and `#` depend on it.
@@ -348,33 +370,89 @@ impl App {
         self.move_cursor(1);
     }
 
-    /// `Ctrl-a`: mark every open task that has a row.
+    /// What `Ctrl-a` finds among the rows.
+    pub(crate) fn to_mark(&self) -> ToMark {
+        let marked: HashSet<usize> = self.marked().into_iter().collect();
+        let by_uid = by_uid(&self.snapshot);
+        let mut found = ToMark::default();
+        for r in self.visible_rows() {
+            let t = &self.snapshot.tasks[r.task];
+            let of_kind = match t.status {
+                Status::Open => &mut found.open,
+                _ => &mut found.closed,
+            };
+            if marked.contains(&r.task) {
+                of_kind.marked += 1;
+            } else if matches!(by_uid.get(t.uid.as_str()), Some(Some(_))) {
+                of_kind.new.push(r.task);
+            } else {
+                of_kind.left_out += 1;
+            }
+        }
+        found
+    }
+
+    /// `Ctrl-a`: mark every open task that has a row, or the closed ones when no open one is
+    /// left to mark.
     pub(super) fn mark_all(&mut self) {
         if self.query_wrong() || self.rows_hidden.get() {
             return;
         }
-        let marked: HashSet<usize> = self.marked().into_iter().collect();
-        let by_uid = by_uid(&self.snapshot);
-        let (mut new, mut left_out) = (Vec::new(), 0);
-        for r in self.visible_rows() {
-            let t = &self.snapshot.tasks[r.task];
-            if t.status != Status::Open || marked.contains(&r.task) {
-                continue;
-            }
-            match by_uid.get(t.uid.as_str()) {
-                Some(Some(_)) => new.push(t.uid.clone()),
-                _ => left_out += 1,
-            }
-        }
-        if marked.is_empty() {
+        let ToMark { open, closed } = self.to_mark();
+        let (new, left_out) = match open.new.is_empty() {
+            false => (open.new, open.left_out),
+            true => (closed.new, open.left_out + closed.left_out),
+        };
+        if !self.has_marks() {
             self.marks.clear();
         }
-        self.marks.uids.extend(new);
-        if left_out > 0 {
-            self.message = Some(format!(
-                "{} left out: UID missing or shared",
-                count(left_out, "task")
-            ));
+        let uids = new.iter().map(|&i| self.snapshot.tasks[i].uid.clone());
+        self.marks.uids.extend(uids);
+        self.marks.offer = self.closed_offer();
+        if let Some(offer) = self.marks.offer.clone() {
+            self.notice(offer);
+        } else if left_out > 0 {
+            self.notice(left_out_text(left_out));
+        } else if matches!(&self.transient, Some((t, _)) if self.message.as_ref() == Some(t)) {
+            // What the press before said of this one.
+            self.message = None;
+        }
+    }
+
+    /// What the next `Ctrl-a` adds, when that is closed tasks.
+    fn closed_offer(&self) -> Option<String> {
+        let ToMark { open, closed } = self.to_mark();
+        let off = self.focus != Pane::Tasks || self.rows_hidden.get();
+        if off || !open.new.is_empty() || closed.new.is_empty() {
+            return None;
+        }
+        let first = match open.left_out {
+            0 => format!("{} open marked", open.marked),
+            n => left_out_text(n),
+        };
+        Some(format!(
+            "{first} · ^a again adds {} closed",
+            closed.new.len()
+        ))
+    }
+
+    /// Whether `text` is what was said of the next `Ctrl-a`.
+    pub(crate) fn is_closed_offer(&self, text: &str) -> bool {
+        self.marks.offer.as_deref() == Some(text)
+    }
+
+    /// Before a frame: take the offer of `Ctrl-a` off the line once it is no longer true.
+    pub(crate) fn drop_old_offer(&mut self) {
+        if self.marks.offer.is_none() {
+            return;
+        }
+        let shown = self.message == self.marks.offer;
+        if shown && self.closed_offer() == self.marks.offer {
+            return;
+        }
+        self.marks.offer = None;
+        if shown {
+            self.message = None;
         }
     }
 
