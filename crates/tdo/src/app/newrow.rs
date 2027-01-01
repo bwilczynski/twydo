@@ -275,6 +275,7 @@ impl App {
         self.cloning = None;
         self.clone_origin = None;
         self.awaited = None;
+        self.went_on = None;
     }
 
     /// After a reload: when the queued clone the cursor went to is gone, it was refused, and the

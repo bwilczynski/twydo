@@ -498,9 +498,9 @@ When `Enter` has nothing to show beneath a parent, it says whether its subtasks 
 out of it, or some of both. The number beside a date heading is that of the rows under it; the sidebar counts Prepare release and Publish, expanded or not.
 A parent expanded in one view is expanded in the others; Search and saved filters keep their own.
 
-Completing or cancelling a task or item keeps the cursor on the same row, selecting the next task or
-item when one follows, rather than following the completed task into Done. At the end of open
-work, it selects the previous open row if one remains; otherwise it clamps to the remaining
+Completing or cancelling a task or item selects the next open one below it, also when the closed one stays in
+sight, moves beneath its parent or repeats on a later date. At the end of open
+work, it selects the nearest open row above if one remains; otherwise it clamps to the remaining
 rows. Reopening a completed child expands its ancestors so the reopened task stays selected. While a
 [`/` filter](#filtering-subtasks) is on they stay as they are: in All and lists it shows the task anyway.
 
