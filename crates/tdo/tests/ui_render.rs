@@ -1168,16 +1168,19 @@ fn focus_keys_move_the_active_style_between_panes() {
             }
         );
         assert_eq!(buf[(x, y)].fg, Color::Red);
-        let marker = (0..x)
-            .find(|&col| buf[(col, y)].symbol() == "›")
-            .expect("selected task marker");
-        assert_eq!(
-            buf[(marker, y)].modifier.contains(Modifier::DIM),
-            pane != Pane::Tasks
-        );
-        let bar = (marker + 1..x)
-            .find(|&col| buf[(col, y)].symbol() == "▌")
-            .unwrap();
+        // The marker's cell is just before the list's bar.
+        let bar = (0..x).rfind(|&col| buf[(col, y)].symbol() == "▌").unwrap();
+        let marker = &buf[(bar - 1, y)];
+        if pane == Pane::Sidebar {
+            // The sidebar's cursor is the only one; the row keeps its place.
+            assert_eq!(marker.symbol(), " ");
+        } else {
+            assert_eq!(marker.symbol(), "›", "{pane:?}");
+            assert_eq!(
+                marker.modifier.contains(Modifier::DIM),
+                pane == Pane::Details
+            );
+        }
         assert!(matches!(buf[(bar, y)].fg, Color::Rgb(..)));
         let starts: Vec<_> = (0..buf.area.width)
             .filter(|&col| buf[(col, 0)].symbol() == "╭")

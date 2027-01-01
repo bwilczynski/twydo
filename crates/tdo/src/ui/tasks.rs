@@ -723,9 +723,11 @@ fn row_line(
     } else {
         Style::new()
     };
+    // With the sidebar focused the cursor is on a view or list, not on a task.
+    let pointed = selected && app.focus != Pane::Sidebar;
     let mut spans = vec![
         Span::styled(
-            if selected { "›" } else { " " },
+            if pointed { "›" } else { " " },
             if app.focus == Pane::Tasks {
                 theme::accent()
             } else {
