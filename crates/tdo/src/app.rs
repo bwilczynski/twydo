@@ -1130,7 +1130,7 @@ impl App {
             }
             return;
         }
-        if self.nested_count(i) == 0 {
+        if self.child_places(i).nested == 0 {
             self.message = Some("its tasks are shown on their own rows in this view".into());
             return;
         }
@@ -1144,9 +1144,9 @@ impl App {
             View::Filter(_) => &mut self.filters.expansion,
             _ => &mut self.expansion,
         };
-        expansion.toggle(&self.snapshot, &self.view, i);
+        let uid = self.snapshot.tasks[i].uid.clone();
+        expansion.toggle(&uid);
         if !matches!(self.view, View::Search | View::Filter(_)) {
-            let uid = self.snapshot.tasks[i].uid.clone();
             self.keep_toggled(&uid);
         }
     }

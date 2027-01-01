@@ -5,7 +5,8 @@ use chrono::NaiveDate;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use twydo_core::search::{Hits, Query, parse};
 use twydo_core::views::{
-    Expansion, View, ViewResult, build_search, build_view, nested_count, search_nested_count,
+    ChildPlaces, Expansion, View, ViewResult, build_search, build_view, child_places,
+    search_child_places,
 };
 
 use super::{App, Mode, Outcome, Pane, SidebarEntry};
@@ -62,23 +63,23 @@ impl App {
         }
     }
 
-    /// How many children task `idx` shows beneath it in the open view when it is open.
-    pub fn nested_count(&self, idx: usize) -> usize {
+    /// Where the open view has the subtasks of task `idx`.
+    pub fn child_places(&self, idx: usize) -> ChildPlaces {
         let (snap, now) = (&self.snapshot, self.now);
         match self.view {
-            View::Search => search_nested_count(snap, &self.query.hits, now, idx),
-            View::Filter(_) => self
-                .open_found()
-                .map_or(0, |f| search_nested_count(snap, &f.hits, now, idx)),
-            _ => nested_count(snap, &self.view, now, idx),
+            View::Search => search_child_places(snap, &self.query.hits, now, idx),
+            View::Filter(_) => self.open_found().map_or_else(ChildPlaces::default, |f| {
+                search_child_places(snap, &f.hits, now, idx)
+            }),
+            _ => child_places(snap, &self.view, now, idx),
         }
     }
 
     /// Whether parent `idx` is open, when `Enter` can change that: not when it has nothing to
     /// show beneath it, nor under the `/` filter, which shows every match.
     pub fn family_open(&self, idx: usize) -> Option<bool> {
-        (self.active_filter().is_none() && self.nested_count(idx) > 0)
-            .then(|| self.expansion().is_open(&self.snapshot, &self.view, idx))
+        (self.active_filter().is_none() && self.child_places(idx).nested > 0)
+            .then(|| self.expansion().is_open(&self.snapshot.tasks[idx].uid))
     }
 
     /// Which parents are open in the open view.

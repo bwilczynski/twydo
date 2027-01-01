@@ -379,24 +379,37 @@ fn revision_and_epoch_match_snapshot_get() {
 }
 
 #[test]
-fn nested_subtask_carries_depth_and_parent() {
+fn a_view_has_the_rows_of_collapsed_parents_with_parent_hints() {
     let fx = fx();
     fx.write(
         "inbox/list.ics",
         &ics("chk", "Packing", "DUE:20261117T170000\r\n"),
     );
     fx.write(
-        "inbox/item.ics",
-        &ics("item", "Socks", "RELATED-TO;RELTYPE=PARENT:chk\r\n"),
+        "inbox/step.ics",
+        &ics("step", "Socks", "RELATED-TO;RELTYPE=PARENT:chk\r\n"),
+    );
+    fx.write(
+        "inbox/dated.ics",
+        &ics(
+            "dated",
+            "Tickets",
+            "RELATED-TO;RELTYPE=PARENT:chk\r\nDUE;VALUE=DATE:20261117\r\n",
+        ),
     );
     let td = start(&fx, |_| {});
-    let v = get(&td, "today");
-    let child = row(&v, "item");
-    assert_eq!(child.depth, 1);
-    let parent = child.parent.as_ref().expect("parent hint");
-    assert_eq!(parent.uid, "chk");
-    assert_eq!(parent.title, "Packing");
-    assert_eq!(row(&v, "chk").depth, 0);
+    let week = get_ref(&td, json!({"view": "next_days", "days": 7}));
+    let three = get_ref(&td, json!({"view": "next_3_days"}));
+    assert_eq!(week.open_count, uids(&week).len());
+    assert_eq!(three.open_count, uids(&three).len());
+    for v in [get(&td, "today"), week, three, dashboard(&td)] {
+        assert!(!uids(&v).contains(&"step".to_string()));
+        let child = row(&v, "dated");
+        assert_eq!(child.depth, 0);
+        let parent = child.parent.as_ref().expect("parent hint");
+        assert_eq!((&*parent.uid, &*parent.title), ("chk", "Packing"));
+        assert_eq!(row(&v, "chk").depth, 0);
+    }
 }
 
 #[test]
@@ -1081,20 +1094,26 @@ fn dashboard_skips_children() {
 }
 
 #[test]
-fn dashboard_lists_dated_children_under_their_parent() {
+fn dashboard_lists_dated_children_on_their_own_days() {
     let fx = Fixture::new(&[]);
     fx.write(
         "inbox/p.ics",
         &ics("p", "Synthetic parent", "DUE;VALUE=DATE:20261118\r\n"),
     );
-    fx.write(
-        "inbox/c.ics",
-        &ics(
-            "c",
-            "Synthetic child",
-            "RELATED-TO;RELTYPE=PARENT:p\r\nDUE;VALUE=DATE:20261119\r\n",
+    for (uid, dates) in [
+        ("soon", "DUE;VALUE=DATE:20261119\r\n"),
+        ("in-five", "DUE;VALUE=DATE:20261122\r\n"),
+        (
+            "started",
+            "DTSTART;VALUE=DATE:20261116\r\nDUE;VALUE=DATE:20261118\r\n",
         ),
-    );
+    ] {
+        let extra = format!("RELATED-TO;RELTYPE=PARENT:p\r\n{dates}");
+        fx.write(
+            &format!("inbox/{uid}.ics"),
+            &ics(uid, "Synthetic child", &extra),
+        );
+    }
     let td = start(&fx, |_| {});
     let v = dashboard(&td);
     let section = |k: SectionKey| -> Vec<String> {
@@ -1104,8 +1123,12 @@ fn dashboard_lists_dated_children_under_their_parent() {
             .flat_map(|s| s.rows.iter().map(|r| r.uid.clone()))
             .collect()
     };
+    // A started child is in progress today, and is not repeated on its due day.
+    assert_eq!(section(SectionKey::Today), ["started"]);
     assert_eq!(section(SectionKey::Tomorrow), ["p"]);
-    assert!(!uids(&v).contains(&"c".to_string()));
+    assert_eq!(section(SectionKey::DayAfterTomorrow), ["soon"]);
+    // All nests this one beneath its open parent, so Upcoming has no row for it.
+    assert!(!uids(&v).contains(&"in-five".to_string()));
 }
 
 #[test]

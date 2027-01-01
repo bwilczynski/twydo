@@ -1,6 +1,7 @@
 # Search across lists: one query for the user and for scripts
 
-Date: 2026-12-25. Status: approved by the user on 2026-12-25; built.
+Date: 2026-12-25. Status: approved by the user on 2026-12-25; built. Which closed
+subtasks an expanded parent shows is now in the [predefined views design](2027-01-01-predefined-views-design.md).
 
 Decided by the user: one query language for the TUI and scripts; a view of its own for searching
 across lists, while `/` stays the search inside the open list; search in titles and custom fields,

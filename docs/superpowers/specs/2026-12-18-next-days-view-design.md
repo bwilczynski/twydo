@@ -1,6 +1,7 @@
 # Next N days view design
 
-Status: approved, 2026-12-18.
+Status: approved, 2026-12-18. The tree layout and what follows from it on the dashboard are replaced by
+the [predefined views design](2027-01-01-predefined-views-design.md).
 
 ## Intent
 

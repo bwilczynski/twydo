@@ -12,7 +12,7 @@ use twydo_core::ical::value::IcalDateTime;
 use twydo_core::model::{Status, Task};
 use twydo_core::vdir::{Collection, LoadReport, load};
 use twydo_core::views::{
-    DateGroup, Expansion, Snapshot, View, ViewResult, build_view, counts, date_group, nested_count,
+    DateGroup, Expansion, Snapshot, View, ViewResult, build_view, child_places, counts, date_group,
 };
 
 // ---------- builders ----------
@@ -833,7 +833,7 @@ fn row(u: &str, d: u8) -> (String, u8) {
 }
 
 #[test]
-fn checklists_in_date_views_start_open_and_collapse() {
+fn every_view_starts_collapsed_and_shares_what_is_expanded() {
     let s = snapshot(
         vec![
             TaskBuilder::new("cl", "inbox").due("2026-11-04").build(),
@@ -841,32 +841,24 @@ fn checklists_in_date_views_start_open_and_collapse() {
         ],
         &[],
     );
-    let cl = idx(&s, "cl");
+    let views = [View::Today, View::NextDays(7), View::All];
+    let shown = |e: &Expansion| {
+        views
+            .each_ref()
+            .map(|v| uids(&s, &build_view(&s, v, now(), e)))
+    };
     let mut e = Expansion::default();
-    assert!(e.is_open(&s, &View::Today, cl));
-    assert!(!e.is_open(&s, &View::All, cl), "tree views start collapsed");
-    e.toggle(&s, &View::Today, cl);
-    assert!(!e.is_open(&s, &View::Today, cl));
-    assert_eq!(uids(&s, &build_view(&s, &View::Today, now(), &e)), ["cl"]);
-    e.toggle(&s, &View::Today, cl);
-    assert!(e.is_open(&s, &View::Today, cl));
-    assert_eq!(
-        uids(&s, &build_view(&s, &View::Today, now(), &e)),
-        ["cl", "item"]
-    );
-    // The state is shared: Today's toggle opened it in All too, and collapsing it in All
-    // collapses it in Today.
-    assert!(e.is_open(&s, &View::All, cl));
-    e.toggle(&s, &View::All, cl);
-    assert!(!e.is_open(&s, &View::Today, cl));
-    assert!(!e.is_open(&s, &View::All, cl));
-    e.toggle(&s, &View::Today, cl);
-    assert!(e.is_open(&s, &View::All, cl));
-    // Opening explicitly (adding an item) clears a collapse.
-    e.toggle(&s, &View::Today, cl);
+    assert!(!e.is_open("cl"));
+    assert_eq!(shown(&e), [["cl"]; 3]);
+    e.toggle("cl");
+    assert!(e.is_open("cl"));
+    assert_eq!(shown(&e), [["cl", "item"]; 3]);
+    e.toggle("cl");
+    assert_eq!(e, Expansion::default());
+    // Opening (adding an item) is no toggle.
     e.open("cl");
-    assert!(e.is_open(&s, &View::Today, cl));
-    assert!(e.is_open(&s, &View::All, cl));
+    e.open("cl");
+    assert_eq!(shown(&e), [["cl", "item"]; 3]);
 }
 
 #[test]
@@ -899,7 +891,8 @@ fn expanding_a_project_in_done_adds_nothing_when_its_children_are_rows() {
         &[],
     );
     let p = idx(&s, "p");
-    assert_eq!(nested_count(&s, &View::Done, now(), p), 0);
+    let places = child_places(&s, &View::Done, now(), p);
+    assert_eq!((places.nested, places.separate, places.left_out), (0, 1, 0));
     assert_eq!(
         uids(&s, &build_view(&s, &View::Done, now(), &expand(&["p"]))),
         ["p", "c"]
@@ -907,7 +900,7 @@ fn expanding_a_project_in_done_adds_nothing_when_its_children_are_rows() {
 }
 
 #[test]
-fn next_days_nests_only_eligible_children() {
+fn next_days_nests_only_the_children_outside_its_window() {
     let s = snapshot(
         vec![
             TaskBuilder::new("p", "inbox").due("2026-11-04").build(),
@@ -929,13 +922,20 @@ fn next_days_nests_only_eligible_children() {
         &[],
     );
     let p = idx(&s, "p");
-    assert_eq!(nested_count(&s, &View::NextDays(7), now(), p), 2);
+    let places = child_places(&s, &View::NextDays(7), now(), p);
+    assert_eq!((places.nested, places.separate, places.left_out), (2, 2, 0));
     assert_eq!(
         rows_of(
             &s,
             &build_view(&s, &View::NextDays(7), now(), &expand(&["p"]))
         ),
-        [row("p", 0), row("in", 1), row("later", 1)]
+        [
+            row("p", 0),
+            row("after", 1),
+            row("undated", 1),
+            row("in", 0),
+            row("later", 0)
+        ]
     );
 }
 

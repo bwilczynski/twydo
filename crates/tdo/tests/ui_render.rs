@@ -1712,10 +1712,10 @@ fn details_in_a_flat_view_offer_enter_like_tree_views() {
     let t = details_lines(&render(&mut a, 140, 30)).join("\n");
     assert!(t.contains("Synthetic project"), "{t}");
     assert!(t.contains("Undated child"), "{t}");
-    assert!(t.contains("Enter: collapse"), "{t}");
+    assert!(t.contains("Enter: expand"), "{t}");
     a.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     let t = details_lines(&render(&mut a, 140, 30)).join("\n");
-    assert!(t.contains("Enter: expand"), "{t}");
+    assert!(t.contains("Enter: collapse"), "{t}");
 }
 
 /// A project due today with child "c" (`child_extra` adds its fields) and, if `undated`, an

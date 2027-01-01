@@ -182,7 +182,7 @@ impl App {
             }
             None if snap
                 .parent(idx)
-                .is_some_and(|p| !expansion.is_open(&snap, &self.view, p)) =>
+                .is_some_and(|p| !expansion.is_open(&snap.tasks[p].uid)) =>
             {
                 "its parent is collapsed".into()
             }

@@ -293,17 +293,21 @@ fn today_finds_what_expanding_would_show_and_nothing_twice() {
             "trip",
             "DTSTART;VALUE=DATE:20261103\r\n",
         ),
+        ("ticked", "Pack ticked", "trip", DONE),
+        (
+            "history",
+            "Pack history",
+            "trip",
+            "STATUS:COMPLETED\r\nCOMPLETED:20260901T080000Z\r\n",
+        ),
     ]);
     let mut a = env.app(View::Today);
-    // A family with an undated step starts open there; collapse it.
-    select(&mut a, "trip");
-    code(&mut a, KeyCode::Enter);
     let closed = uids(&a);
     assert!(!closed.contains(&"plain".to_string()), "{closed:?}");
     filter(&mut a, "pack");
     let mut found = uids(&a);
     found.sort();
-    assert_eq!(found, ["dated", "later", "plain"]);
+    assert_eq!(found, ["dated", "later", "not-yet", "plain", "ticked"]);
     code(&mut a, KeyCode::Esc);
     assert_eq!(uids(&a), closed);
 }
@@ -729,11 +733,8 @@ fn the_draft_says_what_the_reload_shows() {
     for (view, title, why) in [
         (home(), "Red socks", None),
         (home(), "Shoes", Some("does not match /socks")),
-        (
-            NEXT_7_DAYS,
-            "Red socks",
-            Some("Next 7 Days needs a due date"),
-        ),
+        // Beneath its parent it needs no due date.
+        (NEXT_7_DAYS, "Red socks", None),
     ] {
         let env = Env::new(&[
             ("pack", "Pack socks", "", TOMORROW),
@@ -817,17 +818,17 @@ fn a_move_whose_target_stayed_is_kept() {
 
 #[test]
 fn a_move_that_became_possible_unseen_is_dropped() {
-    // The rows of two siblings nest once their parent comes into the view.
-    let far = "DUE;VALUE=DATE:20270201\r\n";
+    // The rows of two siblings nest once they lose their dates.
     let env = Env::new(&[
-        ("trip", "Trip", "", far),
+        ("trip", "Trip", "", TOMORROW),
         ("one", "Pack one", "trip", TOMORROW),
         ("two", "Pack two", "trip", TOMORROW),
     ]);
     let mut a = env.app(NEXT_7_DAYS);
     filter(&mut a, "pack");
     let drawn = a.drawn();
-    env.write(0, &("trip", "Trip", "", TOMORROW));
+    env.write(1, &("one", "Pack one", "trip", ""));
+    env.write(2, &("two", "Pack two", "trip", ""));
     a.reload(env.snapshot());
     assert_eq!(uids(&a), ["one", "two"]);
     assert_eq!(crossed(&mut a, &drawn, "J"), Outcome::Continue);

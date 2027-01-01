@@ -93,18 +93,12 @@ fn today_follows_the_one_predicate() {
         group(&s, &r.groups, DateGroup::Today),
         ["due-today", "parent", "sub-due-today"]
     );
-    let depths: Vec<(String, u8)> = r
-        .groups
-        .iter()
-        .flat_map(|(_, v)| v.iter().map(|x| (uid(&s, x), x.depth)))
-        .filter(|(u, _)| u == "sub-undated")
-        .collect();
-    assert_eq!(depths, [("sub-undated".to_string(), 1)]);
     let seen = all_uids(&s, &View::Today, &Expansion::default());
     for gone in [
         "future-start-due-5d",
         "future-start-undated",
         "far",
+        "sub-undated",
         "sub-done",
         "sub-copy",
         "sub-cancelled",
@@ -130,40 +124,16 @@ fn today_count_is_the_predicate() {
         "parent",
         "sub-due-today",
     ];
-    let mut with_nested = seven.to_vec();
-    with_nested.push("sub-undated");
-    let open = Expansion::default();
-    assert_eq!(all_uids(&s, &View::Today, &open), set(&with_nested));
-    let mut shut = Expansion::default();
-    // The new default opens `parent`; collapsing it hides only the nested step.
-    let p = s.find("parent").unwrap();
-    assert!(open.is_open(&s, &View::Today, p));
-    shut.toggle(&s, &View::Today, p);
-    assert!(!shut.is_open(&s, &View::Today, p));
-    assert_eq!(all_uids(&s, &View::Today, &shut), set(&seven));
-    assert_eq!(counts(&s, &View::Today, now()), want);
-    let r = build_view(&s, &View::Today, now(), &shut);
-    assert_eq!(r.counts, want);
-}
-
-#[test]
-fn parent_starts_expanded_in_today() {
-    let s = snap();
-    let e = Expansion::default();
-    let r = build_view(&s, &View::Today, now(), &e);
-    let nested: Vec<String> = r
-        .groups
-        .iter()
-        .flat_map(|(_, v)| v.iter().filter(|x| x.depth > 0).map(|x| uid(&s, x)))
-        .collect();
-    assert_eq!(nested, ["sub-undated"]);
-    let p = s.find("parent").unwrap();
-    assert!(!e.is_open(&s, &View::All, p));
-    let r = build_view(&s, &View::All, now(), &e);
-    assert!(r.groups.iter().all(|(_, v)| {
-        v.iter()
-            .all(|x| x.depth == 0 || uid(&s, x) != "sub-undated")
-    }));
+    let mut e = Expansion::default();
+    assert_eq!(all_uids(&s, &View::Today, &e), set(&seven));
+    // Expanding `parent` adds its other open subtasks and the recently closed ones.
+    e.toggle("parent");
+    let more = all_uids(&s, &View::Today, &e);
+    assert!(more.is_superset(&set(&seven)) && more.contains("sub-undated"));
+    assert_eq!(build_view(&s, &View::Today, now(), &e).counts, want);
+    e.toggle("parent");
+    assert_eq!(all_uids(&s, &View::Today, &e), set(&seven));
+    assert_eq!(build_view(&s, &View::Today, now(), &e).counts, want);
 }
 
 fn in_group(s: &Snapshot, view: &View, g: DateGroup, u: &str) -> bool {
@@ -216,7 +186,12 @@ fn next_days_is_all_trimmed_by_due_date() {
         group(&s, &r.groups, DateGroup::Today)
             .into_iter()
             .collect::<BTreeSet<_>>(),
-        set(&["due-today", "due-1800-start-1500", "parent"])
+        set(&[
+            "due-today",
+            "due-1800-start-1500",
+            "parent",
+            "sub-due-today"
+        ])
     );
     assert_eq!(
         group(&s, &r.groups, DateGroup::Next7Days),
@@ -243,13 +218,14 @@ fn next_days_is_all_trimmed_by_due_date() {
     assert_eq!(build_view(&s, &week, now(), &e).counts, six);
     assert_eq!(build_view(&s, &week, now(), &all_open).counts, six);
     assert_eq!(roots(&s, &week, &e), roots(&s, &week, &all_open));
-    // Expanded, the parent gains exactly its due child, nested.
+    // Expanded, the parent gains its other subtasks; the due one keeps its own row.
     let nested: Vec<String> = build_view(&s, &week, now(), &all_open)
         .groups
         .iter()
         .flat_map(|(_, v)| v.iter().filter(|r| r.depth == 1).map(|r| uid(&s, r)))
         .collect();
-    assert_eq!(nested, ["sub-due-today"]);
+    assert!(nested.contains(&"sub-undated".to_string()));
+    assert!(!nested.contains(&"sub-due-today".to_string()));
 }
 
 #[test]

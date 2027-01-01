@@ -60,15 +60,42 @@ enum Test {
     Tag(String),
     /// No tags at all.
     Untagged,
-    Status(Status),
+    Typed(TaskTest),
     Repeating,
     /// A list id.
     List(String),
+}
+
+/// The tests a query shares with the built-in views.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TaskTest {
+    Status(Status),
     Due(Due),
 }
 
+impl TaskTest {
+    /// Whether `task` passes, with its due day as it is in `tz`.
+    pub(crate) fn holds(self, task: &Task, tz: Tz) -> bool {
+        match self {
+            TaskTest::Status(status) => task.status == status,
+            TaskTest::Due(due) => {
+                let day = task.due.as_ref().map(|d| local_day(d, tz));
+                match due {
+                    Due::None => day.is_none(),
+                    Due::Before(x) => day.is_some_and(|d| d < x),
+                    Due::Until(x) => day.is_some_and(|d| d <= x),
+                    Due::On(x) => day == Some(x),
+                    Due::From(x) => day.is_some_and(|d| d >= x),
+                    Due::After(x) => day.is_some_and(|d| d > x),
+                }
+            }
+        }
+    }
+}
+
+/// A test of the due day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Due {
+pub(crate) enum Due {
     None,
     Before(NaiveDate),
     Until(NaiveDate),
@@ -177,20 +204,9 @@ impl Query {
             Test::Has(name) => fields_named(task, name).any(has_value),
             Test::Tag(name) => has_tag(task, name),
             Test::Untagged => task.tags.is_empty(),
-            Test::Status(status) => task.status == *status,
+            Test::Typed(test) => test.holds(task, snap.tz()),
             Test::Repeating => task.rrule.is_some(),
             Test::List(id) => task.collection == *id,
-            Test::Due(due) => {
-                let day = task.due.as_ref().map(|d| local_day(d, snap.tz()));
-                match *due {
-                    Due::None => day.is_none(),
-                    Due::Before(x) => day.is_some_and(|d| d < x),
-                    Due::Until(x) => day.is_some_and(|d| d <= x),
-                    Due::On(x) => day == Some(x),
-                    Due::From(x) => day.is_some_and(|d| d >= x),
-                    Due::After(x) => day.is_some_and(|d| d > x),
-                }
-            }
         }
     }
 }
@@ -502,9 +518,9 @@ impl<'a> Parser<'a> {
                 let needs = format!("a value right after the colon; use {IS_VALUES}");
                 let value = self.filter_value(name, &needs)?;
                 Ok(match value.to_lowercase().as_str() {
-                    "open" => Test::Status(Status::Open),
-                    "done" => Test::Status(Status::Completed),
-                    "cancelled" => Test::Status(Status::Cancelled),
+                    "open" => Test::Typed(TaskTest::Status(Status::Open)),
+                    "done" => Test::Typed(TaskTest::Status(Status::Completed)),
+                    "cancelled" => Test::Typed(TaskTest::Status(Status::Cancelled)),
                     "repeating" => Test::Repeating,
                     _ => {
                         return Err(format!("unknown {name}:{}; use {IS_VALUES}", short(&value)));
@@ -546,7 +562,7 @@ impl<'a> Parser<'a> {
                 self.note(SlotKind::Due);
                 let needs = "a date or none right after the colon";
                 let value = self.filter_value(name, needs)?;
-                self.due(&value).map(Test::Due)
+                self.due(&value).map(|due| Test::Typed(TaskTest::Due(due)))
             }
             "no" => {
                 self.rest = self.rest.trim_start();

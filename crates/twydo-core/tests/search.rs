@@ -14,7 +14,7 @@ use twydo_core::search::{self, Query};
 use twydo_core::vdir::{Collection, LoadReport};
 use twydo_core::views::{
     Counts, DateGroup, Expansion, NEXT_7_DAYS, SidebarEntry, Snapshot, View, build_search,
-    build_view, counts, search_nested_count, sidebar, view_name,
+    build_view, counts, search_child_places, sidebar, view_name,
 };
 
 fn date(s: &str) -> NaiveDate {
@@ -1249,7 +1249,7 @@ fn matching_subtasks_are_their_own_rows() {
 }
 
 #[test]
-fn expanding_a_match_shows_its_other_subtasks_of_any_status() {
+fn expanding_a_match_shows_its_other_open_and_recently_closed_subtasks() {
     let step = |uid: &str, order: i64, t: Task| {
         child(
             "parent",
@@ -1262,7 +1262,14 @@ fn expanding_a_match_shows_its_other_subtasks_of_any_status() {
     };
     let s = snap(vec![
         picked(task("parent")),
-        step("cancelled", 4, cancelled("x")),
+        step(
+            "cancelled",
+            4,
+            Task {
+                cancelled: Some(IcalDateTime::Date(date("2026-11-03"))),
+                ..cancelled("x")
+            },
+        ),
         step("undated", 1, task("x")),
         step(
             "later",
@@ -1272,12 +1279,13 @@ fn expanding_a_match_shows_its_other_subtasks_of_any_status() {
                 ..task("x")
             },
         ),
-        step("done", 3, completed("x", Some("2025-01-01"))),
+        step("done", 3, completed("x", Some("2026-10-20"))),
+        step("old", 5, completed("x", Some("2025-01-01"))),
+        step("unknown", 6, completed("x", None)),
     ]);
     let parent = s.find("parent").unwrap();
     let hits = parsed(&s, "pick").hits(&s);
-    assert_eq!(search_nested_count(&s, &hits, now(), parent), 4);
-    // An undated open step opens its parent in Today, but not here.
+    assert_eq!(search_child_places(&s, &hits, now(), parent).nested, 4);
     assert_eq!(
         shown(&s, &Expansion::default()),
         vec![(DateGroup::NoDueDate, vec![("parent", 0)])]
@@ -1308,7 +1316,7 @@ fn a_matching_child_is_shown_once() {
     ]);
     let hits = parsed(&s, "pick").hits(&s);
     let parent = s.find("parent").unwrap();
-    assert_eq!(search_nested_count(&s, &hits, now(), parent), 1);
+    assert_eq!(search_child_places(&s, &hits, now(), parent).nested, 1);
     let open: Expansion = ["parent".to_string()].into_iter().collect();
     assert_eq!(
         shown(&s, &open),

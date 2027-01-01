@@ -475,12 +475,28 @@ choices on its list card (keep my change, keep the server's, and so on).
 
 ## Views and completed work
 
-No Scheduled view exists. Future-start tasks remain visible in All and their lists. Today includes started open tasks, placed in In Progress unless due today or overdue. Next 7 Days shows what All shows, trimmed to open tasks due within the next seven days (overdue tasks included, completed work and undated tasks left out); a subtask whose parent is not in the view shows on its own row with its parent's name. All and list views include tasks completed or cancelled in the last 30 days under Done; the Done view includes all of them, grouped by the day they were closed.
+No Scheduled view exists. Future-start tasks remain visible in All and their lists. Today includes started open tasks, placed in In Progress unless due today or overdue. Next 7 Days shows open tasks due within the next seven days, overdue ones included, from the lists that All shows. All and list views include tasks completed or cancelled in the last 30 days under Done; the Done view includes all of them, grouped by the day they were closed.
 
 Sidebar counts describe unfinished work, including future-start tasks; completed rows do not
-increase them. The dedicated Done view shows its completed total. A completed child of an open parent appears separately in Done with parent context;
-an open child with no due or start date counts as being in its open parent's section.
-Otherwise `Enter` expands or collapses the family's items as before.
+increase them. The dedicated Done view shows its completed total.
+
+Parents start collapsed. In Today, Next 7 Days, Done, [Search](#search) and saved filters a subtask that belongs in the
+view has a row of its own, with its parent's name, and `Enter` on the parent shows the others beneath it
+([tasks.md](tasks.md#subtasks-in-a-view)):
+
+```
+TOMORROW                                               4
+▌○ Prepare release                                Tomorrow
+▌  ○ Check notes
+▌  ○ Follow up                                       18 Jan
+▌  ✓ Draft outline
+DAY AFTER TOMORROW                                     1
+▌○ Publish  ↳ Prepare release                         6 Jan
+```
+
+The number beside a date heading is that of the rows under it; the sidebar counts Prepare release and Publish, expanded or not.
+A parent expanded in one view is expanded in the others; Search and saved filters keep their own.
+
 Completing or cancelling a task or item keeps the cursor on the same row, selecting the next task or
 item when one follows, rather than following the completed task into Done. At the end of open
 work, it selects the previous open row if one remains; otherwise it clamps to the remaining
@@ -500,7 +516,8 @@ expanded or not. A match whose parent the filter hides names it:
 
 Siblings that do not match stay hidden. Subtasks that have rows of their own anyway look as they do without the
 filter; in Done they name no parent. In [Search](#search) and saved filters the filter also finds the other
-subtasks of a parent among the results, which need not match the query.
+subtasks of a parent among the results, which need not match the query. Subtasks closed more than 30 days ago are found
+only where they have rows of their own.
 
 The filter leaves every family expanded or collapsed as it was, and so do the keys pressed under it: `a` adds a
 subtask without expanding its parent. Only a clone that the filtered view does not show opens its list with its
@@ -538,7 +555,7 @@ NEXT 7 DAYS                                            1
   tasks come first, in the usual date groups, by due. Completed and cancelled ones follow together under
   DONE, newest first; those without a known time come last.
 - **Subtasks** that match have rows of their own. A parent that matches starts collapsed; `Enter`
-  shows its other subtasks, of any status.
+  shows its other subtasks: the open ones and those closed in the last 30 days.
 - **A task that stops matching** after an edit leaves the results.
 - **`/`** filters the results by title and notes, as in any view. `Esc` clears that filter and keeps the
   query; editing the query clears it too.

@@ -171,11 +171,11 @@ fn enter_toggles_parents_in_date_views() {
     a.handle_key(code(KeyCode::Enter));
     assert_eq!(titles(&a), before);
 
-    // Checklists in Today start open; Enter collapses them.
-    assert!(before.contains(&"Passport".to_string()));
+    // A parent with undated steps starts collapsed too.
+    assert!(!before.contains(&"Passport".to_string()));
     select(&mut a, "Packing list");
     a.handle_key(code(KeyCode::Enter));
-    assert!(!titles(&a).contains(&"Passport".to_string()));
+    assert!(titles(&a).contains(&"Passport".to_string()));
     assert_eq!(
         a.snapshot.tasks[a.selected().unwrap()].summary,
         "Packing list"

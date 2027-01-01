@@ -510,6 +510,65 @@ fn checklist_item_dates_removed_are_allowed() {
 }
 
 #[test]
+fn todays_subtasks_are_compared_without_those_only_expanding_shows() {
+    let parent = synthetic(
+        "p",
+        &[
+            "DUE;VALUE=DATE:20270310",
+            "X-2DOAPP-METADATA:<2Do Meta>%7B%22TaskType%22%3A2%7D</2Do Meta>",
+        ],
+    );
+    let kid = |uid: &str, lines: &[&str]| synthetic(uid, &[&["RELATED-TO:p"], lines].concat());
+    let items = [
+        ("l", "p.ics", parent),
+        ("l", "step.ics", kid("step", &[])),
+        (
+            "l",
+            "done.ics",
+            kid("done", &["STATUS:COMPLETED", "COMPLETED:20270309T080000Z"]),
+        ),
+        (
+            "l",
+            "dropped.ics",
+            kid(
+                "dropped",
+                &["STATUS:CANCELLED", "LAST-MODIFIED:20270309T080000Z"],
+            ),
+        ),
+        (
+            "l",
+            "later.ics",
+            kid("later", &["DTSTART;VALUE=DATE:20270320"]),
+        ),
+    ];
+    let now = utc(2027, 3, 10, 0, 0);
+    let in_today = |r: &Report, uid: &str| -> Vec<Option<Allowed>> {
+        let of = |d: &&Difference| d.uid == uid && d.field == Field::Today;
+        r.diffs.iter().filter(of).map(|d| d.allowed).collect()
+    };
+    let r = run_items(&items, now, &|_| {});
+    for uid in ["p", "step", "done", "dropped"] {
+        assert_eq!(in_today(&r, uid), [], "{uid}");
+    }
+    // Its start stays, so both accounts leave it out of Today until that day.
+    assert_eq!(in_today(&r, "later"), []);
+    let new = |uid: &str| &r.new.tasks[r.new.find(uid).unwrap()];
+    assert!(new("later").start.is_some());
+    // Both would show beneath the expanded parent.
+    assert!(new("done").closed_at().is_some() && new("dropped").closed_at().is_some());
+
+    // A step that left Today with its parent is a difference nothing explains.
+    let r = run_items(&items, now, &|out| {
+        for task in out {
+            let text = String::from_utf8(task.bytes.clone()).unwrap();
+            let late = text.replace("DUE;VALUE=DATE:20270310", "DUE;VALUE=DATE:20270910");
+            task.bytes = late.into_bytes();
+        }
+    });
+    assert_eq!(in_today(&r, "step"), [None]);
+}
+
+#[test]
 fn removed_zero_offset_auto_alarm_is_allowed_only_when_the_due_fires_then() {
     let auto = [
         "TRIGGER:PT0S",

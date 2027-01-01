@@ -76,12 +76,14 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   `list` names one list by its collection id in `list`, which is required for `list` and
   refused (error kind `invalid`) for every other view. A list id that does not exist, an
   unknown `view` and a missing `list` are refused the same way.
-  `next_days` covers the next `days` days (an integer from 1 to 365): All's open tasks due no
-  later than today + `days` − 1, overdue included, in All's order and groups. `days` is
+  `next_days` covers the next `days` days (an integer from 1 to 365): the open tasks of All's lists
+  due no later than today + `days` − 1, overdue included, by due date in All's date groups. A subtask among them
+  is a row of its own (`depth` 0, with `parent`) also when its parent is one. `days` is
   required for `next_days` and refused for every other view; `days: null` counts as absent,
   like `list: null`. `next_3_days` is a deprecated alias for `{view: "next_days", days: 3}`,
   still accepted and never sent.
-  `inbox` and `today` return exactly what they always did. The `title` of any other view is its
+  The rows are those of a view with every parent collapsed: `today` and `next_days` have no row for a
+  subtask that is not in the view by itself (`tasks.get` has a task's subtasks). The `title` of any other view is its
   sidebar name; for `next_days` that is "Next N Days" for any `days`, also one the sidebar does
   not list. `capture` is the list that view's new tasks go to (the named list for `list`, the
   default list for the others; `today` also sets its due date).
@@ -89,7 +91,8 @@ The result has `daemon` (its version), `protocol`, `epoch`, `session` and `vdir`
   title, `Dashboard` (it is not a sidebar view), with the default list as `capture`. Its sections come in this order: `overdue`
   (Today's overdue group), `today`, `completed` (Done's group for today without the cancelled tasks, with `date` set to
   today), `tomorrow`, `day_after_tomorrow` (Next 7 Days' groups), then All's `next7_days`,
-  `next2_weeks`, `next30_days` and `future`. Only top-level rows (`depth` 0) appear, and a
+  `next2_weeks`, `next30_days` and `future`. Only top-level rows (`depth` 0) appear: a
+  subtask has one in the overdue, completed and day sections, but none in the upcoming ones while its parent is an open task of All. A
   task appears once: completed today wins over overdue, overdue over a day, a day over
   upcoming. The upcoming sections hold open tasks due after the day after tomorrow, in All's
   order (not re-sorted by date), at most 10 in all. `today`, `tomorrow` and

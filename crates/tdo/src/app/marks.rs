@@ -274,16 +274,14 @@ impl App {
         let before = self.marked();
         for (old, new) in moved {
             self.marks.link(old, new);
-            // A parent that was open or closed stays so.
+            // A parent that was open stays so.
             for e in [
                 &mut self.expansion,
                 &mut self.query.expansion,
                 &mut self.filters.expansion,
             ] {
-                for uids in [&mut e.expanded, &mut e.collapsed] {
-                    if uids.contains(old) {
-                        uids.insert(new.clone());
-                    }
+                if e.is_open(old) {
+                    e.open(new);
                 }
             }
         }

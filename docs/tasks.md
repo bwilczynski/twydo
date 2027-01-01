@@ -16,10 +16,8 @@ due, start, repeat, alerts and notes. `a` adds a subtask without a type choice. 
 last subtask is removed becomes an ordinary task. Subtask ordering uses `X-TWYDO-ORDER`, then
 creation time and UID.
 
-Undated subtasks appear beneath their parent, in views that include them: Next 7 Days leaves
-undated and completed subtasks out, so an expanded parent there shows only its subtasks due in
-the window. Dated subtasks also appear in their own date views; views deduplicate them. Parents start collapsed, except that parents with undated subtasks start
-expanded in Today. Completing all subtasks does not complete the parent. Completing
+Parents start collapsed in every view, and where a subtask appears depends on
+[the kind of view](#subtasks-in-a-view). Completing all subtasks does not complete the parent. Completing
 a parent with open subtasks asks what to do with them: complete them too, or [cancel](#cancelling)
 them. Reopening a parent reopens the subtasks that were closed the same way: the completed ones of a
 completed parent, the cancelled ones of a cancelled parent. Family operations refuse atomically
@@ -301,7 +299,7 @@ stored stays. [data-model.md](data-model.md#tags) has the storage.
 | **Today** | Open tasks overdue, due today or started |
 | **All** | Open tasks, including future-start tasks, and tasks completed or cancelled recently |
 | **Done** | Completed and cancelled tasks, grouped by the day they were closed |
-| **Next 7 Days** | All, trimmed to open tasks due within the next seven days: overdue tasks and future-start tasks included, undated and completed tasks left out |
+| **Next 7 Days** | What the query `is:open due:<7d` finds in the lists that All shows: overdue tasks and future-start tasks included, undated and completed tasks left out |
 | **a list** | That list's open tasks and those completed or cancelled recently |
 
 There is no Scheduled view. All and list views include future-start tasks in their due-date groups; a task without a due date
@@ -310,9 +308,20 @@ Today, Tomorrow, Day After Tomorrow, Next 7 Days, Next 2 Weeks, Next 30 Days, Fu
 and Done. The list sidebar counts open tasks and due-today-or-overdue tasks; completed rows do
 not increase those counts.
 
-Subtasks follow their parent in the same section when they have no independent view row. Dated
-subtasks can appear separately in date views. Completed subtasks remain reachable under Done,
-within their expanded parent in All and list views, and on the parent's task screen on the phone.
+### Subtasks in a view
+
+Each view decides about every task by itself, subtasks too, and the counts are of the tasks it decides for.
+
+- **Today, Next 7 Days, Done, Search and saved filters** give each of these tasks a row of its own; a
+  subtask's row names its parent. Expanding a parent adds its other subtasks beneath it: the open ones,
+  whatever their dates, and those completed or cancelled in the last 30 days, today included. In Done it can
+  show an open subtask of a closed parent.
+- **All and lists** nest subtasks beneath their parent, whatever their due dates. A closed subtask of an open parent has its own
+  row under Done.
+
+So a parent due tomorrow with one subtask due in two days and two undated ones is two rows in Next 7 Days, and
+expanding it shows the two undated ones. Expanding never changes a count. An older closed subtask has a row only
+where it is found by itself, as in Done. All subtasks are on the parent's task screen on the phone.
 `X-TWYDO-ORDER` controls sibling order; list sorting does not change subtask order.
 
 

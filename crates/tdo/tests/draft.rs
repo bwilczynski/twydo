@@ -230,8 +230,17 @@ fn a_row_in_today_says_it_is_due_today() {
 
 #[test]
 fn a_sibling_subtask_names_its_parent() {
+    // Beneath its expanded parent it is shown without a date.
     let env = Env::new();
     let mut a = env.app(NEXT_7_DAYS);
+    select(&mut a, "Book hotel");
+    press(&mut a, "oBook train");
+    assert_eq!(a.draft().unwrap().hidden, None);
+    save_and_compare(&env, &mut a, code(KeyCode::Enter));
+
+    let env = Env::new();
+    let mut a = env.app(NEXT_7_DAYS);
+    a.expansion = Default::default();
     select(&mut a, "Book hotel");
     press(&mut a, "oBook train");
     for w in [80, 120] {
@@ -458,6 +467,7 @@ fn the_card_of_an_existing_task_changes_nothing_beside_it() {
 fn the_reason_goes_before_the_sync_state_and_a_long_name() {
     let env = Env::new();
     let mut a = env.app(NEXT_7_DAYS);
+    a.expansion = Default::default();
     let trip = a.snapshot.find("Plan trip").unwrap();
     a.snapshot.tasks[trip].summary = "Plan the long summer trip to the mountains".into();
     a.set_sync(Some(common::client_sync(&twydo_core::sync::SyncSummary {
@@ -562,6 +572,7 @@ fn names_are_measured_as_they_are_drawn() {
     let wide = "\u{644}\u{627}".repeat(20);
     let mut env = Env::new();
     let mut a = env.app(NEXT_7_DAYS);
+    a.expansion = Default::default();
     let trip = a.snapshot.find("Plan trip").unwrap();
     a.snapshot.tasks[trip].summary = wide;
     select(&mut a, "Book hotel");
