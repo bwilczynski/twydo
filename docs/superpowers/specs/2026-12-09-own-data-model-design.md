@@ -1,6 +1,7 @@
 # Twydo's own data model (leaving 2Do compatibility): design
 
-Date: 2026-12-09 · Status: approved 2026-12-24; shipped in 0.8.0
+Date: 2026-12-09 · Status: approved 2026-12-24; shipped in 0.8.0; the expansion rules of
+Today are replaced by the [predefined views design](2027-01-01-predefined-views-design.md)
 
 This design ends Twydo's compatibility with 2Do. It describes the data model and behaviour
 Twydo will have once it is no longer bound by 2Do's format, and how the user's data moves into

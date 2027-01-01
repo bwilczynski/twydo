@@ -148,8 +148,8 @@ pub(super) struct Place {
     filter_origin: (Option<TaskFile>, usize),
     file: Option<TaskFile>,
     row: usize,
-    /// The parent the jump opened, and whether it was marked expanded and collapsed before.
-    opened: Option<(String, bool, bool)>,
+    /// The collapsed parent the jump opened, by UID, until its state is changed by hand.
+    opened: Option<String>,
     /// The list the jump opened.
     to: View,
 }
@@ -419,7 +419,7 @@ impl App {
     /// The user opened or closed the parent `uid`: the way back leaves it so.
     pub(super) fn keep_toggled(&mut self, uid: &str) {
         for place in &mut self.places {
-            if place.opened.as_ref().is_some_and(|(p, ..)| p == uid) {
+            if place.opened.as_deref() == Some(uid) {
                 place.opened = None;
             }
         }
@@ -535,19 +535,13 @@ impl App {
             return;
         }
         let mut expansion = self.expansion.clone();
-        let closed = self
-            .snapshot
-            .parent(i)
-            .filter(|&p| !expansion.is_open(&self.snapshot, &to, p));
-        let opened = closed.map(|p| {
-            let uid = self.snapshot.tasks[p].uid.clone();
-            let before = (
-                expansion.expanded.contains(&uid),
-                expansion.collapsed.contains(&uid),
-            );
-            expansion.open(&uid);
-            (uid, before.0, before.1)
-        });
+        let parent = self.snapshot.parent(i);
+        let opened = parent
+            .map(|p| self.snapshot.tasks[p].uid.clone())
+            .filter(|uid| !expansion.is_open(uid));
+        if let Some(uid) = &opened {
+            expansion.open(uid);
+        }
         let groups = build_view(&self.snapshot, &to, self.now, &expansion).groups;
         let mut rows = groups.iter().flat_map(|(_, rows)| rows);
         let Some(at) = rows.position(|r| r.task == i) else {
@@ -571,7 +565,7 @@ impl App {
         self.notice(format!("Ctrl-o back to {back}"));
     }
 
-    fn place(&self, to: View, opened: Option<(String, bool, bool)>) -> Place {
+    fn place(&self, to: View, opened: Option<String>) -> Place {
         let q = &self.query;
         Place {
             focus: self.focus,
@@ -601,17 +595,8 @@ impl App {
             return;
         };
         let here = self.selected_file();
-        if let Some((uid, expanded, collapsed)) = place.opened {
-            let e = &mut self.expansion;
-            // Not when the user has closed it since.
-            if e.expanded.contains(&uid) && !e.collapsed.contains(&uid) {
-                if !expanded {
-                    e.expanded.remove(&uid);
-                }
-                if collapsed {
-                    e.collapsed.insert(uid);
-                }
-            }
+        if let Some(uid) = place.opened {
+            self.expansion.expanded.remove(&uid);
         }
         let gone = match &place.view {
             View::List(id) if !self.snapshot.collections.iter().any(|c| c.id == *id) => "list",

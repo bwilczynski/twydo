@@ -368,7 +368,7 @@ fn a_task_put_under_a_collapsed_parent_is_shown_in_its_own_list() {
 fn the_way_back_leaves_a_parent_as_the_view_had_it() {
     let mut t = Tui::new(&[
         ("inbox", "p", "A trip", due(0)),
-        ("inbox", "s", "Tickets", under("p")),
+        ("inbox", "s", "Tickets", under("p") + &due(0)),
         ("inbox", "q", "Another trip", due(0)),
         ("inbox", "r", "Hotel", under("q")),
     ]);
@@ -1023,7 +1023,7 @@ fn a_parent_toggled_after_the_jump_stays_as_it_is() {
     for toggles in [0, 1, 2] {
         let mut t = Tui::new(&[
             ("inbox", "p", "A trip", due(0)),
-            ("inbox", "s", "Tickets", under("p")),
+            ("inbox", "s", "Tickets", under("p") + &due(0)),
         ]);
         t.select("Tickets");
         t.keys("gf");

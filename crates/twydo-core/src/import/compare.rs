@@ -27,7 +27,16 @@ use crate::remind::{self, Cause, Settings, Timed, timed};
 use crate::store::journal::Write;
 use crate::store::plan::plan as plan_op;
 use crate::vdir::LoadReport;
-use crate::views::{Expansion, Snapshot, View, build_view, compare_items};
+use crate::views::{Snapshot, View, compare_items, members};
+
+/// Whether `t` starts after `at`, a date-only start from the beginning of its day.
+fn starts_later(t: &Task, at: DateTime<Tz>) -> bool {
+    match resolved(&t.start, at.timezone()) {
+        Some(Resolved::Date(d)) => d > at.date_naive(),
+        Some(Resolved::Instant(start)) => start > at,
+        None => false,
+    }
+}
 
 /// What a difference is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -604,13 +613,21 @@ impl<'a> Cx<'a> {
 
     // ---------- views ----------
 
-    fn view_members(snap: &Snapshot, view: &View, at: DateTime<Tz>) -> HashSet<String> {
-        let exp: Expansion = snap.tasks.iter().map(|t| t.uid.clone()).collect();
-        build_view(snap, view, at, &exp)
-            .groups
-            .iter()
-            .flat_map(|(_, rows)| rows.iter())
-            .map(|r| snap.tasks[r.task].uid.clone())
+    /// The tasks Today has at `at`, and beneath them the open subtasks without a future start:
+    /// what the old account is compared with. It follows no change of how views are shown.
+    fn today_members(snap: &Snapshot, at: DateTime<Tz>) -> HashSet<String> {
+        let mut pending = members(snap, &View::Today, at);
+        let mut seen: HashSet<usize> = pending.iter().copied().collect();
+        while let Some(i) = pending.pop() {
+            for &k in snap.children(i) {
+                let t = &snap.tasks[k];
+                if t.status == Status::Open && !starts_later(t, at) && seen.insert(k) {
+                    pending.push(k);
+                }
+            }
+        }
+        seen.into_iter()
+            .map(|i| snap.tasks[i].uid.clone())
             .collect()
     }
 
@@ -648,7 +665,7 @@ impl<'a> Cx<'a> {
         for at in samples {
             let local = at.with_timezone(&tz);
             let o = legacy::view_members(self.old, view, local);
-            let nw = Self::view_members(self.new, view, local);
+            let nw = Self::today_members(self.new, local);
             for uid in o.symmetric_difference(&nw) {
                 if !self.converted(uid) {
                     continue;
@@ -748,12 +765,7 @@ impl<'a> Cx<'a> {
             Some(Resolved::Instant(t)) => t.date_naive() <= today,
             None => false,
         };
-        let start_ahead = match resolved(&new.start, tz) {
-            Some(Resolved::Date(d)) => d > today,
-            Some(Resolved::Instant(t)) => t > at,
-            None => false,
-        };
-        due_ok && start_ahead
+        due_ok && starts_later(new, at)
     }
 
     // ---------- families ----------

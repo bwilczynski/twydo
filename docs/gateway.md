@@ -125,6 +125,9 @@ time. If that list is deleted, the phone returns to the Views list and says "Tha
 gone". A saved Next 3 Days view, from before that view was replaced, reopens as Next 7 Days. A
 phone page left open through the upgrade needs a reload before Next 7 Days opens.
 
+Subtasks that belong in Today, Next 7 Days or Done by themselves have rows there. The
+others are on the parent's screen: the app's lists do not expand a parent.
+
 Tapping a task opens its screen with its [tags](tasks.md#tags) and subtasks; subtasks can be ticked and unticked there, with the same Undo banner. A done task or item shows a grey
 tick in an unfilled circle and a grey, struck-through title.
 
