@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.5](https://github.com/bwilczynski/twydo/compare/v0.11.4...v0.11.5) (2027-01-01)
+
+
+### Added
+
+* keep closed subtasks beneath their open parent in All and lists ([893f000](https://github.com/bwilczynski/twydo/commit/893f000da8a0d07b9d07481f644c3957b2d0ed9f))
+* show a parent's undated and closed subtasks in Next 7 Days ([07ae730](https://github.com/bwilczynski/twydo/commit/07ae7305dff04d8f58434d5ffb25a1ce0e12955d)), refs [#321](https://github.com/bwilczynski/twydo/issues/321) [#322](https://github.com/bwilczynski/twydo/issues/322)
+* **tui:** mark the closed tasks with a second Ctrl-a ([c2b59c0](https://github.com/bwilczynski/twydo/commit/c2b59c00b17fce9b60dd0a90c24753fe42599199)), refs [#326](https://github.com/bwilczynski/twydo/issues/326)
+* **tui:** switch a view between flat and tree layouts with :view ([f345b2a](https://github.com/bwilczynski/twydo/commit/f345b2aeb97650892dbb666b984bf9f5b31099c0)), refs [#328](https://github.com/bwilczynski/twydo/issues/328)
+
+
+### Fixed
+
+* **backup:** keep finished changes of a deleted list out of doubt ([5e62b0a](https://github.com/bwilczynski/twydo/commit/5e62b0a4e527717886e54f7d460677c70035108c)), refs [#327](https://github.com/bwilczynski/twydo/issues/327)
+* **tui:** go on with the next open task after closing one ([8f9ba70](https://github.com/bwilczynski/twydo/commit/8f9ba70c5d803da7fd95657a079ef17c427dce19))
+* **tui:** hide the task cursor while the sidebar has focus ([820c6f1](https://github.com/bwilczynski/twydo/commit/820c6f1760f1f1cc475ca50ef87b28fc15a64524)), refs [#329](https://github.com/bwilczynski/twydo/issues/329)
+* **tui:** say once that a list is missing on the server ([1f766cc](https://github.com/bwilczynski/twydo/commit/1f766cc0506694d7f05c53e13b9f246e3a2c6fcf)), refs [#325](https://github.com/bwilczynski/twydo/issues/325)
+* **tui:** say once that another list is missing after :forget-list ([f31def0](https://github.com/bwilczynski/twydo/commit/f31def0e2c53c3fdb4bcb8985cad9108393bcbcb)), refs [#325](https://github.com/bwilczynski/twydo/issues/325)
+* **tui:** say where the subtasks of a parent are when none can be shown ([700485d](https://github.com/bwilczynski/twydo/commit/700485d3b2056e028535a18f3b6df5074c25b92b))
+
 ## [0.11.4](https://github.com/bwilczynski/twydo/compare/v0.11.3...v0.11.4) (2026-12-30)
 
 
