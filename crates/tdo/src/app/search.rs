@@ -5,7 +5,7 @@ use chrono::NaiveDate;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use twydo_core::search::{Hits, Query, parse};
 use twydo_core::views::{
-    ChildPlaces, Expansion, View, ViewResult, build_search, build_view, child_places,
+    ChildPlaces, Expansion, View, ViewResult, build_search_in, build_view_in, child_places,
     search_child_places,
 };
 
@@ -51,27 +51,27 @@ impl App {
 
     /// The open view with the parents open that `expansion` says.
     pub(super) fn view_with(&self, expansion: &Expansion) -> ViewResult {
-        let (snap, now) = (&self.snapshot, self.now);
+        let (snap, now, layout) = (&self.snapshot, self.now, self.layout());
         match self.view {
-            View::Search => build_search(snap, &self.query.hits, now, expansion),
+            View::Search => build_search_in(layout, snap, &self.query.hits, now, expansion),
             View::Filter(_) => {
                 let none = Hits::default();
                 let hits = self.open_found().map_or(&none, |f| &f.hits);
-                build_search(snap, hits, now, expansion)
+                build_search_in(layout, snap, hits, now, expansion)
             }
-            _ => build_view(snap, &self.view, now, expansion),
+            _ => build_view_in(layout, snap, &self.view, now, expansion),
         }
     }
 
     /// Where the open view has the subtasks of task `idx`.
     pub fn child_places(&self, idx: usize) -> ChildPlaces {
-        let (snap, now) = (&self.snapshot, self.now);
+        let (snap, now, layout) = (&self.snapshot, self.now, self.layout());
         match self.view {
-            View::Search => search_child_places(snap, &self.query.hits, now, idx),
+            View::Search => search_child_places(snap, &self.query.hits, layout, now, idx),
             View::Filter(_) => self.open_found().map_or_else(ChildPlaces::default, |f| {
-                search_child_places(snap, &f.hits, now, idx)
+                search_child_places(snap, &f.hits, layout, now, idx)
             }),
-            _ => child_places(snap, &self.view, now, idx),
+            _ => child_places(snap, &self.view, layout, now, idx),
         }
     }
 

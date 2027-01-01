@@ -891,7 +891,7 @@ fn expanding_a_project_in_done_adds_nothing_when_its_children_are_rows() {
         &[],
     );
     let p = idx(&s, "p");
-    let places = child_places(&s, &View::Done, now(), p);
+    let places = child_places(&s, &View::Done, View::Done.built_in_layout(), now(), p);
     assert_eq!((places.nested, places.separate, places.left_out), (0, 1, 0));
     assert_eq!(
         uids(&s, &build_view(&s, &View::Done, now(), &expand(&["p"]))),
@@ -922,7 +922,13 @@ fn next_days_nests_only_the_children_outside_its_window() {
         &[],
     );
     let p = idx(&s, "p");
-    let places = child_places(&s, &View::NextDays(7), now(), p);
+    let places = child_places(
+        &s,
+        &View::NextDays(7),
+        View::NextDays(7).built_in_layout(),
+        now(),
+        p,
+    );
     assert_eq!((places.nested, places.separate, places.left_out), (2, 2, 0));
     assert_eq!(
         rows_of(

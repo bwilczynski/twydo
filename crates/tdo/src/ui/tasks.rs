@@ -55,6 +55,9 @@ fn pane_title(app: &App, room: usize) -> String {
 
 /// The view's name, and the `/` filter over it with the key that clears it, in `room` cells.
 fn view_title(app: &App, room: usize) -> String {
+    let layout = app
+        .changed_layout()
+        .map_or_else(String::new, |l| format!(" · {}", l.name()));
     if let Some(filter) = app.active_filter() {
         let name = match &app.view {
             View::Today => "Today".to_string(),
@@ -66,15 +69,20 @@ fn view_title(app: &App, room: usize) -> String {
             ""
         };
         // The key stays whole; a long name and a long filter share what it leaves.
-        let room = room.saturating_sub(" · /".width() + clear.width());
+        let room = room.saturating_sub(layout.width() + " · /".width() + clear.width());
         let filter = truncate(filter, room.saturating_sub(name.width()).max(room / 2));
         let name = truncate(&name, room.saturating_sub(filter.width()));
-        return format!("{name} · /{filter}{clear}");
+        return format!("{name}{layout} · /{filter}{clear}");
     }
-    match &app.view {
+    let name = match &app.view {
         View::Today => format!("Today · {}", app.now.format("%A %-d %b")),
         v => view_name(&app.snapshot, v),
-    }
+    };
+    let name = match layout.as_str() {
+        "" => name,
+        _ => truncate(&name, room.saturating_sub(layout.width())),
+    };
+    format!("{name}{layout}")
 }
 
 /// The status glyph: completed, cancelled, repeating or open.

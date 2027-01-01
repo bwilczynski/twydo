@@ -1,5 +1,5 @@
 //! Families in the flat views: what `Enter` says when nothing nests, the parent a row names, and
-//! where the cursor goes when work is closed. Writes go through a daemon, so dates are real.
+//! where the cursor goes when work is closed, and `:view`, which changes the layout. Writes go through a daemon, so dates are real.
 
 mod common;
 
@@ -16,6 +16,7 @@ use tdo::ui::draw;
 use tdo::write::Request;
 use twydo_core::config::{Config, StorageFormat};
 use twydo_core::edit::Op;
+use twydo_core::filters::Filter;
 use twydo_core::store::queue;
 use twydo_core::views::{NEXT_7_DAYS, Snapshot, View};
 
@@ -630,4 +631,256 @@ fn a_refused_write_keeps_the_selection() {
     env.write(9, "early", "", &due(-2));
     a.reload(env.snapshot());
     assert_eq!(selected(&a), "one");
+}
+
+// ---------- :view ----------
+
+const TREE_ONE: &str = "tree · 1 matching subtask under a collapsed parent";
+
+fn week() -> Env {
+    Env::new(&[
+        ("release", "", due(1)),
+        ("notes", "release", String::new()),
+        ("publish", "release", due(2)),
+        ("zoo", "", due(3)),
+    ])
+}
+
+fn command(a: &mut App, line: &str) {
+    press(a, ":");
+    press(a, line);
+    code(a, KeyCode::Enter);
+}
+
+fn filtered(a: &mut App, text: &str) {
+    press(a, "/");
+    press(a, text);
+    code(a, KeyCode::Enter);
+}
+
+fn said(a: &App) -> &str {
+    a.message.as_deref().unwrap_or_default()
+}
+
+fn ctrl_o(a: &mut App) {
+    a.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+}
+
+#[test]
+fn view_switches_one_view_until_the_app_ends() {
+    let env = week();
+    let mut a = env.app(NEXT_7_DAYS, &[]);
+    assert_eq!(uids(&a), ["release", "publish", "zoo"]);
+    command(&mut a, "view tree");
+    assert_eq!(uids(&a), ["release", "zoo"]);
+    assert_eq!(said(&a), TREE_ONE);
+    assert!(screen(&mut a).contains("Next 7 Days · tree"));
+    // The undated step is still there to be reached.
+    select(&mut a, "release");
+    code(&mut a, KeyCode::Enter);
+    assert_eq!(uids(&a), ["release", "notes", "publish", "zoo"]);
+    code(&mut a, KeyCode::Enter);
+
+    press(&mut a, "1");
+    assert_eq!(a.view, View::Today);
+    let title = screen(&mut a);
+    let title = title.lines().find(|l| l.contains("Today · ")).unwrap();
+    assert!(!title.contains("· tree"), "{title}");
+    press(&mut a, "2");
+    assert_eq!(uids(&a), ["release", "zoo"]);
+    a.reload(env.snapshot());
+    assert_eq!(uids(&a), ["release", "zoo"]);
+
+    command(&mut a, "view toggle");
+    assert_eq!(said(&a), "flat layout");
+    assert_eq!(uids(&a), ["release", "publish", "zoo"]);
+    assert!(!screen(&mut a).contains("Next 7 Days · flat"));
+    command(&mut a, "view toggle");
+    command(&mut a, "view reset");
+    assert_eq!(said(&a), "built-in layout: flat");
+    assert_eq!(uids(&a), ["release", "publish", "zoo"]);
+
+    assert_eq!(uids(&env.app(NEXT_7_DAYS, &[])).len(), 3);
+}
+
+#[test]
+fn a_list_can_be_flat_and_reset_counts_what_goes_beneath_again() {
+    let env = Env::new(&[
+        ("p", "", due(1)),
+        ("open", "p", due(2)),
+        ("closed", "p", done(1)),
+    ]);
+    let home = View::List("home".into());
+    let mut a = env.app(home, &[]);
+    command(&mut a, "view flat");
+    assert_eq!(uids(&a), ["p", "open", "closed"]);
+    let drawn = screen(&mut a);
+    assert!(drawn.contains("· flat") && drawn.contains("↳ p"), "{drawn}");
+    command(&mut a, "view reset");
+    let said_reset = "built-in layout: tree · 2 matching subtasks under collapsed parents";
+    assert_eq!(said(&a), said_reset);
+    assert_eq!(uids(&a), ["p"]);
+    press(&mut a, "3");
+    assert_eq!((&a.view, uids(&a)), (&View::All, vec!["p".to_string()]));
+}
+
+#[test]
+fn view_without_a_known_word_shows_the_usage() {
+    let env = week();
+    let mut a = env.app(NEXT_7_DAYS, &[]);
+    for line in ["view", "view save", "view tree now"] {
+        command(&mut a, line);
+        assert_eq!(said(&a), "usage: :view <tree|flat|toggle|reset>", "{line}");
+        assert_eq!(uids(&a).len(), 3);
+    }
+}
+
+#[test]
+fn a_switch_opens_and_closes_no_parent_and_keeps_the_cursor() {
+    let env = week();
+    // Collapsed: the cursor goes to the parent.
+    let mut a = env.app(NEXT_7_DAYS, &[]);
+    select(&mut a, "publish");
+    command(&mut a, "view tree");
+    assert_eq!(selected(&a), "release");
+    assert!(a.expansion.expanded.is_empty());
+    // Expanded: it stays, and nothing is hidden.
+    let mut a = env.app(NEXT_7_DAYS, &["release"]);
+    select(&mut a, "publish");
+    command(&mut a, "view tree");
+    assert_eq!(selected(&a), "publish");
+    assert_eq!(said(&a), "tree layout");
+    assert!(a.expansion.is_open("release"));
+    command(&mut a, "view flat");
+    assert_eq!(selected(&a), "publish");
+    assert!(a.expansion.is_open("release"));
+}
+
+#[test]
+fn clearing_a_filter_after_a_switch_goes_to_the_collapsed_parent() {
+    let env = week();
+    for text in ["publish", "nothing"] {
+        let mut a = env.app(NEXT_7_DAYS, &[]);
+        select(&mut a, "publish");
+        filtered(&mut a, text);
+        command(&mut a, "view tree");
+        assert_eq!(said(&a), "tree layout", "{text}");
+        code(&mut a, KeyCode::Esc);
+        if a.active_filter().is_some() {
+            code(&mut a, KeyCode::Esc);
+        }
+        assert_eq!(a.active_filter(), None);
+        assert_eq!(uids(&a), ["release", "zoo"]);
+        assert_eq!(selected(&a), "release", "{text}");
+    }
+}
+
+#[test]
+fn following_to_a_list_opens_a_parent_only_when_the_task_is_beneath_it() {
+    let env = week();
+    let home = View::List("home".into());
+    for (layout, opens) in [("view flat", false), ("view tree", true)] {
+        let mut a = env.app(home.clone(), &[]);
+        command(&mut a, layout);
+        press(&mut a, "2");
+        a.focus = Pane::Tasks;
+        select(&mut a, "publish");
+        press(&mut a, "gf");
+        assert_eq!(a.view, home);
+        assert_eq!(selected(&a), "publish", "{layout}");
+        assert_eq!(a.expansion.is_open("release"), opens, "{layout}");
+        ctrl_o(&mut a);
+        assert_eq!(a.view, NEXT_7_DAYS);
+        assert_eq!(selected(&a), "publish");
+        assert!(!a.expansion.is_open("release"));
+    }
+}
+
+#[test]
+fn going_back_to_a_view_that_became_a_tree_selects_the_collapsed_parent() {
+    let env = week();
+    let mut a = env.app(NEXT_7_DAYS, &[]);
+    select(&mut a, "publish");
+    press(&mut a, "gf");
+    let list = a.view.clone();
+    press(&mut a, "2");
+    command(&mut a, "view tree");
+    a.view = list;
+    ctrl_o(&mut a);
+    assert_eq!(a.view, NEXT_7_DAYS);
+    assert_eq!(selected(&a), "release");
+}
+
+#[test]
+fn a_reopened_family_opens_in_the_tree_of_a_filter_and_not_in_a_flat_list() {
+    const TAG: &str = "CATEGORIES:x\r\n";
+    // The parent gets the tag only as it is reopened, so a filter has the subtask alone before.
+    let env = || {
+        Env::new(&[
+            ("p", "", done(31)),
+            ("step", "p", format!("{TAG}{}", done(1))),
+            ("other", "", format!("{TAG}{}", due(0))),
+        ])
+    };
+    let reopen = |env: &Env, a: &mut App| {
+        select(a, "step");
+        env.write(0, "p", "", TAG);
+        env.write(1, "step", "p", TAG);
+        a.reload(env.snapshot());
+        assert_eq!(selected(a), "step", "{:?}", uids(a));
+    };
+
+    let mut e = env();
+    let all = Filter {
+        name: "F".into(),
+        query: "tag:x".into(),
+    };
+    e.cfg.filters.list = vec![all];
+    let mut a = App::new(e.snapshot(), now());
+    a.view = View::Filter("F".into());
+    a.focus = Pane::Tasks;
+    command(&mut a, "view tree");
+    reopen(&e, &mut a);
+    assert_eq!(uids(&a), ["other", "p", "step"]);
+    assert!(a.expansion.expanded.is_empty());
+
+    let e = env();
+    let mut a = e.app(View::List("home".into()), &[]);
+    command(&mut a, "view flat");
+    reopen(&e, &mut a);
+    assert!(a.expansion.expanded.is_empty());
+}
+
+#[test]
+fn an_open_subtask_stays_selected_when_only_its_parent_is_reopened() {
+    let env = Env::new(&[
+        ("p", "", format!("{}{}", due(3), done(1))),
+        ("step", "p", due(0)),
+        ("other", "", due(1)),
+    ]);
+    let mut a = env.app(NEXT_7_DAYS, &[]);
+    command(&mut a, "view tree");
+    assert_eq!(uids(&a), ["step", "other"]);
+    select(&mut a, "step");
+    env.write(0, "p", "", &due(3));
+    a.reload(env.snapshot());
+    assert_eq!(uids(&a), ["other", "p", "step"]);
+    assert_eq!(selected(&a), "step");
+}
+
+#[test]
+fn a_subtask_that_leaves_a_tree_does_not_open_its_closed_parent() {
+    let closed = || format!("{}{}", due(0), done(1));
+    let env = Env::new(&[("p", "", closed()), ("step", "p", due(0))]);
+    let mut a = env.app(View::Search, &[]);
+    press(&mut a, "f");
+    press(&mut a, "due:today");
+    code(&mut a, KeyCode::Enter);
+    command(&mut a, "view tree");
+    assert_eq!(uids(&a), ["step", "p"]);
+    select(&mut a, "step");
+    env.write(1, "step", "p", &due(1));
+    a.reload(env.snapshot());
+    assert_eq!(uids(&a), ["p"]);
+    assert!(a.query.expansion.expanded.is_empty());
 }

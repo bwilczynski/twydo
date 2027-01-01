@@ -1285,7 +1285,10 @@ fn expanding_a_match_shows_its_other_open_and_recently_closed_subtasks() {
     ]);
     let parent = s.find("parent").unwrap();
     let hits = parsed(&s, "pick").hits(&s);
-    assert_eq!(search_child_places(&s, &hits, now(), parent).nested, 4);
+    assert_eq!(
+        search_child_places(&s, &hits, View::Search.built_in_layout(), now(), parent).nested,
+        4
+    );
     assert_eq!(
         shown(&s, &Expansion::default()),
         vec![(DateGroup::NoDueDate, vec![("parent", 0)])]
@@ -1316,7 +1319,10 @@ fn a_matching_child_is_shown_once() {
     ]);
     let hits = parsed(&s, "pick").hits(&s);
     let parent = s.find("parent").unwrap();
-    assert_eq!(search_child_places(&s, &hits, now(), parent).nested, 1);
+    assert_eq!(
+        search_child_places(&s, &hits, View::Search.built_in_layout(), now(), parent).nested,
+        1
+    );
     let open: Expansion = ["parent".to_string()].into_iter().collect();
     assert_eq!(
         shown(&s, &open),

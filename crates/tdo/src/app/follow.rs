@@ -9,7 +9,7 @@ use chrono_tz::Tz;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use twydo_core::edit::{Change, Op};
 use twydo_core::format::relative_date;
-use twydo_core::views::{Expansion, View, build_view};
+use twydo_core::views::{Expansion, View, build_view_in};
 use twydo_daemon::protocol::methods::Created;
 
 use super::drawn::VIEW_CHANGED;
@@ -538,16 +538,26 @@ impl App {
             return;
         }
         let mut expansion = self.expansion.clone();
-        let parent = self.snapshot.parent(i);
-        let opened = parent
-            .map(|p| self.snapshot.tasks[p].uid.clone())
-            .filter(|uid| !expansion.is_open(uid));
-        if let Some(uid) = &opened {
-            expansion.open(uid);
+        let layout = self.layout_of(&to);
+        let row_in = |expansion: &Expansion| {
+            let groups = build_view_in(layout, &self.snapshot, &to, self.now, expansion).groups;
+            let mut rows = groups.iter().flat_map(|(_, rows)| rows);
+            rows.position(|r| r.task == i)
+        };
+        let mut opened = None;
+        let mut at = row_in(&expansion);
+        // Its parent opens only when the task is beneath it there.
+        if at.is_none()
+            && let Some(p) = self.snapshot.parent(i)
+        {
+            let uid = self.snapshot.tasks[p].uid.clone();
+            if !expansion.is_open(&uid) {
+                expansion.open(&uid);
+                at = row_in(&expansion);
+                opened = Some(uid);
+            }
         }
-        let groups = build_view(&self.snapshot, &to, self.now, &expansion).groups;
-        let mut rows = groups.iter().flat_map(|(_, rows)| rows);
-        let Some(at) = rows.position(|r| r.task == i) else {
+        let Some(at) = at else {
             self.message = Some(format!(
                 "{list} does not show \"{}\": lists show tasks closed in the last 30 days",
                 t.summary
@@ -635,7 +645,7 @@ impl App {
             let mut tasks = self.snapshot.tasks.iter();
             tasks.any(|t| t.uid == *uid && t.path == *path) || self.only_task(uid).is_some()
         });
-        self.restore_file(file);
+        self.restore_or_parent(file);
         if self.query_wrong() && self.mode == Mode::Normal {
             self.enter_query_line();
         }

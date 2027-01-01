@@ -388,6 +388,44 @@ pub enum View {
 /// The Next N Days view the sidebar shows.
 pub const NEXT_7_DAYS: View = View::NextDays(7);
 
+/// Which of a view's tasks have a row of their own. Each view has one built in; a client may show
+/// it in the other, with the same tasks, counts and groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// A task whose parent is in the view too goes beneath that parent.
+    Tree,
+    /// Every task has one.
+    Flat,
+}
+
+impl Layout {
+    pub fn name(self) -> &'static str {
+        match self {
+            Layout::Tree => "tree",
+            Layout::Flat => "flat",
+        }
+    }
+
+    pub fn other(self) -> Layout {
+        match self {
+            Layout::Tree => Layout::Flat,
+            Layout::Flat => Layout::Tree,
+        }
+    }
+}
+
+impl View {
+    /// The layout the view has unless a client asks for the other.
+    pub fn built_in_layout(&self) -> Layout {
+        match self {
+            View::All | View::List(_) => Layout::Tree,
+            View::Today | View::Done | View::NextDays(_) | View::Search | View::Filter(_) => {
+                Layout::Flat
+            }
+        }
+    }
+}
+
 /// Section headers, in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DateGroup {
@@ -632,6 +670,9 @@ pub struct Counts {
 pub struct ViewResult {
     pub groups: Vec<(DateGroup, Vec<Row>)>,
     pub counts: Counts,
+    /// The view's own tasks, open or closed, that no row shows: they are beneath collapsed
+    /// parents.
+    pub hidden: usize,
 }
 
 // ---------- time ----------
@@ -1018,10 +1059,10 @@ pub fn compare_items(s: &Snapshot, tz: Tz, a: usize, b: usize) -> Ordering {
 
 // ---------- layout ----------
 
-/// The date groups of a flat view.
+/// The date groups of a view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GroupBy {
-    /// By due date, with closed tasks under Done.
+    /// By due date, or as the sort of a list says, with closed tasks under Done.
     Due,
     /// Due today or overdue, and work in progress.
     Today,
@@ -1031,29 +1072,32 @@ enum GroupBy {
 
 /// How a view places its tasks.
 #[derive(Debug, Clone, Copy)]
-enum Presentation {
-    /// Subtasks nest under a parent of the same section.
-    Tree(Sort),
-    /// Every match is a row of its own; an expanded parent adds its other subtasks.
-    Flat(GroupBy),
+struct Presentation {
+    layout: Layout,
+    group_by: GroupBy,
+    /// The order of the open tasks: by due date, but for a list with its own.
+    sort: Sort,
+    /// Whether an expanded parent also shows its open and recently closed subtasks that are not
+    /// among the view's tasks. This belongs to the view, whatever its layout.
+    adds: bool,
 }
 
 impl Presentation {
-    fn of(s: &Snapshot, v: &View) -> Presentation {
-        match v {
-            View::All => Presentation::Tree(Sort::default()),
-            View::List(id) => Presentation::Tree(s.config.list_prefs(id).sort),
-            View::Today => Presentation::Flat(GroupBy::Today),
-            View::Done => Presentation::Flat(GroupBy::Closed),
-            View::NextDays(_) | View::Search | View::Filter(_) => Presentation::Flat(GroupBy::Due),
-        }
-    }
-
-    /// The order of the open tasks: by due date, but for a list with its own.
-    fn sort(self) -> Sort {
-        match self {
-            Presentation::Tree(sort) => sort,
-            Presentation::Flat(_) => Sort::default(),
+    fn of(s: &Snapshot, v: &View, layout: Layout) -> Presentation {
+        let (group_by, sort, adds) = match v {
+            View::All => (GroupBy::Due, Sort::default(), false),
+            View::List(id) => (GroupBy::Due, s.config.list_prefs(id).sort, false),
+            View::Today => (GroupBy::Today, Sort::default(), true),
+            View::Done => (GroupBy::Closed, Sort::default(), true),
+            View::NextDays(_) | View::Search | View::Filter(_) => {
+                (GroupBy::Due, Sort::default(), true)
+            }
+        };
+        Presentation {
+            layout,
+            group_by,
+            sort,
+            adds,
         }
     }
 }
@@ -1103,15 +1147,15 @@ impl Expansion {
 fn group_of(s: &Snapshot, presentation: Presentation, c: &Clock, idx: usize) -> DateGroup {
     let t = &s.tasks[idx];
     if t.status != Status::Open {
-        return match presentation {
-            Presentation::Flat(GroupBy::Closed) => c
+        return match presentation.group_by {
+            GroupBy::Closed => c
                 .when(t.closed_at())
                 .map_or(DateGroup::Ungrouped, |w| DateGroup::CompletedOn(w.date())),
             _ => DateGroup::Done,
         };
     }
-    let in_today = matches!(presentation, Presentation::Flat(GroupBy::Today));
-    match presentation.sort().field {
+    let in_today = presentation.group_by == GroupBy::Today;
+    match presentation.sort.field {
         SortField::Title | SortField::Creation => DateGroup::Ungrouped,
         field => group_by(s, idx, c, in_today, field),
     }
@@ -1126,7 +1170,7 @@ fn group_order(a: &DateGroup, b: &DateGroup) -> Ordering {
 }
 
 /// One view's placement rules over a snapshot.
-struct Layout<'a> {
+struct Placing<'a> {
     s: &'a Snapshot,
     presentation: Presentation,
     c: Clock,
@@ -1134,12 +1178,12 @@ struct Layout<'a> {
     matches: Vec<bool>,
 }
 
-impl<'a> Layout<'a> {
-    fn new(s: &'a Snapshot, v: &View, now: DateTime<Tz>) -> Self {
+impl<'a> Placing<'a> {
+    fn new(s: &'a Snapshot, v: &View, layout: Layout, now: DateTime<Tz>) -> Self {
         let c = Clock::new(now);
-        Layout {
+        Placing {
             s,
-            presentation: Presentation::of(s, v),
+            presentation: Presentation::of(s, v, layout),
             matches: matches(s, v, &c),
             c,
         }
@@ -1147,23 +1191,23 @@ impl<'a> Layout<'a> {
 
     /// The results of a query: the hits are the tasks, wherever they are and whatever their
     /// status. No visibility setting of a list applies.
-    fn of_hits(s: &'a Snapshot, hits: &Hits, now: DateTime<Tz>) -> Self {
-        Layout {
+    fn of_hits(s: &'a Snapshot, hits: &Hits, layout: Layout, now: DateTime<Tz>) -> Self {
+        Placing {
             s,
-            presentation: Presentation::Flat(GroupBy::Due),
+            presentation: Presentation::of(s, &View::Search, layout),
             c: Clock::new(now),
             matches: (0..s.tasks.len()).map(|i| hits.contains(i)).collect(),
         }
     }
 
-    /// Whether task `i` is a row of its own. Flat views list every match so. Tree roots include
+    /// Whether task `i` is a row of its own. A flat layout lists every match so. Tree roots include
     /// children whose parent is absent and open children of a closed parent, which would else be
     /// under Done; date buckets do not split families.
     fn is_root(&self, i: usize) -> bool {
         self.matches[i]
-            && match self.presentation {
-                Presentation::Flat(_) => true,
-                Presentation::Tree(_) => self
+            && match self.presentation.layout {
+                Layout::Flat => true,
+                Layout::Tree => self
                     .s
                     .parent(i)
                     .is_none_or(|p| !self.matches[p] || self.is_closed(p) && !self.is_closed(i)),
@@ -1175,15 +1219,10 @@ impl<'a> Layout<'a> {
     }
 
     /// Whether subtask `k` appears beneath its parent when that is expanded: it is no row of its
-    /// own, and a tree has it among its tasks or, in a flat view, it is open or recently closed.
+    /// own, and it is among the view's tasks or one the view adds.
     fn nests(&self, k: usize) -> bool {
-        !self.is_root(k)
-            && match self.presentation {
-                Presentation::Tree(_) => self.matches[k],
-                Presentation::Flat(_) => {
-                    !self.is_closed(k) || self.c.recently_closed(&self.s.tasks[k])
-                }
-            }
+        let added = || !self.is_closed(k) || self.c.recently_closed(&self.s.tasks[k]);
+        !self.is_root(k) && (self.matches[k] || self.presentation.adds && added())
     }
 
     /// The children shown beneath `parent` when it is expanded, in item order.
@@ -1217,7 +1256,7 @@ impl<'a> Layout<'a> {
             if closed {
                 compare(s, c, Key::Completed, false, a, b)
             } else {
-                let sort = self.presentation.sort();
+                let sort = self.presentation.sort;
                 compare(s, c, Key::Field(sort.field), sort.descending, a, b)
             }
         })
@@ -1242,7 +1281,8 @@ impl<'a> Layout<'a> {
             self.push_family(expansion, idx, 0, rows);
         }
         groups.sort_by(|a, b| {
-            if matches!(self.presentation, Presentation::Tree(_)) {
+            // Closed tasks without a date go last; a list without date groups goes before its Done.
+            if self.presentation.group_by != GroupBy::Closed {
                 match (a.0, b.0) {
                     (DateGroup::Ungrouped, DateGroup::Ungrouped) => return Ordering::Equal,
                     (DateGroup::Ungrouped, _) => return Ordering::Less,
@@ -1253,6 +1293,17 @@ impl<'a> Layout<'a> {
             group_order(&a.0, &b.0)
         });
         groups
+    }
+
+    fn result(&self, expansion: &Expansion, done: bool) -> ViewResult {
+        let groups = self.groups(expansion);
+        let rows = groups.iter().flat_map(|(_, rows)| rows);
+        let shown = rows.filter(|r| self.matches[r.task]).count();
+        ViewResult {
+            groups,
+            counts: count(self.s, &self.matches, &self.c, done),
+            hidden: self.matches.iter().filter(|m| **m).count() - shown,
+        }
     }
 
     /// Append `idx` and, when it is open, its nested descendants.
@@ -1282,34 +1333,55 @@ pub struct ChildPlaces {
     pub left_out: usize,
 }
 
-/// Where the built-in view `v` has the subtasks of parent `idx`.
-pub fn child_places(s: &Snapshot, v: &View, now: DateTime<Tz>, idx: usize) -> ChildPlaces {
-    Layout::new(s, v, now).places(idx)
+/// Where the built-in view `v`, shown in `layout`, has the subtasks of parent `idx`.
+pub fn child_places(
+    s: &Snapshot,
+    v: &View,
+    layout: Layout,
+    now: DateTime<Tz>,
+    idx: usize,
+) -> ChildPlaces {
+    Placing::new(s, v, layout, now).places(idx)
 }
 
-/// Rows of view `v` under date-group headers, plus its counts. `expansion` says which parents
-/// show their children. The result is deterministic.
+/// Rows of view `v` in its built-in layout under date-group headers, plus its counts. `expansion`
+/// says which parents show their children. The result is deterministic.
 pub fn build_view(s: &Snapshot, v: &View, now: DateTime<Tz>, expansion: &Expansion) -> ViewResult {
-    let layout = Layout::new(s, v, now);
-    ViewResult {
-        groups: layout.groups(expansion),
-        counts: count(s, &layout.matches, &layout.c, *v == View::Done),
-    }
+    build_view_in(v.built_in_layout(), s, v, now, expansion)
 }
 
-/// The Search view over `hits`, which must come from `s`. The caller gives Search an expansion
-/// of its own, so that a parent starts collapsed. The counts are of the open hits.
+/// [`build_view`] in `layout`.
+pub fn build_view_in(
+    layout: Layout,
+    s: &Snapshot,
+    v: &View,
+    now: DateTime<Tz>,
+    expansion: &Expansion,
+) -> ViewResult {
+    Placing::new(s, v, layout, now).result(expansion, *v == View::Done)
+}
+
+/// The Search view over `hits`, which must come from `s`, in its built-in layout. The caller gives
+/// Search an expansion of its own, so that a parent starts collapsed. The counts are of the open
+/// hits.
 pub fn build_search(
     s: &Snapshot,
     hits: &Hits,
     now: DateTime<Tz>,
     expansion: &Expansion,
 ) -> ViewResult {
-    let layout = Layout::of_hits(s, hits, now);
-    ViewResult {
-        groups: layout.groups(expansion),
-        counts: count(s, &layout.matches, &layout.c, false),
-    }
+    build_search_in(View::Search.built_in_layout(), s, hits, now, expansion)
+}
+
+/// [`build_search`] in `layout`.
+pub fn build_search_in(
+    layout: Layout,
+    s: &Snapshot,
+    hits: &Hits,
+    now: DateTime<Tz>,
+    expansion: &Expansion,
+) -> ViewResult {
+    Placing::of_hits(s, hits, layout, now).result(expansion, false)
 }
 
 /// The counts of the open tasks among `hits`, which must come from `s`.
@@ -1322,8 +1394,9 @@ pub fn hit_counts(s: &Snapshot, hits: &Hits, now: DateTime<Tz>) -> Counts {
 pub fn search_child_places(
     s: &Snapshot,
     hits: &Hits,
+    layout: Layout,
     now: DateTime<Tz>,
     idx: usize,
 ) -> ChildPlaces {
-    Layout::of_hits(s, hits, now).places(idx)
+    Placing::of_hits(s, hits, layout, now).places(idx)
 }
