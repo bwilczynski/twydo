@@ -316,8 +316,10 @@ Each view decides about every task by itself, subtasks too, and the counts are o
   subtask's row names its parent. Expanding a parent adds its other subtasks beneath it: the open ones,
   whatever their dates, and those completed or cancelled in the last 30 days, today included. In Done it can
   show an open subtask of a closed parent.
-- **All and lists** nest subtasks beneath their parent, whatever their due dates. A closed subtask of an open parent has its own
-  row under Done.
+- **All and lists** nest subtasks beneath their parent, whatever their due dates, with those completed or
+  cancelled in the last 30 days in their place among the open ones. Two kinds have
+  a row of their own: an open subtask of a closed parent, so that it is not under Done, and one whose parent was
+  closed more than 30 days ago.
 
 So a parent due tomorrow with one subtask due in two days and two undated ones is two rows in Next 7 Days, and
 expanding it shows the two undated ones. Expanding never changes a count. An older closed subtask has a row only

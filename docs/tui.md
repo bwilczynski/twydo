@@ -475,7 +475,7 @@ choices on its list card (keep my change, keep the server's, and so on).
 
 ## Views and completed work
 
-No Scheduled view exists. Future-start tasks remain visible in All and their lists. Today includes started open tasks, placed in In Progress unless due today or overdue. Next 7 Days shows open tasks due within the next seven days, overdue ones included, from the lists that All shows. All and list views include tasks completed or cancelled in the last 30 days under Done; the Done view includes all of them, grouped by the day they were closed.
+No Scheduled view exists. Future-start tasks remain visible in All and their lists. Today includes started open tasks, placed in In Progress unless due today or overdue. Next 7 Days shows open tasks due within the next seven days, overdue ones included, from the lists that All shows. All and list views include tasks completed or cancelled in the last 30 days: subtasks beneath their open parent, the others under Done. The Done view includes all of them, grouped by the day they were closed.
 
 Sidebar counts describe unfinished work, including future-start tasks; completed rows do not
 increase them. The dedicated Done view shows its completed total.
@@ -496,13 +496,13 @@ DAY AFTER TOMORROW                                     1
 
 When `Enter` has nothing to show beneath a parent, it says whether its subtasks have their own rows in the view, are left
 out of it, or some of both. The number beside a date heading is that of the rows under it; the sidebar counts Prepare release and Publish, expanded or not.
+In All and lists an open parent has all of these beneath it, with no separate rows.
 A parent expanded in one view is expanded in the others; Search and saved filters keep their own.
 
 Completing or cancelling a task or item selects the next open one below it, also when the closed one stays in
 sight, moves beneath its parent or repeats on a later date. At the end of open
 work, it selects the nearest open row above if one remains; otherwise it clamps to the remaining
-rows. Reopening a completed child expands its ancestors so the reopened task stays selected. While a
-[`/` filter](#filtering-subtasks) is on they stay as they are: in All and lists it shows the task anyway.
+rows.
 
 ### Filtering subtasks
 
@@ -626,7 +626,8 @@ The default list is `default_list` from the config ([config.md](config.md)), els
 Inbox, else the first list.
 
 On a subtask, `o` and `O` insert after or before that sibling in the parent's
-`X-TWYDO-ORDER` sequence, including when Tab opens the card. The view's sort
+`X-TWYDO-ORDER` sequence, including when Tab opens the card. On the closed copy of a repeating
+subtask, which has no place in that sequence, they add at the end, as `a` does. The view's sort
 determines where a standalone task appears.
 
 On the row:
@@ -889,7 +890,7 @@ the card only.
 
 In the Tasks pane, `J` moves a subtask after its next visible sibling and `K` before
 its previous visible sibling. At either end, a message is shown and nothing is saved.
-Selection follows the moved item. Moves stay within the same parent and displayed section;
+The closed copies of a repeating subtask are passed over. Selection follows the moved item. Moves stay within the same parent and displayed section;
 independently shown subtasks in flat date views and detached children cannot be moved
 with these keys. Sidebar/Details focus and overlays do not issue moves.
 

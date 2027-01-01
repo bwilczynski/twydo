@@ -26,6 +26,9 @@ dated subtask and what expanding a parent will show.
   including today. The same window applies to completed and cancelled
   recurrence copies. Today loses automatic expansion even for undated steps.
   Done can reveal an open child under a closed parent.
+- In All and lists too, children closed in the last 30 days stay beneath their
+  open parent, in manual order, rather than under Done (added after the first
+  implementation, when the two layouts proved confusing side by side).
 
 These replace the Today expansion rules in the
 [own data model design](2026-12-09-own-data-model-design.md), the Today
@@ -106,9 +109,12 @@ three. It disappears from the nested rows in the same refresh.
 
 ### Tree
 
-Preserve All and list behavior. Nest eligible children with a matching parent
-in the same open or closed section, even across active date buckets. Otherwise
-give matching children independent rows. Preserve per-list sort direction,
+Nest matching children beneath a matching parent, even across active date
+buckets, with open and recently closed children together in manual order. Two
+kinds of children get independent rows: an open child of a closed parent, which
+keeps it out of the Done section, and a child whose parent does not match. Closed
+copies of a repeating child take no part in reordering: J and K pass over them,
+and a task added beside one goes to the end. Preserve per-list sort direction,
 start and due grouping, ungrouped title and creation sorts, the Done section
 and manual order beneath parents.
 

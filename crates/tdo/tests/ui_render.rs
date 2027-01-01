@@ -2031,7 +2031,7 @@ fn all_shows_future_and_done_sections_while_today_stays_focused() {
 }
 
 #[test]
-fn completed_children_show_parent_context_in_all_and_ordinary_lists() {
+fn completed_children_stay_beneath_their_open_parent_in_all_and_lists() {
     let base = app().snapshot;
     let mut tasks = base.tasks.clone();
     let p = tasks
@@ -2059,8 +2059,15 @@ fn completed_children_show_parent_context_in_all_and_ordinary_lists() {
         let mut a = App::new(snapshot.clone(), now());
         a.view = view;
         let buf = render(&mut a, 180, 60);
+        assert!(!text(&buf).contains("↳ Parent"));
+        let collapsed = find_in_tasks(&buf, "Parent").1;
+        a.expansion.open(&uid);
+        let buf = render(&mut a, 180, 60);
+        let (_, parent) = find_in_tasks(&buf, "Parent");
         let (_, y) = find_in_tasks(&buf, "Done child");
-        assert!(line(&buf, y).contains("↳ Parent"), "{}", line(&buf, y));
+        assert_eq!(parent, collapsed);
+        assert!((parent + 1..=parent + 2).contains(&y));
+        assert!(line(&buf, y).contains('✓'), "{}", line(&buf, y));
     }
 }
 

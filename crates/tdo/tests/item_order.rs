@@ -309,7 +309,15 @@ fn boundaries_overlays_detached_rows_and_flat_projects_do_not_write() {
     s.tasks[i].completed = Some(twydo_core::ical::value::IcalDateTime::Utc(now()));
     a.reload(s);
     select(&mut a, "Zulu");
-    assert_eq!(a.handle_key(key('J')), Outcome::Continue);
+    assert_eq!(
+        a.handle_key(key('J')),
+        Outcome::Write(Request::Apply(Op::Reorder {
+            uid: "z".into(),
+            anchor: "a".into(),
+            placement: Placement::After,
+        })),
+        "a closed item keeps its place beneath its parent"
+    );
 }
 
 #[test]

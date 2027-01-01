@@ -1157,8 +1157,8 @@ impl<'a> Layout<'a> {
     }
 
     /// Whether task `i` is a row of its own. Flat views list every match so. Tree roots include
-    /// children whose parent is absent or in another section; ordinary active date buckets do
-    /// not split families.
+    /// children whose parent is absent and open children of a closed parent, which would else be
+    /// under Done; date buckets do not split families.
     fn is_root(&self, i: usize) -> bool {
         self.matches[i]
             && match self.presentation {
@@ -1166,7 +1166,7 @@ impl<'a> Layout<'a> {
                 Presentation::Tree(_) => self
                     .s
                     .parent(i)
-                    .is_none_or(|p| !self.matches[p] || self.is_closed(p) != self.is_closed(i)),
+                    .is_none_or(|p| !self.matches[p] || self.is_closed(p) && !self.is_closed(i)),
             }
     }
 
