@@ -6,6 +6,7 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use twydo_core::backup::copy::copy_uid;
 use twydo_core::conflicts::ConflictStore;
+use twydo_core::sync::running::Running;
 use twydo_core::sync::vdirsyncer;
 use twydo_testdav::{FakeDav, add_collection, add_resource, collections, flag_value, resources};
 
@@ -99,20 +101,20 @@ impl Device {
             sock_dir: common::short_socket_dir(),
         };
         fs::create_dir_all(d.vdir()).unwrap();
-        d.configure(server, 60);
+        d.configure(server);
         let state = twydo_core::store::bind_vdir_state(&d.state(), &d.vdir()).unwrap();
         fs::create_dir_all(state.join("sync")).unwrap();
         fs::write(state.join("sync/off"), "").unwrap();
         d
     }
 
-    fn configure(&self, server: &Server, timeout: u32) {
+    fn configure(&self, server: &Server) {
         let dir = self.root.path().join("config/twydo");
         fs::create_dir_all(&dir).unwrap();
         let text = format!(
             "vdir = \"{}\"\ntimezone = \"UTC\"\n[storage]\nformat = \"new\"\n[sync]\nurl = \"{}\"\n\
              username = \"alice\"\npassword_command = [\"echo\", \"secret\"]\n\
-             timeout_secs = {timeout}\n[backup]\nenabled = false\n",
+             timeout_secs = 300\n[backup]\nenabled = false\n",
             self.vdir().display(),
             server.dav.url(),
         );
@@ -186,6 +188,47 @@ impl Device {
     fn sync_held(&self) {
         let o = self.run(&["sync"]);
         assert_eq!(o.status.code(), Some(1), "{o:?}");
+    }
+
+    /// A sync cut off while it sends, as a timeout does it: once `list` has `sent` files on the
+    /// server and another upload hangs there, vdirsyncer is killed. A slow machine is cut off at
+    /// the same place; only the limit of every sync here applies, far above what it needs.
+    fn sync_cut_off(&self, server: &Server, list: &str, sent: usize) {
+        let puts = || {
+            let all = twydo_testdav::requests(server.at());
+            all.iter().filter(|r| r.starts_with("PUT ")).count()
+        };
+        // Longer than a sync may take here: no upload is answered or dropped before the kill.
+        flag_value(server.at(), "hang_seconds", "600");
+        flag_value(server.at(), "hang_puts_after", &sent.to_string());
+        let before = puts();
+        let mut daemon = self.daemon();
+        let mut sync = self.cmd(&["sync"]);
+        sync.stdout(Stdio::null()).stderr(Stdio::piped());
+        let mut sync = common::Proc(sync.spawn().unwrap());
+        let mut stderr = sync.0.stderr.take().unwrap();
+        let mut said = String::new();
+        while puts() - before <= sent || server.files(list).len() < sent {
+            if let Some(status) = sync.0.try_wait().unwrap() {
+                stderr.read_to_string(&mut said).unwrap();
+                panic!("not cut off, {status}: {said}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let record = fs::read(self.vdir_state().join("sync/running.json")).unwrap();
+        let record: Running = serde_json::from_slice(&record).unwrap();
+        let group = format!("-{}", record.child_pgid.unwrap());
+        let kill = Command::new("kill").args(["-KILL", "--", &group]).status();
+        assert!(kill.unwrap().success());
+        stderr.read_to_string(&mut said).unwrap();
+        let status = sync.0.wait().unwrap();
+        common::stop_daemon_at(&self.sock_dir.path().join("tdo.sock"));
+        let _ = common::wait_exit(&mut daemon);
+        assert_eq!(status.code(), Some(1), "{said}");
+        assert!(said.contains("sync was killed"), "{said}");
+        for flag in ["hang_seconds", "hang_puts_after"] {
+            fs::remove_file(server.at().join("flags").join(flag)).unwrap();
+        }
     }
 
     /// Makes a backup; its id.
@@ -479,14 +522,9 @@ fn a_sync_cut_off_while_it_sends_restored_tasks_ends_with_each_of_them_once() {
     assert!(said.contains("nothing to restore"), "{said}");
     assert_eq!(here.files("new"), want);
 
-    flag_value(server.at(), "hang_puts_after", "120");
-    here.configure(&server, 3);
-    here.sync_held();
-    let part = server.files("new").len();
-    assert!((120..300).contains(&part), "{part} sent");
+    here.sync_cut_off(&server, "new", 120);
+    assert_eq!(server.files("new").len(), 120);
     assert_eq!(here.files("new"), want);
-    fs::remove_file(server.at().join("flags/hang_puts_after")).unwrap();
-    here.configure(&server, 60);
     here.sync();
     second.sync();
     for files in [here.files("new"), server.files("new"), second.files("new")] {
