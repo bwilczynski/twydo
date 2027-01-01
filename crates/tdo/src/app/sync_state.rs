@@ -3,7 +3,9 @@
 
 use twydo_daemon::protocol::admin::ConflictView;
 use twydo_daemon::protocol::backup::BackupBrief;
-use twydo_daemon::protocol::methods::{ConfigStatus, RefusalView, StatusView, SyncState, SyncView};
+use twydo_daemon::protocol::methods::{
+    ConfigStatus, RefusalView, StatusView, SyncState, SyncView, WireCollState,
+};
 
 #[derive(Debug, Clone)]
 pub struct ClientSync {
@@ -50,4 +52,17 @@ impl ClientSync {
     pub fn auto(&self) -> bool {
         self.sync.as_ref().is_none_or(|s| s.auto)
     }
+}
+
+/// The lists the last sync did not find on the server, by directory name, with what it
+/// reported. The status line names the first one, `:errors` all of them.
+pub fn missing_lists(s: &SyncView) -> impl Iterator<Item = (&str, &str)> {
+    s.collections.iter().filter_map(|(id, state)| match state {
+        WireCollState::Error { message }
+            if message.trim_end_matches(';').ends_with("Not Found") =>
+        {
+            Some((id.as_str(), message.as_str()))
+        }
+        _ => None,
+    })
 }

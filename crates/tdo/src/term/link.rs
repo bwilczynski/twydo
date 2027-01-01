@@ -21,6 +21,7 @@ use serde::Serialize;
 use twydo_core::edit::Op;
 use twydo_core::filters::Change as FilterChange;
 use twydo_core::lists::{ListRequest, ListResult, ListState};
+use twydo_core::sync::report::is_missing;
 use twydo_core::views::Snapshot;
 use twydo_daemon::client::{Caller, Client, ClientError, Notification};
 use twydo_daemon::protocol::admin::{
@@ -37,7 +38,7 @@ use twydo_daemon::protocol::lists::{
     PendingListOp, WireListState, color_hex,
 };
 use twydo_daemon::protocol::methods::{
-    AckParams, BasedOn, HelloResult, StatusView, SubscribeResult, WriteOutcome,
+    AckParams, BasedOn, HelloResult, StatusView, SubscribeResult, SyncView, WriteOutcome,
 };
 use twydo_daemon::protocol::rpc::{ErrorKind as RpcKind, METHOD_NOT_FOUND};
 use twydo_daemon::protocol::sync::{
@@ -47,7 +48,7 @@ use twydo_daemon::protocol::wire::{WireSnapshot, from_wire};
 
 use crate::app::{
     BackupAnswer, BackupAsk, ClientSync, ListAction, ListCompletion, NotSaved, RestoreCall,
-    RestoreEnd, SYNC_DONE, Written,
+    RestoreEnd, SYNC_DONE, Written, missing_lists,
 };
 use crate::client::{self, ConnectError, Target};
 use crate::write;
@@ -144,7 +145,7 @@ pub enum Update {
         /// The UID of the clone the write makes, queued or not.
         cloned: Option<String>,
     },
-    /// A sync ended ([`sync_message`]), or the answer to `SetAuto` or `Resolve`.
+    /// A sync ended with something to say ([`sync_message`]), or the answer to `SetAuto` or `Resolve`.
     SyncDone(String),
     Forgot(String),
     /// The answer to [`Command::Filter`]; a snapshot with the change came first.
@@ -264,20 +265,47 @@ impl Drop for Link {
     }
 }
 
-/// The status-line text of a finished sync, as `tdo sync` words it: problems, then warnings
+/// The status-line message of a finished sync, as `tdo sync` words it: problems, then warnings
 /// as `warning: <w>`, joined with ` · `; [`SYNC_DONE`] when there is nothing to say and the
-/// run was fine (or did nothing), `sync failed` or `sync stopped` otherwise.
-pub fn sync_message(r: &SyncResult) -> String {
-    let mut parts: Vec<String> = r.problems.clone();
-    parts.extend(r.warnings.iter().map(|w| format!("warning: {w}")));
-    if !parts.is_empty() {
-        return parts.join(" · ");
+/// run was fine (or did nothing), `sync failed` or `sync stopped` otherwise. What the line
+/// already says about `state`, the sync state after the run, is left out; `None` when that
+/// was everything.
+pub fn sync_message(r: &SyncResult, state: Option<&SyncView>) -> Option<String> {
+    let warnings = r.warnings.iter().map(|w| format!("warning: {w}"));
+    let parts: Vec<String> = r.problems.iter().cloned().chain(warnings).collect();
+    if parts.is_empty() {
+        let text = match r.outcome {
+            SyncOutcome::Ok | SyncOutcome::Skipped => SYNC_DONE,
+            SyncOutcome::Failed => "sync failed",
+            SyncOutcome::Stopped | SyncOutcome::Unknown => "sync stopped",
+        };
+        return Some(text.into());
     }
-    match r.outcome {
-        SyncOutcome::Ok | SyncOutcome::Skipped => SYNC_DONE.into(),
-        SyncOutcome::Failed => "sync failed".into(),
-        SyncOutcome::Stopped | SyncOutcome::Unknown => "sync stopped".into(),
+    let new: Vec<String> = parts
+        .into_iter()
+        .filter(|p| !state.is_some_and(|s| line_says(s, p)))
+        .collect();
+    (!new.is_empty()).then(|| new.join(" · "))
+}
+
+/// Whether the status line's sync part says what `part` of a sync's report does: it names a
+/// missing list, or else the last error, and points to `:errors` for the rest.
+fn line_says(s: &SyncView, part: &str) -> bool {
+    let discovery = part.strip_prefix("warning: ").unwrap_or(part);
+    let of_discovery = s.discovery_error.as_deref() == Some(discovery);
+    if missing_lists(s).any(|(id, _)| {
+        is_missing(part, id) || of_discovery && discovery.ends_with(&format!(" :forget-list {id}"))
+    }) {
+        return true;
     }
+    let Some(error) = part.strip_prefix("sync failed: ") else {
+        return false;
+    };
+    let error = error.lines().next().unwrap_or_default();
+    s.last_error.as_deref() == Some(error)
+        && (missing_lists(s).next().is_none()
+            || error.starts_with("list discovery failed;")
+            || missing_lists(s).any(|(id, message)| error == format!("{id}: {message}")))
 }
 
 /// A write that was sent and not yet answered.
@@ -559,7 +587,12 @@ impl Thread {
         Ok(())
     }
 
-    fn fetch_status(&self, caller: &Caller, held: &mut Held) -> Result<(), ClientError> {
+    /// Sends the daemon's status on and returns its sync state.
+    fn fetch_status(
+        &self,
+        caller: &Caller,
+        held: &mut Held,
+    ) -> Result<Option<SyncView>, ClientError> {
         let status: StatusView = ready(caller, "status.get", &serde_json::json!({}))?;
         let list: ConflictList = ready(caller, "conflicts.list", &serde_json::json!({}))?;
         held.status_rev = status.status_rev;
@@ -567,7 +600,7 @@ impl Thread {
             &status,
             list.conflicts,
         )));
-        Ok(())
+        Ok(status.sync)
     }
 
     fn notification(
@@ -1015,12 +1048,22 @@ impl Thread {
             _ => "the daemon stopped before the job ended".into(),
         };
         match job {
-            Job::Sync => self.send(Update::SyncDone(match state {
-                JobState::Finished {
-                    result: JobResult::Sync(r),
-                } => sync_message(&r),
-                other => problem(&other),
-            })),
+            Job::Sync => {
+                let message = match state {
+                    JobState::Finished {
+                        result: JobResult::Sync(r),
+                    } => {
+                        // The status of this run may still wait behind the answer that it
+                        // ended, and an older one could hide what this run found.
+                        let state = self.fetch_status(caller, held).ok().flatten();
+                        sync_message(&r, state.as_ref())
+                    }
+                    other => Some(problem(&other)),
+                };
+                if let Some(message) = message {
+                    self.send(Update::SyncDone(message));
+                }
+            }
             Job::Forget => self.send(Update::Forgot(match state {
                 JobState::Finished {
                     result: JobResult::Forgot { message, .. },

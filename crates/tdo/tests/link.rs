@@ -16,6 +16,7 @@ use twydo_core::config::Config;
 use twydo_core::edit::{Change, Op};
 use twydo_core::lists::{ListRequest, ListResult};
 use twydo_daemon::protocol::events::Cause;
+use twydo_daemon::protocol::methods::{SyncState, SyncView, WireCollState};
 use twydo_daemon::protocol::sync::{SyncOutcome, SyncResult};
 use twydo_daemon::server::{Daemon, DaemonOptions};
 
@@ -390,34 +391,165 @@ fn a_mid_commit_refusal_is_retried_not_reported() {
     assert!(text.contains("SUMMARY:After"), "{text}");
 }
 
-#[test]
-fn sync_message_matches_tdo_sync_wording() {
-    let r = |outcome, problems: &[&str], warnings: &[&str]| SyncResult {
+fn sync_result(outcome: SyncOutcome, problems: &[&str], warnings: &[&str]) -> SyncResult {
+    SyncResult {
         outcome,
         problems: problems.iter().map(|s| s.to_string()).collect(),
         warnings: warnings.iter().map(|s| s.to_string()).collect(),
         notes: Vec::new(),
         new_conflicts: 0,
         drained: 0,
+    }
+}
+
+/// The sync state after a run that ended with `last_error`, each of `lists` in error.
+fn sync_state(last_error: &str, lists: &[(&str, &str)]) -> SyncView {
+    SyncView {
+        state: SyncState::Idle,
+        auto: true,
+        last_success: None,
+        last_attempt: None,
+        next_attempt: None,
+        failures: 1,
+        last_error: Some(last_error.into()),
+        job_id: None,
+        collections: lists
+            .iter()
+            .map(|(id, message)| {
+                let message = message.to_string();
+                (id.to_string(), WireCollState::Error { message })
+            })
+            .collect(),
+        metasync_error: None,
+        discovery_error: None,
+    }
+}
+
+#[test]
+fn sync_message_matches_tdo_sync_wording() {
+    let said = |outcome, problems: &[&str], warnings: &[&str]| {
+        sync_message(&sync_result(outcome, problems, warnings), None).unwrap()
     };
     assert_eq!(
-        sync_message(&r(SyncOutcome::Failed, &["one", "two"], &["careful"])),
+        said(SyncOutcome::Failed, &["one", "two"], &["careful"]),
         "one · two · warning: careful"
     );
-    assert_eq!(sync_message(&r(SyncOutcome::Ok, &[], &[])), SYNC_DONE);
+    assert_eq!(said(SyncOutcome::Ok, &[], &[]), SYNC_DONE);
+    assert_eq!(said(SyncOutcome::Failed, &[], &[]), "sync failed");
+    assert_eq!(said(SyncOutcome::Stopped, &[], &[]), "sync stopped");
+    assert_eq!(said(SyncOutcome::Unknown, &[], &[]), "sync stopped");
+    assert_eq!(said(SyncOutcome::Ok, &[], &["w"]), "warning: w");
+}
+
+#[test]
+fn sync_message_leaves_out_a_missing_list_the_status_line_names() {
+    const GONE: &str = "Unknown error occurred: Not Found";
+    let report = |id: &str| {
+        format!(
+            "list \"Old\" ({id}): server returned Not Found; if you deleted this list on another \
+             device, run :forget-list to choose a list (or :forget-list {id})"
+        )
+    };
+    let (old, older) = (report("old"), report("older"));
+    let transient = format!("sync failed: old: {GONE}");
+    let discovery = "list discovery stopped: list \"Old\" (old) no longer exists on the server; \
+                     if you deleted it, run :forget-list old";
+    let mut state = sync_state(&format!("old: {GONE}"), &[("old", GONE)]);
+    state.discovery_error = Some(discovery.into());
+    let said = |problems: &[&str], warnings: &[&str], state: &SyncView| {
+        sync_message(
+            &sync_result(SyncOutcome::Failed, problems, warnings),
+            Some(state),
+        )
+    };
+
+    assert_eq!(said(&[&old, &transient], &[discovery], &state), None);
     assert_eq!(
-        sync_message(&r(SyncOutcome::Failed, &[], &[])),
-        "sync failed"
+        said(&[&old, &transient, "metasync failed: x"], &["w"], &state).as_deref(),
+        Some("metasync failed: x · warning: w"),
+        "what the line does not say stays"
     );
     assert_eq!(
-        sync_message(&r(SyncOutcome::Stopped, &[], &[])),
-        "sync stopped"
+        said(&[&older], &[], &state),
+        Some(older.clone()),
+        "another list, not recorded as missing"
     );
+
+    // The line names the missing list only, not a different failure of the same run.
+    let state = sync_state("connection refused", &[("old", GONE)]);
     assert_eq!(
-        sync_message(&r(SyncOutcome::Unknown, &[], &[])),
-        "sync stopped"
+        said(&[&old, "sync failed: connection refused"], &[], &state).as_deref(),
+        Some("sync failed: connection refused")
     );
-    assert_eq!(sync_message(&r(SyncOutcome::Ok, &[], &["w"])), "warning: w");
+
+    let refused = "upload refused for task :forget-list old";
+    let state = sync_state(refused, &[("old", GONE)]);
+    let transient = format!("sync failed: {refused}");
+    assert_eq!(said(&[&old, &transient], &[], &state), Some(transient));
+
+    // An id may end like the report does.
+    let state = sync_state(&format!("old): {GONE}"), &[("old)", GONE)]);
+    assert_eq!(said(&[&report("old)")], &[], &state), None);
+
+    // A failed discovery is in `:errors`, where the line points.
+    let failed = "list discovery failed; use :forget-list to choose other lists you deleted";
+    let state = sync_state(failed, &[("old", GONE)]);
+    let transient = format!("sync failed: {failed}");
+    assert_eq!(said(&[&old, &transient], &[], &state), None);
+}
+
+#[test]
+fn sync_message_leaves_out_the_failure_the_status_line_shows() {
+    let state = sync_state("connection refused", &[]);
+    let said = |problem: &str| {
+        sync_message(
+            &sync_result(SyncOutcome::Failed, &[problem], &[]),
+            Some(&state),
+        )
+    };
+    assert_eq!(said("sync failed: connection refused"), None);
+    assert_eq!(
+        said("sync failed: other").as_deref(),
+        Some("sync failed: other")
+    );
+}
+
+#[test]
+fn a_sync_that_finds_a_list_missing_says_so_once() {
+    let env = TestEnv::with_sync(
+        "case \"$*\" in *sync*) \
+         echo 'error: Unknown error occurred for twydo/inbox: Not Found' >&2; exit 1;; esac",
+    );
+    let cfg = Config::load(&env.config_path()).unwrap();
+    let _daemon = env.in_process_daemon(None);
+    let link = link_for(&env);
+    until(&link, |u| matches!(u, Update::Status(_)).then_some(()));
+    // No list helper here: the failed discovery is a second problem, which only the message
+    // has, so the message comes.
+    link.send(Command::Sync {
+        force_delete: Vec::new(),
+        discover: true,
+    });
+    let mut status = None;
+    let message = until(&link, |u| match u {
+        Update::Status(s) => {
+            status = Some(s);
+            None
+        }
+        Update::SyncDone(m) => Some(m),
+        _ => None,
+    });
+    assert!(message.contains("list discovery"), "{message}");
+    let vdir = twydo_core::vdir::load(&cfg.vdir).unwrap();
+    let now = chrono::Utc::now().with_timezone(&chrono_tz::UTC);
+    let mut app = tdo::app::App::new(twydo_core::views::Snapshot::new(vdir, cfg), now);
+    app.set_sync(status);
+    app.sync_finished(message);
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(200, 30)).unwrap();
+    terminal.draw(|f| tdo::ui::draw(f, &app)).unwrap();
+    let cells = terminal.backend().buffer().content();
+    let text: String = cells.iter().map(|c| c.symbol()).collect();
+    assert_eq!(text.matches(":forget-list").count(), 1, "{text}");
 }
 
 #[test]
