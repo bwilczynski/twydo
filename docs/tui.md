@@ -36,6 +36,7 @@
   Dates end at the right edge. The list name, subtask count and repeat rule stand just before a
   row's own date, and the title takes the cells the row leaves free, so they line up only between
   rows of equal widths. A title that still does not fit ends in `…`.
+  `›` marks the selected task, dim while Details has focus and hidden while the sidebar has it.
   A new row's title scrolls before the cells of the date or list name the saved row will show there.
 - **Details** (right): the selected task's list, dates, repeat, alerts, [tags](#tags), [custom fields](#custom-fields), warnings, its subtasks and notes. A completed task has a `Done` line with the day and time it was completed, as in `Mon 2 Nov 14:32`, when they are recorded; a cancelled one has a `Cancelled` line. The pane appears when the terminal is at least 110 columns wide, and is empty while the sidebar has focus. While you [add a task](#adding-tasks) it shows that task.
 - **Status line**: the mode (`NORMAL`, `INSERT`, `COMMAND`), the focused pane, key hints or the
