@@ -150,7 +150,7 @@ These act when the Tasks or Details pane has focus.
 
 | Key | What it does |
 |---|---|
-| `Space`, `Ctrl-a` | [mark](#marking-several-tasks) the selected task and move down; mark all open tasks in the view (Tasks pane only) |
+| `Space`, `Ctrl-a` | [mark](#marking-several-tasks) the selected task and move down; mark all open tasks in the view, pressed again the closed ones too (Tasks pane only) |
 | `x` | complete the selected task; on a completed or cancelled task, reopen it. On a parent with open subtasks it asks first: `x` completes them too, `X` [cancels](#cancelling-a-task) them, any other key means no |
 | `X` | [cancel](#cancelling-a-task) the task: it is not needed. On a repeating task, skip this occurrence; on a cancelled task, reopen it |
 | `t` / `T` | due today / tomorrow (a timed due keeps its time; on a repeating task, [only this occurrence](#due-keys-on-a-repeating-task)) |
@@ -204,12 +204,20 @@ is there. When another message takes its place, press the key again to be asked 
 │  ▌● ○ Watch a film                        │
 │  ▌● ○ Read a book                         │
 ╰───────────────────────────────────────────╯
- NORMAL  3 marked   m move  # tags  ^a all  Esc clear
+ NORMAL  3 marked   m move  # tags  ^a all open  Esc clear
 ```
 
 `Space` in the Tasks pane marks or unmarks the selected task and moves down; `Ctrl-a` marks every open task that has a
 row, so under a [`/` filter](#filtering-subtasks) exactly the matches. Then `m` moves and `#` tags all marked tasks in
 one step, which one `u` takes back. `Space` completes nothing: that is `x`.
+
+When no open task is left to mark, `Ctrl-a` marks the completed and cancelled ones that have a row. So a second press
+adds them, as the status line says: `12 open marked · ^a again adds 48 closed`. In a search such as
+`list:bills is:done` the first press does.
+
+**To move a whole list**, for example before deleting it, search for it (`f`, `list:bills`), press `Ctrl-a` twice and then
+`m`. The list's own view shows only tasks closed in the last 30 days. Move open and closed tasks in one step: a move gives
+them new UIDs, and completed copies stay linked to their repeating task only when both move together.
 
 - **How long marks last.** Until `Esc`, or until you open another view, also by moving in the sidebar. They stay over an action,
   a sync, and a changed `/` filter or query, so the tasks you have just tagged can be moved next. `Esc` clears

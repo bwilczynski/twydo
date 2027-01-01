@@ -100,11 +100,14 @@ fn marked_hints(app: &App, marked: usize, room: usize) -> String {
             rank: 1,
         },
     ];
-    if app.focus == Pane::Tasks {
-        hints.push(Hint {
-            text: "^a all",
-            rank: 0,
-        });
+    if app.focus == Pane::Tasks && !app.rows_hidden.get() {
+        let left = app.to_mark();
+        let text = match (left.open.new.is_empty(), left.closed.new.is_empty()) {
+            (false, _) => Some("^a all open"),
+            (true, false) => Some("^a add closed"),
+            (true, true) => None,
+        };
+        hints.extend(text.map(|text| Hint { text, rank: 0 }));
     }
     hints.push(Hint {
         text: "Esc clear",

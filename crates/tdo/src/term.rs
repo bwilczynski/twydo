@@ -129,9 +129,10 @@ impl Session {
             .is_some_and(|(said, down)| said.starts_with(down))
     }
 
-    /// Whether `message` can stay beside a refusal or a note.
-    fn stays(&self, message: &str) -> bool {
-        message != SYNC_DONE && !self.waits_for(message)
+    /// Whether `message` can stay beside a refusal or a note. What the next `Ctrl-a` adds cannot:
+    /// joined to another text it would stand when it is no longer true.
+    fn stays(&self, app: &App, message: &str) -> bool {
+        message != SYNC_DONE && !self.waits_for(message) && !app.is_closed_offer(message)
     }
 }
 
@@ -282,6 +283,7 @@ pub fn step(app: &mut App, session: &mut Session, event: Option<Event>, now: Dat
         app.tick(now);
         session.last_tick = Instant::now();
     }
+    app.drop_old_offer();
     // Last, so nothing replaces them before the loop draws.
     if flow == Flow::Continue {
         show_refusals(app, session);
@@ -437,7 +439,7 @@ fn show_refusals(app: &mut App, session: &mut Session) {
     let beside = app
         .message
         .clone()
-        .filter(|m| session.told.as_ref() == Some(m) || session.stays(m));
+        .filter(|m| session.told.as_ref() == Some(m) || session.stays(app, m));
     let line = |n: usize| {
         let new = session.unshown[..n].iter().map(|(_, text)| text.as_str());
         new.chain(beside.as_deref())
@@ -538,7 +540,7 @@ fn status_update(app: &mut App, session: &mut Session, status: ClientSync) {
             if session.unshown.len() > before && !app.asking() {
                 let offers = app.offers_follow();
                 let said = app.message.take();
-                shown.extend(said.filter(|m| !offers && session.stays(m)));
+                shown.extend(said.filter(|m| !offers && session.stays(app, m)));
             }
             app.message = Some(shown.join(" \u{b7} "));
         }
@@ -1061,6 +1063,26 @@ mod tests {
         let shown = app.message.as_deref();
         assert_eq!(
             shown,
+            Some("Not saved: \"Rake\" · queued edits not saved: disk full")
+        );
+    }
+
+    #[test]
+    fn a_note_and_a_refusal_together_leave_nothing_of_the_next_ctrl_a() {
+        let (mut app, mut session) = inbox();
+        let at = Utc::now().format("%Y%m%dT%H%M%SZ");
+        let closed = format!("Old\r\nSTATUS:COMPLETED\r\nCOMPLETED:{at}");
+        app.reload(snapshot(&["Synthetic task", &closed]));
+        app.focus = crate::app::Pane::Tasks;
+        app.resize(120, 24);
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        let offer = "1 open marked · ^a again adds 1 closed";
+        assert_eq!(app.message.as_deref(), Some(offer));
+        let mut s = refusal("op-1", "Not saved: \"Rake\"");
+        s.drain_error = Some("disk full".into());
+        handle(&mut app, &mut session, Update::Status(s));
+        assert_eq!(
+            app.message.as_deref(),
             Some("Not saved: \"Rake\" · queued edits not saved: disk full")
         );
     }

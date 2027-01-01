@@ -318,13 +318,225 @@ fn ctrl_a_adds_the_open_tasks_with_a_row() {
     assert!(!t.titles().contains(&"Pack".to_string()));
     t.all();
     assert_eq!(t.marked(), ["Alpha", "Bravo", "Charlie", "Trip"]);
-    t.all();
-    assert_eq!(t.marked().len(), 4, "a second one takes none away");
+    t.code(KeyCode::Esc);
     t.code(KeyCode::Esc);
     t.keys("/a");
     t.code(KeyCode::Enter);
     t.all();
     assert_eq!(t.marked(), ["Alpha", "Bravo", "Charlie", "Pack"]);
+}
+
+/// The lines of a task closed just now.
+fn closed(status: &str) -> String {
+    let at = now().format("%Y%m%dT%H%M%SZ");
+    format!("STATUS:{status}\r\nCOMPLETED:{at}\r\n")
+}
+
+/// The tasks of [`tasks`], with one completed and one cancelled in the inbox.
+fn with_closed() -> Tasks {
+    let mut set = tasks();
+    set.push(("inbox", "done", "Old", closed("COMPLETED")));
+    set.push(("inbox", "off", "Off", closed("CANCELLED")));
+    set
+}
+
+#[test]
+fn a_second_ctrl_a_adds_the_closed_tasks() {
+    let mut t = Tui::inbox(&with_closed());
+    let open = ["Alpha", "Bravo", "Charlie", "Trip"];
+    assert_eq!(t.titles().len(), 6, "{:?}", t.titles());
+    t.all();
+    assert_eq!(t.marked(), open);
+    assert_eq!(t.said(), "4 open marked · ^a again adds 2 closed");
+    t.all();
+    let all = ["Alpha", "Bravo", "Charlie", "Off", "Old", "Trip"];
+    assert_eq!(t.marked(), all);
+    assert_eq!(t.message(), None, "the old one is no longer true");
+    t.all();
+    assert_eq!(t.marked(), all, "a further one takes none away");
+}
+
+#[test]
+fn what_the_next_ctrl_a_adds_is_said_only_while_it_is_true() {
+    let offer = "4 open marked · ^a again adds 2 closed";
+    let mut t = Tui::inbox(&with_closed());
+    t.all();
+    t.keys("j");
+    assert_eq!(t.said(), offer, "moving changes nothing of it");
+    // An open task is unmarked: the next press takes that one.
+    t.select("Alpha");
+    t.keys(" ");
+    assert_eq!(t.message(), None);
+    assert!(t.line(120).contains("^a all open"), "{}", t.line(120));
+    t.all();
+    assert_eq!((t.said(), t.marked().len()), (offer, 4));
+    // A filter hides one of the closed ones.
+    t.keys("/l");
+    t.code(KeyCode::Enter);
+    assert_eq!(t.message(), None);
+    assert!(t.line(120).contains("^a add closed"), "{}", t.line(120));
+    t.code(KeyCode::Esc);
+    t.code(KeyCode::Esc);
+    // A task that another program adds.
+    t.all();
+    assert_eq!(t.said(), offer);
+    fs::write(t.file("inbox/new.ics"), ics("new", "New", "")).unwrap();
+    t.until("the new task", |a| a.snapshot.find("new").is_some());
+    assert_eq!(t.message(), None);
+}
+
+#[test]
+fn a_refusal_takes_the_place_of_what_the_next_ctrl_a_adds() {
+    let mut t = Tui::inbox(&with_closed());
+    t.go("travel");
+    let daemon = Rc::clone(&t.daemon);
+    let job = daemon.hold_long(LongKind::Test);
+    t.keys("t");
+    t.until("the queued due date", |a| {
+        a.snapshot
+            .tasks
+            .iter()
+            .any(|t| t.uid == "d" && t.due.is_some())
+    });
+    fs::write(t.file("travel/d.ics"), ics("d", "Delta too", "")).unwrap();
+    t.go("inbox");
+    t.all();
+    assert_eq!(t.said(), "4 open marked · ^a again adds 2 closed");
+    drop(job);
+    t.until("the refusal", |a| {
+        let m = a.message.as_deref();
+        m.is_some_and(|m| m.contains("Not saved"))
+    });
+    assert!(!t.said().contains("^a"), "{}", t.said());
+}
+
+#[test]
+fn nothing_is_said_of_ctrl_a_when_no_row_fits() {
+    let mut t = Tui::inbox(&with_closed());
+    t.all();
+    let screen = t.screen(120, 3);
+    assert!(!screen.contains("^a"), "{screen}");
+    t.all();
+    assert_eq!(t.marked().len(), 4);
+    t.code(KeyCode::Esc);
+    t.screen(120, 30);
+    t.mark(&["Alpha"]);
+    let screen = t.screen(120, 3);
+    assert!(!screen.contains("^a"), "{screen}");
+}
+
+#[test]
+fn an_open_task_that_cannot_be_told_apart_does_not_keep_the_closed_ones_out() {
+    let mut set = with_closed();
+    set.push(("inbox", "twin", "Twin", plain()));
+    let mut t = Tui::new(&set);
+    fs::write(t.file("travel/twin.ics"), ics("twin", "Twin too", "")).unwrap();
+    t.until("the twin", |a| {
+        a.snapshot.tasks.iter().any(|t| t.summary == "Twin too")
+    });
+    t.go("inbox");
+    t.all();
+    let left_out = "1 task left out: UID missing or shared";
+    assert_eq!(t.said(), format!("{left_out} · ^a again adds 2 closed"));
+    t.all();
+    assert_eq!((t.said(), t.marked().len()), (left_out, 6));
+}
+
+#[test]
+fn ctrl_a_says_nothing_of_closed_tasks_where_there_are_none() {
+    let mut t = Tui::inbox(&tasks());
+    t.all();
+    assert_eq!((t.marked().len(), t.message()), (4, None));
+}
+
+#[test]
+fn one_ctrl_a_adds_the_closed_tasks_when_no_open_one_is_left() {
+    let mut t = Tui::inbox(&with_closed());
+    t.mark(&["Alpha", "Bravo", "Charlie", "Trip"]);
+    assert!(t.line(120).contains("^a add closed"), "{}", t.line(120));
+    t.all();
+    assert_eq!(t.marked().len(), 6);
+    assert!(!t.line(120).contains("^a"), "{}", t.line(120));
+    t.code(KeyCode::Esc);
+    // Only closed ones in the view.
+    t.keys("flist:inbox is:done");
+    t.code(KeyCode::Enter);
+    assert_eq!(t.titles(), ["Old"]);
+    t.all();
+    assert_eq!(t.marked(), ["Old"]);
+}
+
+#[test]
+fn ctrl_a_adds_only_closed_tasks_that_match_the_filter() {
+    let mut t = Tui::inbox(&with_closed());
+    t.keys("/l");
+    t.code(KeyCode::Enter);
+    t.all();
+    assert_eq!(t.marked(), ["Alpha", "Charlie"]);
+    assert_eq!(t.said(), "2 open marked · ^a again adds 1 closed");
+    t.all();
+    assert_eq!(t.marked(), ["Alpha", "Charlie", "Old"]);
+}
+
+#[test]
+fn ctrl_a_leaves_out_closed_tasks_that_cannot_be_told_apart() {
+    let mut set = with_closed();
+    set.push(("inbox", "twin", "Twin", closed("COMPLETED")));
+    set.push(("travel", "twin2", "Twin too", plain()));
+    let mut t = Tui::new(&set);
+    fs::write(t.file("travel/twin2.ics"), ics("twin", "Twin too", "")).unwrap();
+    t.until("the twin", |a| {
+        a.snapshot.tasks.iter().filter(|t| t.uid == "twin").count() == 2
+    });
+    t.go("inbox");
+    t.all();
+    assert_eq!(t.said(), "4 open marked · ^a again adds 2 closed");
+    t.all();
+    assert_eq!(t.said(), "1 task left out: UID missing or shared");
+    assert_eq!(t.marked().len(), 6);
+}
+
+#[test]
+fn a_search_moves_a_whole_list_with_its_closed_tasks_in_one_step() {
+    let old = "STATUS:COMPLETED\r\nCOMPLETED:20200102T080000Z\r\n";
+    let mut set = tasks();
+    let rule = "DUE;VALUE=DATE:20300101\r\nRRULE:FREQ=WEEKLY\r\n";
+    set.push(("inbox", "r", "Water", rule.into()));
+    let copy = format!("{old}X-TWYDO-COPY-OF:r\r\n");
+    set.push(("inbox", "rc", "Watered", copy));
+    set.push(("inbox", "old", "Old", old.into()));
+    let mut t = Tui::inbox(&set);
+    assert!(!t.titles().contains(&"Old".to_string()), "closed long ago");
+    let before = t.files();
+    t.keys("flist:inbox");
+    t.code(KeyCode::Enter);
+    t.all();
+    t.all();
+    for title in ["Old", "Watered", "Water", "Trip", "Alpha"] {
+        assert!(t.marked().contains(&title.to_string()), "{title}");
+    }
+    t.keys("m");
+    t.choose("Travel");
+    assert!(t.said().starts_with("moved "), "{}", t.said());
+    assert_eq!(
+        fs::read_dir(t.file("inbox"))
+            .unwrap()
+            .filter(|f| {
+                f.as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|e| e == "ics")
+            })
+            .count(),
+        0
+    );
+    let series = t.task("Water").uid.clone();
+    assert_ne!(series, "r");
+    assert_eq!(t.task("Watered").copy_of.as_ref(), Some(&series));
+    t.keys("u");
+    assert!(t.said().starts_with("undone: "), "{}", t.said());
+    assert_eq!(t.files(), before);
 }
 
 #[test]
@@ -368,7 +580,7 @@ fn the_dots_the_numbers_and_the_hints_are_there_only_with_marks() {
     );
     let line = t.line(120);
     assert!(
-        line.contains("2 marked   m move  # tags  ^a all  Esc clear"),
+        line.contains("2 marked   m move  # tags  ^a all open  Esc clear"),
         "{line}"
     );
     t.keys("/alp");

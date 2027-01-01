@@ -309,7 +309,9 @@ pub fn render(f: &mut Frame, area: Rect, app: &App, task_rows: u16) {
             rest.push(Span::styled(truncate(&changed, room), theme::warning()));
         }
     } else {
-        rest.push(match (prompt, &app.message) {
+        // Without room for a row `Ctrl-a` does nothing.
+        let void = |m: &&String| app.rows_hidden.get() && app.is_closed_offer(m);
+        rest.push(match (prompt, app.message.as_ref().filter(|m| !void(m))) {
             _ if let Some(what) = waiting => {
                 let room = avail.saturating_sub(width(&rest));
                 Span::styled(delete_hint(what, room), theme::warning())

@@ -59,7 +59,10 @@ const TASKS: &[Entry] = &[
     ("F", "card on the first this-time field"),
     ("#", "card on the Tags row; marked: add and remove tags"),
     ("Space", "mark or unmark for m and #, and move down"),
-    ("Ctrl-a", "mark all open tasks in the view; Esc clears"),
+    (
+        "Ctrl-a",
+        "mark all open tasks in the view; if all are, the closed ones",
+    ),
     ("x", "toggle done"),
     ("X", "cancel: not needed; a repeating task skips this one"),
     ("o  O", "new task below / above (Enter save, Tab card)"),
