@@ -5,14 +5,14 @@ use std::path::PathBuf;
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone};
 use chrono_tz::Tz;
-use twydo_core::config::{Config, ListPrefs};
+use twydo_core::config::{Config, ListPrefs, Sort, SortField};
 use twydo_core::ical::value::IcalDateTime;
 use twydo_core::model::{Status, Task};
 use twydo_core::search::{Hits, parse};
 use twydo_core::vdir::{Collection, LoadReport};
 use twydo_core::views::{
-    ChildPlaces, DateGroup, Expansion, Snapshot, View, ViewResult, build_search, build_view,
-    child_places, counts, search_child_places,
+    ChildPlaces, DateGroup, Expansion, Layout, Snapshot, View, ViewResult, build_search,
+    build_search_in, build_view, build_view_in, child_places, counts, search_child_places,
 };
 
 fn local(s: &str) -> NaiveDateTime {
@@ -328,7 +328,10 @@ fn expanding_a_parent_shows_what_has_no_row_of_its_own() {
         separate: 1,
         left_out: 0,
     };
-    assert_eq!(child_places(&s, &v, now(), parent), places);
+    assert_eq!(
+        child_places(&s, &v, v.built_in_layout(), now(), parent),
+        places
+    );
 
     // Into the window: a row of its own, no longer a nested one.
     let mut moved = family();
@@ -418,11 +421,17 @@ fn closed_children_and_copies_nest_for_thirty_days() {
     let open = expanded(&["parent"]);
     for v in [View::Today, View::NextDays(7)] {
         assert_eq!(uids(build_view(&s, &v, now(), &open)), want);
-        assert_eq!(child_places(&s, &v, now(), parent).left_out, 6);
+        assert_eq!(
+            child_places(&s, &v, v.built_in_layout(), now(), parent).left_out,
+            6
+        );
     }
     let hits = found(&s, "is:open due:today", now());
     assert_eq!(uids(build_search(&s, &hits, now(), &open)), want);
-    assert_eq!(search_child_places(&s, &hits, now(), parent).left_out, 6);
+    assert_eq!(
+        search_child_places(&s, &hits, View::Search.built_in_layout(), now(), parent).left_out,
+        6
+    );
 
     // A closed task that matches by itself shows however old it is.
     for old in ["done-30", "skip-30", "unknown"] {
@@ -439,7 +448,7 @@ fn places_tell_apart_separate_and_left_out_children() {
     let old = || completed(Some(day(-60)), task("old"));
     let places = |tasks: Vec<Task>, v: &View| {
         let s = snap(tasks);
-        let p = child_places(&s, v, now(), s.find("p").unwrap());
+        let p = child_places(&s, v, v.built_in_layout(), now(), s.find("p").unwrap());
         (p.nested, p.separate, p.left_out)
     };
     let p = || due("p", day(0));
@@ -609,5 +618,191 @@ fn a_tree_keeps_open_children_of_a_closed_parent_out_of_done() {
             (DateGroup::NoDueDate, vec![("left", 0)]),
             (DateGroup::Done, vec![("parent", 0), ("step", 1)]),
         ]
+    );
+}
+
+// ---------- the other layout ----------
+
+#[test]
+fn a_tree_of_next_days_keeps_matches_and_counts_and_still_adds_the_other_steps() {
+    let s = snap(vec![
+        due("release", day(1)),
+        child("release", 1, task("notes")),
+        child("release", 2, due("publish", day(2))),
+        child("release", 3, due("follow", day(14))),
+        child("release", 4, completed(Some(day(0)), task("draft"))),
+    ]);
+    let v = View::NextDays(7);
+    let tree = |open: &[&str]| build_view_in(Layout::Tree, &s, &v, now(), &expanded(open));
+    let flat = build_view(&s, &v, now(), &expanded(&["release"]));
+    assert_eq!(flat.hidden, 0);
+    let closed = tree(&[]);
+    assert_eq!(
+        shown(&s, &closed),
+        [(DateGroup::Tomorrow, vec![("release", 0)])]
+    );
+    // Only a match is hidden; the steps an expanded parent adds are not.
+    assert_eq!(closed.hidden, 1);
+    let open = tree(&["release"]);
+    let rows = vec![
+        ("release", 0),
+        ("notes", 1),
+        ("publish", 1),
+        ("follow", 1),
+        ("draft", 1),
+    ];
+    assert_eq!(shown(&s, &open), [(DateGroup::Tomorrow, rows)]);
+    assert_eq!(open.hidden, 0);
+    assert_eq!(closed.counts, flat.counts);
+    assert_eq!(open.counts, flat.counts);
+    let parent = s.find("release").unwrap();
+    let places = child_places(&s, &v, Layout::Tree, now(), parent);
+    assert_eq!((places.nested, places.separate, places.left_out), (4, 0, 0));
+}
+
+#[test]
+fn both_layouts_of_every_view_show_each_match_once() {
+    let s = snap(vec![
+        due("p", day(0)),
+        child("p", 1, due("late", day(-2))),
+        child("p", 2, due("soon", day(2))),
+        child("p", 3, task("undated")),
+        child("p", 4, completed(Some(day(-1)), due("was", day(-1)))),
+        completed(Some(day(-1)), due("closed", day(-3))),
+        child("closed", 1, due("open", day(0))),
+        child("closed", 2, completed(Some(day(-3)), task("earlier"))),
+        completed(Some(day(-40)), task("old")),
+        child("old", 1, completed(Some(day(-2)), task("newer"))),
+        due("alone", day(1)),
+    ]);
+    let hits = found(&s, "not zzz", now());
+    let views = [
+        View::Today,
+        View::NextDays(7),
+        View::All,
+        View::Done,
+        View::List("inbox".into()),
+        View::Search,
+    ];
+    for v in &views {
+        let build = |layout, expansion: &Expansion| match v {
+            View::Search => build_search_in(layout, &s, &hits, now(), expansion),
+            _ => build_view_in(layout, &s, v, now(), expansion),
+        };
+        let all = Expansion::all(&s);
+        // A flat view without open parents has its matches and nothing else.
+        let flat = build(Layout::Flat, &Expansion::default());
+        let uids = |r: &ViewResult| -> Vec<usize> {
+            let mut out: Vec<usize> = r
+                .groups
+                .iter()
+                .flat_map(|(_, r)| r)
+                .map(|r| r.task)
+                .collect();
+            out.sort_unstable();
+            out
+        };
+        let matches = uids(&flat);
+        for layout in [Layout::Flat, Layout::Tree] {
+            let open = build(layout, &all);
+            assert_eq!(open.counts, flat.counts, "{v:?} {layout:?}");
+            assert_eq!(open.hidden, 0, "{v:?} {layout:?}");
+            let shown = uids(&open);
+            let mut once = shown.clone();
+            once.dedup();
+            assert_eq!(shown, once, "{v:?} {layout:?}");
+            assert!(
+                matches.iter().all(|t| shown.contains(t)),
+                "{v:?} {layout:?}"
+            );
+            // Every row of its own is in the group it has in the flat layout.
+            for (group, rows) in &open.groups {
+                for row in rows.iter().filter(|r| r.depth == 0) {
+                    let own = flat.groups.iter().find(|(g, _)| g == group);
+                    let own = own.is_some_and(|(_, r)| r.iter().any(|r| r.task == row.task));
+                    assert!(own, "{v:?} {layout:?} {group:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_collapsed_tree_counts_closed_matches_but_not_an_open_child_of_a_closed_parent() {
+    let s = snap(vec![
+        task("p"),
+        child("p", 1, task("open")),
+        child("p", 2, completed(Some(day(-1)), task("closed"))),
+        completed(Some(day(-1)), task("q")),
+        child("q", 1, task("left")),
+    ]);
+    let all = build_view(&s, &View::All, now(), &Expansion::default());
+    assert_eq!(all.hidden, 2);
+}
+
+#[test]
+fn a_flat_list_keeps_its_sort_and_groups() {
+    let tasks = || {
+        let made = |days, t: Task| Task {
+            created: Some(day(days)),
+            ..t
+        };
+        vec![
+            made(-3, starts(day(1), due("b", day(9)))),
+            made(-2, child("b", 1, starts(day(3), due("a", day(2))))),
+            child("b", 2, completed(Some(day(0)), task("z"))),
+            made(-5, starts(day(2), due("c", day(1)))),
+        ]
+    };
+    let sorted = |field, descending| {
+        let sort = Sort { field, descending };
+        let prefs = ListPrefs {
+            sort,
+            ..ListPrefs::default()
+        };
+        let s = snap_in("Europe/Warsaw", tasks(), &[("inbox", prefs)]);
+        let v = View::List("inbox".into());
+        let r = build_view_in(Layout::Flat, &s, &v, now(), &Expansion::default());
+        let own = |(g, rows): &(DateGroup, Vec<(&str, u8)>)| {
+            assert!(rows.iter().all(|(_, depth)| *depth == 0));
+            let uids: Vec<&str> = rows.iter().map(|(u, _)| *u).collect();
+            (*g, uids.join(" "))
+        };
+        shown(&s, &r).iter().map(own).collect::<Vec<_>>()
+    };
+    let list = |field| sorted(field, false);
+    let is = |groups: &[(DateGroup, &str)]| -> Vec<(DateGroup, String)> {
+        groups.iter().map(|(g, u)| (*g, u.to_string())).collect()
+    };
+    let done = (DateGroup::Done, "z");
+    assert_eq!(
+        list(SortField::Due),
+        is(&[
+            (DateGroup::Tomorrow, "c"),
+            (DateGroup::DayAfterTomorrow, "a"),
+            (DateGroup::Next2Weeks, "b"),
+            done,
+        ])
+    );
+    assert_eq!(
+        list(SortField::Start),
+        is(&[
+            (DateGroup::Tomorrow, "b"),
+            (DateGroup::DayAfterTomorrow, "c"),
+            (DateGroup::Next7Days, "a"),
+            done,
+        ])
+    );
+    assert_eq!(
+        list(SortField::Title),
+        is(&[(DateGroup::Ungrouped, "a b c"), done])
+    );
+    assert_eq!(
+        list(SortField::Creation),
+        is(&[(DateGroup::Ungrouped, "c b a"), done])
+    );
+    assert_eq!(
+        sorted(SortField::Creation, true),
+        is(&[(DateGroup::Ungrouped, "a b c"), done])
     );
 }

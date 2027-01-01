@@ -138,7 +138,7 @@ fn an_empty_command_line_lists_the_commands_and_tab_does_nothing() {
     command(&mut a, "");
     let (names, tab) = hint(&mut a);
     assert!(
-        names.starts_with("list <name> · lists · sync [on|off] · sync! <list> · discover"),
+        names.starts_with("list <name> · lists · view <tree|flat|toggle|reset> · sync [on|off]"),
         "{names}"
     );
     assert!(names.contains("quit") || names.ends_with('…'), "{names}");
@@ -191,7 +191,7 @@ fn every_listed_command_is_known_to_the_command_line() {
     let (names, _) = hint_at(&mut a, 400);
     assert!(!names.ends_with('…'), "{names}");
     let names: Vec<&str> = names.split(" · ").collect();
-    assert_eq!(names.len(), 13, "{names:?}");
+    assert_eq!(names.len(), 14, "{names:?}");
     for name in names {
         let word = name.split(' ').next().unwrap();
         command(&mut a, word);

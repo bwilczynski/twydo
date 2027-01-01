@@ -7,12 +7,13 @@ use twydo_core::views::{View, list_name, lists_in_order};
 use twydo_daemon::protocol::methods::WireCollState;
 
 use super::hint::{LineHint, Offer};
-use super::{App, ListAction, Mode, Outcome};
+use super::{App, ListAction, Mode, Outcome, layout};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Cmd {
     List,
     Lists,
+    View,
     Sync,
     ForceSync,
     Discover,
@@ -27,7 +28,7 @@ pub(super) enum Cmd {
 }
 
 /// Every command with what it takes and what Help says of it, in the order both list them.
-const COMMANDS: [(Cmd, &str, &str, &str); 13] = [
+const COMMANDS: [(Cmd, &str, &str, &str); 14] = [
     (
         Cmd::List,
         "list",
@@ -39,6 +40,12 @@ const COMMANDS: [(Cmd, &str, &str, &str); 13] = [
         "lists",
         "",
         "manage lists, including hidden and archived",
+    ),
+    (
+        Cmd::View,
+        "view",
+        "<tree|flat|toggle|reset>",
+        "subtasks beneath parents or on rows of their own, until you quit",
     ),
     (
         Cmd::Sync,
@@ -139,6 +146,14 @@ struct Choice {
     written: String,
 }
 
+fn words(words: &[&str]) -> Vec<Choice> {
+    let choice = |word: &&str| Choice {
+        shown: word.to_string(),
+        written: word.to_string(),
+    };
+    words.iter().map(choice).collect()
+}
+
 /// The bytes of `text[from..]` without the spaces around it; empty at `from` when blank.
 fn trimmed(text: &str, from: usize) -> Range<usize> {
     let part = &text[from..];
@@ -223,12 +238,8 @@ impl App {
         let choices = match cmd {
             Cmd::List => self.list_choices(|name| self.opened_by(name)),
             Cmd::ForgetList => self.list_choices(|name| self.collection_id(name).ok()),
-            Cmd::Sync => ["on", "off"]
-                .map(|word| Choice {
-                    shown: word.into(),
-                    written: word.into(),
-                })
-                .into(),
+            Cmd::Sync => words(&["on", "off"]),
+            Cmd::View => words(&layout::WORDS),
             Cmd::ForceSync => self.emptied_choices(),
             Cmd::Recover | Cmd::ExportDeletedList => Vec::new(),
             _ => return None,
@@ -399,6 +410,11 @@ impl App {
                 Some(id) => self.open(View::List(id)),
                 None => self.message = Some(format!("unknown list: {arg}")),
             },
+            Cmd::View => {
+                if !self.view_command(arg) {
+                    self.message = Some(cmd.usage());
+                }
+            }
             Cmd::ForceSync | Cmd::Discover | Cmd::Lists | Cmd::Backups | Cmd::DeletedLists => {
                 self.message = Some(cmd.usage());
             }

@@ -121,7 +121,7 @@ Renew library books · Due tomorrow · gf follow · u undo
 - **The offer** comes after a new task, a move, a changed due date, `x` on a closed task or any other edit whose
   task the open view does not show. It lasts until the next key, not a set time; `Esc` only dismisses it. While a sync is
   running the line ends in `queued` in place of `u undo`.
-- **Without an offer** `gf` goes to the selected task, from any view. A collapsed parent is expanded for it, and `Ctrl-o`
+- **Without an offer** `gf` goes to the selected task, from any view. A collapsed parent that hides it there is expanded, and `Ctrl-o`
   collapses it again. A subtask that the [`/` filter](#filtering-subtasks) shows under a collapsed parent counts as shown. In the sidebar it does nothing.
 - If the offered task was deleted, or a write that waited for a sync was not saved as it was, the line says so and
   `gf` goes nowhere until another key. A later change from another device does not end the offer.
@@ -337,6 +337,7 @@ was typed.
 | Command | What it does |
 |---|---|
 | `:list <name>` | open a list by name (or collection id), also a hidden one |
+| `:view tree` / `:view flat` / `:view toggle` / `:view reset` | show subtasks beneath their parents or on rows of their own, in this view and [until you quit](#flat-and-tree); any other argument shows the usage |
 | `:sync` | sync now; behind a sync that is already running, it waits and then runs (needs `[sync]` in the config; [sync.md](sync.md)) |
 | `:sync on` / `:sync off` | switch automatic sync on or off ([sync.md](sync.md#when-edits-sync)); on starts a sync when edits are unsynced; any other argument shows the usage |
 | `:sync! <list>` | sync and accept that a list was emptied on purpose ([sync.md](sync.md)) |
@@ -489,8 +490,8 @@ No Scheduled view exists. Future-start tasks remain visible in All and their lis
 Sidebar counts describe unfinished work, including future-start tasks; completed rows do not
 increase them. The dedicated Done view shows its completed total.
 
-Parents start collapsed. In Today, Next 7 Days, Done, [Search](#search) and saved filters a subtask that belongs in the
-view has a row of its own, with its parent's name, and `Enter` on the parent shows the others beneath it
+Parents start collapsed. Unless you [switch the layout](#flat-and-tree), in Today, Next 7 Days, Done, [Search](#search)
+and saved filters a subtask that belongs in the view has a row of its own, with its parent's name, and `Enter` on the parent shows the others beneath it
 ([tasks.md](tasks.md#subtasks-in-a-view)):
 
 ```
@@ -507,6 +508,31 @@ When `Enter` has nothing to show beneath a parent, it says whether its subtasks 
 out of it, or some of both. The number beside a date heading is that of the rows under it; the sidebar counts Prepare release and Publish, expanded or not.
 In All and lists an open parent has all of these beneath it, with no separate rows.
 A parent expanded in one view is expanded in the others; Search and saved filters keep their own.
+
+### Flat and tree
+
+Today, Next 7 Days, Done, Search and saved filters are flat: each subtask that belongs in the view has a row of its own.
+All and lists are trees: it is beneath its parent, unless that is closed and the subtask open. `:view tree`, `:view flat` and `:view toggle` switch the open view,
+and `:view reset` goes back to the layout above. Next 7 Days as a tree, with the parent expanded:
+
+```
+ Next 7 Days · tree
+ TOMORROW                                               5
+▌○ Prepare release                                Tomorrow
+▌  ○ Check notes
+▌  ○ Publish                                        6 Jan
+▌  ○ Follow up                                     18 Jan
+▌  ✓ Draft outline
+```
+
+- The view keeps its tasks, its count and the way it sorts and groups rows. A subtask beneath its parent is under the
+  parent's date heading, and a heading left without rows is not shown. `Enter` on a parent adds the same further
+  subtasks in both.
+- `J` and `K` move only subtasks shown beneath their parent, so in a flat list those with rows of their own stay put.
+- Each view, list and saved filter has its own layout until the TUI closes; nothing is written to the config. The title
+  names it while it is not the usual one. A filter renamed here keeps it.
+- Parents stay expanded or collapsed as they were. The status line counts what went out of sight:
+  `tree · 3 matching subtasks under collapsed parents`. The cursor goes to the parent if its task is among them.
 
 Completing or cancelling a task or item selects the next open one below it, also when the closed one stays in
 sight, moves beneath its parent or repeats on a later date. At the end of open
@@ -564,7 +590,7 @@ NEXT 7 DAYS                                            1
 - **Rows** work as in other views and name their list; a narrow pane drops that column first. Open
   tasks come first, in the usual date groups, by due. Completed and cancelled ones follow together under
   DONE, newest first; those without a known time come last.
-- **Subtasks** that match have rows of their own. A parent that matches starts collapsed; `Enter`
+- **Subtasks** that match have rows of their own, unless you [switch to a tree](#flat-and-tree). A parent that matches starts collapsed; `Enter`
   shows its other subtasks: the open ones and those closed in the last 30 days.
 - **A task that stops matching** after an edit leaves the results.
 - **`/`** filters the results by title and notes, as in any view. `Esc` clears that filter and keeps the

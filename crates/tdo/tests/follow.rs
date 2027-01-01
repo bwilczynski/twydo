@@ -1307,3 +1307,26 @@ fn a_matching_subtask_added_during_a_sync_gets_the_cursor_with_its_row() {
     assert_eq!(t.selected(), "Warm socks");
     drop(sync);
 }
+
+#[test]
+fn a_subtask_that_leaves_a_tree_beside_its_closed_parent_is_offered() {
+    let closed = format!(
+        "{}STATUS:COMPLETED\r\nCOMPLETED:{}T080000Z\r\n",
+        due(0),
+        now().format("%Y%m%d")
+    );
+    let step = format!("{}{}", under("p"), due(0));
+    let mut t = Tui::new(&[
+        ("inbox", "p", "Pack", closed),
+        ("inbox", "s", "Buy socks", step),
+    ]);
+    t.keys("f");
+    t.keys("due:today");
+    t.code(KeyCode::Enter);
+    t.keys(":view tree");
+    t.code(KeyCode::Enter);
+    t.select("Buy socks");
+    t.keys("T");
+    assert_eq!(t.titles(), ["Pack"]);
+    assert!(t.said().contains("gf follow"), "{}", t.said());
+}

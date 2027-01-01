@@ -10,6 +10,7 @@ mod find;
 mod follow;
 mod help;
 mod hint;
+mod layout;
 mod list_move;
 mod lists;
 mod lookup;
@@ -62,7 +63,7 @@ use twydo_core::form::Form;
 use twydo_core::model::{Status, Task};
 use twydo_core::own::{DueSave, due_save, movable_rule};
 use twydo_core::sync::resolve::Keep;
-use twydo_core::views::{DateGroup, Expansion, NEXT_7_DAYS, Row, Snapshot, View};
+use twydo_core::views::{DateGroup, Expansion, Layout, NEXT_7_DAYS, Row, Snapshot, View};
 use twydo_daemon::protocol::admin::ConflictView;
 use twydo_daemon::protocol::methods::BasedOn;
 
@@ -270,6 +271,8 @@ pub struct App {
     pub query: QueryState,
     /// What the saved filters found.
     pub filters: FilterResults,
+    /// The layouts chosen with `:view`, for as long as the app runs.
+    layouts: HashMap<View, Layout>,
     pub mode: Mode,
     /// The entry selected among the matches in Find mode.
     found: Option<View>,
@@ -489,6 +492,7 @@ impl App {
             expansion: Expansion::default(),
             query: QueryState::default(),
             filters: FilterResults::default(),
+            layouts: HashMap::new(),
             mode: Mode::Normal,
             found: None,
             find_changed: false,
@@ -721,6 +725,34 @@ impl App {
         }
     }
 
+    /// Whether task `i` is in the open view without a row, beneath a collapsed parent.
+    fn is_collapsed_away(&self, i: usize) -> bool {
+        let shown = |rows: Vec<Row>| rows.iter().any(|r| r.task == i);
+        let all = || {
+            let groups = self.view_with(&Expansion::all(&self.snapshot)).groups;
+            groups.into_iter().flat_map(|(_, rows)| rows).collect()
+        };
+        self.active_filter().is_none() && !shown(self.visible_rows()) && shown(all())
+    }
+
+    /// [`App::restore_file`], or select the parent that hides the task when it is collapsed.
+    fn restore_or_parent(&mut self, file: Option<TaskFile>) {
+        let task = file.as_ref().and_then(|(uid, path)| {
+            let mut tasks = self.snapshot.tasks.iter();
+            tasks.position(|t| t.uid == *uid && t.path == *path)
+        });
+        self.restore_file(file);
+        let Some(i) = task.filter(|&i| self.is_collapsed_away(i)) else {
+            return;
+        };
+        let rows = self.visible_rows();
+        let mut above =
+            std::iter::successors(self.snapshot.parent(i), |&p| self.snapshot.parent(p));
+        if let Some(at) = above.find_map(|p| rows.iter().position(|r| r.task == p)) {
+            self.cursor = at;
+        }
+    }
+
     /// Put the cursor back on `uid` if it is still visible, else clamp it.
     fn restore(&mut self, uid: Option<String>) {
         let rows = self.visible_rows();
@@ -820,9 +852,15 @@ impl App {
             self.message =
                 Some("relocation cancelled after reload; choose the destination again".into());
         }
-        let was_closed = self
-            .cursor_row()
-            .is_some_and(|r| self.snapshot.tasks[r.task].status != Status::Open);
+        // The selected task and the parents above it, those that are closed: reopening one can put
+        // the task beneath a collapsed parent.
+        let selected = self.cursor_row().map(|r| r.task);
+        let were_closed: Vec<String> =
+            std::iter::successors(selected, |&i| self.snapshot.parent(i))
+                .map(|i| &self.snapshot.tasks[i])
+                .filter(|t| t.status != Status::Open)
+                .map(|t| t.uid.clone())
+                .collect();
         let file = self.selected_file();
         let (seen, waiting) = std::mem::take(&mut self.closing)
             .into_iter()
@@ -859,6 +897,7 @@ impl App {
             self.view = View::Today;
             self.marks.clear();
         }
+        self.follow_filter_layouts();
         self.leave_lost_filter();
         self.recheck_filter_card();
         // The sidebar cursor follows the open view. A view missing from the sidebar keeps the
@@ -874,18 +913,24 @@ impl App {
         self.recheck_filter_move();
         self.follow_moved_list();
         self.recheck_found();
-        // A closed child with a row of its own, whose parent was closed too long ago to show, can
-        // be beneath that parent once the family is reopened. Reveal its ancestors before
+        // A child with a row of its own, because its parent was closed or closed too long ago to
+        // show, can be beneath that parent once the family is reopened. Reveal its ancestors before
         // restoring the cursor to it. A `/` filter shows it without that.
-        if was_closed
+        let is_open = |uid: &String| {
+            let now = self.snapshot.find(uid);
+            now.is_some_and(|i| self.snapshot.tasks[i].status == Status::Open)
+        };
+        if were_closed.iter().any(is_open)
             && self.active_filter().is_none()
-            && matches!(self.view, View::All | View::List(_))
+            && self.layout() == Layout::Tree
             && let Some(i) = uid.as_deref().and_then(|u| self.snapshot.find(u))
             && self.snapshot.tasks[i].status == Status::Open
+            && self.is_collapsed_away(i)
         {
             let mut parent = self.snapshot.parent(i);
             while let Some(p) = parent {
-                self.expansion.open(&self.snapshot.tasks[p].uid);
+                let uid = self.snapshot.tasks[p].uid.clone();
+                self.expansion_mut().open(&uid);
                 parent = self.snapshot.parent(p);
             }
         }
@@ -2144,23 +2189,13 @@ impl App {
     /// Drop the filter and keep the selected match, or select its parent when that hides it
     /// again; without a match, go back to where the prompt was opened.
     fn clear_filter(&mut self) {
-        let task = self.cursor_row().map(|r| r.task);
         let file = self.selected_file();
         let filtered = self.active_filter().is_some();
         self.search = None;
         if file.is_none() && filtered {
             self.restore_filter_origin();
         } else {
-            self.restore_file(file);
-        }
-        if let Some(task) = task.filter(|_| filtered) {
-            let rows = self.visible_rows();
-            let row_of = |t: usize| rows.iter().position(|r| r.task == t);
-            if row_of(task).is_none()
-                && let Some(at) = self.snapshot.parent(task).and_then(row_of)
-            {
-                self.cursor = at;
-            }
+            self.restore_or_parent(file);
         }
     }
 
@@ -2168,7 +2203,7 @@ impl App {
     fn restore_filter_origin(&mut self) {
         let (file, row) = self.filter_origin.clone();
         self.cursor = row;
-        self.restore_file(file);
+        self.restore_or_parent(file);
     }
 
     /// The prompt's text changed: its first match is selected, or without text the task from

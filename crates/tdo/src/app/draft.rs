@@ -5,7 +5,7 @@
 use twydo_core::edit::{Op, own};
 use twydo_core::model::Task;
 use twydo_core::search::{Hits, parse};
-use twydo_core::views::{Expansion, LeftOut, View, build_search, build_view, left_out};
+use twydo_core::views::{Expansion, LeftOut, View, build_search_in, build_view_in, left_out};
 
 use super::{App, holds};
 use crate::form::{EditForm, Field};
@@ -135,9 +135,12 @@ impl App {
         // As `App::visible_groups` does.
         let all = self.active_filter().map(|_| Expansion::all(&snap));
         let expansion = all.as_ref().unwrap_or(self.expansion());
+        let layout = self.layout();
         let result = match self.view {
-            View::Search | View::Filter(_) => build_search(&snap, &hits, self.now, expansion),
-            _ => build_view(&snap, &self.view, self.now, expansion),
+            View::Search | View::Filter(_) => {
+                build_search_in(layout, &snap, &hits, self.now, expansion)
+            }
+            _ => build_view_in(layout, &snap, &self.view, self.now, expansion),
         };
         let mut rows = result.groups.iter().flat_map(|(_, rows)| rows);
         let in_view = rows.any(|r| r.task == idx);

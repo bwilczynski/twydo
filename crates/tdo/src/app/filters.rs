@@ -48,6 +48,8 @@ pub struct FilterResults {
     pub(super) expansion: Expansion,
     /// A change sent to the daemon and not yet answered.
     sent: Option<Change>,
+    /// The sent rename has taken a layout along, and gives it up if it is refused.
+    layout_moved: bool,
 }
 
 /// A filter being moved among the others.
@@ -214,6 +216,24 @@ impl App {
         (found.error.is_none()).then(|| hit_counts(&self.snapshot, &found.hits, self.now))
     }
 
+    /// After a reload: a filter renamed here takes its layout along, and one that is gone leaves
+    /// none to a later filter of its name.
+    pub(super) fn follow_filter_layouts(&mut self) {
+        if let Some(Change::Update { expected, new }) = &self.filters.sent
+            && self.filter(&new.name) == Some(new)
+            && self.filter(&expected.name).is_none()
+            && let Some(layout) = self.layouts.remove(&View::Filter(expected.name.clone()))
+        {
+            self.layouts.insert(View::Filter(new.name.clone()), layout);
+            self.filters.layout_moved = true;
+        }
+        let filters = &self.snapshot.config.filters.list;
+        self.layouts.retain(|view, _| match view {
+            View::Filter(name) => filters.iter().any(|f| f.name == *name),
+            _ => true,
+        });
+    }
+
     /// After a reload: leave a filter that is no longer there.
     pub(super) fn leave_lost_filter(&mut self) {
         let View::Filter(name) = &self.view else {
@@ -355,6 +375,13 @@ impl App {
     /// The answer to [`Outcome::ManageFilter`]. A snapshot with the change came before it.
     pub fn filter_finished(&mut self, change: &Change, result: Result<(), NotSaved>) {
         self.filters.sent = None;
+        let moved = std::mem::take(&mut self.filters.layout_moved);
+        if let (true, Change::Update { new, .. }, Err(e)) = (moved, change, &result)
+            && !e.unsure
+        {
+            // The filter of the new name is someone else's.
+            self.layouts.remove(&View::Filter(new.name.clone()));
+        }
         let filters = &self.snapshot.config.filters.list;
         // Another card may have been opened since a filter was deleted: that one goes on.
         let card = self.filter_form.as_mut().filter(|f| f.busy);

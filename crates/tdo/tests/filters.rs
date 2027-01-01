@@ -924,3 +924,87 @@ fn news_about_the_filter_does_not_hide_that_a_save_may_still_apply() {
         );
     }
 }
+
+fn command(a: &mut App, line: &str) {
+    press(a, ":");
+    press(a, line);
+    a.handle_key(code(KeyCode::Enter));
+}
+
+fn is_tree(a: &mut App, name: &str) -> bool {
+    select(a, name);
+    line_with(a, name);
+    screen(a, 100, 40)
+        .join("\n")
+        .contains(&format!("{name} · tree"))
+}
+
+#[test]
+fn a_refused_rename_leaves_no_layout_to_a_filter_made_elsewhere() {
+    for answer_first in [false, true] {
+        let mut a = app(&[f("Bills", "is:open")]);
+        select(&mut a, "Bills");
+        command(&mut a, "view tree");
+        press(&mut a, "i");
+        a.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        press(&mut a, "Costs");
+        let change = sent(a.handle_key(code(KeyCode::Enter)));
+        // Another client removed Bills and made the same Costs itself.
+        let theirs = || snapshot(&[f("Costs", "is:open")]);
+        if answer_first {
+            a.filter_finished(&change, Err("no".into()));
+            a.reload(theirs());
+        } else {
+            a.reload(theirs());
+            a.filter_finished(&change, Err("no".into()));
+        }
+        for _ in 0..3 {
+            if a.filter_form.is_some() {
+                a.handle_key(code(KeyCode::Esc));
+                press(&mut a, "y");
+            }
+        }
+        assert!(!is_tree(&mut a, "Costs"), "answer first: {answer_first}");
+    }
+}
+
+#[test]
+fn a_layout_goes_with_its_filter_and_not_with_the_name() {
+    let (bills, other) = (f("Bills", "is:open"), f("Other", "is:open"));
+    let mut a = app(&[bills.clone(), other.clone()]);
+    select(&mut a, "Bills");
+    command(&mut a, "view tree");
+    assert!(is_tree(&mut a, "Bills"));
+    assert!(!is_tree(&mut a, "Other"));
+
+    // A refused rename changes nothing.
+    let renamed = f("Costs", "is:open");
+    let rename = |a: &mut App| {
+        select(a, "Bills");
+        press(a, "i");
+        a.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        press(a, "Costs");
+        sent(a.handle_key(code(KeyCode::Enter)))
+    };
+    let change = rename(&mut a);
+    a.filter_finished(&change, Err("no".into()));
+    while a.filter_form.is_some() {
+        a.handle_key(code(KeyCode::Esc));
+        press(&mut a, "y");
+    }
+    assert!(is_tree(&mut a, "Bills"));
+
+    let change = rename(&mut a);
+    saved(&mut a, &change, &[renamed.clone(), other.clone()]);
+    assert!(is_tree(&mut a, "Costs"));
+    // A new filter under the old name starts afresh.
+    a.reload(snapshot(&[renamed, other.clone(), bills]));
+    assert!(!is_tree(&mut a, "Bills"));
+    // Another query keeps the layout; a filter that was gone does not.
+    let changed = f("Costs", "is:done");
+    a.reload(snapshot(&[changed.clone(), other.clone()]));
+    assert!(is_tree(&mut a, "Costs"));
+    a.reload(snapshot(std::slice::from_ref(&other)));
+    a.reload(snapshot(&[changed, other]));
+    assert!(!is_tree(&mut a, "Costs"));
+}
