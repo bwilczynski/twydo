@@ -25,7 +25,7 @@ use super::lane::LongKind;
 use super::syncjob::run_sync;
 use super::writes::{refusal_of, unknown_session};
 use crate::protocol::events::Cause;
-use crate::protocol::jobs::{JobKind, JobResult};
+use crate::protocol::jobs::{JobKind, JobResult, forgot_message};
 use crate::protocol::lists::{
     BackupPreviewParams, Backups, DeletedBackupView, ForgetPreview, ListArchiveParams,
     ListCreateParams, ListDeleteParams, ListExportParams, ListForgetParams,
@@ -414,10 +414,7 @@ pub fn forget(
             let b = retired::forget(&shared.cfg, &preview, Utc::now()).map_err(|e| {
                 RpcError::refused(ErrorKind::Blocked, format!("list was not removed: {e}"))
             })?;
-            let mut message = format!(
-                "preserved {:?} as {}; recover with :recover {} <destination-list>",
-                b.name, b.id, b.id
-            );
+            let mut message = forgot_message(&b.name, &b.id);
             let sync = shared.cfg.sync.is_some().then(|| {
                 let job_id = shared.runner.current_job();
                 let done = run_sync(

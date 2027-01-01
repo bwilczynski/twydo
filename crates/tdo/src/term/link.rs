@@ -31,7 +31,9 @@ use twydo_daemon::protocol::events::{Cause, Event};
 use twydo_daemon::protocol::filters::{
     FilterCreateParams, FilterDeleteParams, FilterReorderParams, FilterUpdateParams, FiltersResult,
 };
-use twydo_daemon::protocol::jobs::{JobGetParams, JobResult, JobStarted, JobState, JobView};
+use twydo_daemon::protocol::jobs::{
+    JobGetParams, JobResult, JobStarted, JobState, JobView, forgot_message,
+};
 use twydo_daemon::protocol::lists::{
     ListArchiveParams, ListCreateParams, ListDeleteParams, ListExportParams, ListForgetParams,
     ListPreviewDeleteParams, ListReconcileParams, ListReorderParams, ListUpdateParams,
@@ -281,11 +283,15 @@ pub fn sync_message(r: &SyncResult, state: Option<&SyncView>) -> Option<String> 
         };
         return Some(text.into());
     }
-    let new: Vec<String> = parts
-        .into_iter()
-        .filter(|p| !state.is_some_and(|s| line_says(s, p)))
-        .collect();
+    let new = not_said(parts, state);
     (!new.is_empty()).then(|| new.join(" · "))
+}
+
+/// The `parts` of a sync's report that the status line does not say about `state`, the sync
+/// state after the run.
+fn not_said(mut parts: Vec<String>, state: Option<&SyncView>) -> Vec<String> {
+    parts.retain(|p| !state.is_some_and(|s| line_says(s, p)));
+    parts
 }
 
 /// Whether the status line's sync part says what `part` of a sync's report does: it names a
@@ -1066,8 +1072,19 @@ impl Thread {
             }
             Job::Forget => self.send(Update::Forgot(match state {
                 JobState::Finished {
-                    result: JobResult::Forgot { message, .. },
-                } => message,
+                    result:
+                        JobResult::Forgot {
+                            backup, name, sync, ..
+                        },
+                } => {
+                    // Not the daemon's `message`, which has all problems of the sync.
+                    let mut parts = vec![forgot_message(&name, &backup)];
+                    if let Some(r) = sync {
+                        let state = self.fetch_status(caller, held).ok().flatten();
+                        parts.extend(not_said(r.problems, state.as_ref()));
+                    }
+                    parts.join(" · ")
+                }
                 other => format!("list was not removed: {}", problem(&other)),
             })),
             Job::Recover(seq) => self.send(Update::Written {
