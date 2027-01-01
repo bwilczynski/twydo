@@ -514,6 +514,23 @@ fn sync_message_leaves_out_the_failure_the_status_line_shows() {
     );
 }
 
+/// The screen on `cfg` with sync state `status`, after `change`.
+fn drawn(
+    cfg: Config,
+    status: Option<tdo::app::ClientSync>,
+    change: impl FnOnce(&mut tdo::app::App),
+) -> String {
+    let vdir = twydo_core::vdir::load(&cfg.vdir).unwrap();
+    let now = chrono::Utc::now().with_timezone(&chrono_tz::UTC);
+    let mut app = tdo::app::App::new(twydo_core::views::Snapshot::new(vdir, cfg), now);
+    app.set_sync(status);
+    change(&mut app);
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(200, 30)).unwrap();
+    terminal.draw(|f| tdo::ui::draw(f, &app)).unwrap();
+    let cells = terminal.backend().buffer().content();
+    cells.iter().map(|c| c.symbol()).collect()
+}
+
 #[test]
 fn a_sync_that_finds_a_list_missing_says_so_once() {
     let env = TestEnv::with_sync(
@@ -540,16 +557,9 @@ fn a_sync_that_finds_a_list_missing_says_so_once() {
         _ => None,
     });
     assert!(message.contains("list discovery"), "{message}");
-    let vdir = twydo_core::vdir::load(&cfg.vdir).unwrap();
-    let now = chrono::Utc::now().with_timezone(&chrono_tz::UTC);
-    let mut app = tdo::app::App::new(twydo_core::views::Snapshot::new(vdir, cfg), now);
-    app.set_sync(status);
-    app.sync_finished(message);
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(200, 30)).unwrap();
-    terminal.draw(|f| tdo::ui::draw(f, &app)).unwrap();
-    let cells = terminal.backend().buffer().content();
-    let text: String = cells.iter().map(|c| c.symbol()).collect();
+    let text = drawn(cfg, status, |a| a.sync_finished(message));
     assert_eq!(text.matches(":forget-list").count(), 1, "{text}");
+    assert!(text.contains("list \"inbox\": Not Found"), "{text}");
 }
 
 #[test]
@@ -734,6 +744,59 @@ fn forget_through_the_link_reports_the_backup() {
     });
     assert!(message.starts_with("preserved "), "{message}");
     assert!(message.contains("recover with :recover"), "{message}");
+}
+
+/// Forgets list `gone`, with a `command` for the sync that follows; returns the message and
+/// what the status line then shows.
+fn forget_then_sync(command: &str) -> (String, String) {
+    let env = TestEnv::with_sync(command);
+    fs::create_dir(env.vdir().join("gone")).unwrap();
+    let cfg = Config::load(&env.config_path()).unwrap();
+    let _daemon = env.in_process_daemon(None);
+    let link = link_for(&env);
+    until(&link, |u| matches!(u, Update::Status(_)).then_some(()));
+    link.send(Command::Forget {
+        name: "gone".into(),
+        collection: "gone".into(),
+    });
+    let mut status = None;
+    let message = until(&link, |u| match u {
+        Update::Status(s) => {
+            status = Some(s);
+            None
+        }
+        Update::Forgot(m) => Some(m),
+        _ => None,
+    });
+    let text = drawn(cfg, status, |a| a.message = Some(message.clone()));
+    (message, text)
+}
+
+#[test]
+fn forgetting_a_list_says_once_that_another_is_missing() {
+    let (message, text) = forget_then_sync(
+        "case \"$*\" in *sync*) \
+         echo 'error: Unknown error occurred for twydo/inbox: Not Found' >&2; exit 1;; esac",
+    );
+    assert!(message.starts_with("preserved \"gone\" as "), "{message}");
+    assert!(message.ends_with(" <destination-list>"), "{message}");
+    assert_eq!(text.matches(":forget-list").count(), 1, "{text}");
+    assert!(text.contains("list \"inbox\": Not Found"), "{text}");
+    assert!(text.contains("recover with :recover"), "{text}");
+}
+
+#[test]
+fn forgetting_a_list_reports_a_failure_the_status_line_does_not_show() {
+    let (message, _) = forget_then_sync(
+        "case \"$*\" in *sync*) \
+         echo 'error: Unknown error occurred for twydo/inbox: Not Found' >&2; \
+         echo 'critical: synthetic failure' >&2; exit 1;; esac",
+    );
+    assert!(message.starts_with("preserved "), "{message}");
+    assert!(
+        message.ends_with(" · sync failed: synthetic failure"),
+        "{message}"
+    );
 }
 
 #[test]

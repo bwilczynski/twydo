@@ -420,7 +420,7 @@ Esc cancels the chooser. Selecting a list opens a compact confirmation sized to 
 text; preserving and removing the local list still requires `y`.
 
 A missing-list sync error points to `:forget-list` to choose a list. The status line says it
-once: the message after a manual sync leaves out the failure shown beside it. The errors panel
+once: the message after a manual sync or `:forget-list` leaves out the failure shown beside it. The errors panel
 and CLI sync report also include the local name, collection id, and direct
 `:forget-list <id>` shortcut. A Not Found response alone does not prove a list was deleted:
 only confirm if you deleted it on another device. Both forgetting and recovery require

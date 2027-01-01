@@ -155,3 +155,8 @@ pub struct JobView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<DateTime<Utc>>,
 }
+
+/// What [`JobResult::Forgot`] says of the list itself: its backup, and how to recover it.
+pub fn forgot_message(name: &str, backup: &str) -> String {
+    format!("preserved {name:?} as {backup}; recover with :recover {backup} <destination-list>")
+}
