@@ -132,6 +132,11 @@ it may be a later edit on top of half an operation. It becomes settled, and stay
 one of those two states, when every `journal` conflict recorded for it is resolved, or when the user has
 looked and runs `tdo backup settle <operation id>`. `tdo backup status` lists the unclear ones.
 
+Deleting a list abandons the entries whose files went with it, so their files can no longer tell. Such an
+entry is settled when it had been applied: it has `synced`, or the copy of the list under `retired/` holds it
+as `applied`. Otherwise it was unfinished, and stays unclear until its conflicts are resolved or the user
+settles it.
+
 An unreadable vdir, list folder or task file fails the backup instead of leaving a hole. So does a vdir
 without any list folder when the previous backup had some: that looks like an unmounted disk.
 

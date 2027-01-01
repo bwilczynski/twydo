@@ -11,7 +11,7 @@ use crate::conflicts::{Conflict, ConflictKind, ConflictState, ConflictStore};
 use crate::lists::operation::fenced_collection;
 use crate::store::Locked;
 use crate::store::fsio::{create_dirs_durable, write_atomic};
-use crate::store::journal::{Entry, Journal, Stage};
+use crate::store::journal::{Entry, Journal, Stage, Write};
 use crate::store::queue::Queue;
 
 /// The path that stands for every task, when what is in doubt cannot be told; after
@@ -247,9 +247,10 @@ fn save_settled(state: &Path, ids: &BTreeSet<String>) -> io::Result<()> {
     write_atomic(&settled_path(state), &text)
 }
 
-/// Sorts the journal's entries. An abandoned entry found whole (none of its writes applied, or
-/// all of them), or whose conflicts are all resolved, is remembered as settled: abandoned
-/// entries are never pruned, and a later edit must not put it in doubt again.
+/// Sorts the journal's entries. An abandoned entry that was applied before its list was
+/// deleted, found whole (none of its writes applied, or all of them), or whose conflicts are
+/// all resolved, is remembered as settled: abandoned entries are never pruned, and a later
+/// edit must not put it in doubt again.
 fn judge(vdir: &Path, state: &Path) -> io::Result<Judged> {
     let (conflicts, unreadable_conflicts) = match ConflictStore::existing(state)? {
         Some(s) => s.list_lenient()?,
@@ -266,6 +267,7 @@ fn judge(vdir: &Path, state: &Path) -> io::Result<Judged> {
     };
     let before = load_settled(state)?;
     let mut settled = before.clone();
+    let mut archived = None;
     for (id, parsed) in journal.list_raw()? {
         let e = match parsed {
             Ok(e) => e,
@@ -281,7 +283,11 @@ fn judge(vdir: &Path, state: &Path) -> io::Result<Judged> {
             Stage::Abandoned => {
                 // An unreadable conflict may be one of its own, still open.
                 let known = out.unreadable_conflicts.is_empty();
-                if whole(vdir, &e)? || known && decided(&out.conflicts, &e) {
+                // Files that went with a deleted list say nothing about its operations.
+                let lists = archived.get_or_insert_with(|| Archived::read(state));
+                let applied = e.synced.is_some() || lists.applied.contains(&e.id);
+                let cut = e.cut || lists.unreadable || lists.cut.contains(&e.id);
+                if applied || !cut && whole(vdir, &e)? || known && decided(&out.conflicts, &e) {
                     settled.insert(e.id);
                 } else {
                     out.open.push((e, "an operation was abandoned halfway"));
@@ -293,6 +299,42 @@ fn judge(vdir: &Path, state: &Path) -> io::Result<Judged> {
         save_settled(state, &settled)?;
     }
     Ok(out)
+}
+
+/// What the copies of deleted lists say about journal entries: they hold them as they were
+/// before the deletion.
+#[derive(Default)]
+struct Archived {
+    /// Applied then, so every write was on disk. (So was it for an entry with `synced`: a sync
+    /// confirms only applied ones.)
+    applied: BTreeSet<String>,
+    /// Lost writes to the deletion. Older entries have no `cut` of their own.
+    cut: BTreeSet<String>,
+    /// A copy cannot be read: any entry may have lost writes, and none is settled by its files.
+    unreadable: bool,
+}
+
+impl Archived {
+    fn read(state: &Path) -> Archived {
+        let mut out = Archived::default();
+        // `doubts` reports an unreadable one.
+        let Ok(lists) = crate::retired::list_state(state) else {
+            out.unreadable = true;
+            return out;
+        };
+        for b in lists {
+            for e in b.journal {
+                let gone = |w: &Write| crate::retired::in_collection(&w.path, &b.collection);
+                if e.writes.iter().any(gone) {
+                    out.cut.insert(e.id.clone());
+                }
+                if e.stage == Stage::Applied {
+                    out.applied.insert(e.id);
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Whether the files hold none of the entry's writes, or all of them.

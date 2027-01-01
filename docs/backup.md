@@ -233,7 +233,8 @@ in the status line once no check has gone well for a day. `tdo backup status` sh
 - what is **in doubt**. When a crash or a conflict leaves an operation half done, backups are still made, but
   marked incomplete, with the task files concerned. They stop being marked once its conflicts are resolved. For
   an operation dropped with `tdo op abandon`, look at the tasks and then run
-  `tdo backup settle <operation>`;
+  `tdo backup settle <operation>`. Deleting a list puts none of its finished changes in doubt, synced or not;
+  one that was still half done stays in doubt;
 - which backups are **damaged**. `tdo backup verify` reads them all again and exits with 1 if one is.
   Delete a damaged backup's folder by hand. One that only *cannot be read now* may be fine: look at its disk
   first.
