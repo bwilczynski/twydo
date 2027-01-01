@@ -101,7 +101,7 @@ gets no answer within 8 seconds, it says
 | `dd` in the sidebar | delete the list or filter, after a question |
 | `Ctrl-s` in Search | save the search as a [filter](#saved-filters) |
 | `m` in the sidebar | move the selected list or [filter](#saved-filters) within its heading ([Reordering lists](#reordering-lists)) |
-| `Enter` on a parent | expand or collapse its items, in every view; not while a `/` filter is on, which shows the matching ones anyway |
+| `Enter` on a parent | expand or collapse its items, in every view; when there are none to show beneath it, the status line says [where they are](#views-and-completed-work); not while a `/` filter is on, which shows the matching ones anyway |
 | `f` | [search](#search) across all lists, from any pane; on a saved filter, with its query |
 | `gf` | with Tasks or Details focused, [go to the task in its own list](#following-a-task-to-its-list) |
 | `Ctrl-o` | back to where `gf` was pressed |
@@ -494,7 +494,8 @@ DAY AFTER TOMORROW                                     1
 ▌○ Publish  ↳ Prepare release                         6 Jan
 ```
 
-The number beside a date heading is that of the rows under it; the sidebar counts Prepare release and Publish, expanded or not.
+When `Enter` has nothing to show beneath a parent, it says whether its subtasks have their own rows in the view, are left
+out of it, or some of both. The number beside a date heading is that of the rows under it; the sidebar counts Prepare release and Publish, expanded or not.
 A parent expanded in one view is expanded in the others; Search and saved filters keep their own.
 
 Completing or cancelling a task or item keeps the cursor on the same row, selecting the next task or
@@ -515,7 +516,7 @@ expanded or not. A match whose parent the filter hides names it:
 ```
 
 Siblings that do not match stay hidden. Subtasks that have rows of their own anyway look as they do without the
-filter; in Done they name no parent. In [Search](#search) and saved filters the filter also finds the other
+filter. In [Search](#search) and saved filters the filter also finds the other
 subtasks of a parent among the results, which need not match the query. Subtasks closed more than 30 days ago are found
 only where they have rows of their own.
 

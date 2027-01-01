@@ -1130,8 +1130,14 @@ impl App {
             }
             return;
         }
-        if self.child_places(i).nested == 0 {
-            self.message = Some("its tasks are shown on their own rows in this view".into());
+        let places = self.child_places(i);
+        if places.nested == 0 {
+            let why = match (places.separate, places.left_out) {
+                (_, 0) => "its tasks are shown on their own rows in this view",
+                (0, _) => "this view leaves out its subtasks",
+                _ => "some of its subtasks have their own rows; this view leaves out the rest",
+            };
+            self.message = Some(why.into());
             return;
         }
         if self.active_filter().is_some() {
